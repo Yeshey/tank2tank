@@ -43,6 +43,9 @@ export const PLAYER_COLORS = ['#5dade2', '#e67e22', '#27ae60', '#8e44ad', '#e74c
 
 // --- Combat ---
 export const MAX_HP = 100;
+// Kinematic remote tanks sit at the same body-center height as a spawned
+// physics tank (RigidBody position y = 0.5).
+export const TANK_GROUND_Y = 0.5;
 export const SHELL_DAMAGE = 34;
 export const SHELL_SPEED = 32;
 export const SHELL_LIFE = 2.2;

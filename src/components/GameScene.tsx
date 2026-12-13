@@ -10,12 +10,16 @@ import { MazeField } from './game/MazeField';
 import { Shells, type Shell, type Target } from './game/Shells';
 import { damageFighter, type FighterState } from '../lib/combat';
 import { TreadMark } from './game/Effects';
+import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
+import { createNetClient, type NetStatus } from '../lib/netClient';
+import { RemoteWorld } from '../lib/remoteWorld';
+import type { NetMessage } from '../lib/protocol';
 import type { WallBox } from '../lib/maze';
 import {
   USE_ORTHOGRAPHIC_CAMERA, ORTHO_CAMERA_ZOOM, BASE_CAMERA_OFFSET, ORTHO_NEAR_CLIP, ORTHO_FAR_CLIP,
-  SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, PLAYER_COLORS, RESPAWN_DELAY,
+  SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, TANK_GROUND_Y,
 } from '../constants';
 
 interface GameSceneProps {
@@ -73,10 +77,130 @@ export function GameScene({ playerName }: GameSceneProps) {
   const treadTimer = useRef(0);
   const blipsRef = useRef<RadarBlip[]>([]);
 
+  // ---- P2P networking (js-libp2p via skyloft Kubo bootstrap) ----
+  const remoteWorld = useMemo(() => new RemoteWorld(), []);
+  const [remoteRoster, setRemoteRoster] = useState<RemoteRosterEntry[]>([]);
+  const [netStatus, setNetStatus] = useState<NetStatus>({ state: 'connecting', peerId: '', peers: 0, transports: [] });
+  const netRef = useRef<ReturnType<typeof createNetClient> | null>(null);
+  const seqRef = useRef(1);
+  const localPeerIdRef = useRef('');
+  const rosterKeyRef = useRef('');
+
+  const refreshRoster = useCallback(() => {
+    const list = remoteWorld.list().map((t) => ({ peerId: t.peerId, name: t.name, color: t.color }));
+    const key = list.map((t) => `${t.peerId}:${t.name}:${t.color}`).sort().join('|');
+    if (key !== rosterKeyRef.current) {
+      rosterKeyRef.current = key;
+      setRemoteRoster(list);
+    }
+  }, [remoteWorld]);
+
+  const handleRemoteMessage = useCallback(
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    (msg: NetMessage, _from: string) => {
+      if (msg.kind === 'state') {
+        if (msg.peerId === localPeerIdRef.current) return;
+        remoteWorld.applyState(msg);
+        refreshRoster();
+      } else if (msg.kind === 'bye') {
+        remoteWorld.remove(msg.peerId);
+        refreshRoster();
+      } else if (msg.kind === 'fire') {
+        if (msg.peerId === localPeerIdRef.current) return;
+        const shell: Shell = {
+          id: shellId.current++,
+          from: new THREE.Vector3(msg.from.x, msg.from.y, msg.from.z),
+          dir: new THREE.Vector3(msg.dir.x, msg.dir.y, msg.dir.z),
+          speed: SHELL_SPEED,
+          life: SHELL_LIFE,
+          owner: msg.peerId,
+        };
+        setShells((s) => [...s, shell]);
+      } else if (msg.kind === 'hit') {
+        // Victim-authoritative: only the victim applies damage to itself.
+        if (msg.victim !== localPeerIdRef.current) return;
+        const now = performance.now() / 1000;
+        setFighters((prev) => {
+          const cur = prev[localKey];
+          if (!cur) return prev;
+          const r = damageFighter(cur, msg.damage, now, RESPAWN_DELAY);
+          if (r.died) {
+            killsRef.current[msg.shooter] = (killsRef.current[msg.shooter] ?? 0) + 1;
+            pushFeedRef.current(`🎯 ${msg.shooterName} destroyed ${cur.name}`);
+            setNotice('💀 Destroyed — respawning…');
+          } else if (r.state.hp < cur.hp) {
+            setNotice(`💥 Hit by ${msg.shooterName}!`);
+          }
+          return { ...prev, [localKey]: r.state };
+        });
+      }
+    },
+    [remoteWorld, refreshRoster],
+  );
+
+  // start/stop the libp2p node for the lifetime of the scene
+  useEffect(() => {
+    const client = createNetClient(handleRemoteMessage, {});
+    netRef.current = client;
+    const off = client.onStatus((s) => {
+      setNetStatus(s);
+      if (s.peerId) localPeerIdRef.current = s.peerId;
+    });
+    client.start().catch((e) => setNetStatus({ state: 'error', peerId: '', peers: 0, transports: [], error: String(e) }));
+    const pruneId = window.setInterval(() => {
+      if (remoteWorld.prune() .length > 0) refreshRoster();
+    }, 1000);
+    return () => {
+      window.clearInterval(pruneId);
+      off();
+      const pid = localPeerIdRef.current;
+      if (pid) client.publish({ kind: 'bye', peerId: pid });
+      void client.stop().catch(() => undefined);
+      netRef.current = null;
+    };
+  }, [handleRemoteMessage, remoteWorld, refreshRoster]);
+
+  // publish local state at ~12 Hz
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const client = netRef.current;
+      const tank = tankRef.current;
+      if (!client || !tank?.group || !localPeerIdRef.current) return;
+      const g = tank.group;
+      g.getWorldPosition(_mp);
+      const spin = fightersRef.current[localKey];
+      const vel = tank.rigidBody ? tank.rigidBody.linvel() : { x: 0, z: 0 };
+      const speed = Math.hypot(vel.x, vel.z);
+      const hullYaw = tank.getHullYaw();
+      let turretYaw = hullYaw;
+      const mp2 = new THREE.Vector3();
+      const md2 = new THREE.Vector3();
+      if (tank.getMuzzleWorld(mp2, md2)) turretYaw = Math.atan2(md2.x, md2.z);
+      client.publish({
+        kind: 'state',
+        peerId: localPeerIdRef.current,
+        seq: seqRef.current++,
+        t: performance.now(),
+        name: playerName || 'Player',
+        color: PLAYER_COLORS[0],
+        x: _mp.x,
+        z: _mp.z,
+        hullYaw,
+        turretYaw,
+        speed,
+        hp: spin?.hp ?? MAX_HP,
+        alive: spin?.alive ?? true,
+      });
+    }, 85);
+    return () => window.clearInterval(id);
+  }, [playerName]);
+
   const pushFeed = useCallback((msg: string) => {
     setFeed((f) => [msg, ...f].slice(0, 4));
     window.setTimeout(() => setFeed((f) => f.filter((x) => x !== msg)), 5000);
   }, []);
+  const pushFeedRef = useRef(pushFeed);
+  pushFeedRef.current = pushFeed;
 
   const respawn = useCallback((key: string) => {
     const ref = key === localKey ? tankRef.current : dummyRefs.current.get(key);
@@ -102,7 +226,7 @@ export function GameScene({ playerName }: GameSceneProps) {
     return () => window.clearInterval(id);
   }, [respawn]);
 
-  // radar blips from dummy positions (refreshed at HUD rate)
+  // radar blips from dummy + remote positions (refreshed at HUD rate)
   useEffect(() => {
     const id = window.setInterval(() => {
       const blips: RadarBlip[] = [];
@@ -114,10 +238,13 @@ export function GameScene({ playerName }: GameSceneProps) {
         const f = fightersRef.current[d.key];
         blips.push({ x: _mp.x, z: _mp.z, color: d.color, dead: !f?.alive });
       }
+      for (const { tank, pose } of remoteWorld.poses()) {
+        blips.push({ x: pose.x, z: pose.z, color: tank.color, dead: !pose.alive });
+      }
       blipsRef.current = blips;
     }, 120);
     return () => window.clearInterval(id);
-  }, []);
+  }, [remoteWorld]);
 
   const fire = useCallback(() => {
     const tank = tankRef.current;
@@ -134,7 +261,20 @@ export function GameScene({ playerName }: GameSceneProps) {
       owner: localKey,
     };
     setShells((s) => [...s, shell]);
-  }, []);
+    // broadcast the shot so remote peers simulate the same shell
+    const net = netRef.current;
+    if (net && localPeerIdRef.current) {
+      net.publish({
+        kind: 'fire',
+        peerId: localPeerIdRef.current,
+        name: playerName || 'Player',
+        seq: shell.id,
+        t: performance.now(),
+        from: { x: shell.from.x, y: shell.from.y, z: shell.from.z },
+        dir: { x: shell.dir.x, y: shell.dir.y, z: shell.dir.z },
+      });
+    }
+  }, [playerName]);
 
   const fireRef = useRef(fire);
   fireRef.current = fire;
@@ -162,10 +302,23 @@ export function GameScene({ playerName }: GameSceneProps) {
   }, []);
 
   const handleImpact = useCallback(
-    (rec: { victim?: string; shooter?: string }) => {
+    (rec: { victim?: string; shooter?: string; at?: THREE.Vector3 }) => {
       if (rec.victim === localKey) setNotice('💥 Hit! Hull damaged');
+      // remote victim: victim-authoritative — send a hit claim
+      if (rec.victim && rec.victim !== localKey && rec.shooter === localKey) {
+        const net = netRef.current;
+        if (net && localPeerIdRef.current) {
+          net.publish({
+            kind: 'hit',
+            victim: rec.victim,
+            shooter: localPeerIdRef.current,
+            shooterName: playerName || 'Player',
+            damage: SHELL_DAMAGE,
+          });
+        }
+      }
     },
-    [],
+    [playerName],
   );
 
   const handleKill = useCallback(
@@ -208,8 +361,23 @@ export function GameScene({ playerName }: GameSceneProps) {
         return died;
       },
     });
-    return [mk(localKey), ...DUMMIES.map((d) => mk(d.key))];
-  }, []);
+    const localAndDummies = [mk(localKey), ...DUMMIES.map((d) => mk(d.key))];
+    // remote tanks are targets too (victim-authoritative hit claims)
+    const remoteTargets: Target[] = remoteWorld.list().map((t) => ({
+      key: t.peerId,
+      name: t.name,
+      getPos: () => {
+        const pose = t.buffer.sample(performance.now());
+        return pose ? new THREE.Vector3(pose.x, TANK_GROUND_Y, pose.z) : null;
+      },
+      getHp: () => remoteWorld.get(t.peerId)?.hp ?? 0,
+      // no local application: the victim applies damage on receipt
+      applyHit: () => false,
+    }));
+    return [...localAndDummies, ...remoteTargets];
+    // remoteRoster intentionally included: rebuild remote targets on roster change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remoteWorld, remoteRoster]);
 
   // per-frame: cooldown, tread marks, hit-notice fade
   const frameState = useRef({ lastNoticeAt: 0 });
@@ -247,15 +415,25 @@ export function GameScene({ playerName }: GameSceneProps) {
   const hp = fighters[localKey]?.hp ?? MAX_HP;
   const alive = fighters[localKey]?.alive ?? true;
   const scores: ScoreEntry[] = useMemo(
-    () =>
-      Object.values(fighters).map((f) => ({
+    () => [
+      ...Object.values(fighters).map((f) => ({
         name: f.name,
         color: f.color,
         kills: f.key === localKey ? (killsRef.current[localKey] ?? 0) : 0,
         hp: f.hp,
         alive: f.alive,
       })),
-    [fighters],
+      ...remoteWorld.list().map((t) => ({
+        name: t.name,
+        color: t.color,
+        kills: killsRef.current[t.peerId] ?? 0,
+        hp: t.hp,
+        alive: t.alive,
+      })),
+    ],
+    // remoteWorld is mutated externally; roster changes retrigger this memo
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fighters, remoteRoster],
   );
 
   const perspectiveCameraProps = useMemo(
@@ -304,6 +482,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               />
             ))}
             <MazeField tankRef={tankRef} onWallsChange={setWalls} />
+            <RemoteTanks world={remoteWorld} roster={remoteRoster} />
             <Shells
               shells={shells}
               walls={walls}
@@ -320,10 +499,12 @@ export function GameScene({ playerName }: GameSceneProps) {
           </Suspense>
         </Physics>
       </Canvas>
-      <Hud playerName={playerName} hp={hp} cooldownLeft={cooldownUi} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} />
+      <Hud playerName={playerName} hp={hp} cooldownLeft={cooldownUi} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} netStatus={netStatus} />
       <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} />
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
       <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>
+      <span data-testid="p2p-status" style={{ display: 'none' }}>{netStatus.state}:{netStatus.peers}:{netStatus.transports.join(',')}:{netStatus.peerId}</span>
+      <span data-testid="remote-count" style={{ display: 'none' }}>{remoteRoster.length}</span>
     </div>
   );
 }

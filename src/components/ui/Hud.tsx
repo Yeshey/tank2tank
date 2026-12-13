@@ -1,4 +1,5 @@
 import { FIRE_COOLDOWN, MAX_HP } from '../../constants';
+import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
   name: string;
@@ -15,6 +16,7 @@ interface HudProps {
   scores: ScoreEntry[];
   feed: string[];
   notice: string | null;
+  netStatus?: NetStatus;
 }
 
 const pill: React.CSSProperties = {
@@ -30,7 +32,7 @@ const pill: React.CSSProperties = {
 
 /** Minimal pill HUD matching docs/reference/arena-view.jpg:
  *  name/status badge (TL), health+reload (BL), scoreboard (TR), kill feed. */
-export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice }: HudProps) {
+export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netStatus }: HudProps) {
   const reloadPct = Math.max(0, Math.min(1, 1 - cooldownLeft / FIRE_COOLDOWN));
   return (
     <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 100, fontFamily: 'system-ui, sans-serif' }}>
@@ -80,6 +82,20 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice }: HudP
       {notice && (
         <div style={{ position: 'absolute', top: '38%', left: '50%', transform: 'translateX(-50%)', ...pill, fontSize: 17, fontWeight: 700 }}>
           {notice}
+        </div>
+      )}
+
+      {/* P2P / IPFS status pill (bottom centre-left, above controls hint) */}
+      {netStatus && (
+        <div style={{ ...pill, position: 'absolute', bottom: 52, left: '50%', transform: 'translateX(-50%)', fontSize: 12, display: 'flex', gap: 8, alignItems: 'center' }} data-testid="p2p-pill">
+          <span style={{ width: 8, height: 8, borderRadius: 999, background: netStatus.state === 'online' ? '#2ecc71' : netStatus.state === 'error' ? '#e74c3c' : '#f5c542', display: 'inline-block' }} />
+          <span style={{ fontWeight: 700 }}>
+            {netStatus.state === 'online' ? 'P2P ONLINE' : netStatus.state === 'error' ? 'P2P ERROR' : netStatus.state === 'offline' ? 'P2P OFFLINE' : 'P2P CONNECTING…'}
+          </span>
+          <span style={{ opacity: 0.65 }}>
+            {netStatus.peers} peer{netStatus.peers === 1 ? '' : 's'}{netStatus.transports.length > 0 ? ` · ${netStatus.transports.join(' + ')}` : ''}
+          </span>
+          {netStatus.state === 'error' && <span style={{ color: '#c0392b' }}>{netStatus.error}</span>}
         </div>
       )}
 

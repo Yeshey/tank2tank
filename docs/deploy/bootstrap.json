@@ -4,8 +4,9 @@
   "discoveryTopic": "_peer-discovery._p2p._pubsub",
   "kuboPeerId": "12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ",
   "bootstrap": [
+    "/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ",
     "/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ"
   ],
   "gateway": "https://skyloft.tailb6874b.ts.net:8452/ipfs/",
-  "notes": "Single working bootstrap (public IPv6 WSS :4002). Dropped the Tailscale :8453 WSS default (502 via Serve proxy, QA BUG-3). Kubo must be subscribed to topic+discoveryTopic for browsers to mesh (scripts/kubo-pubsub-forward.sh). Update 'cid' after scripts/pin.sh."
+  "notes": "WebTransport FIRST (QA BUG-1 #6): Kubo's udp/4001/quic-v1/webtransport addr is dialable from HTTPS origins, where the old sole ws:// addr was Mixed-Content-blocked. ws:// addr kept as HTTP/loopback fallback (filtered out on https origins in src/lib/netClient.ts usableBootstrap). Tailscale :8453 WSS still DROPPED (Serve proxy 502s WS upgrades). Kubo must subscribe to topic+discoveryTopic for browsers to mesh (scripts/kubo-pubsub-forward.sh; durable form = docs/nixos-pubsub-forward.snippet.nix with IPFS_API multiaddr form). Update 'cid' after scripts/pin.sh."
 }

@@ -41,9 +41,17 @@ export interface NetStatus {
   peerId: string;
   /** connections to bootstrap/relay peers (incl. Kubo) — NOT players. */
   relayPeers: number;
-  /** connections to other player peers (non-bootstrap). */
+  /**
+   * Other PLAYER peers in the game topic: union of direct connection
+   * peers and gossipsub topic subscribers, minus bootstrap/relay peers
+   * and self (QA BUG-8: counting direct connections only left the pill
+   * at "0 players" while a remote tank was in match, because peers
+   * meshed purely through Kubo gossipsub have no direct connection).
+   */
   playerPeers: number;
-  /** total connections (back-compat: relayPeers + playerPeers). */
+  /** gossipsub subscribers on the game topic (incl. relay/Kubo, excl. self). Diagnostics. */
+  topicPeers: number;
+  /** total connections (back-compat: relayPeers + directly-connected players). Kept for diagnostics (`:peers:` field); playerPeers is the honest player count. */
   peers: number;
   /** e.g. 'wss', 'webrtc', 'circuit-relay', 'webtransport' */
   transports: string[];
@@ -56,6 +64,15 @@ export interface NetClient {
   stop(): Promise<void>;
   publish(msg: NetMessage): void;
   onStatus(cb: (s: NetStatus) => void): () => void;
+  /**
+   * QA BUG-8: report player peer ids learned outside the transport
+   * layer (the RemoteWorld roster — peers whose `state` we have
+   * actually received). Unioned into the player count: gossipsub
+   * mesh/subscriber sets are unreliable with floodPublish through a
+   * forwarding-only relay (Kubo), where messages flow but neither set
+   * lists the peer. Self/relay ids are filtered out internally.
+   */
+  reportPlayers(peerIds: string[]): void;
 }
 
 export interface NetClientOptions {
@@ -68,15 +85,36 @@ export interface NetClientOptions {
 }
 
 /**
- * skyloft Kubo — single working default (QA BUG-3 @ 8ab049d): public IPv6
- * WSS swarm. The Tailscale :8453 WSS addr was DROPPED: Tailscale Serve
- * 502s WSS upgrades to Kubo :4002, so it only produced a console error on
- * every load. Re-add once the Serve proxy forwards WSS (see humanRequests).
+ * skyloft Kubo bootstrap (QA BUG-1 @ 7eec1f3, fixed #6): the WebTransport
+ * addr FIRST. Kubo's public IPv6 `udp/4001/quic-v1/webtransport` swarm
+ * addr (certhash-pinned self-signed certs) is dialable from ANY origin —
+ * including the canonical HTTPS gateway origin (:8452), from which the
+ * old sole `ws://` addr was Mixed-Content-blocked forever (castle peer
+ * stuck `connecting:0`). Verified #6 live: single HTTPS peer online in
+ * ~7s, two HTTPS peers meshed both ways, and skyloft↔hyrulecastle
+ * simultaneous HTTPS peers saw each other (remote=1). The `ws://` addr
+ * stays as a fallback for HTTP/loopback origins (filtered out on secure
+ * origins by `usableBootstrap`, below, so HTTPS pages never attempt a
+ * blocked ws dial). The Tailscale :8453 WSS addr remains DROPPED (Serve
+ * proxy 502s WSS upgrades to Kubo :4002, QA BUG-3).
  * Mirror: docs/deploy/bootstrap.json.
  */
 export const DEFAULT_BOOTSTRAP: string[] = [
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
 ];
+
+/**
+ * Drop insecure `ws://` bootstrap addrs on secure origins: browsers
+ * block that dial as Mixed Content, so attempting it only adds console
+ * noise and a stuck-forever 'connecting' state next to a working
+ * transport. WSS/WebTransport/WebRTC addrs always pass. Pure (origin
+ * passed in) so it is unit-testable.
+ */
+export function usableBootstrap(list: string[], protocol: string | undefined): string[] {
+  if (protocol !== 'https:') return list;
+  return list.filter((ma) => !ma.includes('/ws/p2p/') && !ma.endsWith('/ws'));
+}
 
 /** Kubo peer id — connections to it are 'relay', everyone else is a player. */
 const KUBO_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
@@ -107,15 +145,17 @@ export function createNetClient(
 ): NetClient {
   const topic = options.topic ?? GAME_TOPIC;
   const queryBootstrap = readBootstrapFromQuery();
-  const bootstrapList =
+  const rawBootstrap =
     options.bootstrapList && options.bootstrapList.length > 0
       ? options.bootstrapList
       : queryBootstrap.length > 0
         ? queryBootstrap // explicit ?bootstrap= (tests / alternate relay) replaces defaults
         : DEFAULT_BOOTSTRAP;
+  const pageProtocol = typeof window !== 'undefined' ? window.location.protocol : undefined;
+  const bootstrapList = usableBootstrap(rawBootstrap, pageProtocol);
 
   let node: Libp2p | null = null;
-  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [] };
+  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [], topicPeers: 0 };
   const listeners = new Set<(s: NetStatus) => void>();
   let retryTimer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
@@ -132,12 +172,15 @@ export function createNetClient(
     for (const cb of listeners) cb(status);
   };
 
+  // peer ids reported by the app layer (RemoteWorld roster) — BUG-8.
+  let reportedPlayers = new Set<string>();
+
   const refreshPeers = () => {
     if (!node) return;
     const conns = node.getConnections();
     const transports = new Set<string>();
     let relayPeers = 0;
-    let playerPeers = 0;
+    const directPlayers = new Set<string>(reportedPlayers);
     const seen = new Set<string>();
     for (const c of conns) {
       for (const l of transportLabel([c.remoteAddr])) transports.add(l);
@@ -145,19 +188,51 @@ export function createNetClient(
       if (seen.has(rid)) continue;
       seen.add(rid);
       if (bootstrapPeerIds.has(rid)) relayPeers += 1;
-      else playerPeers += 1;
+      else directPlayers.add(rid);
     }
-    // honest state: 'online' only with a live bootstrap/relay connection
+    // QA BUG-8: peers meshed purely via gossipsub through Kubo appear in
+    // the topic subscriber set but have NO direct connection, so a
+    // connections-only player count wrongly reads 0 in a live match.
+    // Player count = (direct ∪ topic subscribers) − relays − self.
+    let topicPeers = 0;
+    try {
+      const pubsub = node.services.pubsub as unknown as {
+        getSubscribers?: (t: string) => Array<{ toString(): string }>;
+        getMeshPeers?: (t: string) => string[];
+      };
+      // getSubscribers() is the *known subscriber* set (includes Kubo
+      // itself, which only forwards); getMeshPeers() is the actual
+      // gossipsub mesh — the peers this node exchanges messages with.
+      // QA BUG-8 count = (direct ∪ mesh ∪ subscribers) − relays − self.
+      const cand = new Set<string>();
+      for (const s of pubsub.getSubscribers?.(topic) ?? []) cand.add(s.toString());
+      for (const s of pubsub.getMeshPeers?.(topic) ?? []) cand.add(String(s));
+      const selfId = node.peerId.toString();
+      for (const sid of cand) {
+        if (sid === selfId || bootstrapPeerIds.has(sid)) continue;
+        directPlayers.add(sid);
+      }
+      topicPeers = [...cand].filter((s) => s !== selfId).length;
+    } catch {
+      /* pubsub not ready yet; direct-connection count still applies */
+    }
+    const playerPeers = directPlayers.size;
+    // honest state: 'online' only with a live connection (relay or player)
     const connected = relayPeers + playerPeers > 0;
     emit({
-      peers: relayPeers + playerPeers,
+      peers: seen.size,
       relayPeers,
       playerPeers,
+      topicPeers,
       transports: [...transports],
       ...(connected && status.state === 'connecting' ? { state: 'online' as const, error: undefined } : {}),
       ...(!connected && status.state === 'online' ? { state: 'connecting' as const } : {}),
     });
   };
+
+  // Gossipsub mesh changes (peer joins/leaves the topic) without any
+  // direct connection event — refresh the player count then too.
+  const onPubsubSubscribe = () => refreshPeers();
 
   const dialBootstrap = () => {
     if (!node || stopped) return;
@@ -216,6 +291,7 @@ export function createNetClient(
       });
       node.addEventListener('peer:disconnect', refreshPeers);
       node.addEventListener('self:peer:update', refreshPeers);
+      // (gossipsub join/leave wiring below, after pubsub handle exists)
       // Dial peers as soon as pubsub discovery announces them (js-libp2p
       // does not auto-dial discovered /webrtc addrs in all configs).
       node.addEventListener('peer:discovery', (evt) => {
@@ -236,18 +312,36 @@ export function createNetClient(
       retryTimer = setInterval(() => {
         if (stopped) return;
         if (status.relayPeers === 0) dialBootstrap();
-      }, 10_000);
+        // Mesh membership can change with no event we subscribed to
+        // (fanout/heartbeat) — poll, but only while the topic-derived
+        // player count could still change the pill: until we have
+        // seen ≥1 player via the topic/mesh sets (BUG-8). Once the
+        // roster reports players (reportPlayers), the count is exact
+        // and polling stops, so no steady-state React churn.
+        if (status.playerPeers === 0) refreshPeers();
+      }, 5_000);
 
       const pubsub = node.services.pubsub as unknown as {
         subscribe: (t: string) => void;
         unsubscribe: (t: string) => void;
         publish: (t: string, d: Uint8Array) => Promise<unknown> | void;
+        getSubscribers?: (t: string) => Array<{ toString(): string }>;
+        getMeshPeers?: (t: string) => string[];
         addEventListener: (
-          type: 'message',
-          cb: (evt: { detail: { data: Uint8Array; from?: { toString(): string } } }) => void,
+          type: 'message' | 'subscription-change' | 'gossipsub:graft' | 'gossipsub:prune',
+          cb: (evt: { detail: { data?: Uint8Array; from?: { toString(): string }; topic?: string; peerId?: unknown } }) => void,
         ) => void;
       };
+      // v17 gossipsub dispatches 'subscription-change' (peerId +
+      // subscriptions[] — no `topic` field) plus 'gossipsub:graft'/
+      // 'gossipsub:prune' (peerId+topic) — refresh on any of them;
+      // mesh/subscriber sets change without peer:connect (BUG-8).
+      const onTopicChange = () => onPubsubSubscribe();
+      pubsub.addEventListener('subscription-change', onTopicChange);
+      pubsub.addEventListener('gossipsub:graft', onTopicChange);
+      pubsub.addEventListener('gossipsub:prune', onTopicChange);
       pubsub.addEventListener('message', (evt) => {
+        if (!evt.detail.data) return;
         const msg = decodeMessage(evt.detail.data);
         if (!msg) return;
         const from = evt.detail.from?.toString() ?? '';
@@ -279,6 +373,11 @@ export function createNetClient(
         await Promise.resolve(node.stop()).catch(() => undefined);
         node = null;
       }
+    },
+
+    reportPlayers(peerIds) {
+      reportedPlayers = new Set(peerIds);
+      if (node) refreshPeers();
     },
 
     publish(msg) {

@@ -9,7 +9,7 @@ Track progress by checking off milestones (`[x]`) only after they are **verified
 - [x] Headless browser smoke test (Playwright in `nix develop`) boots the app, clicks Play, renders WebGL canvas with zero uncaught console/page errors, and captures a screenshot. *(Verified #1: `@playwright/test@1.64.0` + Nix chromium-1248.)*
 
 ## M1 — Reference-Faithful Visuals, Infinite Deterministic Maze & Gameplay
-- [ ] **Visual fidelity to `docs/reference/arena-view.jpg` & `docs/reference/tank-closeup.jpg`:**
+- [ ] **Visual fidelity to `docs/reference/arena-view.jpg` ONLY (close-up reference deleted by the user 2026-12-13 — forgotten entirely):**
   - [x] Crisp bright white infinite grid floor with subtle light-gray grid lines.
   - [x] Thick rounded white/light-gray maze walls casting soft studio shadows.
   - [x] Simple toy-like rounded tank model (rounded hull, rounded turret, cylindrical barrel with hollow muzzle, dark treads with 5 road wheels per side, subtle trailing tread marks on the floor).

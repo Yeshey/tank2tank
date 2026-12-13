@@ -15,7 +15,7 @@ interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
   color?: string;
 }
 
-/** Toy-like rounded tank per docs/reference/tank-closeup.jpg:
+/** Toy-like rounded tank per docs/reference/arena-view.jpg:
  *  rounded hull, charcoal treads with 5 road wheels/side, rounded turret,
  *  cylindrical barrel with hollow muzzle. */
 export const TankModel = forwardRef<THREE.Group, TankModelProps>(

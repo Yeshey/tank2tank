@@ -4,7 +4,7 @@
 - Always prefer existing, actively maintained upstream projects over custom patches or hand-rolled solutions (e.g., if `js-libp2p` lacks required browser capabilities, switch to WASM `rust-libp2p` or another maintained upstream stack rather than patching `js-libp2p`).
 - Keep everything reproducible with Nix flakes so updates stay low-maintenance (`nix flake update`).
 - `skyloft` must only host the IPFS source-of-truth + lightweight browser bootstrap/IPFS entry so browsers fetch and re-share game files P2P and `skyloft` is never overloaded.
-- Visuals must stay clean, minimalist, and faithful to `docs/reference/arena-view.jpg` and `docs/reference/tank-closeup.jpg` (simple rounded toy-like tank, bright white tiled grid arena, rounded gray maze walls, soft shadows, clean minimap).
+- Visuals must stay clean, minimalist, and faithful to `docs/reference/arena-view.jpg` ONLY (the close-up reference was deleted by the user on 2026-12-13 and must be forgotten) (simple rounded toy-like tank, bright white tiled grid arena, rounded gray maze walls, soft shadows, clean minimap).
 - You may use `skyloft` and `hyrulecastle` (`ssh yeshey@hyrulecastle`) to test real browser-to-browser and IPFS connectivity.
 
 ## Architecture Decision Records (ADRs)

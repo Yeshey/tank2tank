@@ -13,8 +13,8 @@ Inspect the two reference images committed in this repository before making visu
    - Thick, rounded light-gray/off-white maze walls casting soft studio directional shadows onto the grid floor.
    - Isometric / elevated orthographic-style 3D view centered on the player's tank, with faint subtle tread/tire tracks trailing behind moving tanks.
    - Clean, minimal floating rounded-pill HUD badges in the corners (status/name/stats badge, compact health/reload bar, and radar minimap).
-2. **`docs/reference/tank-closeup.jpg`** — Tank design:
-   - **Keep the tank simple, clean, and toy-like**, matching `docs/reference/tank-closeup.jpg`:
+2. **Tank design (from `docs/reference/arena-view.jpg` ONLY — the close-up reference was deleted by the user on 2026-12-13 and must be forgotten entirely):**
+   - **Keep the tank simple, clean, and toy-like**, matching the in-arena tanks in `docs/reference/arena-view.jpg`:
      - Smooth rounded rectangular hull (chamfered/filleted edges, distinct per-player pastel/vibrant color like sky-blue for the local player).
      - Simple smooth rounded rectangular turret on top that rotates smoothly toward the aim point.
      - Single clean cylindrical cannon barrel with a subtle hollow muzzle opening.

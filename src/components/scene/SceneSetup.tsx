@@ -1,9 +1,11 @@
-import { forwardRef, useRef, useMemo } from 'react';
+import { forwardRef, useRef, useMemo, useEffect } from 'react';
+import { useThree } from '@react-three/fiber';
 // No longer need useFrame here if it was only for the grid
 // No longer need TankRef type here
 // import { useFrame } from '@react-three/fiber';
 // import type { TankRef } from '../game/Tank';
-import { Environment, Plane } from '@react-three/drei';
+import { Plane } from '@react-three/drei';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import * as THREE from 'three';
 import { InfiniteGridHelper } from '../../helpers/InfiniteGridHelper'; // ADJUST PATH AS NEEDED
@@ -19,6 +21,27 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
 
         // tankWorldPos is no longer needed if grid isn't moved manually
         // const tankWorldPos = useMemo(() => new THREE.Vector3(), []);
+
+        // Bundled studio environment (QA BUG-4): drei <Environment preset>
+        // fetched an HDR from a third-party CDN at runtime — breaks the
+        // self-contained IPFS/offline story. RoomEnvironment via PMREM is
+        // generated locally, zero network requests.
+        const gl = useThree((st) => st.gl);
+        const scene = useThree((st) => st.scene);
+        const envMap = useMemo(() => {
+            const pmrem = new THREE.PMREMGenerator(gl);
+            const tex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+            pmrem.dispose();
+            return tex;
+            // eslint-disable-next-line react-hooks/exhaustive-deps
+        }, []);
+        useEffect(() => {
+            scene.environment = envMap;
+            return () => {
+                if (scene.environment === envMap) scene.environment = null;
+                envMap.dispose();
+            };
+        }, [scene, envMap]);
 
         const gridHelper = useMemo(() => {
             // ... Grid helper creation ...
@@ -60,7 +83,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
                     shadow-camera-top={15}
                     shadow-camera-bottom={-15}
                 />
-                <Environment preset="city" background={false} />
+                {/* env lighting: bundled RoomEnvironment (see envMap above) — no CDN fetch */}
 
                 {/* Primitive for the grid helper */}
                 <primitive

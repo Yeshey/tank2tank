@@ -1,0 +1,11 @@
+{
+  "game": "tank2tank",
+  "topic": "tank2tank/v1",
+  "discoveryTopic": "_peer-discovery._p2p._pubsub",
+  "kuboPeerId": "12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ",
+  "bootstrap": [
+    "/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ"
+  ],
+  "gateway": "https://skyloft.tailb6874b.ts.net:8452/ipfs/",
+  "notes": "Single working bootstrap (public IPv6 WSS :4002). Dropped the Tailscale :8453 WSS default (502 via Serve proxy, QA BUG-3). Kubo must be subscribed to topic+discoveryTopic for browsers to mesh (scripts/kubo-pubsub-forward.sh). Update 'cid' after scripts/pin.sh."
+}

@@ -1,7 +1,7 @@
 // src/constants.ts
 import * as THREE from 'three';
 
-export const SHOW_FPS_STATS = true; // Set to true to show FPS counter, false to hide
+export const SHOW_FPS_STATS = false; // drei Stats overlay — OFF in production (QA BUG-5); set true locally to profile
 export const USE_ASPECT_RATIO_FOR_PAN = true; // NEW: Set to false to ignore aspect ratio for panning reach
 
 // =====================================================================

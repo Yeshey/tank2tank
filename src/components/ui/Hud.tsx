@@ -90,10 +90,18 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
         <div style={{ ...pill, position: 'absolute', bottom: 52, left: '50%', transform: 'translateX(-50%)', fontSize: 12, display: 'flex', gap: 8, alignItems: 'center' }} data-testid="p2p-pill">
           <span style={{ width: 8, height: 8, borderRadius: 999, background: netStatus.state === 'online' ? '#2ecc71' : netStatus.state === 'error' ? '#e74c3c' : '#f5c542', display: 'inline-block' }} />
           <span style={{ fontWeight: 700 }}>
-            {netStatus.state === 'online' ? 'P2P ONLINE' : netStatus.state === 'error' ? 'P2P ERROR' : netStatus.state === 'offline' ? 'P2P OFFLINE' : 'P2P CONNECTING…'}
+            {netStatus.state === 'online'
+              ? netStatus.playerPeers > 0
+                ? 'P2P ONLINE'
+                : 'P2P RELAY ONLY'
+              : netStatus.state === 'error'
+                ? 'P2P ERROR'
+                : netStatus.state === 'offline'
+                  ? 'P2P OFFLINE'
+                  : 'P2P CONNECTING…'}
           </span>
           <span style={{ opacity: 0.65 }}>
-            {netStatus.peers} peer{netStatus.peers === 1 ? '' : 's'}{netStatus.transports.length > 0 ? ` · ${netStatus.transports.join(' + ')}` : ''}
+            {netStatus.playerPeers} player{netStatus.playerPeers === 1 ? '' : 's'} · {netStatus.relayPeers} relay{netStatus.transports.length > 0 ? ` · ${netStatus.transports.join(' + ')}` : ''}
           </span>
           {netStatus.state === 'error' && <span style={{ color: '#c0392b' }}>{netStatus.error}</span>}
         </div>

@@ -52,13 +52,25 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   await pageA.keyboard.up('w');
   await expect(pageB.getByTestId('remote-count')).toHaveText('1', { timeout: 10_000 });
 
-  // fire from A; a shell should exist on A's sim
+  // fire from A; a shell should exist on A's sim. Shells can live <0.5s in
+  // headless software-WebGL, so poll with a MutationObserver instead of
+  // toHaveText polling (which misses short-lived shells ~intermittently).
   await pageA.mouse.move(1000, 380);
   await pageA.waitForTimeout(400);
+  const sawShell = pageA.evaluate(() => new Promise<boolean>((resolve) => {
+    const el = document.querySelector('[data-testid="shell-count"]');
+    if (!el) return resolve(false);
+    if (el.textContent !== '0') return resolve(true);
+    const obs = new MutationObserver(() => {
+      if (el.textContent !== '0') { obs.disconnect(); resolve(true); }
+    });
+    obs.observe(el, { childList: true, characterData: true, subtree: true });
+    setTimeout(() => { obs.disconnect(); resolve(el.textContent !== '0'); }, 10_000);
+  }));
   await pageA.mouse.down();
   await pageA.waitForTimeout(120);
   await pageA.mouse.up();
-  await expect(pageA.getByTestId('shell-count')).not.toHaveText('0', { timeout: 10_000 });
+  await expect(sawShell).resolves.toBe(true);
 
   mkdirSync('docs/screenshots', { recursive: true });
   await pageA.screenshot({ path: 'docs/screenshots/p2p-a.png' });

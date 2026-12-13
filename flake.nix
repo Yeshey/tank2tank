@@ -38,7 +38,13 @@
           };
 
           shellHook = ''
-            echo "tank2tank Nix devShell ready (node $(node -v), ipfs $(ipfs --version 2>/dev/null || echo unavailable))"
+            # Decouple Playwright from the nixpkgs-pinned browser revision
+            # (QA BUG-7): point Playwright at whatever Chromium nixpkgs
+            # currently ships, so `nix flake update` never breaks E2E.
+            for c in ${pkgs.playwright-driver.browsers}/chromium-*/chrome-linux*/chrome; do
+              [ -x "$c" ] && export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$c" && break
+            done
+            echo "tank2tank Nix devShell ready (node $(node -v), ipfs $(ipfs --version 2>/dev/null || echo unavailable), chromium=''${PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH:-unset})"
           '';
         };
       });

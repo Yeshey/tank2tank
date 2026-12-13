@@ -80,7 +80,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   // ---- P2P networking (js-libp2p via skyloft Kubo bootstrap) ----
   const remoteWorld = useMemo(() => new RemoteWorld(), []);
   const [remoteRoster, setRemoteRoster] = useState<RemoteRosterEntry[]>([]);
-  const [netStatus, setNetStatus] = useState<NetStatus>({ state: 'connecting', peerId: '', peers: 0, transports: [] });
+  const [netStatus, setNetStatus] = useState<NetStatus>({ state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [] });
   const netRef = useRef<ReturnType<typeof createNetClient> | null>(null);
   const seqRef = useRef(1);
   const localPeerIdRef = useRef('');
@@ -146,7 +146,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       setNetStatus(s);
       if (s.peerId) localPeerIdRef.current = s.peerId;
     });
-    client.start().catch((e) => setNetStatus({ state: 'error', peerId: '', peers: 0, transports: [], error: String(e) }));
+    client.start().catch((e) => setNetStatus({ state: 'error', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [], error: String(e) }));
     const pruneId = window.setInterval(() => {
       if (remoteWorld.prune() .length > 0) refreshRoster();
     }, 1000);
@@ -503,7 +503,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} />
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
       <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>
-      <span data-testid="p2p-status" style={{ display: 'none' }}>{netStatus.state}:{netStatus.peers}:{netStatus.transports.join(',')}:{netStatus.peerId}</span>
+      <span data-testid="p2p-status" style={{ display: 'none' }}>{netStatus.state}:{netStatus.peers}:{netStatus.transports.join(',')}:{netStatus.peerId}:{netStatus.relayPeers}:{netStatus.playerPeers}</span>
       <span data-testid="remote-count" style={{ display: 'none' }}>{remoteRoster.length}</span>
     </div>
   );

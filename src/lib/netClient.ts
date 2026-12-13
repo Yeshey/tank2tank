@@ -1,13 +1,22 @@
 // Browser libp2p client (js-libp2p@3 + @libp2p/* — maintained upstream).
 //
 // Topology (zero-overload skyloft): every browser dials skyloft's Kubo node
-// over its Tailscale-secured WSS swarm address (and/or the public IPv6 WSS
-// address), takes a Circuit Relay v2 reservation there, and advertises a
-// /webrtc multiaddr. gossipsub carries tank state/fire/hit messages; the
-// pubsub-peer-discovery service on the same topic lets browsers find each
-// other's /webrtc addresses and upgrade relayed connections to direct
-// WebRTC data channels (DCUtR handled by js-libp2p/webRTC transport).
-// Kubo itself is untouched: it is only a relay + bootstrap peer.
+// over its public IPv6 WS swarm address, takes a Circuit Relay v2
+// reservation there, and advertises a /webrtc multiaddr. gossipsub carries
+// tank state/fire/hit messages; the pubsub-peer-discovery service on the
+// same topic lets browsers find each other's /webrtc addresses and upgrade
+// relayed connections to direct WebRTC data channels (DCUtR handled by
+// js-libp2p/webRTC transport).
+//
+// CRITICAL host requirement (QA BUG-1 @ 8ab049d, root-caused #4): Kubo's
+// gossipsub only joins/forwards topics it is itself subscribed to, and it
+// does NOT subscribe to tank2tank/v1 by default — so browsers connected to
+// Kubo but never meshed (remote-count=0 forever). Fix lives host-side:
+// scripts/kubo-pubsub-forward.sh (systemd snippet:
+// docs/nixos-pubsub-forward.snippet.nix) holds `ipfs pubsub sub` streams
+// for tank2tank/v1 + _peer-discovery._p2p._pubsub on Kubo. Verified live:
+// with Kubo subscribed/forwarding, two nodes exchange gossip through real
+// Kubo in ~6s.
 
 import { createLibp2p } from 'libp2p';
 import type { Libp2p, Libp2pInit } from 'libp2p';
@@ -27,11 +36,18 @@ import { multiaddr } from '@multiformats/multiaddr';
 export const GAME_TOPIC = 'tank2tank/v1';
 
 export interface NetStatus {
+  /** 'online' only once actually connected to a bootstrap/relay peer. */
   state: 'connecting' | 'online' | 'offline' | 'error';
   peerId: string;
+  /** connections to bootstrap/relay peers (incl. Kubo) — NOT players. */
+  relayPeers: number;
+  /** connections to other player peers (non-bootstrap). */
+  playerPeers: number;
+  /** total connections (back-compat: relayPeers + playerPeers). */
   peers: number;
   /** e.g. 'wss', 'webrtc', 'circuit-relay', 'webtransport' */
   transports: string[];
+  /** last bootstrap dial error, surfaced instead of silently swallowed. */
   error?: string;
 }
 
@@ -51,11 +67,19 @@ export interface NetClientOptions {
   topic?: string;
 }
 
-/** skyloft Kubo: Tailscale WSS swarm + public IPv6 WSS swarm (from bootstrap.json). */
+/**
+ * skyloft Kubo — single working default (QA BUG-3 @ 8ab049d): public IPv6
+ * WSS swarm. The Tailscale :8453 WSS addr was DROPPED: Tailscale Serve
+ * 502s WSS upgrades to Kubo :4002, so it only produced a console error on
+ * every load. Re-add once the Serve proxy forwards WSS (see humanRequests).
+ * Mirror: docs/deploy/bootstrap.json.
+ */
 export const DEFAULT_BOOTSTRAP: string[] = [
-  '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
 ];
+
+/** Kubo peer id — connections to it are 'relay', everyone else is a player. */
+const KUBO_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
 
 const transportLabel = (remoteAddrs: readonly { toString(): string }[]): string[] => {
   const labels = new Set<string>();
@@ -91,8 +115,17 @@ export function createNetClient(
         : DEFAULT_BOOTSTRAP;
 
   let node: Libp2p | null = null;
-  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, transports: [] };
+  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [] };
   const listeners = new Set<(s: NetStatus) => void>();
+  let retryTimer: ReturnType<typeof setInterval> | null = null;
+  let stopped = false;
+  // bootstrap peer ids parsed from the bootstrap multiaddrs (relay detection)
+  const bootstrapPeerIds = new Set<string>();
+  for (const ma of bootstrapList) {
+    const m = /\/p2p\/([^/]+)\s*$/.exec(ma);
+    if (m) bootstrapPeerIds.add(m[1]);
+  }
+  bootstrapPeerIds.add(KUBO_PEER_ID);
 
   const emit = (patch: Partial<NetStatus>) => {
     status = { ...status, ...patch };
@@ -103,10 +136,43 @@ export function createNetClient(
     if (!node) return;
     const conns = node.getConnections();
     const transports = new Set<string>();
+    let relayPeers = 0;
+    let playerPeers = 0;
+    const seen = new Set<string>();
     for (const c of conns) {
       for (const l of transportLabel([c.remoteAddr])) transports.add(l);
+      const rid = c.remotePeer.toString();
+      if (seen.has(rid)) continue;
+      seen.add(rid);
+      if (bootstrapPeerIds.has(rid)) relayPeers += 1;
+      else playerPeers += 1;
     }
-    emit({ peers: conns.length, transports: [...transports] });
+    // honest state: 'online' only with a live bootstrap/relay connection
+    const connected = relayPeers + playerPeers > 0;
+    emit({
+      peers: relayPeers + playerPeers,
+      relayPeers,
+      playerPeers,
+      transports: [...transports],
+      ...(connected && status.state === 'connecting' ? { state: 'online' as const, error: undefined } : {}),
+      ...(!connected && status.state === 'online' ? { state: 'connecting' as const } : {}),
+    });
+  };
+
+  const dialBootstrap = () => {
+    if (!node || stopped) return;
+    for (const ma of bootstrapList) {
+      void node
+        .dial(multiaddr(ma), { signal: AbortSignal.timeout(15_000) })
+        .then(() => {
+          refreshPeers();
+        })
+        .catch((e) => {
+          // surface (was silently swallowed — QA BUG-6) and keep retrying
+          const msg = e instanceof Error ? e.message : String(e);
+          emit({ error: `bootstrap dial failed: ${msg.slice(0, 160)}` });
+        });
+    }
   };
 
   return {
@@ -146,7 +212,6 @@ export function createNetClient(
       });
 
       node.addEventListener('peer:connect', () => {
-        emit({ state: 'online' });
         refreshPeers();
       });
       node.addEventListener('peer:disconnect', refreshPeers);
@@ -165,13 +230,13 @@ export function createNetClient(
           .then(() => refreshPeers())
           .catch(() => undefined);
       });
-      // Dial bootstrap/relay peers immediately (don't wait for discovery tick)
-      for (const ma of bootstrapList) {
-        void node
-          .dial(multiaddr(ma), { signal: AbortSignal.timeout(15_000) })
-          .then(() => refreshPeers())
-          .catch(() => undefined);
-      }
+      // Dial bootstrap/relay peers immediately, then retry on a timer —
+      // a one-shot dial that fails/drops never recovered (QA BUG-6).
+      dialBootstrap();
+      retryTimer = setInterval(() => {
+        if (stopped) return;
+        if (status.relayPeers === 0) dialBootstrap();
+      }, 10_000);
 
       const pubsub = node.services.pubsub as unknown as {
         subscribe: (t: string) => void;
@@ -192,11 +257,17 @@ export function createNetClient(
       });
       pubsub.subscribe(topic);
 
-      emit({ state: 'online', peerId: node.peerId.toString() });
+      // stay 'connecting' until a bootstrap/relay dial actually lands
+      emit({ peerId: node.peerId.toString() });
       refreshPeers();
     },
 
     async stop() {
+      stopped = true;
+      if (retryTimer) {
+        clearInterval(retryTimer);
+        retryTimer = null;
+      }
       emit({ state: 'offline' });
       if (node) {
         try {

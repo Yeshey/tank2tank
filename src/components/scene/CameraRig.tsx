@@ -48,7 +48,21 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
     }, [size.width, size.height, tankRef, isInitialized, camera]);
 
     useFrame(() => {
-        if (!isInitialized || !tankRef.current?.group) return;
+        if (!isInitialized) {
+            if (tankRef.current?.group) {
+                const tempTankPos = new THREE.Vector3();
+                tankRef.current.group.getWorldPosition(tempTankPos);
+                const initialCameraPos = tempTankPos.clone().add(BASE_CAMERA_OFFSET);
+                camera.position.copy(initialCameraPos);
+                currentCameraPosition.current.copy(initialCameraPos);
+                const initialLookTarget = tempTankPos.clone().add(LOOK_AT_OFFSET);
+                camera.lookAt(initialLookTarget);
+                currentLookAt.current.copy(initialLookTarget);
+                setIsInitialized(true);
+            }
+            return;
+        }
+        if (!tankRef.current?.group) return;
 
         const visualGroup = tankRef.current.group;
         visualGroup.getWorldPosition(tankPositionVec);

@@ -632,3 +632,6 @@ $RECYCLE.BIN/
 *.lnk
 
 # End of https://www.toptal.com/developers/gitignore/api/windows,linux,macos,visualstudiocode,web,intellij,firebase,git,direnv,node,react,reactnative
+# Iteration artifacts
+docs/screenshots/latest.png
+test-results/

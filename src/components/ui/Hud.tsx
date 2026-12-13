@@ -1,0 +1,92 @@
+import { FIRE_COOLDOWN, MAX_HP } from '../../constants';
+
+export interface ScoreEntry {
+  name: string;
+  color: string;
+  kills: number;
+  hp: number;
+  alive: boolean;
+}
+
+interface HudProps {
+  playerName: string;
+  hp: number;
+  cooldownLeft: number;
+  scores: ScoreEntry[];
+  feed: string[];
+  notice: string | null;
+}
+
+const pill: React.CSSProperties = {
+  background: 'rgba(255,255,255,0.88)',
+  border: '1px solid rgba(180,188,198,0.7)',
+  borderRadius: 999,
+  padding: '7px 14px',
+  fontFamily: 'system-ui, sans-serif',
+  color: '#2b3440',
+  boxShadow: '0 3px 12px rgba(60,70,90,0.14)',
+  backdropFilter: 'blur(6px)',
+};
+
+/** Minimal pill HUD matching docs/reference/arena-view.jpg:
+ *  name/status badge (TL), health+reload (BL), scoreboard (TR), kill feed. */
+export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice }: HudProps) {
+  const reloadPct = Math.max(0, Math.min(1, 1 - cooldownLeft / FIRE_COOLDOWN));
+  return (
+    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 100, fontFamily: 'system-ui, sans-serif' }}>
+      {/* top-left identity pill */}
+      <div style={{ ...pill, position: 'absolute', top: 14, left: 14, display: 'flex', gap: 8, alignItems: 'center' }}>
+        <span style={{ fontSize: 16 }}>🍌</span>
+        <span style={{ fontWeight: 700, letterSpacing: 0.4 }}>{playerName.toUpperCase()}</span>
+        <span style={{ opacity: 0.6, fontSize: 12 }}>LV. 1 · FAST</span>
+      </div>
+
+      {/* top-right scoreboard */}
+      <div style={{ ...pill, position: 'absolute', top: 14, right: 14, borderRadius: 18, minWidth: 168 }}>
+        <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, opacity: 0.55, marginBottom: 4 }}>SCOREBOARD</div>
+        {scores.map((s) => (
+          <div key={s.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13, padding: '1px 0' }}>
+            <span>
+              <span style={{ display: 'inline-block', width: 9, height: 9, borderRadius: 3, background: s.color, marginRight: 7 }} />
+              {s.name}
+            </span>
+            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{s.alive ? `${s.kills}💥` : '💀'}</span>
+          </div>
+        ))}
+      </div>
+
+      {/* bottom-left health + reload */}
+      <div style={{ ...pill, position: 'absolute', left: 14, bottom: 14, width: 210, borderRadius: 18 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>
+          <span>HP {Math.round(hp)}/{MAX_HP}</span>
+          <span style={{ opacity: 0.6 }}>{cooldownLeft > 0.02 ? 'RELOADING…' : 'READY'}</span>
+        </div>
+        <div style={{ height: 8, borderRadius: 999, background: '#e4e8ee', marginTop: 6, overflow: 'hidden' }}>
+          <div style={{ width: `${(hp / MAX_HP) * 100}%`, height: '100%', background: hp > 35 ? '#5dade2' : '#e74c3c', borderRadius: 999 }} />
+        </div>
+        <div style={{ height: 5, borderRadius: 999, background: '#eef1f5', marginTop: 5, overflow: 'hidden' }}>
+          <div style={{ width: `${reloadPct * 100}%`, height: '100%', background: '#f5c542', borderRadius: 999 }} />
+        </div>
+      </div>
+
+      {/* kill feed */}
+      <div style={{ position: 'absolute', top: 86, right: 14, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-end' }}>
+        {feed.map((f, i) => (
+          <div key={`${f}-${i}`} style={{ ...pill, fontSize: 12, padding: '4px 11px' }}>{f}</div>
+        ))}
+      </div>
+
+      {/* centre notice (respawn etc.) */}
+      {notice && (
+        <div style={{ position: 'absolute', top: '38%', left: '50%', transform: 'translateX(-50%)', ...pill, fontSize: 17, fontWeight: 700 }}>
+          {notice}
+        </div>
+      )}
+
+      {/* controls hint */}
+      <div style={{ position: 'absolute', bottom: 14, left: '50%', transform: 'translateX(-50%)', fontSize: 12, color: '#7a8494', background: 'rgba(255,255,255,0.65)', padding: '4px 12px', borderRadius: 999 }}>
+        WASD drive · mouse aim · click / Space fire
+      </div>
+    </div>
+  );
+}

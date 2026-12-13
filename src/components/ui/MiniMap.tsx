@@ -1,148 +1,130 @@
-// src/components/ui/MiniMap.tsx
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
+import type { WallBox } from '../../lib/maze';
 import type { TankRef } from '../game/Tank';
-import type { WallObjectData } from '../GameScene'; // Import WallData type from GameScene
-import {
-    MINIMAP_SIZE_PX,
-    MINIMAP_VIEW_RANGE_RADIUS,
-    MINIMAP_PLAYER_DOT_COLOR,
-    MINIMAP_PLAYER_DOT_SIZE_PX,
-    MINIMAP_WALL_DOT_COLOR,
-    MINIMAP_WALL_DOT_MIN_SIZE_PX,
-    MINIMAP_BACKGROUND_COLOR,
-    MINIMAP_BORDER_COLOR,
-    MINIMAP_UPDATE_INTERVAL,
-} from '../../constants';
-import './MiniMap.css'; // We'll create this CSS file
+import { MINIMAP_SIZE_PX, MINIMAP_VIEW_RANGE_RADIUS } from '../../constants';
+
+export interface RadarBlip {
+  x: number;
+  z: number;
+  color: string;
+  sizePx?: number;
+  dead?: boolean;
+}
 
 interface MiniMapProps {
   tankRef: React.RefObject<TankRef | null>;
-  walls: WallObjectData[];
+  walls: WallBox[];
+  blipsRef: React.RefObject<RadarBlip[]>;
 }
 
-interface MapDot {
-  id: string;
-  x: number; // pixel coordinate on map
-  y: number; // pixel coordinate on map
-  size: number; // pixel size of dot
-  color: string;
-  isPlayer: boolean;
-}
+const _p = new THREE.Vector3();
 
-const tankWorldPosVec = new THREE.Vector3(); // Reusable vector for tank's world position
-const wallCenterWorldPosVec = new THREE.Vector3(); // Reusable vector for wall's center
-
-export function MiniMap({ tankRef, walls }: MiniMapProps) {
-  const [mapDots, setMapDots] = useState<MapDot[]>([]);
-  const lastUpdateTime = useRef(0);
-
-  const mapRadiusPx = MINIMAP_SIZE_PX / 2;
-
-  const calculateMapDots = useCallback(() => {
-    const tank = tankRef.current;
-    if (!tank || !tank.group) {
-      return;
-    }
-
-    tank.group.getWorldPosition(tankWorldPosVec);
-    const newDots: MapDot[] = [];
-
-    // Player dot (always at the center of the minimap)
-    newDots.push({
-      id: 'player',
-      x: mapRadiusPx,
-      y: mapRadiusPx,
-      size: MINIMAP_PLAYER_DOT_SIZE_PX,
-      color: MINIMAP_PLAYER_DOT_COLOR,
-      isPlayer: true,
-    });
-
-    // Wall dots
-    for (const wall of walls) {
-      wallCenterWorldPosVec.copy(wall.position); // Walls are positioned by their center already
-
-      // Calculate wall's position relative to the tank on the XZ plane
-      const relX = wallCenterWorldPosVec.x - tankWorldPosVec.x;
-      const relZ = wallCenterWorldPosVec.z - tankWorldPosVec.z;
-
-      // Check if wall is within minimap's view range (distance check)
-      const distanceToWallSq = relX * relX + relZ * relZ;
-      const wallMaxDim = Math.max(wall.size.x, wall.size.z) / 2; // half of max horizontal dimension
-      if (distanceToWallSq < (MINIMAP_VIEW_RANGE_RADIUS + wallMaxDim) ** 2) {
-        // Convert relative world coords to map pixel coords
-        // World +X (right) is Map +X
-        // World +Z (forward/away from camera at start) is Map +Y (down on map)
-        const mapX = mapRadiusPx + (relX / MINIMAP_VIEW_RANGE_RADIUS) * mapRadiusPx;
-        const mapY = mapRadiusPx + (relZ / MINIMAP_VIEW_RANGE_RADIUS) * mapRadiusPx;
-
-        // Calculate size of wall dot on map (proportional to its world size)
-        const wallMapSizeX = (wall.size.x / MINIMAP_VIEW_RANGE_RADIUS) * mapRadiusPx;
-        const wallMapSizeZ = (wall.size.z / MINIMAP_VIEW_RANGE_RADIUS) * mapRadiusPx;
-        // For a dot, we can take an average or max, let's use max for visibility
-        const dotSize = Math.max(MINIMAP_WALL_DOT_MIN_SIZE_PX, (wallMapSizeX + wallMapSizeZ) / 2 * 0.7); // 0.7 factor to make them a bit smaller
-
-        // Ensure the dot itself is somewhat within the circular boundary to avoid harsh clips
-        const distFromMapCenterSq = (mapX - mapRadiusPx)**2 + (mapY - mapRadiusPx)**2;
-        if (distFromMapCenterSq < (mapRadiusPx - dotSize / 2)**2) {
-           newDots.push({
-            id: wall.id,
-            x: mapX,
-            y: mapY,
-            size: dotSize,
-            color: MINIMAP_WALL_DOT_COLOR,
-            isPlayer: false,
-          });
-        }
-      }
-    }
-    setMapDots(newDots);
-  }, [tankRef, walls, mapRadiusPx]);
-
+/** Circular radar: light walls, player heading wedge at centre, coloured
+ *  remote/dummy blips within MINIMAP_VIEW_RANGE_RADIUS. North-up. */
+export function MiniMap({ tankRef, walls, blipsRef }: MiniMapProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const wallsRef = useRef(walls);
+  wallsRef.current = walls;
 
   useEffect(() => {
-    const updateLoop = () => {
-        const now = performance.now();
-        if (now - lastUpdateTime.current > MINIMAP_UPDATE_INTERVAL) {
-            calculateMapDots();
-            lastUpdateTime.current = now;
-        }
-        animationFrameId.current = requestAnimationFrame(updateLoop);
+    let raf = 0;
+    let last = 0;
+    const draw = (now: number) => {
+      raf = requestAnimationFrame(draw);
+      if (now - last < 100) return;
+      last = now;
+      const canvas = canvasRef.current;
+      const g = tankRef.current?.group;
+      if (!canvas || !g) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const S = MINIMAP_SIZE_PX;
+      const c = S / 2;
+      const R = MINIMAP_VIEW_RANGE_RADIUS;
+      g.getWorldPosition(_p);
+      const px = _p.x;
+      const pz = _p.z;
+      ctx.clearRect(0, 0, S, S);
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.beginPath();
+      ctx.arc(c, c, c - 1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(c, c, c - 2, 0, Math.PI * 2);
+      ctx.clip();
+      // range rings
+      ctx.strokeStyle = 'rgba(120,130,140,0.35)';
+      ctx.lineWidth = 1;
+      for (const f of [0.33, 0.66]) {
+        ctx.beginPath();
+        ctx.arc(c, c, c * f, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      // walls
+      ctx.fillStyle = '#c9ced6';
+      for (const w of wallsRef.current) {
+        const rx = w.position[0] - px;
+        const rz = w.position[2] - pz;
+        if (Math.abs(rx) > R + 8 || Math.abs(rz) > R + 8) continue;
+        const mx = c + (rx / R) * c;
+        const mz = c + (rz / R) * c;
+        const mw = (w.size[0] / R) * c;
+        const mh = (w.size[2] / R) * c;
+        ctx.fillRect(mx - mw / 2, mz - mh / 2, Math.max(2, mw), Math.max(2, mh));
+      }
+      // remote blips
+      for (const b of blipsRef.current ?? []) {
+        const rx = b.x - px;
+        const rz = b.z - pz;
+        if (rx * rx + rz * rz > R * R) continue;
+        const mx = c + (rx / R) * c;
+        const mz = c + (rz / R) * c;
+        const s = b.sizePx ?? 7;
+        ctx.fillStyle = b.dead ? '#9aa0a6' : b.color;
+        ctx.beginPath();
+        ctx.arc(mx, mz, s / 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+        ctx.stroke();
+      }
+      // player heading wedge + centre dot
+      const yaw = tankRef.current?.getHullYaw() ?? 0;
+      const hx = Math.sin(yaw);
+      const hz = Math.cos(yaw);
+      ctx.fillStyle = 'rgba(93,173,226,0.55)';
+      ctx.beginPath();
+      ctx.moveTo(c, c);
+      ctx.arc(c, c, 20, Math.atan2(hz, hx) - 0.45, Math.atan2(hz, hx) + 0.45);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#5dade2';
+      ctx.beginPath();
+      ctx.arc(c, c, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.strokeStyle = '#c3cad4';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(c, c, c - 1.5, 0, Math.PI * 2);
+      ctx.stroke();
     };
-
-    let animationFrameId = { current: requestAnimationFrame(updateLoop) }; // Keep as object for closure
-
-    return () => {
-      cancelAnimationFrame(animationFrameId.current);
-    };
-  }, [calculateMapDots]);
-
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [tankRef, blipsRef]);
 
   return (
-    <div
-      className="minimap-container"
+    <canvas
+      ref={canvasRef}
+      data-testid="radar"
+      width={MINIMAP_SIZE_PX * 2}
+      height={MINIMAP_SIZE_PX * 2}
       style={{
-        width: `${MINIMAP_SIZE_PX}px`,
-        height: `${MINIMAP_SIZE_PX}px`,
-        backgroundColor: MINIMAP_BACKGROUND_COLOR,
-        borderColor: MINIMAP_BORDER_COLOR,
+        position: 'absolute', right: 16, bottom: 16, width: MINIMAP_SIZE_PX, height: MINIMAP_SIZE_PX,
+        borderRadius: '50%', pointerEvents: 'none', zIndex: 100,
+        filter: 'drop-shadow(0 4px 14px rgba(60,70,90,0.25))',
       }}
-    >
-      {mapDots.map(dot => (
-        <div
-          key={dot.id}
-          className="minimap-dot"
-          style={{
-            left: `${dot.x - dot.size / 2}px`, // Center the dot
-            top: `${dot.y - dot.size / 2}px`,
-            width: `${dot.size}px`,
-            height: `${dot.size}px`,
-            backgroundColor: dot.color,
-            borderRadius: dot.isPlayer ? '50%' : '2px', // Player is circle, walls are squares
-            zIndex: dot.isPlayer ? 10 : 5,
-          }}
-        />
-      ))}
-    </div>
+    />
   );
 }

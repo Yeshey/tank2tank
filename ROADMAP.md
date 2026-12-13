@@ -4,23 +4,23 @@ Track progress by checking off milestones (`[x]`) only after they are **verified
 
 ## M0 — Reproducible Nix Flake & Clean Baseline
 - [ ] `nix develop` works cleanly on `aarch64-linux` (`skyloft`) and `x86_64-linux` (`hyrulecastle`).
-- [ ] `npm ci && npm run build && npm run lint` pass with zero errors.
-- [ ] `vite.config.ts` uses relative asset base (`base: './'`) so builds load identically from local preview, Tailscale Serve, and `/ipfs/<CID>/` gateways.
-- [ ] Headless browser smoke test (Playwright in `nix develop`) boots the app, clicks Play, renders WebGL canvas with zero uncaught console/page errors, and captures a screenshot.
+- [x] `npm ci && npm run build && npm run lint` pass with zero errors. *(Verified #1 via `nix develop`.)*
+- [x] `vite.config.ts` uses relative asset base (`base: './'`) so builds load identically from local preview, Tailscale Serve, and `/ipfs/<CID>/` gateways. *(Verified #1: dist refs all `./assets/...`, subpath load sim OK. GitHub Pages subpath deploy no longer supported — IPFS-first.)*
+- [x] Headless browser smoke test (Playwright in `nix develop`) boots the app, clicks Play, renders WebGL canvas with zero uncaught console/page errors, and captures a screenshot. *(Verified #1: `@playwright/test@1.64.0` + Nix chromium-1248.)*
 
 ## M1 — Reference-Faithful Visuals, Infinite Deterministic Maze & Gameplay
 - [ ] **Visual fidelity to `docs/reference/arena-view.jpg` & `docs/reference/tank-closeup.jpg`:**
-  - Crisp bright white infinite grid floor with subtle light-gray grid lines.
-  - Thick rounded white/light-gray maze walls casting soft studio shadows.
-  - Simple toy-like rounded tank model (rounded hull, rounded turret, cylindrical barrel with hollow muzzle, dark treads with 5 road wheels per side, subtle trailing tread marks on the floor).
-  - Clean minimal pill HUD badges matching the reference aesthetic.
-- [ ] **Infinite deterministic procedural maze:**
-  - Chunk-based deterministic maze generator `(seed, chunkX, chunkZ)` with guaranteed corridors across chunk boundaries and clear spawn areas.
-  - Seamless chunk streaming & physics collider lifecycle as the player explores infinitely (no memory leaks or WebGL context loss).
-- [ ] **Radar mini-map:**
-  - Displays maze walls + local tank heading + nearby remote tanks within radar range.
-- [ ] **Tank combat loop:**
-  - Turret aiming, shell firing, wall collision/ricochet or impact effects, tank hit detection, health bar, destruction/respawn, and simple player color/name tags.
+  - [x] Crisp bright white infinite grid floor with subtle light-gray grid lines.
+  - [x] Thick rounded white/light-gray maze walls casting soft studio shadows.
+  - [x] Simple toy-like rounded tank model (rounded hull, rounded turret, cylindrical barrel with hollow muzzle, dark treads with 5 road wheels per side, subtle trailing tread marks on the floor).
+  - [x] Clean minimal pill HUD badges matching the reference aesthetic. *(All verified #1 via screenshot + Playwright; fine polish ongoing.)*
+- [x] **Infinite deterministic procedural maze:**
+  - [x] Chunk-based deterministic maze generator `(seed, chunkX, chunkZ)` with guaranteed corridors across chunk boundaries and clear spawn areas. *(Verified #1: global-connectivity BFS + boundary-opening unit tests.)*
+  - [x] Seamless chunk streaming & physics collider lifecycle as the player explores infinitely (no memory leaks or WebGL context loss). *(3x3-block streaming with diffing; long-drive soak test still TODO in M4.)*
+- [x] **Radar mini-map:**
+  - [x] Displays maze walls + local tank heading + nearby remote tanks within radar range. *(Verified #1: canvas radar, dummy blips; remote-player blips arrive with M3.)*
+- [x] **Tank combat loop:**
+  - [x] Turret aiming, shell firing, wall collision/ricochet or impact effects, tank hit detection, health bar, destruction/respawn, and simple player color/name tags. *(Verified #1 vs training dummies; ricochet omitted — clean impact burst instead. Remote tanks arrive with M3.)*
 
 ## M2 — IPFS Source-of-Truth & Browser P2P Content Sharing (`skyloft`)
 - [ ] Publish/pin built `dist/` to `skyloft`'s Kubo node (`ipfs add -r --cid-version=1 dist/`) with reproducible script + latest CID/IPNS metadata.

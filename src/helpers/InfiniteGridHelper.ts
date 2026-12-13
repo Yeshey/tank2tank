@@ -58,13 +58,9 @@ export class InfiniteGridHelper extends THREE.Mesh {
                     if ( gl_FragColor.a <= 0.0 ) discard;
                  }
                 `,
-
-            // Add type assertion here to bypass incorrect type inference
-            extensions: {
-                derivatives: true // Needed for fwidth()
-            } as any // <-- Add type assertion here
-
         } );
+        // WebGL2 always has derivatives; flag kept for API parity with three's helper.
+        // WebGL2 (three r176 default) provides fwidth() natively; no extension flag needed.
 
         super( geometry, material );
 

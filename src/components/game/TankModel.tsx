@@ -1,94 +1,85 @@
-import React, { forwardRef } from 'react';
+import { forwardRef } from 'react';
 import * as THREE from 'three';
-// Import the RoundedBox *component* from Drei
 import { RoundedBox } from '@react-three/drei';
-
-// Import constants
 import {
-    BODY_WIDTH,
-    BODY_HEIGHT,
-    BODY_DEPTH,
-    BODY_EDGE_RADIUS,
-    BODY_SMOOTHNESS, // Corresponds to 'segments' arg in RoundedBox
-    TURRET_RADIUS,
-    TURRET_HEIGHT,
-    BARREL_RADIUS,
-    BARREL_LENGTH,
-    TURRET_GROUP_Y_OFFSET,
-    TURRET_GROUP_Z_OFFSET,
-    BARREL_Z_OFFSET,
-    WHEEL_RADIUS,
-    WHEEL_THICKNESS,
-    WHEEL_SPACING,
-    WHEEL_Y_OFFSET,
-    WHEEL_X_OFFSET
+  BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_EDGE_RADIUS, BODY_SMOOTHNESS,
+  TURRET_RADIUS, TURRET_HEIGHT, BARREL_RADIUS, BARREL_LENGTH,
+  TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET, BARREL_Z_OFFSET,
+  WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_ZS, WHEEL_Y_OFFSET, WHEEL_X_OFFSET,
+  TREAD_LENGTH, TREAD_HEIGHT, TREAD_THICKNESS,
 } from '../../constants';
 
 interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
-    turretRef: React.Ref<THREE.Group>;
+  turretRef: React.Ref<THREE.Group>;
+  muzzleRef?: React.Ref<THREE.Object3D>;
+  color?: string;
 }
 
-// Wheel component remains the same
-function Wheel(props: React.ComponentPropsWithoutRef<'mesh'>) {
-    return (
-        <mesh castShadow receiveShadow {...props}>
-            <cylinderGeometry args={[WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, 12]} />
-            <meshLambertMaterial color="#555555" />
-        </mesh>
-    );
-}
-
-
+/** Toy-like rounded tank per docs/reference/tank-closeup.jpg:
+ *  rounded hull, charcoal treads with 5 road wheels/side, rounded turret,
+ *  cylindrical barrel with hollow muzzle. */
 export const TankModel = forwardRef<THREE.Group, TankModelProps>(
-    ({ turretRef, ...props }, ref) => {
+  ({ turretRef, muzzleRef, color = '#5dade2', ...props }, ref) => (
+    <group ref={ref} {...props}>
+      <RoundedBox
+        args={[BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH]}
+        radius={BODY_EDGE_RADIUS}
+        smoothness={BODY_SMOOTHNESS}
+        castShadow receiveShadow
+      >
+        <meshStandardMaterial color={color} metalness={0.15} roughness={0.55} />
+      </RoundedBox>
 
-        const wheelZPositions = [ -WHEEL_SPACING, 0, WHEEL_SPACING ];
+      {/* Treads + 5 road wheels per side */}
+      {[-1, 1].map((side) => (
+        <group key={side}>
+          <RoundedBox
+            args={[TREAD_THICKNESS, TREAD_HEIGHT, TREAD_LENGTH]}
+            radius={0.12} smoothness={3}
+            position={[side * (BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - 0.04), WHEEL_Y_OFFSET - 0.02, 0]}
+            castShadow receiveShadow
+          >
+            <meshStandardMaterial color="#2b2f36" metalness={0.1} roughness={0.9} />
+          </RoundedBox>
+          {WHEEL_ZS.map((z) => (
+            <mesh
+              key={`${side}-${z}`}
+              castShadow
+              position={[side * (WHEEL_X_OFFSET + TREAD_THICKNESS - 0.02), WHEEL_Y_OFFSET, z]}
+              rotation={[0, 0, Math.PI / 2]}
+            >
+              <cylinderGeometry args={[WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, 20]} />
+              <meshStandardMaterial color="#454b54" metalness={0.3} roughness={0.6} />
+            </mesh>
+          ))}
+        </group>
+      ))}
 
-        return (
-            <group ref={ref} {...props}>
-                {/* Tank Body - Use Drei's RoundedBox component */}
-                <RoundedBox
-                    args={[BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH]} // Geometry args: width, height, depth
-                    radius={BODY_EDGE_RADIUS}                   // Geometry arg: radius
-                    smoothness={BODY_SMOOTHNESS}                // Geometry arg: segments
-                    castShadow
-                    receiveShadow
-                    position={[0, 0, 0]}                        // Mesh position
-                >
-                    {/* Material props are passed as children or directly */}
-                    <meshStandardMaterial
-                        color="#d95030"
-                        flatShading={false}
-                        metalness={0.3}
-                        roughness={0.7}
-                    />
-                </RoundedBox>
-
-        {/* Temporarily comment out wheels */}
-         {wheelZPositions.map((zPos, index) => (
-            <Wheel key={`wheel-left-${index}`} position={[-WHEEL_X_OFFSET, WHEEL_Y_OFFSET, zPos]} rotation={[0, 0, Math.PI / 2]} />
-        ))}
-        {wheelZPositions.map((zPos, index) => (
-            <Wheel key={`wheel-right-${index}`} position={[WHEEL_X_OFFSET, WHEEL_Y_OFFSET, zPos]} rotation={[0, 0, Math.PI / 2]} />
-        ))}
-
-
-                {/* Turret Group */}
-                <group ref={turretRef} position={[0, TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET]}>
-                    <mesh castShadow receiveShadow position={[0, 0, 0]}>
-                        <cylinderGeometry args={[TURRET_RADIUS, TURRET_RADIUS, TURRET_HEIGHT, 32]} />
-                        <meshStandardMaterial color="#e66f4f" flatShading={false} metalness={0.4} roughness={0.6} />
-                    </mesh>
-                    <mesh castShadow position={[0, 0, BARREL_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]}>
-                        <cylinderGeometry args={[BARREL_RADIUS, BARREL_RADIUS, BARREL_LENGTH, 16]} />
-                        <meshStandardMaterial color="#7d8a94" flatShading={false} metalness={0.6} roughness={0.5} />
-                    </mesh>
-                </group>
-
-                {props.children}
-            </group>
-        );
-    }
+      {/* Turret + barrel with hollow muzzle */}
+      <group ref={turretRef} position={[0, TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET]}>
+        <RoundedBox
+          args={[TURRET_RADIUS * 1.7, TURRET_HEIGHT, TURRET_RADIUS * 2.1]}
+          radius={0.18} smoothness={4}
+          castShadow receiveShadow
+        >
+          <meshStandardMaterial color={color} metalness={0.2} roughness={0.5} />
+        </RoundedBox>
+        <mesh castShadow position={[0, 0.03, BARREL_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]}>
+          <cylinderGeometry args={[BARREL_RADIUS, BARREL_RADIUS * 1.15, BARREL_LENGTH, 20]} />
+          <meshStandardMaterial color="#3c434c" metalness={0.55} roughness={0.4} />
+        </mesh>
+        {/* hollow muzzle bore */}
+        <mesh
+          position={[0, 0.03, BARREL_Z_OFFSET - BARREL_LENGTH / 2 - 0.005]}
+          rotation={[Math.PI / 2, 0, 0]}
+        >
+          <cylinderGeometry args={[BARREL_RADIUS * 0.62, BARREL_RADIUS * 0.62, 0.02, 16]} />
+          <meshBasicMaterial color="#0b0d10" />
+        </mesh>
+        <group ref={muzzleRef ?? undefined} position={[0, 0.03, BARREL_Z_OFFSET - BARREL_LENGTH / 2]} />
+      </group>
+      {props.children}
+    </group>
+  ),
 );
-
 TankModel.displayName = 'TankModel';

@@ -18,23 +18,36 @@ export const BODY_WIDTH = 1.5;
 export const BODY_HEIGHT = 0.6; // Keep base height
 export const BODY_DEPTH = 2.2;
 export const BODY_EDGE_RADIUS = 0.15; // Added: How much to round the body edges
-export const BODY_SMOOTHNESS = 2;    // Added: Segments for rounded edges
+export const BODY_SMOOTHNESS = 4;
+export const TANK_HULL_COLOR = '#5dade2'; // sky-blue local player (reference)
 
 export const TURRET_RADIUS = 0.5;
 export const TURRET_HEIGHT = 0.5;
 
 // --- Barrel Changes ---
-export const BARREL_RADIUS = 0.1; // *** Much smaller radius ***
-export const BARREL_LENGTH = 0.45;  // Slightly shorter?
-// Adjust offset if needed due to length/radius change
-export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - 0.1);
+export const BARREL_RADIUS = 0.11;
+export const BARREL_LENGTH = 0.95;
+export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - 0.12);
 
 // --- Wheel Dimensions (New) ---
 export const WHEEL_RADIUS = 0.25;
 export const WHEEL_THICKNESS = 0.15; // How wide the wheel is
-export const WHEEL_SPACING = 0.65; // Distance between centers of wheels along the side
+export const WHEEL_SPACING = 0.41;
+export const WHEEL_ZS = [-0.82, -0.41, 0, 0.41, 0.82]; // 5 road wheels per side
 export const WHEEL_Y_OFFSET = -(BODY_HEIGHT / 2) + WHEEL_RADIUS * 0.8; // Position wheels slightly below the body center
 export const WHEEL_X_OFFSET = BODY_WIDTH / 2; // Position wheels at the edge of the body width
+export const TREAD_LENGTH = 1.95;
+export const TREAD_HEIGHT = 0.42;
+export const TREAD_THICKNESS = 0.3;
+export const PLAYER_COLORS = ['#5dade2', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3'];
+
+// --- Combat ---
+export const MAX_HP = 100;
+export const SHELL_DAMAGE = 34;
+export const SHELL_SPEED = 32;
+export const SHELL_LIFE = 2.2;
+export const FIRE_COOLDOWN = 0.38;
+export const RESPAWN_DELAY = 2.5;
 
 
 // =====================================================================
@@ -104,23 +117,18 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 
 
 // =====================================================================
-// Maze Wall Generation (NEW)
+// Maze walls: deterministic generator in src/lib/maze.ts (legacy random-wall
+// constants removed)
 // =====================================================================
-export const WALL_COUNT = 75; // Number of walls to generate
-export const WALL_MIN_SIZE = new THREE.Vector3(2, 3, 2); // Min width, height, depth of a wall segment
-export const WALL_MAX_SIZE = new THREE.Vector3(15, 6, 15); // Max width, height, depth
-export const WALL_SPAWN_AREA_MIN_RADIUS = 15; // Min distance from origin (0,0,Z) to start spawning walls
-export const WALL_SPAWN_AREA_MAX_RADIUS = 150; // Max distance from origin for initial wall spawn
-export const WALL_COLOR = '#6c757d'; // A medium grey color for walls
-export const WALL_MIN_DISTANCE_FROM_TANK_START = 10; // Min distance walls should be from tank's initial position
+export const WALL_COLOR = '#d9dde2'; // Light studio grey (matches reference)
 
 // =====================================================================
 // Mini-map (NEW)
 // =====================================================================
 export const MINIMAP_ENABLED = true;
 export const MINIMAP_SIZE_PX = 160; // Diameter of the mini-map in pixels
-export const MINIMAP_VIEW_RANGE_RADIUS = 70; // World units visible from the center of the map to its edge
-export const MINIMAP_PLAYER_DOT_COLOR = '#e63946'; // A distinct color for the player
+export const MINIMAP_VIEW_RANGE_RADIUS = 55; // Radar range in world units
+export const MINIMAP_PLAYER_DOT_COLOR = '#5dade2';
 export const MINIMAP_PLAYER_DOT_SIZE_PX = 8;
 export const MINIMAP_WALL_DOT_COLOR = '#343a40';   // Dark grey for walls on map
 export const MINIMAP_WALL_DOT_MIN_SIZE_PX = 3;

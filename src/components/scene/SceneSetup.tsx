@@ -10,15 +10,12 @@ import { InfiniteGridHelper } from '../../helpers/InfiniteGridHelper'; // ADJUST
 import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH } from '../../constants';
 
 // --- Remove tankRef from the interface ---
-interface SceneSetupProps {
-    // tankRef: React.RefObject<TankRef | null>; // Remove this line
-    // Add any other props if needed later
-}
+type SceneSetupProps = Record<string, unknown>;
 
 export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
     // Remove tankRef from the props destructuring
     // ({ tankRef }, ref) => {
-    ({}, ref) => { // Receive only the forwarded ref
+    (_props, ref) => {
 
         // tankWorldPos is no longer needed if grid isn't moved manually
         // const tankWorldPos = useMemo(() => new THREE.Vector3(), []);
@@ -26,7 +23,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
         const gridHelper = useMemo(() => {
             // ... Grid helper creation ...
             const helper = new InfiniteGridHelper(
-                2, 20, 0xcccccc, 80
+                2, 12, 0xc4c9d1, 140
             );
             const material = helper.material as THREE.ShaderMaterial;
             material.transparent = true;
@@ -51,8 +48,8 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
                 {/* ... Lights, Environment ... */}
                  <ambientLight intensity={1} />
                  <directionalLight
-                    position={[15, 20, 10]}
-                    intensity={2.5}
+                    position={[10, 18, 6]}
+                    intensity={2.2}
                     castShadow
                     // ... shadow props ...
                      shadow-mapSize-width={2048}

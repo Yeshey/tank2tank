@@ -21,7 +21,7 @@ import {
   USE_ORTHOGRAPHIC_CAMERA, ORTHO_CAMERA_ZOOM, BASE_CAMERA_OFFSET, CAMERA_FOV, ORTHO_NEAR_CLIP, ORTHO_FAR_CLIP,
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, pruneTreads, shouldDropTread,
-  noticeLifeSeconds as noticeLifeFor, isNoticeExpired,
+  noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds,
 } from '../constants';
 
 interface GameSceneProps {
@@ -84,7 +84,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   const noticeDestroyed = useRef(false);
   const showNotice = useCallback((text: string, destroyed = false, nowSec?: number) => {
     noticeDestroyed.current = destroyed;
-    noticeRaisedAt.current = nowSec ?? performance.now() / 1000;
+    noticeRaisedAt.current = nowSec ?? nowSeconds();
     setNotice(text);
   }, []);
   const [treads, setTreads] = useState<Tread[]>([]);
@@ -143,7 +143,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       } else if (msg.kind === 'hit') {
         // Victim-authoritative: only the victim applies damage to itself.
         if (msg.victim !== localPeerIdRef.current) return;
-        const now = performance.now() / 1000;
+        const now = nowSeconds();
         setFighters((prev) => {
           const cur = prev[localKey];
           if (!cur) return prev;
@@ -242,7 +242,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   // respawn ticker
   useEffect(() => {
     const id = window.setInterval(() => {
-      const now = performance.now() / 1000;
+      const now = nowSeconds(); // same clock damageFighter stamps respawnAt with
       for (const f of Object.values(fightersRef.current)) {
         if (!f.alive && f.respawnAt !== null && now >= f.respawnAt) respawn(f.key);
       }
@@ -373,7 +373,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       },
       getHp: () => fightersRef.current[key]?.hp ?? 0,
       applyHit: (_shooter: string, damage: number) => {
-        const now = performance.now() / 1000;
+        const now = nowSeconds();
         let died = false;
         setFighters((prev) => {
           const cur = prev[key];
@@ -419,7 +419,10 @@ export function GameScene({ playerName }: GameSceneProps) {
       // destroyed covers respawn + a beat). Without this the pill stuck
       // forever — the comment here promised a fade that never existed.
       if (noticeRaisedAt.current !== null) {
-        const age = state.clock.elapsedTime - noticeRaisedAt.current;
+        // SAME clock as showNotice's stamp (performance timeline). Using
+        // THREE clock.elapsedTime here made ages negative by the
+        // home-screen idle load offset — clamped, the pill never expired.
+        const age = noticeAgeSeconds(noticeRaisedAt.current, nowSeconds());
         if (isNoticeExpired(age, noticeLifeFor(noticeDestroyed.current))) {
           noticeRaisedAt.current = null;
           setNotice(null);
@@ -544,7 +547,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           </Suspense>
         </Physics>
       </Canvas>
-      <Hud playerName={playerName} hp={hp} cooldownLeft={cooldownUi} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? performance.now() / 1000 - noticeRaisedAt.current : 0} noticeLifeSeconds={noticeLife} netStatus={netStatus} />
+      <Hud playerName={playerName} hp={hp} cooldownLeft={cooldownUi} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeLifeSeconds={noticeLife} netStatus={netStatus} />
       <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} />
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
       <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>

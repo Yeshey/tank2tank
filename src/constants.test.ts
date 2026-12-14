@@ -37,6 +37,8 @@ import {
   noticeLifeSeconds,
   noticeOpacity,
   isNoticeExpired,
+  noticeAgeSeconds,
+  nowSeconds,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -301,6 +303,25 @@ describe('centre hit-notice expiry + fade (no permanent pill)', () => {
     expect(noticeLifeSeconds(false)).toBe(HIT_NOTICE_LIFE_SECONDS);
     expect(isNoticeExpired(RESPAWN_DELAY, noticeLifeSeconds(true))).toBe(false);
     expect(isNoticeExpired(RESPAWN_DELAY + 1, noticeLifeSeconds(true))).toBe(true);
+  });
+
+  it('noticeAgeSeconds: single-clock regression — notice expires on the stamp clock, not THREE elapsedTime', () => {
+    // showNotice stamped performance.now()/1000 (e.g. 30s after navigation:
+    // home screen + load), but FrameDriver subtracted THREE's
+    // clock.elapsedTime (e.g. 3s since Canvas mount) -> age -27 -> the
+    // invalid-age guard made isNoticeExpired false FOREVER (pill stuck).
+    // The fix routes BOTH sites through one clock (nowSeconds +
+    // noticeAgeSeconds); asserting the old mixed-clock pair still yields a
+    // clamped 0 age documents why mixing clocks can never be reintroduced.
+    const raisedAt = 30; // performance timeline: wall-clock-ish
+    expect(noticeAgeSeconds(raisedAt, 30)).toBe(0);
+    expect(noticeAgeSeconds(raisedAt, 30 + HIT_NOTICE_LIFE_SECONDS)).toBeCloseTo(HIT_NOTICE_LIFE_SECONDS);
+    expect(isNoticeExpired(noticeAgeSeconds(raisedAt, raisedAt + HIT_NOTICE_LIFE_SECONDS + 0.1))).toBe(true);
+    // Mixed-clock subtraction (THREE elapsed 3 < performance stamp 30) -> 0, never negative/NaN.
+    expect(noticeAgeSeconds(raisedAt, 3)).toBe(0);
+    expect(noticeAgeSeconds(Number.NaN, 10)).toBe(0);
+    expect(noticeAgeSeconds(10, Number.POSITIVE_INFINITY)).toBe(0);
+    expect(nowSeconds()).toBeGreaterThan(0);
   });
 
   it('never NaN/negative; invalid age reads as a fresh notice', () => {

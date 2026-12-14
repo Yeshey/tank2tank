@@ -56,7 +56,7 @@ export function HomeScreen({ onStart }: HomeScreenProps) {
         <button onClick={handleStartClick}>Start Game</button>
         <p data-testid="controls-hint" style={{ marginTop: 12, fontSize: 13, opacity: 0.75 }}>
           {isTouchLayoutEnabled()
-            ? '📱 Touch twin sticks: left to drive, right to aim — FIRE button (or push the aim stick to the rim) to shoot.'
+            ? '📱 Touch twin sticks: drag on your half — left drives, right aims — FIRE button to shoot.'
             : '⌨️ WASD to drive · mouse to aim · click / Space to fire.'}
         </p>
       </div>

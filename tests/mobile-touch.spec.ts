@@ -570,8 +570,11 @@ test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD 
   await page.setViewportSize({ width: 844, height: 390 });
   await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
   // Landscape geometry must arrive live (radar under scoreboard, shrunk sticks).
+  // Poll via boxWhenReady, not a raw boundingBox(): under remote-runner
+  // load the one-shot read returns null mid-resize (BUG-30 class — this
+  // was the last raw read in the spec, #29953624 Lane 1).
   await expect.poll(async () => {
-    const r = await page.getByTestId('radar').boundingBox();
+    const r = await boxWhenReady(page, 'radar', 5_000).catch(() => null);
     return r ? Math.round(r.width) : -1;
   }, { timeout: 15_000 }).toBeLessThan(Math.round(portraitRadar!.width));
   await expectNonOverlappingHud(page, 844, 390);

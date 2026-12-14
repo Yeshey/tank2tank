@@ -89,6 +89,14 @@ export const TANK_GROUND_Y = 0.5;
 export const AMBER_COLOR = '#f5c542';
 export const SHELL_COLOR = AMBER_COLOR;
 export const SHELL_EMISSIVE_COLOR = '#f39c12';
+/** HUD semantic status colours (single-sourced #29953624 Lane 1 — the
+ *  last private literals in Hud.tsx, same drift class as AMBER_COLOR):
+ *  HP-low bar + net-error dot share the burst-tank red; online dot is
+ *  the ok-green; the error TEXT is a darker red for legibility on the
+ *  pill. Byte-identical to the retired literals (zero visual change). */
+export const STATUS_ERROR_COLOR = '#e74c3c';
+export const STATUS_OK_COLOR = '#2ecc71';
+export const STATUS_ERROR_TEXT_COLOR = '#c0392b';
 export const SHELL_DAMAGE = 34;
 export const SHELL_SPEED = 32;
 export const SHELL_LIFE = 2.2;
@@ -421,6 +429,12 @@ export const TOUCH_TURRET_ROTATE_SPEED = (Math.PI * 300) / 180;
 export const CAMERA_X_OFFSET = 16;
 export const CAMERA_Y_OFFSET = 22;
 export const CAMERA_Z_OFFSET = 16;
+/** Design viewport aspect (16:9) the landscape framing was tuned at.
+ *  Single source (#29953624 Lane 1): `cameraViewHalfExtents`' default
+ *  argument and `sunShadowHalfExtentForAspect`'s invalid-aspect
+ *  fallback used to restate `16 / 9` privately — a re-tune would have
+ *  silently drifted the shadow-box fallback away from the framing. */
+export const CAMERA_DESIGN_ASPECT = 16 / 9;
 export const CAMERA_FOV = 38; // narrow-ish: mild perspective, near-iso feel
 // Single source of truth for both the Canvas camera and CameraRig.
 export const BASE_CAMERA_OFFSET = new THREE.Vector3(CAMERA_X_OFFSET, CAMERA_Y_OFFSET, CAMERA_Z_OFFSET);
@@ -441,7 +455,7 @@ export function cameraViewMetrics(offset: THREE.Vector3 = BASE_CAMERA_OFFSET, fo
   return { distance, groundDistance, azimuthDegrees, elevationDegrees, verticalSpanAtTank };
 }
 
-export function cameraViewHalfExtents(aspectRatio = 16 / 9, offset: THREE.Vector3 = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV): { horizontal: number; groundVertical: number } {
+export function cameraViewHalfExtents(aspectRatio = CAMERA_DESIGN_ASPECT, offset: THREE.Vector3 = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV): { horizontal: number; groundVertical: number } {
   const { verticalSpanAtTank, elevationDegrees } = cameraViewMetrics(offset, fovDegrees);
   const sinElevation = Math.sin((elevationDegrees * Math.PI) / 180);
   return {
@@ -482,7 +496,6 @@ export const LOOK_AT_OFFSET = new THREE.Vector3(0, 0.2, 0); // Vertical offset f
 // shadow camera's rotated frame — sunShadowHalfExtentForAspect keys
 // off cameraViewHalfExtents(off) so it follows the pulled offset).
 // Invalid aspect -> scale 1 (design framing).
-export const CAMERA_DESIGN_ASPECT = 16 / 9;
 export const CAMERA_MIN_HORIZONTAL_SPAN = 24;
 export const CAMERA_PORTRAIT_MAX_PULLBACK = 3.2;
 export function cameraPullbackForAspect(aspectRatio: number): number {
@@ -568,8 +581,7 @@ export const SUN_SHADOW_MAX_ASPECT = 32 / 9;
  *  an invalid aspect (≤0 / NaN / ±∞) falls back to the 16:9 design
  *  aspect. Always ≥ SUN_SHADOW_HALF_EXTENT. */
 export function sunShadowHalfExtentForAspect(aspectRatio: number, offset: THREE.Vector3 = BASE_CAMERA_OFFSET): number {
-  const designAspect = 16 / 9;
-  const safeAspect = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : designAspect;
+  const safeAspect = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : CAMERA_DESIGN_ASPECT;
   const capped = Math.min(safeAspect, SUN_SHADOW_MAX_ASPECT);
   const { horizontal, groundVertical } = cameraViewHalfExtents(capped, offset);
   return Math.max(SUN_SHADOW_HALF_EXTENT, Math.ceil(Math.max(horizontal, groundVertical) + 5));

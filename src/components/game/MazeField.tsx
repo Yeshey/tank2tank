@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import { getChunkWalls, getChunksAround, type WallBox } from '../../lib/maze';
+import { MAZE_STREAM_CHECK_INTERVAL_MS } from '../../constants';
 import { RoundedWall } from './RoundedWall';
 import type { TankRef } from './Tank';
 
@@ -9,8 +10,6 @@ interface MazeFieldProps {
   tankRef: React.RefObject<TankRef | null>;
   onWallsChange?: (walls: WallBox[]) => void;
 }
-
-const CHECK_MS = 150;
 
 const Field = memo(function Field({ walls }: { walls: WallBox[] }) {
   return (
@@ -58,7 +57,7 @@ export function MazeField({ tankRef, onWallsChange }: MazeFieldProps) {
       setChunkKeys((prev) =>
         prev.length === next.length && prev.every((k, i) => k === next[i]) ? prev : next,
       );
-    }, CHECK_MS);
+    }, MAZE_STREAM_CHECK_INTERVAL_MS);
     return () => window.clearInterval(id);
   }, [tankRef]);
 

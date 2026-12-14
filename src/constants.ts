@@ -249,6 +249,19 @@ export function nowMs(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 
+// Cadence literals for the GameScene/MazeField interval drivers. These
+// were inline magic numbers (85 / 1000 / 200 in GameScene, 150 as a
+// private CHECK_MS in MazeField) — same single-source class as the
+// clock sweeps (#29953634/35/40): the cadences are load-bearing tuning
+// (state publish ~12Hz feeds snapshot interpolation; the respawn and
+// prune ticks gate visible recovery latency; the maze stream check
+// gates how soon new chunks appear while driving) and must not drift
+// per-site or silently change under a refactor. Pinned by unit test.
+export const STATE_PUBLISH_INTERVAL_MS = 85; // ~12Hz authoritative self-state publish (GameScene)
+export const REMOTE_PRUNE_INTERVAL_MS = 1000; // RemoteWorld stale-peer prune + roster refresh (GameScene)
+export const RESPAWN_TICK_INTERVAL_MS = 200; // dead-fighter respawn-deadline poll (GameScene)
+export const MAZE_STREAM_CHECK_INTERVAL_MS = 150; // chunk-streaming position poll (MazeField)
+
 /** DOM pill opacity for a notice raised at `raisedAtSeconds` (same clock
  *  as `nowSecondsValue` - see noticeAgeSeconds) measured NOW. This is the
  *  value the centre pill actually renders between React renders: the pill
@@ -731,6 +744,32 @@ export const NAME_TAG_MAX_OPACITY = 0.7; // peak sprite opacity parked (was 1, t
 // opacity so a tag mid-fade never pops.
 export const NAME_TAG_MOVING_OPACITY = 0.35; // fraction of NAME_TAG_MAX_OPACITY while moving
 export const NAME_TAG_MAX_TEXT_WIDTH_FRACTION = 0.88; // text may use at most this share of canvas width
+// RemoteTanks name-tag motion verdict: ground-speed threshold (u/s)
+// above which a moving remote's tag dims, and the EMA rate (1/s) that
+// smooths sampled-pose speed so a parked tank's tag never flickers at
+// the threshold. Both were private literals in RemoteTanks (0.5 / the
+// inline `delta * 6`) — single-sourced here so the local twin's
+// moving verdict and the remote one tune together. Pinned by unit test.
+export const NAME_TAG_MOVING_SPEED_UPS = 0.5;
+export const NAME_TAG_SPEED_EMA_RATE = 6; // EMA rate 1/s: speedEma += (inst-ema)*min(1, delta*rate)
+
+/** One EMA step of sampled ground speed (RemoteTanks name-tag motion
+ *  verdict): closes `min(1, delta*rate)` of the gap to the instantaneous
+ *  speed, so the verdict settles at the same wall-clock rate at any
+ *  frame rate (the dampingFactor class). Invalid input never NaNs the
+ *  verdict: non-finite inst/ema delta -> 0 step (keep ema), over-age
+ *  delta clamps to a full step, negative delta/rate -> 0 step. Pure. */
+export function nameTagSpeedEmaStep(
+  ema: number,
+  instSpeedUps: number,
+  deltaSeconds: number,
+  rate: number = NAME_TAG_SPEED_EMA_RATE,
+): number {
+  if (!Number.isFinite(ema)) return 0;
+  if (!Number.isFinite(instSpeedUps)) return ema;
+  if (!(deltaSeconds > 0) || !(rate > 0)) return ema;
+  return ema + (instSpeedUps - ema) * Math.min(1, deltaSeconds * rate);
+}
 
 // Decluttered desktop HUD anchor (QA P3 @ca83ceb, last visual nit:
 // "bottom-center P2P+hint pills slightly crowded"). Desktop used to

@@ -5,7 +5,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import type { RemoteWorld } from '../../lib/remoteWorld';
 import { angleDelta } from '../../lib/protocol';
-import { TANK_GROUND_Y, destroyedScaleAt, nowSeconds } from '../../constants';
+import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds } from '../../constants';
 
 export interface RemoteRosterEntry {
   peerId: string;
@@ -38,12 +38,6 @@ interface RemoteVisual {
   moving: boolean;
 }
 
-// Ground-speed (u/s) above which a remote tank reads as "driving" and
-// its name tag dims (local twin: Tank.tsx `visible={!isMoving}`). Sampled
-// poses already interpolate ~120ms in the past, so frame-to-frame deltas
-// are smooth; the EMA keeps a parked tank's tag steady and a crawling
-// one from flickering the verdict at the threshold.
-const NAME_TAG_MOVING_SPEED_UPS = 0.5;
 
 /** Renders one kinematic toy tank per remote peer, driven every frame from
  *  the interpolated snapshot buffer. No physics body — remote tanks are
@@ -84,7 +78,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
       // it a brief dim, and the tag re-brightens as the tank settles.
       if (v.lastX !== null && v.lastZ !== null && delta > 0) {
         const inst = Math.hypot(pose.x - v.lastX, pose.z - v.lastZ) / delta;
-        v.speedEma += (inst - v.speedEma) * Math.min(1, delta * 6);
+        v.speedEma = nameTagSpeedEmaStep(v.speedEma, inst, delta);
       }
       v.lastX = pose.x;
       v.lastZ = pose.z;

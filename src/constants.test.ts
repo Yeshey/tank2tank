@@ -104,6 +104,13 @@ import {
   SUN_SNAP,
   sunRigForTarget,
   dampingFactor,
+  STATE_PUBLISH_INTERVAL_MS,
+  REMOTE_PRUNE_INTERVAL_MS,
+  RESPAWN_TICK_INTERVAL_MS,
+  MAZE_STREAM_CHECK_INTERVAL_MS,
+  NAME_TAG_MOVING_SPEED_UPS,
+  NAME_TAG_SPEED_EMA_RATE,
+  nameTagSpeedEmaStep,
   POSITION_SMOOTH_RATE,
   LOOK_AT_SMOOTH_RATE,
   POSITION_LERP_FACTOR_AT_60FPS,
@@ -1745,5 +1752,58 @@ describe('ms clock single-source (#29953640 Lane 1)', () => {
     expect(gs).toContain('t.buffer.sample(nowMs())');
     // Seconds-domain sites still route through nowSeconds().
     expect(gs).toContain('nowSeconds()');
+  });
+});
+
+describe('interval/EMA cadence single-source (#29953641 Lane 1)', () => {
+  it('cadence literals are byte-identical to the former inline values', () => {
+    expect(STATE_PUBLISH_INTERVAL_MS).toBe(85); // ~12Hz state publish
+    expect(REMOTE_PRUNE_INTERVAL_MS).toBe(1000);
+    expect(RESPAWN_TICK_INTERVAL_MS).toBe(200);
+    expect(MAZE_STREAM_CHECK_INTERVAL_MS).toBe(150);
+    expect(NAME_TAG_MOVING_SPEED_UPS).toBe(0.5);
+    expect(NAME_TAG_SPEED_EMA_RATE).toBe(6);
+  });
+  it('nameTagSpeedEmaStep is the former inline EMA, frame-rate independent', () => {
+    // Former inline: ema += (inst - ema) * Math.min(1, delta * 6)
+    expect(nameTagSpeedEmaStep(0, 10, 1 / 60)).toBe(0 + (10 - 0) * Math.min(1, (1 / 60) * 6));
+    expect(nameTagSpeedEmaStep(2, 2, 1 / 60)).toBe(2); // steady state holds
+    // Long hitch clamps to a full step (never overshoots past inst).
+    expect(nameTagSpeedEmaStep(0, 10, 5)).toBe(10);
+    // The linear clamp makes the step near- but not exactly partition-
+    // invariant (unlike exp dampingFactor): 1s of stepping at 20/60/144fps
+    // lands within 0.2% of each other near the target — close enough that
+    // the moving verdict cannot flicker across frame rates.
+    const settle = (fps: number) => {
+      let ema = 0;
+      for (let i = 0; i < fps; i++) ema = nameTagSpeedEmaStep(ema, 1, 1 / fps);
+      return ema;
+    };
+    expect(Math.abs(settle(20) - settle(60))).toBeLessThan(0.002);
+    expect(Math.abs(settle(144) - settle(60))).toBeLessThan(0.002);
+    // Invalid input never NaNs the verdict.
+    expect(nameTagSpeedEmaStep(1, 5, 0)).toBe(1);
+    expect(nameTagSpeedEmaStep(1, 5, -1)).toBe(1);
+    expect(nameTagSpeedEmaStep(1, 5, Number.NaN)).toBe(1);
+    expect(nameTagSpeedEmaStep(1, Number.NaN, 1 / 60)).toBe(1);
+    expect(nameTagSpeedEmaStep(Number.NaN, 5, 1 / 60)).toBe(0);
+  });
+  it('GameScene/MazeField/RemoteTanks consume the cadence names — no raw literals left (#29953641)', () => {
+    const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    const gs = read('src/components/GameScene.tsx');
+    for (const name of ['STATE_PUBLISH_INTERVAL_MS', 'REMOTE_PRUNE_INTERVAL_MS', 'RESPAWN_TICK_INTERVAL_MS']) {
+      expect(gs, `GameScene must consume ${name}`).toContain(name);
+    }
+    expect(gs).not.toMatch(/\}, 85\);/);
+    expect(gs).not.toMatch(/\}, 1000\);/);
+    expect(gs).not.toMatch(/\}, 200\);/);
+    const mf = read('src/components/game/MazeField.tsx');
+    expect(mf).toContain('MAZE_STREAM_CHECK_INTERVAL_MS');
+    expect(mf).not.toContain('CHECK_MS');
+    const rt = read('src/components/game/RemoteTanks.tsx');
+    expect(rt).toContain('nameTagSpeedEmaStep');
+    expect(rt).toContain('NAME_TAG_MOVING_SPEED_UPS');
+    expect(rt).not.toMatch(/delta \* 6/);
+    expect(rt).not.toMatch(/const NAME_TAG_MOVING_SPEED_UPS/);
   });
 });

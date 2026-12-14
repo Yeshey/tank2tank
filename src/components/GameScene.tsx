@@ -25,7 +25,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
-  pruneKillFeed, pushKillFeedEntry, type KillFeedEntry,
+  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, type KillFeedEntry,
 } from '../constants';
 
 interface GameSceneProps {
@@ -295,7 +295,7 @@ export function GameScene({ playerName }: GameSceneProps) {
     client.start().catch((e) => setNetStatus({ state: 'error', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0, error: String(e) }));
     const pruneId = window.setInterval(() => {
       if (remoteWorld.prune() .length > 0) refreshRoster();
-    }, 1000);
+    }, REMOTE_PRUNE_INTERVAL_MS);
     return () => {
       window.clearInterval(pruneId);
       off();
@@ -306,7 +306,7 @@ export function GameScene({ playerName }: GameSceneProps) {
     };
   }, [handleRemoteMessage, remoteWorld, refreshRoster]);
 
-  // publish local state at ~12 Hz
+  // publish local state at ~12 Hz (STATE_PUBLISH_INTERVAL_MS)
   useEffect(() => {
     const id = window.setInterval(() => {
       const client = netRef.current;
@@ -337,7 +337,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         hp: spin?.hp ?? MAX_HP,
         alive: spin?.alive ?? true,
       });
-    }, 85);
+    }, STATE_PUBLISH_INTERVAL_MS);
     return () => window.clearInterval(id);
   }, [playerName]);
 
@@ -372,7 +372,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       for (const f of Object.values(fightersRef.current)) {
         if (!f.alive && f.respawnAt !== null && now >= f.respawnAt) respawn(f.key);
       }
-    }, 200);
+    }, RESPAWN_TICK_INTERVAL_MS);
     return () => window.clearInterval(id);
   }, [respawn]);
 

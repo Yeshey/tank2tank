@@ -153,7 +153,7 @@ import {
   SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, WALL_METALNESS, WALL_ROUGHNESS, WALL_SMOOTHNESS,
   HULL_METALNESS, HULL_ROUGHNESS, TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_EDGE_RADIUS, TREAD_SMOOTHNESS,
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
-  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, TURRET_VISUAL_SCALE_Y,
+  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, TURRET_VISUAL_SCALE_Y,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   springStep, springKick, hullAccelFromVelocity, springTargets, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
@@ -2813,5 +2813,47 @@ describe('identity prune — zero throwaway copies on the 60Hz path (#29953666 L
     expect(gs).not.toContain('live.length !== treadsRef.current.length');
     expect(sh).toContain('if (live !== burstsRef.current) setBursts(live)');
     expect(sh).not.toContain('live.length !== burstsRef.current.length');
+  });
+});
+
+describe('adaptive DPR step-down (#29953667 Lane 1 — TOP MISSION B tail: below the static cap)', () => {
+  it('bounds: shipped 60Hz panel reads [50,58]; high-refresh never demands >97% of rate; degenerate rate falls back to the 60Hz band', () => {
+    expect(ADAPTIVE_DPR_LOWER_FPS).toBe(50);
+    expect(ADAPTIVE_DPR_UPPER_FPS).toBe(58);
+    expect(adaptiveDprBounds(60)).toEqual([48, 58]); // lower = min(50, 0.8*60)
+    expect(adaptiveDprBounds(120)).toEqual([50, 58]); // upper caps at the 58fps headroom gate
+    expect(adaptiveDprBounds(144)[0]).toBe(50);
+    expect(adaptiveDprBounds(0)).toEqual(adaptiveDprBounds(60));
+    expect(adaptiveDprBounds(Number.NaN)).toEqual(adaptiveDprBounds(60));
+    expect(adaptiveDprBounds(-30)).toEqual(adaptiveDprBounds(60));
+    // lower < upper always (monitor samples inside its margin = no churn)
+    for (const rr of [24, 30, 60, 90, 120, 144, 240]) {
+      const [lo, hi] = adaptiveDprBounds(rr);
+      expect(lo).toBeLessThan(hi);
+      expect(hi).toBeLessThanOrEqual(rr);
+    }
+  });
+  it('steppedAdaptiveDpr steps inside [floor, cap] and NEVER above CANVAS_DPR_MAX or below the floor', () => {
+    expect(ADAPTIVE_DPR_FLOOR).toBe(1);
+    expect(ADAPTIVE_DPR_FLIPFLOPS).toBe(3);
+    expect(steppedAdaptiveDpr(1.5, 'incline')).toBe(1.5); // at cap: no rise
+    expect(steppedAdaptiveDpr(1.5, 'decline')).toBe(1.25);
+    expect(steppedAdaptiveDpr(1.25, 'decline')).toBe(1);
+    expect(steppedAdaptiveDpr(1, 'decline')).toBe(1); // floor holds
+    expect(steppedAdaptiveDpr(1.25, 'incline')).toBe(1.5);
+    expect(steppedAdaptiveDpr(1.5, 'fallback')).toBe(1); // flipflops exhausted -> floor
+    expect(steppedAdaptiveDpr(Number.NaN, 'incline')).toBe(1.25); // poisoned reads as floor, then steps
+    expect(steppedAdaptiveDpr(1.5, 'decline', -9)).toBe(1.25); // invalid step -> default 0.25
+    expect(steppedAdaptiveDpr(3, 'incline')).toBeLessThanOrEqual(CANVAS_DPR_MAX);
+  });
+  it('GameScene wires drei PerformanceMonitor: state dpr, bounds/flipflops from constants, never above the cap', () => {
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('PerformanceMonitor');
+    expect(gs).toContain('bounds={adaptiveDprBounds}');
+    expect(gs).toContain('flipflops={ADAPTIVE_DPR_FLIPFLOPS}');
+    expect(gs).toContain('steppedAdaptiveDpr');
+    expect(gs).toContain('dpr={dpr}');
+    expect(gs).not.toContain('dpr={CANVAS_DPR}');
+    expect(gs).not.toContain('setDpr(2)');
   });
 });

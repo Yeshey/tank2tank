@@ -1,80 +1,70 @@
-# QA Report — Tank2Tank @ `4cf8f10`
+# QA Report — Tank2Tank @ `eb795a2`
 
-- **Tested Commit:** `4cf8f107099ed9987a2f512b8fb337c5cdae5014` (branch `t3/afb9d9cb`, worktree `/home/yeshey/.t3/worktrees/tank2tank/t3-afb9d9cb-a84ea49b490549f5`)
-- **Headline change under test:** `221511b` mobile-controls rewrite (screen-relative floating drive stick, FIRE-button-only, 300°/s touch turret) + `4cf8f10` floating-zone occlusion fix (176/148px `floatZonePx`).
-- **Hosts:** primary **`hyrulecastle`** (RTX 2060 `chromium-gpu`, 12 threads) via `/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh` slots `qa-build4cf`/`qa-visual4cf`/`qa-p2p4cf`/`qa-xcastle`; **`skyloft`** (ARM, `flock -w 300 /tmp/tank2tank-browser.lock`) for smoke re-run + skyloft half of cross-host. `hyrulecastle` SSH probe OK at start.
-- **Pinned CID tested:** `bafybeif3cws36agciz2zvsargjyibyooahgde6tgadu74wyr6inscscpaa` — Kubo PeerID `12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`; `:8451/bootstrap.json` advertises commit `4cf8f10` + this CID; pin present (`pin/ls` grep=1); fresh-build `index-D6KpuAYz.js` 455,100 B matches pinned asset name+size.
+- **Tested Commit:** `eb795a29b89032a0d028fcfeb659137c6e75294e` (branch `t3/ad8458c8`, worktree `/home/yeshey/.t3/worktrees/tank2tank/t3-ad8458c8-dfd39cd6b4470a1b`)
+- **Headline changes under test:** `f2392b8` BUG-29 double-rotation drive fix (dedicated `_worldForwardDir`) + smoke heading-direction guard; `9349626` clean-clone reproducibility + smoke pill-box poll hardening (BUG-30); `b4a34ac` salvaged `p2p.spec.ts` remote-hit extension (new closed-loop remote-shell/damage assert, timeout 420s→600s).
+- **Hosts:** primary **`hyrulecastle`** (RTX 2060 `chromium-gpu`, 12 threads) via `/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh` slots `qa-build-eb795`/`qa-visual-eb795`/`qa-p2p-eb795`/`qa-probe-eb795`/`qa-xcastle-eb795`; **`skyloft`** (ARM, `flock -w 300 /tmp/tank2tank-browser.lock`) for the skyloft half of cross-host. `hyrulecastle` SSH probe OK (online, RTX 2060 present).
+- **Pinned CID tested:** `bafybeidenkmbnkqdyzdtm7ywpjcuuqsvp4k7ds6vweggogye66w36srthe` — Kubo PeerID `12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`; `:8451/bootstrap.json` advertises commit `eb795a2` + this CID; gateway `:8181` and HTTPS `:8452` both 200.
 - **Reference policy:** compared **only** against `docs/reference/arena-view.jpg` (deleted close-up forgotten entirely).
-- **Screenshots:** `docs/screenshots/latest-4cf8f10.png` (skyloft smoke, parent-inspected vs reference).
+- **Screenshots:** `docs/screenshots/latest-eb795.png` (= `latest.png`, hyrulecastle smoke), `xhost-sky-eb795.png`, `xhost-castle-eb795.png`.
 
 ## Verdict: **PARTIAL**
 
-**Cross-host `skyloft`↔`hyrulecastle` P2P is now proven live** (both peers `remote=1`, zero errors, via HTTPS gateway CID) — the one cell skipped last run. IPFS Bitswap seeding re-proven. Mobile 4/4 pass.
+Everything from the prior audit is fixed or re-proven — BUG-29 (heading), BUG-30 (pill-box poll), both green; cross-host `skyloft`↔`hyrulecastle` P2P proven live again on the `eb795a2` CID; prod-Kubo mesh + `webrtc` upgrade + Bitswap seeding all pass. Two defects keep this from PASS, one newly exposed this run:
 
-Why PARTIAL, not PASS — two real defects, both deterministic:
-
-1. **BUG-29 (P0/P1, NEW regression): keyboard drive direction is broken after the mobile rewrite.** `_forwardDir` is mutated to the *world* forward at `useTankControls.ts:119`, then the W/S/touch impulses at `:125/:143/:148` apply the hull quaternion **again** (`_impulse.copy(_forwardDir).applyQuaternion(_worldQuat)`) — double rotation. At spawn this was harmless-ish (smoke only asserts travel magnitude), but `combat-loop.spec.ts` fails deterministically on **both hosts** (2/2 hyrulecastle incl. isolated re-run, 1/1 skyloft): tank faces east (yaw≈π/2) and drives south instead of east (`pose={x:0.96,z:10.43}` / `{x:-1.75,z:11.13}`, dummy px x≈1397–1536 off-screen). Introduced in `221511b` (diff vs `7138a09` verified: pre-change `_forwardDir` stayed local `(0,0,-1)`). Fix is one line — keep a separate world-forward vector for the stick projection, or stop pre-rotating `_forwardDir` — plus a direction assert (W travel must be along hull forward), because smoke's magnitude-only check let this ship.
-2. **GAP-1 now asserted and FAILING (prod-Kubo direct WebRTC):** new `prod-kubo.spec.ts` GAP-1 poll (120s) timed out **2/2** (parallel + isolated rerun on hyrulecastle): both peers mesh `remote=1` via WebTransport-to-Kubo, but neither ever upgrades to direct `webrtc` and the captured upgrade trace is *empty* (`upgradeA= upgradeB=`) — i.e. no `[netClient] upgrade dial` line ever fires on the prod path, suggesting the upgrade attempts bail before dialing (empty target-addr list / claim-gate) when the only Kubo conn is WebTransport. Local-relay `p2p.spec` still proves direct upgrade works in principle. Prod gameplay currently rides Kubo/gossip relay only.
+1. **BUG-32 (P1, NEW, product): remote hits deal double damage.** A single aimed shot from A landed on B and B's hp went **100 → 32** (68 = 2×`SHELL_DAMAGE` 34), not 66. Root cause is in the victim sim: B's `Shells` pass applies the remote shell against B's *local* fighter target (`applyHit` damages B locally), and the same impact on A also publishes a victim-authoritative `hit` claim which B applies again. The design contract ("only the victim applies, via the claim") is violated by the local-sim leg. Deterministic from code + probe (below).
+2. **BUG-33 (P1/P2, test): the salvaged `p2p.spec.ts` remote-hit extension times out (600s) on a quiet host.** 12 aimed shots, `hpB` never dropped, test killed at `poseA` evaluate (`p2p.spec.ts:296`). An instrumented clone of the flow with a longer turret dwell (2.0s vs 1.2s+0.8s) hits on shot #1 — so the app's fire/hit legs work; the spec's aim loop is too marginal under load (turret slews at π/2 rad/s; a near-180° re-aim needs the full dwell, and the spec re-reads the projection but moves the mouse only twice per shot). Note the spec as written would *also* fail its `hp === 66` assert once it connects — that's BUG-32, not a test bug. Fix the spec dwell/loop (poll turret alignment instead of fixed waits) and, after BUG-32 is fixed, the exact-66 assert becomes the regression guard.
 
 ## Check Matrix
 
 | Area | Result | Host / Evidence |
 |---|---|---|
-| Build + lint (`npm run build && npm run lint`) | ✅ PASS | hyrulecastle slot `qa-build4cf`, exit 0; `base:'./'` preserved; chunk-size warning only (rapier/vendor-libp2p). |
-| Unit tests | ✅ PASS | **215/215** (9 files; constants 89, netClient 56, ipfsSeed 28, maze 7, combat 7, protocol 8, peerId 8, remoteWorld 5, bitswapProbe 7). |
-| Smoke E2E + visuals | ✅ PASS w/ flake (see BUG-30) | skyloft: 1 passed (2.2m) incl. `latest-4cf8f10.png`. hyrulecastle GPU: failed 2/2 at `smoke.spec.ts:52` “p2p pill has no box” (after `ipfs-status` visible assert passed at :42) — host-specific, see BUG-30. |
-| Visual fidelity vs `arena-view.jpg` | ✅ PASS | Screenshot inspected side-by-side: 45° diagonal iso view, white floor with fine light-gray diagonal grid, thick rounded light-gray maze walls, soft shadows, sky-blue rounded tank/turret with dark barrel, pale road-wheel discs + treads discernible, tread marks, circular radar right, pill HUDs (name/scoreboard/P2P+IPFS/HP/reload/hint), remote/dummy nameplates. Nits unchanged from prior QA: tank ~8–10% frame height (deliberate per directive), wall corners read squarer than ref, minimap walls pale. |
-| Mobile (390×844 + landscape + rotate + entry) | ✅ PASS | hyrulecastle **4/4** (`mobile-touch.spec.ts`), zero errors, incl. new while-held occlusion + float-zone clear asserts. Floating sticks/FIRE ≥96px per directive. |
-| Combat loop (hit→kill→respawn) | ❌ **FAIL (BUG-29)** | `combat-loop.spec.ts:161` dummy never on-screen, deterministic on hyrulecastle (×2) and skyloft (×1). Root cause in drive math above — not a timing flake (final yaw correct π/2, position went south). Local shell firing itself proven by smoke (shell seen, sun-rig follow, blur/pagehide/pageshow/death latch phases all pass on skyloft). |
-| Infinite maze | ✅ PASS | 7/7 maze unit tests; deterministic shared-seed generation; screenshots/p2p peers in same walled arena. Long-drive soak not run. |
-| Minimap / radar | ✅ PASS | Disc + walls + heading wedge + blips visible in smoke + cross-host runs. Contrast nit only. |
-| IPFS fetch (`/ipfs/<CID>/`) | ✅ PASS | `:8181` 200, `:8452` HTTPS 200, in-CID `bootstrap.json` 200; `:8453` WS upgrade → `101 Switching Protocols /multistream/1.0.0` (plain-GET 404 normal). |
-| IPFS browser seeding (Helia/Bitswap) | ✅ PASS | hyrulecastle `prod-kubo-bitswap.spec.ts` passed in p2p slot (5/6 slot result; sole failure was GAP-1): B seeded from A with gateway cut, A `blocksServed>0`. Cross-host run also: fetched 17 (skyloft) / 50 (hyrulecastle) blocks, `seeded=1`. |
-| Same-host P2P (local relay) | ✅ PASS | `p2p.spec.ts` passed (direct `webrtc` upgrade via test relay). |
-| Same-host P2P (prod Kubo) | ⚠️ PARTIAL | Mesh `remote=1` both ways ✅ (WS + HTTPS-WebTransport + `:8453`-only + BUG-13 zero-console all passed in slot). **Direct browser↔browser `webrtc` through prod Kubo ❌** — GAP-1 poll timeout ×2 (BUG-31). HTTPS BUG-28 trace poll passed this run. |
-| Cross-host P2P `skyloft`↔`hyrulecastle` | ✅ **PASS (new)** | Simultaneous peers on HTTPS CID gateway `https://skyloft.tailb6874b.ts.net:8452/ipfs/bafybeif…/`: skyloft peer `online:1:webtransport:…:1:1:1:1:0:17 remote=1 errs=[]`; hyrulecastle peer `online:1:webtransport:…:1:1:1:1:0:50 remote=1 errs=[]`. Both saw each other ≥1. Direct-webrtc leg not observed cross-host either (same GAP-1 class). |
-| Maze agreement between peers | ✅ by construction + mesh | Shared-seed determinism (unit) + both cross-host peers render same arena; no pixel-diff assert. |
-| Maintainability audit | ✅ PASS w/ standing nit | No `patch-package`/overrides/fork patches; exact pins (`helia 7.2.1`, `@helia/bitswap 4.0.22`, `libp2p 3.5.6`); zero `TODO/FIXME/HACK/as any/@ts-ignore` in `src/` (grep clean). Standing nit: private taps in `ipfsSeed.ts` (`_updateSentStats` wrap :122-130 etc.), feature-detected/fail-open/unit-tested — silent no-op risk remains only on upstream rename at pin bump. `:8453` now restored in all three bootstrap sources + client reads `tailscaleWssMultiaddr` (prior BUG-24 closed; `:8451` field agrees). |
+| Build + lint (`npm run build && npm run lint`) | ✅ PASS | hyrulecastle slot `qa-build-eb795`, exit 0. |
+| Unit tests | ✅ PASS | **215/215** (9 files), 1.85s on hyrulecastle. |
+| Smoke E2E + visuals | ✅ PASS | hyrulecastle `smoke.spec.ts` passed (29.5s) incl. new heading-direction guard; BUG-30 pill-box flake did not recur (poll hardening in `9349626`). Zero uncaught page errors. |
+| Visual fidelity vs `arena-view.jpg` | ✅ PASS w/ nits | `latest-eb795.png` inspected vs reference: 45° diagonal iso view, white fine-grid floor, thick rounded light-gray maze walls, soft shadows, sky-blue rounded tank/turret/dark barrel, tread marks, circular radar, pill HUDs, remote/dummy nameplates. Nits unchanged: tank ~8–10% frame height (deliberate), wall corners squarer than ref, minimap walls pale. Shot captured mid-respawn ("Destroyed") after dummy fire — HUD/notice states verified, normal-play state covered by smoke sequence. |
+| Mobile (390×844 + landscape + rotate + entry) | ✅ PASS | hyrulecastle **5/5** (`mobile-touch.spec.ts`), zero errors. |
+| Combat loop (hit→kill→respawn) | ✅ PASS | `combat-loop.spec.ts` passed 39.7s on hyrulecastle — **BUG-29 fix verified** (was deterministic FAIL on both hosts @`4cf8f10`). |
+| Infinite maze | ✅ PASS | 7/7 maze unit tests; deterministic shared-seed generation; smoke/p2p/cross-host peers render the same arena. Long-drive soak not run. |
+| Minimap / radar | ✅ PASS | Disc + walls + heading wedge + blips visible in smoke + cross-host screenshots. Contrast nit only. |
+| IPFS fetch (`/ipfs/<CID>/`) | ✅ PASS | Gateway `:8181` 200, HTTPS `:8452` 200, in-CID `bootstrap.json` 200 with WebTransport + `:8453` WSS + IPv6 WS. |
+| IPFS browser seeding (Helia/Bitswap) | ✅ PASS | hyrulecastle `prod-kubo-bitswap.spec.ts` passed (21.6s): B seeded from A with gateway cut, A `blocksServed>0`. |
+| Same-host P2P (local relay) | ⚠️ PARTIAL | Mesh + `webrtc` upgrade + state exchange proven (probe: `online:2:ws,circuit-relay,webrtc`, remote-hit landed). Committed `p2p.spec.ts` **fails** its new remote-hit phase (BUG-33) and hits the 600s test timeout before its own direct-`webrtc` poll/screenshots. |
+| Same-host P2P (prod Kubo) | ✅ PASS | hyrulecastle `prod-kubo.spec.ts` **3/3**: mesh through real Kubo incl. GAP-1 direct-`webrtc` upgrade poll (prior BUG-31 — now passing), HTTPS-origin WebTransport mesh + BUG-28 trace, BUG-13 zero-console, `:8453`-only WSS online. |
+| Cross-host P2P `skyloft`↔`hyrulecastle` | ✅ **PASS** | Simultaneous peers on the pinned CID via HTTPS gateway `https://skyloft.tailb6874b.ts.net:8452/ipfs/bafybeiden…/`: skyloft peer (flock) `online:1:webtransport:…:1:1:1:0:0:0 remote=1 errs=[]`; hyrulecastle peer `online:1:webtransport:…:1:1:1:1:0:50 remote=1 errs=[]`. Both saw each other; castle fetched 50 blocks via Helia. Direct-`webrtc` leg not asserted cross-host this run (mesh rides Kubo WebTransport). |
+| Maze agreement between peers | ✅ by construction + mesh | Shared-seed determinism (unit) + both cross-host peers online in the same arena; no pixel-diff assert. |
+| Maintainability audit | ✅ PASS w/ standing nit | No `patch-package`/overrides/fork patches; exact pins (`helia 7.2.1`, `@helia/bitswap 4.0.22`, `libp2p 3.5.6`); zero `TODO/FIXME/HACK/as any/@ts-ignore` in `src/` (grep clean). Standing nit unchanged: private taps in `ipfsSeed.ts` (`_updateSentStats` wrap, lines 123–130), feature-detected/fail-open/unit-tested — silent no-op risk only on upstream rename at pin bump. |
 
 ## Defects (exact repro, prioritized)
 
-### BUG-29 (P0, NEW) — keyboard/touch drive impulse double-rotates hull quaternion; tank drives ~2×yaw instead of forward
+### BUG-32 (P1, NEW) — remote shell damage applied twice (local sim + victim claim) → one hit deals 68
 ```bash
-/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh \
-  bash -c 'npx playwright test tests/combat-loop.spec.ts'
-# hyrulecastle (x2, incl. isolated): dummy never came on-screen;
-#   px={"x":1536.5,"y":662.3} pose={"x":-1.75,"z":11.13,"hullYaw":2.358}
-# skyloft (flock): same assert, pose={"x":-0.09,"z":10.43,"hullYaw":1.571}
-grep -n "_forwardDir" src/hooks/useTankControls.ts
-# 119: _forwardDir.set(0,0,-1).applyQuaternion(_worldQuat);   // now WORLD forward
-# 125/143/148: _impulse.copy(_forwardDir).applyQuaternion(_worldQuat)  // rotated AGAIN
+# Instrumented clone of p2p.spec remote-hit flow (QA probe, deleted after run):
+# 2 peers via local test relay on hyrulecastle; A drives ~10u from B,
+# closed-loop aim at B, single click + 2.0s turret dwell.
+#   shot=1 px=536,185 pa=10.01,5.02 pb=0.00,0.00 hpB=32 seenBremoteShell=true
+#   noticeB="💥 Hit by Alpha!"   errsA=[] errsB=[]
+# Expected hpB=66 (100 − SHELL_DAMAGE 34). Got 32 = 100 − 2×34.
 ```
-Introduced by `221511b` screen-relative stick change (shared `_forwardDir` mutation). Smoke misses it because its drive asserts check travel *magnitude*/sun-rig offset, never direction vs hull yaw. **Fix:** use a dedicated world-forward temp for `screenRelativeDriveAxes` and restore `_forwardDir` to local (0,0,-1) semantics for impulses (or drop the second `applyQuaternion` at all three sites — pick one, audit touch throttle too since :125 has the same double-rotation). Add a smoke/combat direction assert: after turning to yaw θ, W travel · forward(θ) > 0.8·|travel|. Re-run combat-loop on a quiet host slot to confirm.
+Code path: on the victim (B), the replicated remote shell is stepped by `Shells.tsx` against `targetsRef`, which includes B's own local fighter via `mk(localKey)` whose `applyHit` calls `damageFighter` — damage #1. The same shell on the shooter (A) hits the remote target for B, `applyHit` no-ops there, and `handleImpact` publishes `{kind:'hit', damage: SHELL_DAMAGE}` — B's `hit` handler applies damage #2. **Fix direction:** remote-owned shells must not damage the local fighter in the local sim (skip `hitTarget` damage when `shell.owner` is a remote peer targeting `localKey`, or make `mk(localKey).applyHit` ignore remote-owner shells), leaving the victim-claim as the single damage path — that's the documented victim-authoritative contract. The `p2p.spec` `hp === 66` assert is the right guard once BUG-33 is fixed. Until fixed: remote kills take 2 hits instead of 3.
 
-### BUG-31 (P1, GAP-1 confirmed failing) — no direct WebRTC upgrade through production Kubo; upgrade dials never even log
+### BUG-33 (P1 test / P2 product-risk) — `p2p.spec.ts` remote-hit extension: 12 shots, never lands, 600s timeout
 ```bash
-/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh \
-  bash -c 'npx playwright test tests/prod-kubo.spec.ts -g "production bootstrap"'
-# FAIL 120s GAP-1 poll (x2): A/B online:1:webtransport:…:1:1:1:0:0:0 remote=1
-# upgradeA= upgradeB=   ← zero '[netClient] upgrade dial' console lines captured
+TANK2TANK_SLOT=qa-p2p-eb795 /home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh \
+  bash -c 'npx playwright test tests/p2p.spec.ts tests/prod-kubo.spec.ts tests/prod-kubo-bitswap.spec.ts'
+# [p2p remote-hit] shot=1..12 px≈233,307 pb=0.0,0.0  (hpB stayed 100)
+# ✘ timeout 600000ms at tests/p2p.spec.ts:296 (poseA evaluate, test ended)
 ```
-Mesh via Kubo WebTransport works; upgrade path (`netClient.ts:694-782`: direct-check → claim attempt/slot → target addrs → dial log) apparently exits before the dial log on prod (peerstore addrs are WebTransport/circuit forms only, or `claimUpgradeAttempt` rate-limit keyed on first-seen). Local-relay path passes, so compare target-addr construction (`upgradeDialTargets`, :730-750) under WebTransport-only bootstrap. **Fix direction:** log the bail reason (targets=0 / claimed / in-flight) at info level, then ensure a `<bootstrap>/p2p-circuit/webrtc/p2p/<peer>` target is built from the WebTransport bootstrap addr; keep the spec strict.
+The salvaged extension (`b4a34ac`) aims with fixed 1200ms+800ms dwells. Turret slew is π/2 rad/s (90°/s), so a large re-aim can exhaust the dwell; under headless load the mouse-move→raycast→turret loop lags further. QA probe with 2000ms+600ms dwell hit on shot #1 on the same host/build, with `remoteShellSeen=true` on B — product fire/hit legs work. **Fix:** poll alignment (project B, move mouse, wait until muzzle dir ≈ desired dir or timeout per shot) instead of fixed sleeps; also assert `remoteShellSeen` *during* the loop for a classified failure rather than burning the global budget. Keep the exact-`66` assert — it is what will catch BUG-32.
 
-### BUG-30 (P2, host-specific flake) — smoke `p2p-pill` boundingBox null on hyrulecastle GPU only
-```bash
-# hyrulecastle chromium-gpu: 2/2 FAIL at tests/smoke.spec.ts:52 'p2p pill has no box'
-#   (ipfs-status visible + 'IPFS idle' asserts at :42-43 passed moments before)
-# skyloft Chromium: PASS (same build/commit)
-```
-`boundingBox()` returning null for a just-asserted-visible pill suggests a transient detach/re-render (netStatus object churn) racing the box read under GPU load, or zero-size moment. **Fix:** wrap the three `boundingBox()` reads in `expect.poll` (retry until non-null, 30s like the boot asserts) before overlap math — same BUG-10 class already fixed elsewhere in this spec.
+### Standing nit (not a defect) — `ipfsSeed.ts` private-API taps
+`_updateSentStats` wrap (`src/lib/ipfsSeed.ts:123–130`) feature-detects and fails open; unit-tested. Risk is bounded to an upstream rename silently zeroing `blocksServed` telemetry at a future pin bump. No action required beyond keeping the unit tests.
 
 ## Prioritized Fixes for the Builder
-1. **P0 BUG-29:** undo the `_forwardDir` double-rotation (one temp vector); add heading-direction drive assert to smoke; re-run combat-loop green.
-2. **P1 BUG-31/GAP-1:** instrument upgrade bail reasons; make prod-Kubo direct-webrtc dial fire; keep 120s spec poll.
-3. **P2 BUG-30:** poll `boundingBox()` in smoke instead of single-read assert.
-4. **Keep:** bitswap spec, cross-host method (two hosts loading the HTTPS CID gateway — proven this run), mobile 4/4 + float-zone occlusion asserts. Consider committing the cross-host probe as a scripted two-host check so it stops being ad-hoc QA folklore.
+1. **P1 BUG-32:** single-damage remote hits — exclude remote-owned shells from local-fighter `applyHit` damage in `Shells`/`GameScene` targets so the victim `hit` claim is the only damage path. Verify: probe hp goes 100→66 in one hit.
+2. **P1 BUG-33:** make `p2p.spec.ts` remote-hit loop alignment-polled (no fixed dwell guesses) with in-loop diagnostics; keep strict asserts (`remoteShellSeen`, hp 100→66). Re-run the full spec green on hyrulecastle.
+3. **Keep:** BUG-29 heading guard in smoke, BUG-30 pill polls, prod-Kubo GAP-1 spec, bitswap spec, cross-host method (two hosts loading the `eb795a2` HTTPS CID gateway — re-proven this run). Consider committing the QA cross-host probe as a scripted two-host check.
 
 ## Human Requests
 - Confirm durable `tank2tank-pubsub-forward.service` remains enabled at boot on skyloft (prod mesh + cross-host depend on it; was live during this audit).
-- BUG-29 is a gameplay regression from the mobile rewrite — Lane 1 should land the one-line fix next slice before further cosmetic work (per directive, no micro-nits ahead of mobile/playability).
-- (No NixOS changes made or needed by QA; `:8453` discrepancy from prior reports is resolved host+repo side.)
+- BUG-32 is a live gameplay defect (remote tanks die in 2 hits), not just a test failure — Lane 0/1 should land the single-damage-path fix next slice; the salvaged `p2p.spec` extension is the right regression guard once its aim loop is hardened (BUG-33).
+- (No NixOS changes made or needed by QA.)

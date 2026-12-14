@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
 import { useTurretAiming } from '../../hooks/useTurretAiming';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStep, springKick, hullAccelFromVelocity, springTargets, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, type SpringState } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, type SpringState } from '../../constants';
 
 export interface TankRef {
   rigidBody: RapierRigidBody | null;
@@ -69,6 +69,9 @@ export const Tank = forwardRef<TankRef, TankProps>(
       recoil: { x: 0, v: 0 } as SpringState,
       squash: { x: 0, v: 0 } as SpringState,
       prevVx: 0, prevVz: 0, wheelAngle: 0, seeded: false,
+      // Reused scratch for the in-place juice step (#29953676) — seeded
+      // once with the ref, never re-minted per frame.
+      acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 },
     });
     const controlsEnabled = !dummy && !dead;
     const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled);
@@ -113,8 +116,8 @@ export const Tank = forwardRef<TankRef, TankProps>(
       },
       kickVisual: (kind) => {
         const j = juiceRef.current;
-        if (kind === 'recoil') j.recoil = springKick(j.recoil, RECOIL_KICK_VELOCITY);
-        else j.squash = springKick(j.squash, IMPACT_SQUASH_KICK_VELOCITY);
+        if (kind === 'recoil') springKickInto(j.recoil, j.recoil, RECOIL_KICK_VELOCITY);
+        else springKickInto(j.squash, j.squash, IMPACT_SQUASH_KICK_VELOCITY);
       },
       getJuice: () => {
         const j = juiceRef.current;
@@ -175,17 +178,19 @@ export const Tank = forwardRef<TankRef, TankProps>(
         _q.copy(rb.rotation());
         _v.set(0, 0, -1).applyQuaternion(_q);
         const yaw = Math.atan2(_v.x, _v.z);
-        const acc = hullAccelFromVelocity(j.prevVx, j.prevVz, vel.x, vel.z, yaw, dt);
-        fwdAcc = acc.fwdAcc; latAcc = acc.latAcc;
+        hullAccelInto(j.acc, j.prevVx, j.prevVz, vel.x, vel.z, yaw, dt);
+        fwdAcc = j.acc.fwdAcc; latAcc = j.acc.latAcc;
         speed = Math.hypot(vel.x, vel.z);
       }
       j.prevVx = vel.x; j.prevVz = vel.z;
-      const t = springTargets(fwdAcc, latAcc, speed);
-      j.pitch = springStep(j.pitch, t.pitch, dt);
-      j.roll = springStep(j.roll, t.roll, dt);
-      j.bob = springStep(j.bob, t.bob, dt);
-      j.recoil = springStep(j.recoil, 0, dt, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
-      j.squash = springStep(j.squash, 0, dt, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA);
+      springTargetsInto(j.tgt, fwdAcc, latAcc, speed);
+      // In-place steps (#29953676): the allocating springStep minted a
+      // fresh {x,v} per spring per tank per frame (5×60Hz×tanks).
+      springStepInto(j.pitch, j.pitch, j.tgt.pitch, dt);
+      springStepInto(j.roll, j.roll, j.tgt.roll, dt);
+      springStepInto(j.bob, j.bob, j.tgt.bob, dt);
+      springStepInto(j.recoil, j.recoil, 0, dt, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
+      springStepInto(j.squash, j.squash, 0, dt, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA);
       j.wheelAngle += speed * WHEEL_SPIN_PER_SPEED * dt;
       const jg = juiceGroupRef.current;
       if (jg) { jg.rotation.set(j.pitch.x, 0, j.roll.x); jg.position.set(0, j.bob.x, 0); }

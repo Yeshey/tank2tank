@@ -26,7 +26,10 @@ export interface Shell {
 export interface Target {
   key: string;
   name: string;
-  getPos: () => THREE.Vector3 | null;
+  /** Write this target's centre into `out` (caller-owned temp, reused
+   *  every frame — #29953676 zero-alloc shell sweep); null when dead/
+   *  absent. Returns `out` or null. */
+  getPos: (out: THREE.Vector3) => THREE.Vector3 | null;
   getHp: () => number;
   applyHit: (shooter: string, damage: number) => boolean; // returns died
 }
@@ -43,6 +46,7 @@ interface ShellsProps {
 const _prev = new THREE.Vector3();
 const _next = new THREE.Vector3();
 const _hit = new THREE.Vector3();
+const _targetPos = new THREE.Vector3(); // reused across shells×targets (#29953676)
 
 /** Steps shells deterministically against maze boxes + tank targets using the
  *  pure swept-segment tests in src/lib/combat.ts. */
@@ -91,7 +95,7 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
       }
       for (const target of list) {
         if (target.key === shell.owner) continue;
-        const p = target.getPos();
+        const p = target.getPos(_targetPos);
         if (!p || target.getHp() <= 0) continue;
         const t = segmentPointT(_prev, _next, p.x, p.z, SHELL_HIT_RADIUS);
         if (t !== null && t < bestT) {

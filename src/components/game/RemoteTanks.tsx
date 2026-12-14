@@ -5,7 +5,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import type { RemoteWorld } from '../../lib/remoteWorld';
 import { angleDelta } from '../../lib/protocol';
-import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStep, springKick, hullAccelFromVelocity, springTargets, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, type SpringState } from '../../constants';
+import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, type SpringState } from '../../constants';
 
 export interface RemoteRosterEntry {
   peerId: string;
@@ -50,6 +50,9 @@ interface RemoteVisual {
   prevVx: number;
   prevVz: number;
   seeded: boolean;
+  // Reused scratch for the in-place juice step (#29953676).
+  acc: { fwdAcc: number; latAcc: number };
+  tgt: { pitch: number; roll: number; bob: number };
   wheelAngle: number;
   lastRecoilAt: number | null;
 }
@@ -79,7 +82,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
   }, [rosterIds]);
 
   const setVisual = (peerId: string, patch: Partial<RemoteVisual>) => {
-    const cur = visuals.current.get(peerId) ?? { group: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, wheelAngle: 0, lastRecoilAt: null };
+    const cur = visuals.current.get(peerId) ?? { group: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, wheelAngle: 0, lastRecoilAt: null };
     visuals.current.set(peerId, { ...cur, ...patch });
   };
 
@@ -135,20 +138,21 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
         const dYaw = Math.abs(angleDelta(v.recoilPrevYaw, pose.turretYaw));
         if (dYaw > 0.35 && (v.lastRecoilAt === null || nowMsV - v.lastRecoilAt > 100)) {
           v.lastRecoilAt = nowMsV;
-          v.recoilState = springKick(v.recoilState, RECOIL_KICK_VELOCITY);
+          v.recoilState = springKickInto(v.recoilState, v.recoilState, RECOIL_KICK_VELOCITY);
         }
       }
       v.recoilPrevYaw = pose.turretYaw ?? null;
       const vx = delta > 0 && prevPoseX !== null ? (pose.x - prevPoseX) / delta : 0;
       const vz = delta > 0 && prevPoseZ !== null ? (pose.z - prevPoseZ) / delta : 0;
-      const acc = hullAccelFromVelocity(v.prevVx, v.prevVz, vx, vz, pose.hullYaw, dt);
+      hullAccelInto(v.acc, v.prevVx, v.prevVz, vx, vz, pose.hullYaw, dt);
       const speed = Math.hypot(vx, vz);
-      const tg = springTargets(acc.fwdAcc, acc.latAcc, speed);
-      v.pitch = springStep(v.pitch, tg.pitch, dt);
-      v.roll = springStep(v.roll, tg.roll, dt);
-      v.bob = springStep(v.bob, tg.bob, dt);
+      springTargetsInto(v.tgt, v.acc.fwdAcc, v.acc.latAcc, speed);
+      // In-place steps (#29953676): no fresh {x,v} per spring per frame.
+      springStepInto(v.pitch, v.pitch, v.tgt.pitch, dt);
+      springStepInto(v.roll, v.roll, v.tgt.roll, dt);
+      springStepInto(v.bob, v.bob, v.tgt.bob, dt);
       v.prevVx = vx; v.prevVz = vz;
-      v.recoilState = springStep(v.recoilState, 0, dt, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
+      springStepInto(v.recoilState, v.recoilState, 0, dt, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
       v.wheelAngle += speed * WHEEL_SPIN_PER_SPEED * dt;
       if (v.juiceGroup) { v.juiceGroup.rotation.set(v.pitch.x, 0, v.roll.x); v.juiceGroup.position.set(0, v.bob.x, 0); }
       if (v.barrel) v.barrel.rotation.set(v.recoilState.x, 0, 0);

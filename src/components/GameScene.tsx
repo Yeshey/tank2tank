@@ -439,9 +439,10 @@ export function GameScene({ playerName }: GameSceneProps) {
       const speed = Math.hypot(vel.x, vel.z);
       const hullYaw = tank.getHullYaw();
       let turretYaw = hullYaw;
-      const mp2 = new THREE.Vector3();
-      const md2 = new THREE.Vector3();
-      if (tank.getMuzzleWorld(mp2, md2)) turretYaw = Math.atan2(md2.x, md2.z);
+      // Reuse the module temps (#29953676): this interval used to mint
+      // 2 Vector3/tick. _mp/_md are not live across ticks (fire() fills
+      // them fresh via getMuzzleWorld before reading), so sharing is safe.
+      if (tank.getMuzzleWorld(_mp, _md)) turretYaw = Math.atan2(_md.x, _md.z);
       client.publish({
         kind: 'state',
         peerId: localPeerIdRef.current,
@@ -669,16 +670,15 @@ export function GameScene({ playerName }: GameSceneProps) {
     const mk = (key: string): Target => ({
       key,
       name: fightersRef.current[key]?.name ?? key,
-      getPos: () => {
+      getPos: (out) => {
         // Dead fighters are neither hittable nor shadowing a shell —
         // the Tank component parks their physics body + eases the
         // model to scale 0 (#29953574), and shells skip them here.
         if (!fightersRef.current[key]?.alive) return null;
         const g = key === localKey ? tankRef.current?.group : dummyRefs.current.get(key)?.group;
         if (!g) return null;
-        const v = new THREE.Vector3();
-        g.getWorldPosition(v);
-        return v;
+        g.getWorldPosition(out);
+        return out;
       },
       getHp: () => fightersRef.current[key]?.hp ?? 0,
       applyHit: (shooter: string, damage: number) => {
@@ -712,10 +712,10 @@ export function GameScene({ playerName }: GameSceneProps) {
     const remoteTargets: Target[] = remoteWorld.list().map((t) => ({
       key: t.peerId,
       name: t.name,
-      getPos: () => {
+      getPos: (out) => {
         if (!t.alive) return null;
         const pose = t.buffer.sample(nowMs());
-        return pose ? new THREE.Vector3(pose.x, TANK_GROUND_Y, pose.z) : null;
+        return pose ? out.set(pose.x, TANK_GROUND_Y, pose.z) : null;
       },
       getHp: () => remoteWorld.get(t.peerId)?.hp ?? 0,
       // no local application: the victim applies damage on receipt

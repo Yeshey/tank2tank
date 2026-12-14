@@ -492,10 +492,13 @@ export const WHEEL_SPIN_PER_SPEED = 1 / WHEEL_RADIUS;
 export interface SpringState { x: number; v: number }
 
 /** One semi-implicit-Euler step of an under-damped 1-DOF spring toward
- *  `target`: a = omega^2*(target-x) - 2*zeta*omega*v. Returns a NEW state
- *  (the caller keeps it in a ref). Invalid state/target/params fall back
- *  to the defaults; invalid delta holds (no motion). Pure; unit-tested. */
-export function springStep(
+ *  `target`: a = omega^2*(target-x) - 2*zeta*omega*v. Invalid
+ *  state/target/params fall back to the defaults; invalid delta holds
+ *  (no motion). Pure math; unit-tested. `springStepInto` is the
+ *  zero-allocation out-param form the 60Hz juice loops consume (the
+ *  allocating `springStep` wrapper stays for cold paths/tests). */
+export function springStepInto(
+  out: SpringState,
   state: SpringState,
   target: number,
   deltaSeconds: number,
@@ -507,51 +510,82 @@ export function springStep(
   const x = Number.isFinite(state?.x) ? state.x : 0;
   const v = Number.isFinite(state?.v) ? state.v : 0;
   const t = Number.isFinite(target) ? target : 0;
-  if (!Number.isFinite(deltaSeconds) || deltaSeconds <= 0) return { x, v };
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds <= 0) { out.x = x; out.v = v; return out; }
   const dt = Math.min(deltaSeconds, SPRING_MAX_DELTA_SECONDS);
   const a = omega * omega * (t - x) - 2 * z * omega * v;
   const nv = v + a * dt;
-  return { x: x + nv * dt, v: nv };
+  out.x = x + nv * dt; out.v = nv;
+  return out;
+}
+
+export function springStep(
+  state: SpringState,
+  target: number,
+  deltaSeconds: number,
+  stiffness: number = SPRING_STIFFNESS,
+  zeta: number = SPRING_DAMPING_ZETA,
+): SpringState {
+  return springStepInto({ x: 0, v: 0 }, state, target, deltaSeconds, stiffness, zeta);
 }
 
 /** Impulse-kick a spring state (fire recoil / impact): adds velocity in the
- *  given direction. Invalid state/kick -> unchanged-ish (finite defaults). */
-export function springKick(state: SpringState, kickVelocity: number): SpringState {
+ *  given direction. Invalid state/kick -> unchanged-ish (finite defaults).
+ *  `springKickInto` is the zero-allocation twin for the fire/hit paths. */
+export function springKickInto(out: SpringState, state: SpringState, kickVelocity: number): SpringState {
   const x = Number.isFinite(state?.x) ? state.x : 0;
   const v = Number.isFinite(state?.v) ? state.v : 0;
   const k = Number.isFinite(kickVelocity) ? kickVelocity : 0;
-  return { x, v: v + k };
+  out.x = x; out.v = v + k;
+  return out;
+}
+
+export function springKick(state: SpringState, kickVelocity: number): SpringState {
+  return springKickInto({ x: 0, v: 0 }, state, kickVelocity);
 }
 
 /** Signed forward/lateral acceleration (u/s^2) of a tank from velocity
  *  samples: fwdAcc along hull heading (sin yaw, cos yaw), latAcc along the
  *  hull's right. Zero/invalid samples yield 0 (jiggle rests). Pure. */
-export function hullAccelFromVelocity(
+export function hullAccelInto(
+  out: { fwdAcc: number; latAcc: number },
   prevVx: number, prevVz: number, vx: number, vz: number, yaw: number, deltaSeconds: number,
 ): { fwdAcc: number; latAcc: number } {
-  if (!Number.isFinite(deltaSeconds) || deltaSeconds <= 0) return { fwdAcc: 0, latAcc: 0 };
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds <= 0) { out.fwdAcc = 0; out.latAcc = 0; return out; }
   const ax = (Number.isFinite(vx) ? vx : 0) - (Number.isFinite(prevVx) ? prevVx : 0);
   const az = (Number.isFinite(vz) ? vz : 0) - (Number.isFinite(prevVz) ? prevVz : 0);
   const fx = Number.isFinite(yaw) ? Math.sin(yaw) : 0;
   const fz = Number.isFinite(yaw) ? Math.cos(yaw) : 0;
   const clamp = (n: number) => Math.max(-SPRING_ACCEL_CLAMP_UPS2, Math.min(SPRING_ACCEL_CLAMP_UPS2, n));
   // right = forward rotated -90deg about Y: (fz, -fx) in XZ for heading (sin,cos).
-  return { fwdAcc: clamp((ax * fx + az * fz) / deltaSeconds), latAcc: clamp((ax * fz - az * fx) / deltaSeconds) };
+  out.fwdAcc = clamp((ax * fx + az * fz) / deltaSeconds); out.latAcc = clamp((ax * fz - az * fx) / deltaSeconds);
+  return out;
+}
+
+export function hullAccelFromVelocity(
+  prevVx: number, prevVz: number, vx: number, vz: number, yaw: number, deltaSeconds: number,
+): { fwdAcc: number; latAcc: number } {
+  return hullAccelInto({ fwdAcc: 0, latAcc: 0 }, prevVx, prevVz, vx, vz, yaw, deltaSeconds);
 }
 
 /** Spring TARGETS for the visual hull from accel + speed: pitch (nose-down
  *  positive under forward accel), roll (into a turn: latAcc>0 leans right),
  *  bob (negative = compressed, at speed). All clamped to readable maxima.
  *  Pure; unit-tested. */
-export function springTargets(fwdAcc: number, latAcc: number, speed: number): { pitch: number; roll: number; bob: number } {
+export function springTargetsInto(
+  out: { pitch: number; roll: number; bob: number },
+  fwdAcc: number, latAcc: number, speed: number,
+): { pitch: number; roll: number; bob: number } {
   const clamp = (n: number, max: number) => Math.max(-max, Math.min(max, Number.isFinite(n) ? n : 0));
   const sp = Number.isFinite(speed) && speed > 0 ? speed : 0;
   const bobMag = Math.min(SPRING_BOB_MAX, sp * SPRING_BOB_PER_SPEED * (SPRING_BOB_FULL_SPEED_UPS > 0 ? Math.min(1, sp / SPRING_BOB_FULL_SPEED_UPS) : 1));
-  return {
-    pitch: clamp((Number.isFinite(fwdAcc) ? fwdAcc : 0) * SPRING_PITCH_PER_ACCEL, SPRING_PITCH_MAX),
-    roll: clamp((Number.isFinite(latAcc) ? latAcc : 0) * SPRING_ROLL_PER_ACCEL, SPRING_ROLL_MAX),
-    bob: bobMag === 0 ? 0 : -bobMag, // normalize -0 (strict-equality consumers)
-  };
+  out.pitch = clamp((Number.isFinite(fwdAcc) ? fwdAcc : 0) * SPRING_PITCH_PER_ACCEL, SPRING_PITCH_MAX);
+  out.roll = clamp((Number.isFinite(latAcc) ? latAcc : 0) * SPRING_ROLL_PER_ACCEL, SPRING_ROLL_MAX);
+  out.bob = bobMag === 0 ? 0 : -bobMag; // normalize -0 (strict-equality consumers)
+  return out;
+}
+
+export function springTargets(fwdAcc: number, latAcc: number, speed: number): { pitch: number; roll: number; bob: number } {
+  return springTargetsInto({ pitch: 0, roll: 0, bob: 0 }, fwdAcc, latAcc, speed);
 }
 
 interface BurstLifetime { bornAt: number }

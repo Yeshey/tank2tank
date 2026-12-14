@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { touchInput, resetTouchInput } from '../../helpers/touchInput';
-import { touchStickVector, TOUCH_AIM_FIRE_MAGNITUDE } from '../../constants';
+import { touchStickVector, TOUCH_AIM_FIRE_MAGNITUDE, touchFireHeld, touchFiring } from '../../constants';
 
 /**
  * Multi-touch twin thumbsticks + FIRE button for phones/tablets.
@@ -150,11 +150,13 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
 }
 
 export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = 84 }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number }) {
-  const fireHeldRef = useRef(false);
+  // Held FIRE pointerIds (not a boolean): releasing one finger must
+  // never cancel another finger's hold on the button (QA LOW).
+  const firePointerIdsRef = useRef<Set<number>>(new Set());
   const aimFullPushRef = useRef(false);
 
   const syncFiring = useCallback(() => {
-    touchInput.firing = fireHeldRef.current || aimFullPushRef.current;
+    touchInput.firing = touchFiring(touchFireHeld(firePointerIdsRef.current), aimFullPushRef.current);
   }, []);
 
   const onDrive = useCallback((x: number, y: number, _magnitude: number, active: boolean) => {
@@ -178,11 +180,11 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
   const fireDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    fireHeldRef.current = true;
+    firePointerIdsRef.current.add(e.pointerId);
     syncFiring();
   };
-  const fireUp = () => {
-    fireHeldRef.current = false;
+  const fireUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    firePointerIdsRef.current.delete(e.pointerId);
     syncFiring();
   };
 
@@ -192,7 +194,7 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
   // aim-stick move after respawn (ghost shot). Drop both held refs.
   useEffect(() => {
     if (!enabled) {
-      fireHeldRef.current = false;
+      firePointerIdsRef.current.clear();
       aimFullPushRef.current = false;
       resetTouchInput();
     }

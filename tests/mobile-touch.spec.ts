@@ -115,6 +115,24 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
     { timeout: 10_000 },
   ).toBe(true);
 
+  // Two-finger FIRE hold (QA @4157c6b LOW: the button tracked a single
+  // boolean, pointerId-less — ANY finger's release stopped firing).
+  // Finger A holds FIRE; finger B taps FIRE and lifts off; firing must
+  // continue from A alone (new shell after B's release). Note CDP
+  // `touchEnd` ends ALL points in that dispatch, so B's release is a
+  // touchMove listing only A (B gone from the active set), then A ends.
+  await page.waitForTimeout(3000); // drain in-flight shell + cooldown
+  await page.evaluate(() => { (window as unknown as { __shellSeen: boolean }).__shellSeen = false; });
+  await touch([{ id: 10, x: fcx, y: fcy }], 'touchStart');
+  await touch([{ id: 10, x: fcx, y: fcy }, { id: 11, x: fcx + 12, y: fcy }], 'touchStart');
+  await page.waitForTimeout(500);
+  await touch([{ id: 10, x: fcx, y: fcy }], 'touchMove'); // B lifted, A still down
+  await expect.poll(
+    () => page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true),
+    { timeout: 10_000 },
+  ).toBe(true);
+  await touch([{ id: 10, x: fcx, y: fcy }], 'touchEnd');
+
   // Tank actually moved off spawn under the drive stick (sun rig follows).
   const moved = await page.evaluate(async () => {
     const w = window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } };

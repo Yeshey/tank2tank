@@ -113,6 +113,31 @@ export const HUD_RELOAD_TRACK_COLOR = '#eef1f5';
 export const HUD_HINT_TEXT_COLOR = '#7a8494';
 export const TOUCH_STICK_LABEL_COLOR = '#5a6575';
 export const FIRE_BUTTON_TEXT_COLOR = '#fff';
+/** Translucent white/grey chrome rgba() literals, single-sourced
+ *  (#29953638 Lane 1 — the rgba twin of the hex audits #29953622-24/36:
+ *  the hex greps never matched these, so Hud pills, the floating
+ *  sticks/FIRE, and the radar each restated their own whites/shadows
+ *  and a chrome restyle would drift per-component). Byte-identical to
+ *  the retired inline literals (zero visual change). Deliberately
+ *  independent even where the rgb matches another constant (knob
+ *  fill vs MINIMAP_HEADING_COLOR share rgb 93,173,226 at different
+ *  alphas) so either can restyle alone. */
+export const HUD_PILL_BACKGROUND_COLOR = 'rgba(255,255,255,0.88)';
+export const HUD_PILL_BORDER_COLOR = 'rgba(180,188,198,0.7)';
+export const HUD_PILL_BOX_SHADOW = '0 3px 12px rgba(60,70,90,0.14)';
+export const HUD_HINT_BACKGROUND_COLOR = 'rgba(255,255,255,0.65)';
+export const TOUCH_STICK_BACKGROUND_ACTIVE_COLOR = 'rgba(255,255,255,0.45)';
+export const TOUCH_STICK_BACKGROUND_IDLE_COLOR = 'rgba(255,255,255,0.28)';
+export const TOUCH_STICK_BORDER_COLOR = 'rgba(140,150,165,0.55)';
+export const TOUCH_STICK_BOX_SHADOW = '0 4px 16px rgba(60,70,90,0.18)';
+export const TOUCH_STICK_KNOB_BACKGROUND_COLOR = 'rgba(93,173,226,0.85)';
+export const TOUCH_STICK_KNOB_BORDER_COLOR = 'rgba(70,130,180,0.7)';
+export const TOUCH_STICK_LABEL_TEXT_SHADOW = '0 1px 0 rgba(255,255,255,0.7)';
+export const FIRE_BUTTON_BACKGROUND_COLOR = 'rgba(231,76,60,0.88)';
+export const FIRE_BUTTON_BORDER_COLOR = 'rgba(255,255,255,0.75)';
+export const FIRE_BUTTON_BOX_SHADOW = '0 4px 16px rgba(160,40,30,0.35)';
+export const MINIMAP_BLIP_STROKE_COLOR = 'rgba(255,255,255,0.9)';
+export const MINIMAP_BOX_SHADOW = '0 4px 14px rgba(60,70,90,0.25)';
 export const SHELL_DAMAGE = 34;
 export const SHELL_SPEED = 32;
 export const SHELL_LIFE = 2.2;

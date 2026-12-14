@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { touchInput, resetTouchInput } from '../../helpers/touchInput';
-import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_LABEL_COLOR, FIRE_BUTTON_TEXT_COLOR } from '../../constants';
+import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_LABEL_COLOR, FIRE_BUTTON_TEXT_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BORDER_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
 
 /**
  * Floating multi-touch twin thumbsticks + FIRE button (human playtest
@@ -179,9 +179,9 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
           height: basePx,
           boxSizing: 'border-box',
           borderRadius: '50%',
-          background: active ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.28)',
-          border: '1.5px solid rgba(140,150,165,0.55)',
-          boxShadow: '0 4px 16px rgba(60,70,90,0.18)',
+          background: active ? TOUCH_STICK_BACKGROUND_ACTIVE_COLOR : TOUCH_STICK_BACKGROUND_IDLE_COLOR,
+          border: `1.5px solid ${TOUCH_STICK_BORDER_COLOR}`,
+          boxShadow: TOUCH_STICK_BOX_SHADOW,
           backdropFilter: 'blur(6px)',
           pointerEvents: 'none',
         }}
@@ -195,8 +195,8 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
             width: knobPx,
             height: knobPx,
             borderRadius: '50%',
-            background: 'rgba(93,173,226,0.85)',
-            border: '1.5px solid rgba(70,130,180,0.7)',
+            background: TOUCH_STICK_KNOB_BACKGROUND_COLOR,
+            border: `1.5px solid ${TOUCH_STICK_KNOB_BORDER_COLOR}`,
             transform: `translate(-50%, -50%) translate(${knob.x}px, ${knob.y}px)`,
             pointerEvents: 'none',
           }}
@@ -211,7 +211,7 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
             fontWeight: 700,
             letterSpacing: 1,
             color: TOUCH_STICK_LABEL_COLOR,
-            textShadow: '0 1px 0 rgba(255,255,255,0.7)',
+            textShadow: TOUCH_STICK_LABEL_TEXT_SHADOW,
             pointerEvents: 'none',
             whiteSpace: 'nowrap',
           }}
@@ -360,9 +360,9 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
           height: firePx,
           boxSizing: 'border-box',
           borderRadius: '50%',
-          background: 'rgba(231,76,60,0.88)',
-          border: '2px solid rgba(255,255,255,0.75)',
-          boxShadow: '0 4px 16px rgba(160,40,30,0.35)',
+          background: FIRE_BUTTON_BACKGROUND_COLOR,
+          border: `2px solid ${FIRE_BUTTON_BORDER_COLOR}`,
+          boxShadow: FIRE_BUTTON_BOX_SHADOW,
           color: FIRE_BUTTON_TEXT_COLOR,
           fontSize: 17,
           fontWeight: 800,

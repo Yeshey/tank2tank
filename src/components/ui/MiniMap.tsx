@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import type { WallBox } from '../../lib/maze';
 import type { TankRef } from '../game/Tank';
-import { MINIMAP_BACKGROUND_COLOR, MINIMAP_BORDER_COLOR, MINIMAP_CANVAS_SCALE, MINIMAP_DEAD_BLIP_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_PLAYER_DOT_COLOR, MINIMAP_PLAYER_DOT_SIZE_PX, MINIMAP_RING_COLOR, MINIMAP_SIZE_PX, MINIMAP_VIEW_RANGE_RADIUS, MINIMAP_WALL_DOT_COLOR, MINIMAP_WALL_DOT_MIN_SIZE_PX, minimapBackingSizePx, minimapPoint } from '../../constants';
+import { MINIMAP_BACKGROUND_COLOR, MINIMAP_BLIP_STROKE_COLOR, MINIMAP_BORDER_COLOR, MINIMAP_BOX_SHADOW, MINIMAP_CANVAS_SCALE, MINIMAP_DEAD_BLIP_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_PLAYER_DOT_COLOR, MINIMAP_PLAYER_DOT_SIZE_PX, MINIMAP_RING_COLOR, MINIMAP_SIZE_PX, MINIMAP_VIEW_RANGE_RADIUS, MINIMAP_WALL_DOT_COLOR, MINIMAP_WALL_DOT_MIN_SIZE_PX, minimapBackingSizePx, minimapPoint } from '../../constants';
 
 export interface RadarBlip {
   x: number;
@@ -103,7 +103,7 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
         ctx.beginPath();
         ctx.arc(mx, mz, s / 2, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+        ctx.strokeStyle = MINIMAP_BLIP_STROKE_COLOR;
         ctx.stroke();
       }
       // player heading wedge + centre dot
@@ -145,7 +145,7 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
           : compact ? 'max(198px, calc(env(safe-area-inset-bottom) + 190px))' : 16,
         width: cssSize, height: cssSize,
         borderRadius: '50%', pointerEvents: 'none', zIndex: 100,
-        filter: 'drop-shadow(0 4px 14px rgba(60,70,90,0.25))',
+        filter: `drop-shadow(${MINIMAP_BOX_SHADOW})`,
       }}
     />
   );

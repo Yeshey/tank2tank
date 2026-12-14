@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -40,13 +40,13 @@ interface HudProps {
 }
 
 const pill: React.CSSProperties = {
-  background: 'rgba(255,255,255,0.88)',
-  border: '1px solid rgba(180,188,198,0.7)',
+  background: HUD_PILL_BACKGROUND_COLOR,
+  border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
   borderRadius: 999,
   padding: '7px 14px',
   fontFamily: 'system-ui, sans-serif',
   color: HUD_PILL_TEXT_COLOR,
-  boxShadow: '0 3px 12px rgba(60,70,90,0.14)',
+  boxShadow: HUD_PILL_BOX_SHADOW,
   backdropFilter: 'blur(6px)',
 };
 
@@ -213,7 +213,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
       )}
 
       {/* controls hint */}
-      <div data-testid="controls-hint-pill" style={{ position: 'absolute', bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14, left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: HUD_HINT_TEXT_COLOR, background: 'rgba(255,255,255,0.65)', padding: '4px 12px', borderRadius: 999, maxWidth: '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+      <div data-testid="controls-hint-pill" style={{ position: 'absolute', bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14, left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: HUD_HINT_TEXT_COLOR, background: HUD_HINT_BACKGROUND_COLOR, padding: '4px 12px', borderRadius: 999, maxWidth: '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {touchLayout ? 'Drag anywhere on your half: left drives · right aims · FIRE shoots' : 'WASD drive · mouse aim · click / Space fire'}
       </div>
     </div>

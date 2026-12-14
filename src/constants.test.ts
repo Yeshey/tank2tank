@@ -16,6 +16,22 @@ import {
   STATUS_ERROR_TEXT_COLOR,
   STATUS_OK_COLOR,
   SCENE_CLEAR_COLOR,
+  HUD_PILL_BACKGROUND_COLOR,
+  HUD_PILL_BORDER_COLOR,
+  HUD_PILL_BOX_SHADOW,
+  HUD_HINT_BACKGROUND_COLOR,
+  TOUCH_STICK_BACKGROUND_ACTIVE_COLOR,
+  TOUCH_STICK_BACKGROUND_IDLE_COLOR,
+  TOUCH_STICK_BORDER_COLOR,
+  TOUCH_STICK_BOX_SHADOW,
+  TOUCH_STICK_KNOB_BACKGROUND_COLOR,
+  TOUCH_STICK_KNOB_BORDER_COLOR,
+  TOUCH_STICK_LABEL_TEXT_SHADOW,
+  FIRE_BUTTON_BACKGROUND_COLOR,
+  FIRE_BUTTON_BORDER_COLOR,
+  FIRE_BUTTON_BOX_SHADOW,
+  MINIMAP_BLIP_STROKE_COLOR,
+  MINIMAP_BOX_SHADOW,
   HUD_PILL_TEXT_COLOR,
   HUD_HP_TRACK_COLOR,
   HUD_RELOAD_TRACK_COLOR,
@@ -1578,6 +1594,43 @@ describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
       const src = read(rel);
       for (const name of imports) expect(src, `${rel} must consume ${name}`).toContain(name);
       for (const lit of literals) expect(src, `${rel} must not hardcode ${lit}`).not.toContain(lit);
+    }
+  });
+});
+
+describe('chrome rgba() colours single-source (#29953638 Lane 1)', () => {
+  it('published literals are byte-identical to the retired inline rgba()s (zero visual change)', () => {
+    expect(HUD_PILL_BACKGROUND_COLOR).toBe('rgba(255,255,255,0.88)');
+    expect(HUD_PILL_BORDER_COLOR).toBe('rgba(180,188,198,0.7)');
+    expect(HUD_PILL_BOX_SHADOW).toBe('0 3px 12px rgba(60,70,90,0.14)');
+    expect(HUD_HINT_BACKGROUND_COLOR).toBe('rgba(255,255,255,0.65)');
+    expect(TOUCH_STICK_BACKGROUND_ACTIVE_COLOR).toBe('rgba(255,255,255,0.45)');
+    expect(TOUCH_STICK_BACKGROUND_IDLE_COLOR).toBe('rgba(255,255,255,0.28)');
+    expect(TOUCH_STICK_BORDER_COLOR).toBe('rgba(140,150,165,0.55)');
+    expect(TOUCH_STICK_BOX_SHADOW).toBe('0 4px 16px rgba(60,70,90,0.18)');
+    expect(TOUCH_STICK_KNOB_BACKGROUND_COLOR).toBe('rgba(93,173,226,0.85)');
+    expect(TOUCH_STICK_KNOB_BORDER_COLOR).toBe('rgba(70,130,180,0.7)');
+    expect(TOUCH_STICK_LABEL_TEXT_SHADOW).toBe('0 1px 0 rgba(255,255,255,0.7)');
+    expect(FIRE_BUTTON_BACKGROUND_COLOR).toBe('rgba(231,76,60,0.88)');
+    expect(FIRE_BUTTON_BORDER_COLOR).toBe('rgba(255,255,255,0.75)');
+    expect(FIRE_BUTTON_BOX_SHADOW).toBe('0 4px 16px rgba(160,40,30,0.35)');
+    expect(MINIMAP_BLIP_STROKE_COLOR).toBe('rgba(255,255,255,0.9)');
+    expect(MINIMAP_BOX_SHADOW).toBe('0 4px 14px rgba(60,70,90,0.25)');
+    // knob fill shares rgb with MINIMAP_HEADING_COLOR at a different
+    // alpha — kept independent so either can restyle alone.
+    expect(TOUCH_STICK_KNOB_BACKGROUND_COLOR).not.toBe(MINIMAP_HEADING_COLOR);
+  });
+  it('consumers read the constants, never private rgba() literals (drift guard)', () => {
+    const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    const guards: [string, string[]][] = [
+      ['src/components/ui/Hud.tsx', ['HUD_PILL_BACKGROUND_COLOR', 'HUD_PILL_BORDER_COLOR', 'HUD_PILL_BOX_SHADOW', 'HUD_HINT_BACKGROUND_COLOR']],
+      ['src/components/ui/TouchControls.tsx', ['TOUCH_STICK_BACKGROUND_ACTIVE_COLOR', 'TOUCH_STICK_BACKGROUND_IDLE_COLOR', 'TOUCH_STICK_BORDER_COLOR', 'TOUCH_STICK_BOX_SHADOW', 'TOUCH_STICK_KNOB_BACKGROUND_COLOR', 'TOUCH_STICK_KNOB_BORDER_COLOR', 'TOUCH_STICK_LABEL_TEXT_SHADOW', 'FIRE_BUTTON_BACKGROUND_COLOR', 'FIRE_BUTTON_BORDER_COLOR', 'FIRE_BUTTON_BOX_SHADOW']],
+      ['src/components/ui/MiniMap.tsx', ['MINIMAP_BLIP_STROKE_COLOR', 'MINIMAP_BOX_SHADOW']],
+    ];
+    for (const [rel, names] of guards) {
+      const src = read(rel);
+      for (const name of names) expect(src, `${rel} must consume ${name}`).toContain(name);
+      expect(src, `${rel} must not hardcode an rgba() literal`).not.toMatch(/rgba\(/);
     }
   });
 });

@@ -112,16 +112,23 @@ export interface NetClientOptions {
  * stays as a fallback for HTTP/loopback origins (filtered out on secure
  * origins by `usableBootstrap`, below, so HTTPS pages never attempt a
  * blocked ws dial). QA BUG-21 (@b425b33): the Tailscale :8453 WSS
- * addr was REMOVED from all three bootstrap sources — it is dead
- * host-side (Serve 404s it, re-probed 2026-12-14/15) and every HTTPS
- * session burned dial attempts on it. It returns (in all three
- * files, together) only when the host actually serves :8453
- * (humanRequests). Kept in sync with public/bootstrap.json
- * (shipped inside the CID) AND docs/deploy/bootstrap.json —
- * netClient.test.ts fails if any of the three drift (BUG-13/21).
+ * addr was REMOVED from all three bootstrap sources on the belief it
+ * was dead host-side — that belief came from plain-GET 404 probes,
+ * which are NORMAL for a WebSocket-upgrade endpoint (the human
+ * directive warned of exactly this misdiagnosis). Live-probed
+ * 2026-12-15 (#29953651): WS upgrade → `101 Switching Protocols` +
+ * `/multistream/1.0.0`, and a real js-libp2p dial to Kubo over
+ * :8453-only completes in 352ms. It is therefore RESTORED here as
+ * the zero-expiry fallback (Tailscale Serve certs auto-renew — no
+ * 14-day WebTransport certhash rotation can strand players), second
+ * after the WebTransport addr. Kept in sync with
+ * public/bootstrap.json (shipped inside the CID) AND
+ * docs/deploy/bootstrap.json — netClient.test.ts fails if any of
+ * the three drift (BUG-13/21).
  */
 export const DEFAULT_BOOTSTRAP: string[] = [
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
 ];
 
@@ -167,15 +174,14 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
 /** Pure: extract bootstrap multiaddrs from a fetched bootstrap.json payload
  *  (live dashboard format: kuboMultiaddrs[], or the docs/deploy format:
  *  bootstrap[]). Keeps browser-dialable transports only (see
- *  isBrowserDialableBootstrapAddr). The legacy dashboard
- *  `tailscaleWssMultiaddr` field is deliberately NOT read: the host
- *  still publishes it pointing at the dead :8453 WSS addr (Tailscale
- *  Serve 404s it — QA BUG-21/24/27), and honouring it resurrected that
- *  dead addr into every session's dial queue even after all three
- *  repo sources dropped it (#29953649). The explicit bootstrap[] /
- *  kuboMultiaddrs[] lists stay authoritative — when the host actually
- *  serves :8453 again it re-enters via those lists (all three repo
- *  sources together) and will be honoured. */
+ *  isBrowserDialableBootstrapAddr). The dashboard's
+ *  `tailscaleWssMultiaddr` field IS read (#29953651): it is the
+ *  zero-expiry :8453 WSS addr, live-probed working 2026-12-15 (WS
+ *  upgrade 101 + `/multistream/1.0.0`; js-libp2p dial 352ms) after
+ *  an earlier slice dropped it on a plain-GET-404 misdiagnosis —
+ *  404 on plain GET is normal for WS endpoints. It goes through the
+ *  same `isBrowserDialableBootstrapAddr` gate as the lists, so a
+ *  malformed/non-WSS value there is dropped, never dialled. */
 export function parseBootstrapJson(data: unknown): string[] {
   if (!data || typeof data !== 'object') return [];
   const o = data as Record<string, unknown>;
@@ -183,6 +189,7 @@ export function parseBootstrapJson(data: unknown): string[] {
   const push = (v: unknown) => { if (isBrowserDialableBootstrapAddr(v)) out.push(v as string); };
   if (Array.isArray(o.bootstrap)) o.bootstrap.forEach(push);
   if (Array.isArray(o.kuboMultiaddrs)) o.kuboMultiaddrs.forEach(push);
+  push(o.tailscaleWssMultiaddr);
   return [...new Set(out)];
 }
 

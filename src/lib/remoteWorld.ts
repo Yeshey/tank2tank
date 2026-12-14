@@ -28,7 +28,17 @@ export class RemoteWorld {
     // keying raw strings made one peer two roster entries (ghosts,
     // over-count) and left the stale spelling unprunable.
     const peerId = canonicalPeerId(m.peerId);
-    let t = this.tanks.get(peerId);
+    // Stale/duplicate seq (#29953662 Lane 0): SnapshotBuffer.push drops
+    // seq <= last INSIDE the buffer, but roster fields were mutated
+    // BEFORE that check — a reordered/relayed old `state` rolled back
+    // hp/alive/name and refreshed lastSeenMs (peer never prunes), while
+    // its pose was correctly ignored. Check seq against the buffer's
+    // latest here first: a non-advancing seq changes NOTHING. A NEW
+    // peer's first state always advances (empty buffer, latest null).
+    const existing = this.tanks.get(peerId);
+    const lastSeq = existing?.buffer.latest?.seq;
+    if (lastSeq !== undefined && m.seq <= lastSeq) return;
+    let t = existing;
     if (!t) {
       t = {
         peerId,

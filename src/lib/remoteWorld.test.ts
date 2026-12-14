@@ -76,6 +76,40 @@ describe('RemoteWorld', () => {
     expect(w.size).toBe(0);
   });
 
+  it('#29953662: stale/duplicate seq changes NOTHING — no hp/alive/name rollback, no liveness refresh', () => {
+    let now = 0;
+    const w = new RemoteWorld(() => now);
+    w.applyState(state({ seq: 5, t: 0, name: 'Fresh', hp: 66, alive: true }));
+    now = 5000;
+    // Reordered old state: pose correctly dropped by the buffer, but
+    // pre-fix it also rolled hp back to 100, revived nothing, renamed,
+    // and (worst) refreshed lastSeen so the peer would never prune.
+    w.applyState(state({ seq: 3, t: 0, name: 'Stale', hp: 100, alive: false }));
+    const t = w.get('peer-a')!;
+    expect(t.name).toBe('Fresh');
+    expect(t.hp).toBe(66);
+    expect(t.alive).toBe(true);
+    // Liveness NOT refreshed by the stale copy: at 6001ms from the
+    // REAL last-seen (t=0) the peer prunes despite the stale arrival
+    // at now=5000. Pre-fix, lastSeen=5000 would keep it alive.
+    now = 6001;
+    expect(w.prune(6000)).toEqual(['peer-a']);
+    // Duplicate seq (== last) is likewise a no-op for a live peer.
+    let now2 = 0;
+    const w2 = new RemoteWorld(() => now2);
+    w2.applyState(state({ seq: 5, t: 0, hp: 66 }));
+    now2 = 100;
+    w2.applyState(state({ seq: 5, t: 100, name: 'Dup', hp: 100, alive: false }));
+    expect(w2.get('peer-a')!.name).toBe('A');
+    expect(w2.get('peer-a')!.hp).toBe(66);
+    expect(w2.get('peer-a')!.alive).toBe(true);
+    // A genuinely newer seq still advances everything.
+    w2.applyState(state({ seq: 6, t: 200, name: 'Newer', hp: 32, alive: false }));
+    expect(w2.get('peer-a')!.name).toBe('Newer');
+    expect(w2.get('peer-a')!.hp).toBe(32);
+    expect(w2.get('peer-a')!.alive).toBe(false);
+  });
+
   it('removes on bye', () => {
     let now = 0;
     const w = new RemoteWorld(() => now);

@@ -34,6 +34,13 @@ import {
   keysAreStuck,
   GRID_MINOR_SIZE,
   GRID_MAJOR_SIZE,
+  TREAD_COLOR,
+  WHEEL_COLOR,
+  WHEEL_HUB_COLOR,
+  WHEEL_HUB_RADIUS,
+  WHEEL_HUB_THICKNESS,
+  WHEEL_RADIUS,
+  WHEEL_THICKNESS,
   GRID_COLOR,
   GRID_FADE_DISTANCE,
   SUN_OFFSET,
@@ -1131,5 +1138,23 @@ describe('keysAreStuck (latched drive keys must not survive the alive gate)', ()
   it('while the gate is up a latch is legitimate input, never stuck', () => {
     expect(keysAreStuck({ w: true }, true)).toBe(false);
     expect(keysAreStuck({ w: true, a: true }, true)).toBe(false);
+  });
+});
+
+describe('road wheels legible at overview zoom (QA P3 @0c27431)', () => {
+  const luminance = (hex: string): number => {
+    const c = new THREE.Color(hex);
+    return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  };
+  it('pale wheel discs contrast strongly against the charcoal tread slab', () => {
+    // Reference: pale discs + dark hub on charcoal. The old #454b54 wheel
+    // on #2b2f36 tread read as a solid slab — keep a wide luminance gap.
+    expect(luminance(WHEEL_COLOR) - luminance(TREAD_COLOR)).toBeGreaterThan(0.4);
+    expect(luminance(WHEEL_COLOR) - luminance(WHEEL_HUB_COLOR)).toBeGreaterThan(0.4);
+  });
+  it('hub is a smaller cap protruding past the wheel face', () => {
+    expect(WHEEL_HUB_RADIUS).toBeGreaterThan(0);
+    expect(WHEEL_HUB_RADIUS).toBeLessThan(WHEEL_RADIUS);
+    expect(WHEEL_HUB_THICKNESS).toBeGreaterThan(WHEEL_THICKNESS);
   });
 });

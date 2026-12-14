@@ -52,6 +52,19 @@ export const WHEEL_X_OFFSET = BODY_WIDTH / 2; // Position wheels at the edge of 
 export const TREAD_LENGTH = 1.95;
 export const TREAD_HEIGHT = 0.42;
 export const TREAD_THICKNESS = 0.3;
+// Road-wheel legibility (QA P3 @0c27431: "charcoal treads read as solid
+// slab — 5 wheels not discernible at gameplay zoom"). In the reference
+// the wheels are PALE discs with a dark hub on the charcoal tread slab;
+// ours were #454b54 on #2b2f36 (~1.5:1) so they vanished at the pulled-
+// back 45° overview. Pale wheel + dark protruding hub restores the
+// reference read while the tread slab stays charcoal (contrast pinned
+// by unit test). Hub thickness > wheel thickness so the cap protrudes
+// past the wheel's outer face and stays visible head-on (45° view).
+export const TREAD_COLOR = '#2b2f36';
+export const WHEEL_COLOR = '#c9ced6';
+export const WHEEL_HUB_COLOR = '#3a4048';
+export const WHEEL_HUB_RADIUS = WHEEL_RADIUS * 0.45;
+export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + 0.04;
 export const PLAYER_COLORS = ['#5dade2', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3'];
 
 // --- Combat ---

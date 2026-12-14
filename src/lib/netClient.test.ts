@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, bindMessageToSender, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -77,6 +77,76 @@ describe('bindMessageToSender (#29953661 sender binding)', () => {
     expect(bindMessageToSender(fire(BARE), '', RELAYS).admitted).toBe(false);
     expect(bindMessageToSender({ kind: 'hit', victim: OTHER, shooter: BARE, shooterName: 'X', damage: 34 }, '', RELAYS).admitted).toBe(false);
     expect(bindMessageToSender({ kind: 'bye', peerId: BARE }, '', RELAYS).admitted).toBe(false);
+  });
+});
+
+// #29953663: gossipsub has no exactly-once delivery — the same fire
+// arriving via the direct WebRTC leg AND the Kubo relay leg spawned
+// two shells (and two hit claims) in GameScene, which had no seq
+// check. claimFireSeq is the boundary dedup keyed by the publisher's
+// monotonic shot seq (its shellId) under its claimed peerId.
+describe('claimFireSeq (#29953663 duplicate-fire dedup)', () => {
+  const BARE = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const OTHER = '12D3KooWQ9fGcS3xV5mN7pR2tY8wZ4aB6cD1eF3gH5jK7mN9pQ2rS4tU';
+
+  it('first delivery claims; exact duplicate is dropped, distinct seqs admitted', () => {
+    const seen: FireSeqTracker = new Map();
+    expect(claimFireSeq(seen, BARE, 7)).toBe(true);
+    expect(claimFireSeq(seen, BARE, 7)).toBe(false); // relay re-delivery of the same shot
+    expect(claimFireSeq(seen, BARE, 8)).toBe(true); // next legitimate shot
+    expect(claimFireSeq(seen, BARE, 8)).toBe(false);
+  });
+
+  it('admits a distinct seq arriving out of order (reordered mesh delivery)', () => {
+    // Live-proven shape (#29953663): the publisher's shellId counter
+    // is shared with received remote shells (monotonic but gappy)
+    // and a mesh can deliver shot 10 before shot 9 — a high-water
+    // mark dropped the genuine late shot and tests/p2p.spec.ts'
+    // remote-fire receipt read 1 -> -1. Exact-match dedup admits
+    // both distinct shots, drops only true repeats.
+    const seen: FireSeqTracker = new Map();
+    expect(claimFireSeq(seen, BARE, 10)).toBe(true);
+    expect(claimFireSeq(seen, BARE, 9)).toBe(true); // late-arriving distinct shot, not a duplicate
+    expect(claimFireSeq(seen, BARE, 9)).toBe(false); // its own repeat still drops
+    expect(claimFireSeq(seen, BARE, 10)).toBe(false);
+    expect(claimFireSeq(seen, BARE, 11)).toBe(true);
+  });
+
+  it('tracks peers independently (one peer\'s seq never blocks another\'s)', () => {
+    const seen: FireSeqTracker = new Map();
+    expect(claimFireSeq(seen, BARE, 100)).toBe(true);
+    expect(claimFireSeq(seen, OTHER, 1)).toBe(true); // every publisher restarts shellId at 1
+    expect(claimFireSeq(seen, OTHER, 1)).toBe(false);
+    expect(claimFireSeq(seen, BARE, 100)).toBe(false);
+  });
+
+  it('canonicalises the peer id (CID-form duplicate still dedupes)', () => {
+    const seen: FireSeqTracker = new Map();
+    const cidForm = CID.createV1(0x72, peerIdFromString(BARE).toMultihash()).toString();
+    expect(claimFireSeq(seen, cidForm, 3)).toBe(true);
+    expect(claimFireSeq(seen, BARE, 3)).toBe(false);
+    expect(claimFireSeq(seen, `z${BARE}`, 3)).toBe(false);
+  });
+
+  it('fails closed on empty/garbage peer ids and non-finite seqs', () => {
+    const seen: FireSeqTracker = new Map();
+    expect(claimFireSeq(seen, '', 1)).toBe(false);
+    expect(claimFireSeq(seen, BARE, NaN)).toBe(false);
+    expect(claimFireSeq(seen, BARE, Infinity)).toBe(false);
+    expect(seen.size).toBe(0); // nothing claimed by a rejected delivery
+    expect(claimFireSeq(seen, BARE, 1)).toBe(true); // a later valid shot still lands
+  });
+
+  it('bounds remembered seqs per peer (oldest evicted past the cap)', () => {
+    const seen: FireSeqTracker = new Map();
+    for (let s = 1; s <= MAX_REMEMBERED_FIRE_SEQS_PER_PEER + 5; s++) {
+      expect(claimFireSeq(seen, BARE, s)).toBe(true);
+    }
+    expect(seen.get(canonicalPeerId(BARE))?.size).toBe(MAX_REMEMBERED_FIRE_SEQS_PER_PEER);
+    // the newest seq is still deduped; the evicted oldest may re-claim
+    // (accepted residual: a >cap-late duplicate's shell is long expired)
+    expect(claimFireSeq(seen, BARE, MAX_REMEMBERED_FIRE_SEQS_PER_PEER + 5)).toBe(false);
+    expect(claimFireSeq(seen, BARE, 1)).toBe(true);
   });
 });
 

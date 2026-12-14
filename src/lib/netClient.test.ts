@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, bindMessageToSender, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
+import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -32,6 +33,50 @@ describe('scrubMessagePeerIds (BUG-11)', () => {
     expect(scrubMessagePeerIds(m)).toBe(m);
     const fixture: NetMessage = { kind: 'bye', peerId: 'peer-a' };
     expect(scrubMessagePeerIds(fixture)).toBe(fixture);
+  });
+});
+
+// #29953661: the payload's claimed peer/shooter must match the
+// gossipsub-authenticated sender (`from`). A peer could previously
+// publish state/fire claiming a victim's peerId (pose hijack +
+// seq lockout) or a hit claiming anyone as shooter (kill-feed /
+// score spoof applied by the victim app). Legit publishers always
+// claim their own id; relayed traffic keeps `from` = original
+// signed publisher through Kubo forwarding, so it still binds.
+describe('bindMessageToSender (#29953661 sender binding)', () => {
+  const BARE = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const OTHER = '12D3KooWQ9fGcS3xV5mN7pR2tY8wZ4aB6cD1eF3gH5jK7mN9pQ2rS4tU';
+  const RELAY = '12D3KooWRelayPeerIdForTestsOnly000000000000000000000001';
+  const RELAYS = new Set([canonicalPeerId(RELAY)]); // relay set is canonicalised at construction in netClient
+  const state = (peerId: string): NetMessage => ({ kind: 'state', peerId, seq: 1, t: 0, name: 'X', color: '#fff', x: 0, z: 0, hullYaw: 0, turretYaw: 0, speed: 0, hp: 100, alive: true });
+  const fire = (peerId: string): NetMessage => ({ kind: 'fire', peerId, name: 'X', seq: 1, t: 0, from: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: -1 } });
+
+  it('admits a self-consistent state/fire/hit/bye (legit publisher)', () => {
+    expect(bindMessageToSender(state(BARE), BARE, RELAYS).admitted).toBe(true);
+    expect(bindMessageToSender(fire(BARE), BARE, RELAYS).admitted).toBe(true);
+    expect(bindMessageToSender({ kind: 'hit', victim: OTHER, shooter: BARE, shooterName: 'X', damage: 34 }, BARE, RELAYS).admitted).toBe(true);
+    expect(bindMessageToSender({ kind: 'bye', peerId: BARE }, BARE, RELAYS).admitted).toBe(true);
+  });
+
+  it('rejects impersonation: sender != claimed peer/shooter', () => {
+    expect(bindMessageToSender(state(OTHER), BARE, RELAYS).admitted).toBe(false); // pose hijack
+    expect(bindMessageToSender(fire(OTHER), BARE, RELAYS).admitted).toBe(false); // shell spoof
+    expect(bindMessageToSender({ kind: 'hit', victim: OTHER, shooter: OTHER, shooterName: 'Y', damage: 34 }, BARE, RELAYS).admitted).toBe(false); // kill-feed spoof
+    expect(bindMessageToSender({ kind: 'bye', peerId: OTHER }, BARE, RELAYS).admitted).toBe(false); // forced-leave spoof
+  });
+
+  it('binds across spellings (CID-form claim vs bare sender)', () => {
+    const cidForm = CID.createV1(0x72, peerIdFromString(BARE).toMultihash()).toString();
+    expect(bindMessageToSender(state(cidForm), BARE, RELAYS).admitted).toBe(true);
+    expect(bindMessageToSender(state(BARE), cidForm, RELAYS).admitted).toBe(true);
+  });
+
+  it('admits only via the relay-itself exemption; empty from fails closed', () => {
+    expect(bindMessageToSender(state(OTHER), RELAY, RELAYS).admitted).toBe(true); // sender IS Kubo
+    expect(bindMessageToSender(state(BARE), '', RELAYS).admitted).toBe(false);
+    expect(bindMessageToSender(fire(BARE), '', RELAYS).admitted).toBe(false);
+    expect(bindMessageToSender({ kind: 'hit', victim: OTHER, shooter: BARE, shooterName: 'X', damage: 34 }, '', RELAYS).admitted).toBe(false);
+    expect(bindMessageToSender({ kind: 'bye', peerId: BARE }, '', RELAYS).admitted).toBe(false);
   });
 });
 

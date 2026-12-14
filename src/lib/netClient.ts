@@ -304,6 +304,67 @@ export function scrubMessagePeerIds<M extends NetMessage>(m: M): M {
   return changed ? (out as M) : m;
 }
 
+/**
+ * Sender binding at the gossipsub boundary (#29953661 Lane 0):
+ * gossipsub authenticates the SENDER (`evt.detail.from` — the signed
+ * peer id of the publishing libp2p node), but the payload's claimed
+ * ids were never checked against it. Any peer could publish
+ * `state`/`fire` with `peerId` = a victim's id (ghost-duplicate /
+ * hijack its pose stream — SnapshotBuffer only rejects seq ≤ last,
+ * so a spoof with a huge seq lockout-blocks the real peer forever),
+ * or a `hit` with `shooter` = anyone (kill-feed + score spoofing,
+ * applied by the VICTIM's app — the one place trust is load-bearing).
+ * Binding the claim to `from` closes impersonation for every
+ * directly-authenticated publisher at zero cost: the only legitimate
+ * publishers (GameScene state/fire/hit) always claim their own id.
+ *
+ * Relay-forwarded exemption: gossipsub `from` is the SIGNED original
+ * publisher, preserved across Kubo forwarding — so legit relayed
+ * traffic passes `claimsSelf` above and a relayed spoof (from =
+ * attacker, claim = victim) is dropped. The exemption only fires
+ * if the sender IS a bootstrap/relay peer (Kubo re-publishing as
+ * itself): the original publisher is then unknowable at this hop,
+ * so the legacy claim is admitted (documented residual — close it
+ * only with signed payloads, a separate slice; Kubo's forwarder
+ * currently preserves `from`, proven by the prod-kubo mesh tests).
+ * Empty `from`: fail-closed for every kind.
+ * Pure + unit-tested.
+ */
+export function bindMessageToSender<M extends NetMessage>(
+  m: M,
+  from: string,
+  relayPeerIds: ReadonlySet<string>,
+): { msg: M; admitted: boolean } {
+  const sender = canonicalPeerId(from ?? '');
+  if (!sender) return { msg: m, admitted: false }; // fail closed, every kind
+  const isRelay = relayPeerIds.has(sender);
+  const claimsSelf = (claimed: string): boolean =>
+    claimed !== '' && canonicalPeerId(claimed) === sender;
+  switch (m.kind) {
+    case 'state':
+    case 'fire': {
+      if (claimsSelf(m.peerId)) return { msg: m, admitted: true };
+      // Sender is the relay itself (Kubo re-publish): original
+      // publisher unknowable — admit the legacy claim (see doc).
+      if (isRelay) return { msg: m, admitted: true };
+      return { msg: m, admitted: false };
+    }
+    case 'hit': {
+      if (claimsSelf(m.shooter)) return { msg: m, admitted: true };
+      if (isRelay) return { msg: m, admitted: true };
+      return { msg: m, admitted: false };
+    }
+    case 'bye': {
+      if (claimsSelf(m.peerId)) return { msg: m, admitted: true };
+      if (isRelay) return { msg: m, admitted: true };
+      return { msg: m, admitted: false };
+    }
+    default:
+      return { msg: m, admitted: false };
+  }
+}
+
+
 const transportLabel = (remoteAddrs: readonly { toString(): string }[]): string[] => {
   const labels = new Set<string>();
   for (const ma of remoteAddrs) {
@@ -1016,14 +1077,22 @@ export function createNetClient(
         const from = canonicalPeerId(evt.detail.from?.toString() ?? '');
         // Ignore gossipsub loopback of our own messages.
         if (msg.kind !== 'hit' && 'peerId' in msg && samePeer(msg.peerId, node!.peerId.toString())) return;
+        // #29953661 sender binding: the payload's claimed peer/shooter
+        // must match the gossipsub-authenticated sender (see
+        // bindMessageToSender). Spoofed state/fire/hit/bye claiming
+        // another peer's id is dropped here, before roster/shell/
+        // damage consumers ever see it.
+        const bound = bindMessageToSender(msg, from, bootstrapPeerIds);
+        if (!bound.admitted) return;
         // Research P0-3: `state` proves the sender is a live player
         // (signed peerId) — a race-free trigger for the direct WebRTC
-        // upgrade, unlike the one-shot peer:discovery event.
-        if (msg.kind === 'state' && from) tryUpgradeToWebRTC(from);
+        // upgrade, unlike the one-shot peer:discovery event. Only an
+        // ADMITTED, self-consistent state may trigger the upgrade.
+        if (bound.msg.kind === 'state' && from && !bootstrapPeerIds.has(from)) tryUpgradeToWebRTC(from);
         // QA BUG-11: hand the app a CANONICAL `from` and scrub the
         // message's peerId/victim/shooter ids so the roster can never
         // store two spellings of one peer.
-        const canonMsg = scrubMessagePeerIds(msg);
+        const canonMsg = scrubMessagePeerIds(bound.msg);
         onMessage(canonMsg, from);
       });
       pubsub.subscribe(topic);

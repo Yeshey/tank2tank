@@ -14,6 +14,7 @@ import {
   cameraPanBasis,
   TOUCH_AIM_FIRE_MAGNITUDE,
   isTouchLayoutEnabled,
+  touchLayoutSignature,
   isShortLandscapePhone,
   touchLayoutCss,
   touchAimDirection,
@@ -885,5 +886,19 @@ describe('isTouchLayoutEnabled', () => {
     expect(isTouchLayoutEnabled({ coarsePointer: false, maxTouchPoints: 0, viewportWidthPx: 390 })).toBe(true);
     expect(isTouchLayoutEnabled({ coarsePointer: false, maxTouchPoints: 0, viewportWidthPx: 1280 })).toBe(false);
     expect(isTouchLayoutEnabled({ coarsePointer: false, maxTouchPoints: 0, viewportWidthPx: 1280.5 })).toBe(false);
+  });
+
+  it('signature flips on rotate (portrait<->short-landscape) and touch<->mouse, stable on plain resize', () => {
+    const portrait = { coarsePointer: true, maxTouchPoints: 5, viewportWidthPx: 390, viewportHeightPx: 844 };
+    const landscape = { coarsePointer: true, maxTouchPoints: 5, viewportWidthPx: 844, viewportHeightPx: 390 };
+    const portraitSlightlyBigger = { ...portrait, viewportWidthPx: 393, viewportHeightPx: 851 };
+    const desktop = { coarsePointer: false, maxTouchPoints: 0, viewportWidthPx: 1280, viewportHeightPx: 800 };
+    const desktopShort = { ...desktop, viewportHeightPx: 390 };
+    expect(touchLayoutSignature(portrait)).toBe('touch:portrait');
+    expect(touchLayoutSignature(landscape)).toBe('touch:landscape');
+    expect(touchLayoutSignature(portrait)).not.toBe(touchLayoutSignature(landscape));
+    expect(touchLayoutSignature(portraitSlightlyBigger)).toBe(touchLayoutSignature(portrait));
+    expect(touchLayoutSignature(desktop)).toBe('mouse:portrait');
+    expect(touchLayoutSignature(desktopShort)).toBe('mouse:portrait');
   });
 });

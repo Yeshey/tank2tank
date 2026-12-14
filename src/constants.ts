@@ -825,6 +825,23 @@ export function isTouchLayoutEnabled(probe?: {
   return Number.isFinite(width) && width <= 640;
 }
 
+/** Layout signature for the live touch-layout hook: flips when the
+ *  viewport crosses the touch threshold (<=640px / coarse / touch points)
+ *  or rotates between portrait and short-landscape. Landscape only counts
+ *  on touch layouts (desktop HUD css ignores it), so resizing a wide
+ *  mouse window in height alone never churns state. Pure over the same
+ *  injected-probe style as isTouchLayoutEnabled. */
+export function touchLayoutSignature(probe?: {
+  coarsePointer?: boolean;
+  maxTouchPoints?: number;
+  viewportWidthPx?: number;
+  viewportHeightPx?: number;
+}): string {
+  const touch = isTouchLayoutEnabled(probe);
+  const landscape = touch && isShortLandscapePhone(probe);
+  return `${touch ? 'touch' : 'mouse'}:${landscape ? 'landscape' : 'portrait'}`;
+}
+
 /** Short landscape phones (844x390 class): height is the scarce axis, so
  *  the touch HUD compacts vertically instead of using the portrait lift.
  *  Pure over the same injected-probe style as isTouchLayoutEnabled. */

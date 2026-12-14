@@ -123,6 +123,39 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   expect(real, real.join('\n')).toEqual([]);
 });
 
+test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD live, non-overlapping, sticks survive', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+  await page.getByPlaceholder('Tank Commander').fill('RotateTank');
+  await page.getByRole('button', { name: 'Start Game' }).tap();
+  await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+  await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+  await expectNonOverlappingHud(page, 390, 844);
+  const portraitRadar = await page.getByTestId('radar').boundingBox();
+  expect(portraitRadar).toBeTruthy();
+  // Rotate: resize + orientationchange (Playwright setViewportSize fires resize).
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
+  // Landscape geometry must arrive live (radar under scoreboard, shrunk sticks).
+  await expect.poll(async () => {
+    const r = await page.getByTestId('radar').boundingBox();
+    return r ? Math.round(r.width) : -1;
+  }, { timeout: 15_000 }).toBeLessThan(Math.round(portraitRadar!.width));
+  await expectNonOverlappingHud(page, 844, 390);
+  const radar = await page.getByTestId('radar').boundingBox();
+  const scoreboard = await page.getByTestId('scoreboard').boundingBox();
+  expect(radar && scoreboard).toBeTruthy();
+  expect(radar!.y, 'radar must clear the scoreboard after live rotate').toBeGreaterThanOrEqual(scoreboard!.y + scoreboard!.height);
+  await expect(page.getByTestId('drive-stick')).toBeVisible();
+  await expect(page.getByTestId('fire-button')).toBeVisible();
+  await page.screenshot({ path: 'test-results/mobile-rotated-844x390.png' });
+  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  expect(real, real.join('\n')).toEqual([]);
+});
+
 test.describe('mobile landscape 844x390', () => {
   test.use({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
 

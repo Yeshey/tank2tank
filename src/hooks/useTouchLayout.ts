@@ -1,0 +1,46 @@
+import { useEffect, useMemo, useState } from 'react';
+import { touchLayoutCss, touchLayoutSignature } from '../constants';
+import { resetTouchInput } from '../helpers/touchInput';
+
+/**
+ * Live touch-layout state for GameScene. QA (@4157c6b) flagged the mount-only
+ * evaluation: rotating a phone after Play never re-decided the sticks/HUD,
+ * so a portrait-started game kept the portrait lift in landscape (radar
+ * under the scoreboard, oversized sticks).
+ *
+ * Re-evaluates on window resize/orientationchange (both fire on rotation in
+ * mobile browsers) plus the coarse-pointer media query, but only commits
+ * new state when `touchLayoutSignature` flips (touch<->mouse or
+ * portrait<->short-landscape) — plain resizes / URL-bar show-hide that
+ * don't flip it never churn the scene. On a flip-touch->mouse the sticks
+ * unmount and TouchControls releases them; on any flip we also reset the
+ * shared singleton so a held stick/FIRE cannot survive the rotate.
+ */
+export function useTouchLayout(): { touchLayout: boolean; touchCss: ReturnType<typeof touchLayoutCss>; signature: string } {
+  const [signature, setSignature] = useState<string>(() => touchLayoutSignature());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const update = () => {
+      setSignature((prev) => {
+        const next = touchLayoutSignature();
+        if (next !== prev) resetTouchInput();
+        return next;
+      });
+    };
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    const mql = typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
+    mql?.addEventListener('change', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+      mql?.removeEventListener('change', update);
+    };
+  }, []);
+
+  return useMemo(() => {
+    const touchLayout = signature.startsWith('touch');
+    return { touchLayout, touchCss: touchLayoutCss(), signature };
+  }, [signature]);
+}

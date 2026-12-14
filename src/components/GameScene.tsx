@@ -15,6 +15,7 @@ import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
 import { TouchControls } from './ui/TouchControls';
 import { touchInput } from '../helpers/touchInput';
+import { useTouchLayout } from '../hooks/useTouchLayout';
 import { createNetClient, type NetStatus } from '../lib/netClient';
 import { RemoteWorld } from '../lib/remoteWorld';
 import type { NetMessage } from '../lib/protocol';
@@ -24,7 +25,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds,
-  pruneKillFeed, pushKillFeedEntry, isTouchLayoutEnabled, touchLayoutCss, type KillFeedEntry,
+  pruneKillFeed, pushKillFeedEntry, type KillFeedEntry,
 } from '../constants';
 
 interface GameSceneProps {
@@ -314,11 +315,12 @@ export function GameScene({ playerName }: GameSceneProps) {
   fireRef.current = fire;
 
   // Mobile touch layout: coarse-pointer / touch devices (or narrow
-  // viewports) get the twin thumbsticks + FIRE button. Evaluated once
-  // per mount (orientation changes keep the same sticks; the CSS layout
-  // adapts). Desktop keeps pointerEvents untouched.
-  const [touchLayout] = useState(() => isTouchLayoutEnabled());
-  const touchCss = touchLayoutCss();
+  // viewports) get the twin thumbsticks + FIRE button. LIVE-evaluated
+  // (resize/orientation/coarse-MQL) via useTouchLayout — rotating the
+  // phone mid-game now swaps portrait<->short-landscape HUD geometry
+  // instead of keeping the mount-time portrait lift (QA @4157c6b).
+  // Desktop keeps pointerEvents untouched.
+  const { touchLayout, touchCss } = useTouchLayout();
 
   // Touch FIRE poll: while the FIRE button (or a full-power aim-stick
   // push) is held, fire at the weapon's own cadence — `fire()` already

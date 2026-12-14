@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { parseBootstrapJson, scrubMessagePeerIds, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, __resetDynamicBootstrapCacheForTests, fetchDynamicBootstrap, parseBootstrapJson, scrubMessagePeerIds, usableBootstrap } from './netClient';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -75,5 +77,65 @@ describe('parseBootstrapJson (dynamic discovery, directive P1-4)', () => {
     expect(parseBootstrapJson(null)).toEqual([]);
     expect(parseBootstrapJson('x')).toEqual([]);
     expect(parseBootstrapJson({ kuboMultiaddrs: ['not-an-addr', 42] })).toEqual([]);
+  });
+});
+
+// QA BUG-13 (gate-blocking): bootstrap.json was absent from the CID, so
+// every gateway peer logged 404+400 console errors and failed the strict
+// zero-console E2E gate. It now ships in public/ (vite copies it into
+// dist/ → the pin) and must mirror DEFAULT_BOOTSTRAP exactly, or the
+// dynamic path silently diverges from the hardcoded fallback.
+describe('public/bootstrap.json (BUG-13: shipped discovery file)', () => {
+  const shipped = JSON.parse(readFileSync(resolve(process.cwd(), 'public/bootstrap.json'), 'utf8')) as { bootstrap?: string[] };
+  it('mirrors DEFAULT_BOOTSTRAP exactly (no drift)', () => {
+    expect(shipped.bootstrap).toEqual(DEFAULT_BOOTSTRAP);
+  });
+  it('parses through the same path the client uses, https-usable addrs survive', () => {
+    const parsed = parseBootstrapJson(shipped);
+    expect(parsed).toEqual(DEFAULT_BOOTSTRAP);
+    const usable = usableBootstrap(parsed, 'https:');
+    expect(usable.some((m) => m.includes('/webtransport/'))).toBe(true);
+    expect(usable.some((m) => m.includes('/ws/p2p/'))).toBe(false);
+  });
+});
+
+// QA BUG-13: fetchDynamicBootstrap must probe ./bootstrap.json ONCE per
+// session (never ../bootstrap.json, never repeatedly) — a failed fetch
+// logs a browser console error, which is exactly what broke the gate.
+describe('fetchDynamicBootstrap (BUG-13: single same-origin probe, session-cached)', () => {
+  afterEach(() => {
+    __resetDynamicBootstrapCacheForTests();
+    vi.unstubAllGlobals();
+  });
+  const stubWindow = (href: string) => vi.stubGlobal('window', { location: { href } });
+
+  it('fetches only ./bootstrap.json and caches the result for the session', async () => {
+    const WT = '/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiNEW/p2p/12D3KooW';
+    const urls: string[] = [];
+    stubWindow('https://127.0.0.1:9/ipfs/bafyCID/');
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => {
+      urls.push(String(u));
+      return { ok: true, json: async () => ({ bootstrap: [WT] }) };
+    }));
+    expect(await fetchDynamicBootstrap()).toEqual([WT]);
+    expect(await fetchDynamicBootstrap()).toEqual([WT]); // cached: no second probe
+    expect(urls).toEqual(['https://127.0.0.1:9/ipfs/bafyCID/bootstrap.json']);
+  });
+
+  it('a 404 resolves [] and is negative-cached (one probe per session, never ../)', async () => {
+    const urls: string[] = [];
+    stubWindow('https://127.0.0.1:9/ipfs/bafyCID/');
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => { urls.push(String(u)); return { ok: false, json: async () => ({}) }; }));
+    expect(await fetchDynamicBootstrap()).toEqual([]);
+    expect(await fetchDynamicBootstrap()).toEqual([]);
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain('/ipfs/bafyCID/bootstrap.json');
+    expect(urls[0]).not.toContain('/ipfs/bootstrap.json');
+  });
+
+  it('a rejected fetch resolves [] instead of throwing', async () => {
+    stubWindow('https://127.0.0.1:9/');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
+    await expect(fetchDynamicBootstrap()).resolves.toEqual([]);
   });
 });

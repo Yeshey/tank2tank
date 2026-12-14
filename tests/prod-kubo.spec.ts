@@ -134,3 +134,71 @@ test('two HTTPS-origin browsers mesh through real Kubo (webtransport bootstrap)'
   await ctxB.close().catch(() => undefined);
   await new Promise<void>((r) => { httpsServer?.close(() => r()); if (!httpsServer) r(); });
 });
+
+// QA BUG-13 (gate-blocking): bootstrap.json 404s logged console errors
+// on every gateway peer and failed the strict zero-console gate. The
+// file now ships inside the build (public/ -> dist/ -> CID) and the
+// client probes only ./bootstrap.json once per session. This hermetic
+// test serves the CURRENT dist/ over HTTPS (same as above) and asserts:
+// (a) GET /bootstrap.json is 200 with the mirrored addrs, (b) a joined
+// peer records ZERO console/page errors — including zero bootstrap
+// 404/400 noise — and (c) it still comes online via webtransport.
+test('bootstrap.json ships in the build — joined peer has zero console errors (BUG-13)', async ({ browser }) => {
+  test.setTimeout(180_000);
+  const { createServer } = await import('node:https');
+  const { readFile } = await import('node:fs/promises');
+  const { existsSync } = await import('node:fs');
+  const { extname, join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const certDir = mkdtempSync(join(tmpdir(), 'tank2tank-https13-'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-keyout', join(certDir, 'key.pem'), '-out', join(certDir, 'cert.pem'), '-days', '2', '-nodes', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost'], { stdio: 'ignore' });
+  const types: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.svg': 'image/svg+xml' };
+  const httpsServer = createServer({ key: await readFile(join(certDir, 'key.pem')), cert: await readFile(join(certDir, 'cert.pem')) }, async (req, res) => {
+    try {
+      let p = decodeURIComponent(new URL(req.url ?? '/', 'https://x').pathname);
+      if (p === '/ipfs' || p.startsWith('/ipfs/')) p = p.replace(/^\/ipfs\/[^/]+/, '') || '/'; // simulate /ipfs/<CID>/ subpath root
+      if (p.endsWith('/')) p += 'index.html';
+      const file = join(process.cwd(), 'dist', p);
+      if (!existsSync(file)) { res.writeHead(404); res.end('not found'); return; }
+      res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' });
+      res.end(await readFile(file));
+    } catch { res.writeHead(500); res.end('error'); }
+  });
+  await new Promise<void>((r) => httpsServer.listen(0, '127.0.0.1', r));
+  const port = (httpsServer.address() as { port: number }).port;
+  const base = `https://127.0.0.1:${port}`;
+  try {
+    // (a) the discovery file is really in the build (via a browser
+    // request context — Node fetch would reject the self-signed cert)
+    const reqCtx = await browser.newContext({ ignoreHTTPSErrors: true });
+    const bootResp = await reqCtx.request.get(`${base}/bootstrap.json`);
+    expect(bootResp.status(), 'bootstrap.json must ship in dist/').toBe(200);
+    const bootJson = await bootResp.json() as { bootstrap?: string[] };
+    expect((bootJson.bootstrap ?? []).some((m: string) => m.includes('/webtransport/'))).toBe(true);
+    const bootRespCid = await reqCtx.request.get(`${base}/ipfs/bafyfake/bootstrap.json`);
+    expect(bootRespCid.status(), 'bootstrap.json must resolve under /ipfs/<CID>/ too').toBe(200);
+    await reqCtx.close().catch(() => undefined);
+
+    // (b)+(c) a peer loaded from the /ipfs/<CID>/ subpath: online, zero errors
+    const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+    const page = await ctx.newPage();
+    const errs: string[] = [];
+    page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
+    await page.goto(`${base}/ipfs/bafybeife6ilqyshmcvp5qezsopz4hwyye3g52zuxgl5bnm3yksguwba4fe/`);
+    await page.getByPlaceholder('Tank Commander').fill('BootAlpha');
+    await page.getByRole('button', { name: 'Start Game' }).click();
+    await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => {
+      const t = await page.getByTestId('p2p-status').innerText();
+      return /^online:/.test(t) && t.includes('webtransport');
+    }, { timeout: 90_000, message: 'peer never came online via webtransport' }).toBe(true);
+    const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+    expect(real, real.join('\n')).toEqual([]);
+    await ctx.close().catch(() => undefined);
+  } finally {
+    await new Promise<void>((r) => httpsServer.close(() => r()));
+  }
+});

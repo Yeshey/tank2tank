@@ -7,6 +7,8 @@ import {
   BURST_TANK_COLOR,
   BURST_WALL_COLOR,
   WALL_COLOR,
+  WALL_CORNER_RADIUS,
+  wallCornerRadius,
   CAMERA_X_OFFSET,
   CAMERA_Y_OFFSET,
   CAMERA_Z_OFFSET,
@@ -1262,6 +1264,29 @@ describe('quieter nameplates (QA P3 @ca83ceb)', () => {
     expect(fitNameTagFontPx(Infinity)).toBe(NAME_TAG_FONT_PX);
     expect(fitNameTagFontPx(9999, 0)).toBe(NAME_TAG_FONT_PX);
     expect(fitNameTagFontPx(9999, Number.NaN)).toBe(NAME_TAG_FONT_PX);
+  });
+});
+
+describe('rounded maze wall corners (QA P3 @002970d: slab-like at radius 0.32)', () => {
+  it('canonical wall gets the chunky bullnose cap, not the squarer old 0.32', () => {
+    // lane-owned maze geometry: CELL-tall runs, WALL_THICKNESS thick, WALL_HEIGHT tall
+    expect(WALL_CORNER_RADIUS).toBe(0.55);
+    expect(WALL_CORNER_RADIUS).toBeGreaterThan(0.32); // the old hardcoded slab radius
+    expect(wallCornerRadius([6, 2.2, 1.4])).toBe(WALL_CORNER_RADIUS);
+    expect(wallCornerRadius([1.4, 2.2, 6])).toBe(WALL_CORNER_RADIUS);
+    // cap stays a valid RoundedBox radius on the canonical thickness
+    expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(1.4 / 2);
+  });
+  it('clamps to half the smallest side so thin/short walls stay valid geometry', () => {
+    expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(0.2);
+    expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(0.25);
+    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.4);
+  });
+  it('degenerate dimensions render sharp (0) instead of propagating NaN', () => {
+    expect(wallCornerRadius([0, 2.2, 1.4])).toBe(0);
+    expect(wallCornerRadius([-6, 2.2, 1.4])).toBe(0);
+    expect(wallCornerRadius([Number.NaN, 2.2, 1.4])).toBe(0);
+    expect(wallCornerRadius([6, Infinity, 1.4])).toBe(0);
   });
 });
 

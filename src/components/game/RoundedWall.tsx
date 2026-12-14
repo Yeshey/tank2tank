@@ -1,5 +1,5 @@
 import { RoundedBox } from '@react-three/drei';
-import { WALL_COLOR } from '../../constants';
+import { WALL_COLOR, wallCornerRadius } from '../../constants';
 
 interface RoundedWallProps {
   position: [number, number, number];
@@ -8,7 +8,7 @@ interface RoundedWallProps {
 
 /** Thick rounded studio maze wall (visual only; collider owned by MazeField). */
 export function RoundedWall({ position, size }: RoundedWallProps) {
-  const radius = Math.min(0.32, size[0] / 4, size[2] / 4, size[1] / 2);
+  const radius = wallCornerRadius(size);
   return (
     <RoundedBox args={size} radius={radius} smoothness={3} position={position} castShadow receiveShadow>
       <meshStandardMaterial color={WALL_COLOR} metalness={0.05} roughness={0.85} />

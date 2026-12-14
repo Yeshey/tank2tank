@@ -734,6 +734,26 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // unit test in constants.test.ts).
 export const WALL_COLOR = '#adb4be';
 
+/** Corner radius cap for maze walls (world units). QA P3 @002970d: the old
+ *  hardcoded 0.32 in RoundedWall read slab-like / squarer than the reference's
+ *  chunky bullnose walls. 0.55 on the canonical 1.4u-thick, 2.2u-tall wall is
+ *  ~39% of thickness (and below the 0.7 half-thickness a RoundedBox allows),
+ *  so walls get a visibly rounded top/end profile without becoming capsules.
+ *  Single-sourced here like WALL_COLOR so the look is unit-pinnable. */
+export const WALL_CORNER_RADIUS = 0.55;
+
+/** Effective RoundedBox radius for a wall of `size` [sx, sy, sz]: the cap
+ *  clamped to half the smallest side (a RoundedBox radius above that is
+ *  invalid geometry). Any non-finite / non-positive dimension yields 0
+ *  (sharp box) instead of propagating NaN into the geometry — a degenerate
+ *  wall renders sharp for that frame rather than vanishing. */
+export function wallCornerRadius(size: readonly [number, number, number]): number {
+  const [sx, sy, sz] = size;
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) return 0;
+  if (sx <= 0 || sy <= 0 || sz <= 0) return 0;
+  return Math.min(WALL_CORNER_RADIUS, sx / 2, sy / 2, sz / 2);
+}
+
 // =====================================================================
 // Mini-map (NEW)
 // =====================================================================

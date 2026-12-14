@@ -583,46 +583,51 @@ describe('name tag fade (visible flip eases instead of snapping)', () => {
     // Regression: visible={!isMoving} snapped the sprite off in one frame
     // the instant the tank moved (and on in one frame when it parked) —
     // the 3D twin of the notice (#29953569) / kill-feed (#29953571)
-    // snap-offs. Opacity at the flip instant must still be the START
-    // value, strictly between inside the window, and pinned at the end
-    // value once the window elapses.
+    // snap-offs. `visible` is the POST-flip target (PlayerNameTag stamps
+    // the flip, then samples with the NEW visible): flipping to driving
+    // (visible=false) must start from the pre-flip 1 and ease to 0, and
+    // flipping to parked (visible=true) the mirror. #29953572 inverted
+    // this (start==target) — every flip faded the wrong way and settled
+    // inverted; only no-flip steady states looked right. Now age 0 =
+    // pre-flip value, pinned at the target once the window elapses.
     const fade = NAME_TAG_FADE_SECONDS;
     expect(fade).toBeGreaterThan(0);
-    expect(nameTagOpacity(0, false)).toBe(0); // hidden tag starts at 0
+    expect(nameTagOpacity(0, false)).toBe(1); // was showing (parked)
     expect(nameTagOpacity(fade / 2, false)).toBeCloseTo(0.5);
-    expect(nameTagOpacity(fade, false)).toBe(1);
-    expect(nameTagOpacity(fade * 3, false)).toBe(1);
+    expect(nameTagOpacity(fade, false)).toBe(0);
+    expect(nameTagOpacity(fade * 3, false)).toBe(0);
     // the reverse direction (parked again -> tag returns) mirrors it
-    expect(nameTagOpacity(0, true)).toBe(1);
+    expect(nameTagOpacity(0, true)).toBe(0);
     expect(nameTagOpacity(fade / 2, true)).toBeCloseTo(0.5);
-    expect(nameTagOpacity(fade, true)).toBe(0);
-    expect(nameTagOpacity(fade * 3, true)).toBe(0);
+    expect(nameTagOpacity(fade, true)).toBe(1);
+    expect(nameTagOpacity(fade * 3, true)).toBe(1);
     // monotone in both directions
-    let prevOut = -Infinity;
-    let prevIn = Infinity;
+    let prevOut = Infinity;
+    let prevIn = -Infinity;
     for (let a = 0; a <= fade * 2; a += fade / 4) {
       const out = nameTagOpacity(a, false);
       const inn = nameTagOpacity(a, true);
-      expect(out).toBeGreaterThanOrEqual(prevOut);
-      expect(inn).toBeLessThanOrEqual(prevIn);
+      expect(out).toBeLessThanOrEqual(prevOut);
+      expect(inn).toBeGreaterThanOrEqual(prevIn);
       prevOut = out;
       prevIn = inn;
     }
   });
 
-  it('invalid-input policy matches noticeOpacity: glitch age holds start, +Infinity lands on end', () => {
-    // NaN/negative/-Infinity age = transient glitch -> START opacity, so a
-    // just-flipped tag never pops to the opposite end for a frame.
-    expect(nameTagOpacity(Number.NaN, false)).toBe(0);
-    expect(nameTagOpacity(-5, false)).toBe(0);
-    expect(nameTagOpacity(-Infinity, false)).toBe(0);
-    expect(nameTagOpacity(Number.NaN, true)).toBe(1);
-    expect(nameTagOpacity(-5, true)).toBe(1);
-    // +Infinity = fully elapsed -> END opacity (unified policy, #29953568)
-    expect(nameTagOpacity(Infinity, false)).toBe(1);
-    expect(nameTagOpacity(Infinity, true)).toBe(0);
+  it('invalid-input policy matches noticeOpacity: glitch age holds pre-flip, +Infinity lands on target', () => {
+    // NaN/negative/-Infinity age = transient glitch -> PRE-FLIP opacity, so
+    // a just-flipped tag never pops to the target end for a frame.
+    expect(nameTagOpacity(Number.NaN, false)).toBe(1);
+    expect(nameTagOpacity(-5, false)).toBe(1);
+    expect(nameTagOpacity(-Infinity, false)).toBe(1);
+    expect(nameTagOpacity(Number.NaN, true)).toBe(0);
+    expect(nameTagOpacity(-5, true)).toBe(0);
+    // +Infinity = fully elapsed -> target opacity (unified policy, #29953568)
+    expect(nameTagOpacity(Infinity, false)).toBe(0);
+    expect(nameTagOpacity(Infinity, true)).toBe(1);
     // invalid fade (NaN/±Infinity/negative) falls back to the default
     // window, never to never-fade; a deliberate 0 keeps the legacy hard cut
+    // (target value immediately)
     expect(nameTagOpacity(NAME_TAG_FADE_SECONDS / 2, false, Number.NaN)).toBeCloseTo(0.5);
     expect(nameTagOpacity(NAME_TAG_FADE_SECONDS / 2, false, Infinity)).toBeCloseTo(0.5);
     expect(nameTagOpacity(NAME_TAG_FADE_SECONDS / 2, false, -1)).toBeCloseTo(0.5);
@@ -632,18 +637,21 @@ describe('name tag fade (visible flip eases instead of snapping)', () => {
 
   it('nameTagOpacityAt ages on the performance clock and clamps mixed-clock stamps to fresh', () => {
     // Component wiring: stamp the flip, sample later on the same clock.
-    expect(nameTagOpacityAt(100, 100, false)).toBe(0);
+    // Target driving (visible=false): pre-flip 1 -> 0 over the window.
+    expect(nameTagOpacityAt(100, 100, false)).toBe(1);
     expect(nameTagOpacityAt(100, 100 + NAME_TAG_FADE_SECONDS / 2, false)).toBeCloseTo(0.5);
-    expect(nameTagOpacityAt(100, 100 + NAME_TAG_FADE_SECONDS, false)).toBe(1);
-    expect(nameTagOpacityAt(100, 200, true)).toBe(0);
-    // mixed-clock / poisoned stamps clamp to age 0 (start), never pop to end
-    expect(nameTagOpacityAt(100, 3, false)).toBe(0);
-    expect(nameTagOpacityAt(Number.NaN, 100, false)).toBe(0);
-    expect(nameTagOpacityAt(100, Number.NaN, false)).toBe(0);
+    expect(nameTagOpacityAt(100, 100 + NAME_TAG_FADE_SECONDS, false)).toBe(0);
+    // Target parked (visible=true): pre-flip 0 -> 1.
+    expect(nameTagOpacityAt(100, 200, true)).toBe(1);
+    // mixed-clock / poisoned stamps clamp to age 0 (pre-flip), never pop to target
+    expect(nameTagOpacityAt(100, 3, false)).toBe(1);
+    expect(nameTagOpacityAt(Number.NaN, 100, false)).toBe(1);
+    expect(nameTagOpacityAt(100, Number.NaN, false)).toBe(1);
     // non-finite `now` clamps to age 0 inside noticeAgeSeconds (the shared
-    // age helper treats a poisoned clock as "just flipped" -> start value,
-    // same policy as killFeedNextWakeMs #29953571) — the +Infinity=expired
-    // rule applies to the AGE input of nameTagOpacity itself, covered above
-    expect(nameTagOpacityAt(100, Infinity, false)).toBe(0);
+    // age helper treats a poisoned clock as "just flipped" -> pre-flip
+    // value, same policy as killFeedNextWakeMs #29953571) — the
+    // +Infinity=elapsed rule applies to the AGE input of nameTagOpacity
+    // itself, covered above
+    expect(nameTagOpacityAt(100, Infinity, false)).toBe(1);
   });
 });

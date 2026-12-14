@@ -188,6 +188,18 @@ export function __resetDynamicBootstrapCacheForTests(): void {
 }
 
 /**
+ * QA BUG-19 (@23f5bdc): is this multiaddr a plain (insecure) WebSocket
+ * addr? A `/ws` segment followed by `/` or end-of-addr — `/wss/` does
+ * NOT match (the char after `ws` is `s`). Browsers block `ws://` dials
+ * from HTTPS origins as Mixed Content and log a console error per
+ * attempt, so on HTTPS an insecure-ws addr can never connect and must
+ * never be attempted on ANY dial path. Pure + unit-tested.
+ */
+export function isInsecureWsAddr(addr: string): boolean {
+  return /\/ws(\/|$)/.test(addr);
+}
+
+/**
  * Drop insecure `ws://` bootstrap addrs on secure origins: browsers
  * block that dial as Mixed Content, so attempting it only adds console
  * noise and a stuck-forever 'connecting' state next to a working
@@ -196,7 +208,25 @@ export function __resetDynamicBootstrapCacheForTests(): void {
  */
 export function usableBootstrap(list: string[], protocol: string | undefined): string[] {
   if (protocol !== 'https:') return list;
-  return list.filter((ma) => !ma.includes('/ws/p2p/') && !ma.endsWith('/ws'));
+  return list.filter((ma) => !isInsecureWsAddr(ma));
+}
+
+/**
+ * QA BUG-19: connection-gater predicate — deny a dial iff the page is
+ * HTTPS and the target addr is insecure `ws://`. Wired into
+ * `connectionGater.denyDialMultiaddr` (libp2p's DialQueue consults the
+ * gater for EVERY dial — bootstrap, peerstore/identify redials,
+ * pubsub-peer-discovery, Bitswap — code-verified in installed
+ * libp2p@3.5.6 `dial-queue.js`). This replaces our blanket
+ * `denyDialMultiaddr: () => false` (kept only to allow private/
+ * Tailscale dials), which had also disabled libp2p's browser default
+ * of denying insecure WebSockets — so peerstore addrs for Kubo's
+ * `/tcp/4002/ws` swarm addr were attempted from HTTPS gateway pages
+ * and logged Mixed Content console errors every session even though
+ * the filtered bootstrap list never contained them. Pure + tested.
+ */
+export function shouldDenyDial(addr: string, protocol: string | undefined): boolean {
+  return protocol === 'https:' && isInsecureWsAddr(addr);
 }
 
 /** Kubo peer id — connections to it are 'relay', everyone else is a player. */
@@ -621,8 +651,12 @@ export function createNetClient(
         // never completes simply times out here instead of aborting us.
         connectionManager: { inboundUpgradeTimeout: 60_000 },
         // Private/Tailscale addresses are dialled deliberately (bootstrap).
+        // QA BUG-19: but insecure ws:// addrs are DENIED on HTTPS origins
+        // (see shouldDenyDial) — the DialQueue gater covers every dial
+        // path, not just the filtered bootstrap list, so no Mixed
+        // Content console errors from peerstore/identify redials.
         connectionGater: {
-          denyDialMultiaddr: () => false,
+          denyDialMultiaddr: (ma) => shouldDenyDial(ma.toString(), pageProtocol),
           denyDialPeer: () => false,
         },
         peerDiscovery: [

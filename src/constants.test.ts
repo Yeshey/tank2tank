@@ -1282,6 +1282,44 @@ describe('short landscape phone touch layout (844x390)', () => {
     const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
     expect(scene).toContain('__tank2tankInjectRemotes');
   });
+
+  it('touch kill-feed line cap keeps the downward stack off the HP pill (#29953652)', () => {
+    // The feed (top-anchored, gap:5 column) stacks DOWNWARD from
+    // killFeedTopPx with no height budget — the same growth class as
+    // the scoreboard cap above, but on the KILL-rate axis: a busy
+    // fight pushes lines every few seconds up to KILL_FEED_MAX=4.
+    // Line pitch derived from the shipped pill geometry (fontSize 12
+    // + padding 4px*2 + border ~2 + line-height ~15 ≈ 26px pill +
+    // 5px gap = 31px pitch, conservative):
+    //  - landscape: top 60, HP pill top = 390-196( bottom)-~56(height)
+    //    ≈ 138. Uncapped 4 lines bottom at 60+4*31=184 > 138 (OVER
+    //    the HP pill); capped 2 lines bottom at 122 < 138 with margin.
+    //  - portrait: top 162, lifted HP/radar tops at 844-280=564.
+    //    All 4 lines bottom at 286 << 564 — desktop cap ships as-is.
+    // State still holds KILL_FEED_MAX lines (pushKillFeedEntry);
+    // only the touch RENDER slices (newest-first) — desktop feed
+    // behaviour and the 5s expiry are unchanged.
+    const p = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });
+    const l = touchLayoutCss({ viewportWidthPx: 844, viewportHeightPx: 390 });
+    expect(l.killFeedMaxLines).toBe(2);
+    expect(p.killFeedMaxLines).toBe(KILL_FEED_MAX);
+    const PITCH = 31;
+    const feedBottom = (top: number, lines: number) => top + lines * PITCH - 5; // last line: no trailing gap
+    // Landscape HP pill top: height bottom offset 196 + pill height
+    // (~56: labels + two bars + padding) => top ≈ 390-196-56=138.
+    const hpTopLandscape = 390 - l.hpBottomPx - 56;
+    expect(feedBottom(l.killFeedTopPx, l.killFeedMaxLines)).toBeLessThan(hpTopLandscape);
+    // Negative control in arithmetic: the uncapped desktop cap breaches.
+    expect(feedBottom(l.killFeedTopPx, KILL_FEED_MAX)).toBeGreaterThan(hpTopLandscape);
+    // Portrait: full desktop cap clears the lifted HP/radar row.
+    expect(feedBottom(p.killFeedTopPx, p.killFeedMaxLines)).toBeLessThan(844 - p.hpBottomPx);
+    // Source guards: Hud slices by the cap on touch only; GameScene
+    // exposes the burst-injection surface for the E2E proof.
+    const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
+    expect(hud).toContain('css.killFeedMaxLines');
+    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(scene).toContain('__tank2tankInjectKillFeed');
+  });
 });
 
 describe('homeScreenScale (entry screen fit on short viewports)', () => {

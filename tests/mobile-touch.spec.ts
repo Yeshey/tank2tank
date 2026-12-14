@@ -1449,3 +1449,62 @@ for (const cfg of [
     });
   });
 }
+
+// Kill-feed burst (same growth class as the scoreboard cap above, on
+// the kill-rate axis): the feed stacks DOWNWARD from killFeedTopPx
+// with no height budget, so the shipped 4 lines bottomed out over
+// the landscape HP pill (60 + 4*31 ≈ 184 > HP top ~138). Inject a
+// burst of feed lines through the REAL pushFeed path
+// (__tank2tankInjectKillFeed): portrait renders all 4 (desktop cap,
+// cleared by geometry), landscape renders only the newest 2 — and
+// the whole HUD stays non-overlapping with the feed up. Negative
+// control: render cap reverted renders 4 landscape lines over the
+// HP pill — fails the overlap check here.
+for (const cfg of [
+  { name: '390x844', width: 390, height: 844, expectLines: 4, shot: 'test-results/mobile-killfeed-390x844.png' },
+  { name: '844x390', width: 844, height: 390, expectLines: 2, shot: 'test-results/mobile-killfeed-844x390.png' },
+]) {
+  test.describe(`mobile kill-feed burst ${cfg.name}`, () => {
+    test.use({ viewport: { width: cfg.width, height: cfg.height }, hasTouch: true, isMobile: true });
+
+    test(`mobile ${cfg.name}: kill burst stays capped, HUD non-overlapping`, async ({ page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+      page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+
+      await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+      await page.getByPlaceholder('Tank Commander').fill('FeedTank');
+      await page.getByRole('button', { name: 'Start Game' }).tap();
+      await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+
+      const injected = await page.evaluate(() => {
+        const w = window as unknown as { __tank2tankInjectKillFeed?: (n: number) => number };
+        return w.__tank2tankInjectKillFeed ? w.__tank2tankInjectKillFeed(8) : -1;
+      });
+      expect(injected, '__tank2tankInjectKillFeed surface missing (diagnostic wiring reverted?)').toBe(8);
+      await expect.poll(async () => page.getByTestId('kill-feed-line').count(), { timeout: 15_000 }).toBeGreaterThanOrEqual(cfg.expectLines);
+      expect(await page.getByTestId('kill-feed-line').count(), `kill-feed rendered lines at ${cfg.name}`).toBe(cfg.expectLines);
+
+      // The feed container itself must not run over the HP pill (and
+      // the generic checker covers every other pair).
+      const feedVsHp = await page.evaluate(() => {
+        const feed = document.querySelector('[data-testid="kill-feed"]')?.getBoundingClientRect();
+        const hp = document.querySelector('[data-testid="hp-pill"]')?.getBoundingClientRect();
+        if (!feed || !hp) return 'missing feed/hp box';
+        return feed.bottom <= hp.top ? '' : `kill-feed bottom ${feed.bottom.toFixed(0)} over hp-pill top ${hp.top.toFixed(0)}`;
+      });
+      expect(feedVsHp, feedVsHp).toBe('');
+
+      await expectNonOverlappingHud(page, cfg.width, cfg.height);
+      // Wait for the 3D scene to actually render before the eyeball
+      // shot (the Suspense fallback is a "Loading 3D Scene..." text
+      // screen that passes every DOM assert above -- a white shot
+      // proves nothing, #29953652).
+      await page.waitForTimeout(2500);
+      await page.screenshot({ path: cfg.shot });
+      const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+      expect(real, real.join('\n')).toEqual([]);
+    });
+  });
+}

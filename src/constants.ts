@@ -1571,6 +1571,17 @@ export interface TouchLayoutCss {
     *  more players joined, the more HUD the phone lost. Unit + E2E
     *  invariant (11 injected players, both orientations). */
   scoreboardMaxRows: number;
+  /** max kill-feed lines rendered in the touch HUD (invalid ->
+   *  unlimited, like scoreboardMaxRows). The feed is top-anchored
+   *  and stacks DOWNWARD from killFeedTopPx with no height budget,
+   *  so the shipped KILL_FEED_MAX=4 lines (~31px pitch: ~26px pill
+   *  + 5px gap) bottom out at ~60+4*31=184 landscape — over the HP
+   *  pill top (390-196-~56=138). Portrait (top 162, lifted HP/radar
+   *  tops at 844-280=564) fits all 4 at the desktop cap. The state
+   *  still holds all KILL_FEED_MAX lines (pushKillFeedEntry), so a
+   *  rotate to a roomier layout (or a line expiring) reveals the
+   *  newest lines again. Unit + E2E invariant, both orientations. */
+  killFeedMaxLines: number;
 }
 
 /** Compact HomeScreen (.home-screen-box) scale for the entry screen.
@@ -1641,6 +1652,9 @@ export function touchLayoutCss(probe?: {
       // 4+ players rebuild this exact height instead of covering the
       // radar below (top:120).
       scoreboardMaxRows: 3,
+      // 2 lines: bottom = 60 + 2*31 = 122, clear of the HP pill top
+      // (~138) with margin; a 3rd line (153) would hit it.
+      killFeedMaxLines: 2,
     };
   }
   return {
@@ -1663,6 +1677,9 @@ export function touchLayoutCss(probe?: {
     // was clearanced against); the `+N more` count rides inside the
     // header line so 4+ players fold without adding a row.
     scoreboardMaxRows: 3,
+    // 4 lines (the desktop cap) fit portrait: bottom = 162 + 4*31 =
+    // 286, far above the lifted HP/radar tops (844-280=564).
+    killFeedMaxLines: KILL_FEED_MAX,
   };
 }
 

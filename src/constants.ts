@@ -38,10 +38,13 @@ export const BODY_HEIGHT = 0.62; // Keep base height
 export const BODY_DEPTH = 2.05;
 export const BODY_EDGE_RADIUS = 0.22; // chunky toy fillet (reference hull)
 export const BODY_SMOOTHNESS = 4;
-/** Sky-blue local-player hull colour (reference) — single source for
+/** Saturated toy-blue local-player hull colour — single source for
  *  Tank/TankModel defaults and the HUD HP bar (was a dead export while
- *  all three hardcoded '#5dade2'; #29953622 Lane 1). */
-export const TANK_HULL_COLOR = '#1e88e5';
+ *  all three hardcoded '#5dade2'; #29953622 Lane 1). Deepened
+ *  #1e88e5 -> #0b6fd4 (#29953673 Lane 1, TOP MISSION A): under the
+ *  pale studio rig the old value washed out to sky-blue at overview
+ *  zoom, far paler than the reference tank's saturated blue. */
+export const TANK_HULL_COLOR = '#0b6fd4';
 
 export const TURRET_RADIUS = 0.5;
 export const TURRET_HEIGHT = 0.55;
@@ -51,13 +54,24 @@ export const TURRET_HEIGHT = 0.55;
  *  literals bypassing constants — single-sourced #29953623 Lane 1). */
 export const BARREL_COLOR = '#3c434c';
 export const MUZZLE_BORE_COLOR = '#0b0d10';
-export const BARREL_RADIUS = 0.16;
-export const BARREL_LENGTH = 0.78;
+/** Short thick barrel (#29953673 Lane 1, TOP MISSION A): the reference
+ *  cannon is a stubby fat tube barely longer than the turret is deep;
+ *  ours read as a long thin stick at overview zoom. Radius 0.16->0.19,
+ *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
+ *  muzzle world pos moves with the mesh, shell spawn math is separate. */
+export const BARREL_RADIUS = 0.19;
+export const BARREL_LENGTH = 0.62;
 export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box
 export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH);
 
 // --- Wheel Dimensions (New) ---
-export const WHEEL_RADIUS = 0.24;
+/** Smaller road wheels (#29953673 Lane 1, TOP MISSION A): reference
+ *  wheels are small pale discs tucked inside the charcoal pod (rim
+ *  well inside the pod outline); at 0.24r ours bulged past the pod
+ *  silhouette and read as rollers. 0.24->0.19 (≈40% of the 0.52u pod
+ *  height — rim stays inside the pod face). WHEEL_Y_OFFSET /
+ *  WHEEL_HUB_RADIUS / WHEEL_SPIN_PER_SPEED all derive from this. */
+export const WHEEL_RADIUS = 0.19;
 export const WHEEL_THICKNESS = 0.15; // How wide the wheel is
 // 5 road wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
 // (the old unused spacing export was deleted — the array is the
@@ -95,7 +109,11 @@ export const WHEEL_HUB_COLOR = '#3a4048';
 export const WHEEL_HUB_RADIUS = WHEEL_RADIUS * 0.45;
 export const WHEEL_HUB_PROTRUSION = 0.04; // hub cap stands this proud of the wheel disc face
 export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION;
-export const PLAYER_COLORS = ['#1e88e5', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3'];
+// PLAYER_COLORS[0] is the hull colour GameScene actually paints for
+// the local player (TankModel default TANK_HULL_COLOR only covers the
+// no-prop path) — the two must stay identical inside the family.
+// #29953673 Lane 1: #1e88e5 -> #0b6fd4 (see TANK_HULL_COLOR).
+export const PLAYER_COLORS = ['#0b6fd4', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3'];
 
 // --- Combat ---
 export const MAX_HP = 100;
@@ -466,8 +484,10 @@ export const SPRING_ROLL_MAX = 0.14;
 export const SPRING_BOB_MAX = 0.06;
 export const SPRING_BOB_FULL_SPEED_UPS = 10;
 export const SPRING_ACCEL_CLAMP_UPS2 = 40;
-/** Road wheels spin by ground speed / radius (rad). */
-export const WHEEL_SPIN_PER_SPEED = 1 / 0.24;
+/** Road wheels spin by ground speed / radius (rad) — derived from
+ *  WHEEL_RADIUS so wheel size and spin rate cannot drift apart
+ *  (#29953673 Lane 1). */
+export const WHEEL_SPIN_PER_SPEED = 1 / WHEEL_RADIUS;
 
 export interface SpringState { x: number; v: number }
 
@@ -1522,7 +1542,7 @@ export const MINIMAP_VIEW_RANGE_RADIUS = 55; // Radar range in world units
 // #c9ced6 on a white disc washed out). Wall grey now sits well below the
 // white background (pinned by unit test) so the maze reads on the radar;
 // background keeps the near-white disc look the hardcoded fill already had.
-export const MINIMAP_PLAYER_DOT_COLOR = '#1e88e5';
+export const MINIMAP_PLAYER_DOT_COLOR = '#0b6fd4'; // = PLAYER_COLORS[0] / TANK_HULL_COLOR family (#29953673)
 export const MINIMAP_PLAYER_DOT_SIZE_PX = 10; // centre-dot diameter (radius 5, as before)
 export const MINIMAP_WALL_DOT_COLOR = '#788597'; // mid grey walls on the white radar disc
 export const MINIMAP_WALL_DOT_MIN_SIZE_PX = 3;

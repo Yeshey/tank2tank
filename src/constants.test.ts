@@ -12,6 +12,9 @@ import {
   WALL_CORNER_RADIUS,
   TANK_HULL_COLOR,
   AMBER_COLOR,
+  STATUS_ERROR_COLOR,
+  STATUS_ERROR_TEXT_COLOR,
+  STATUS_OK_COLOR,
   SHELL_COLOR,
   SHELL_EMISSIVE_COLOR,
   BARREL_COLOR,
@@ -1441,6 +1444,27 @@ describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
   });
 });
 
+describe('HUD status colours + design aspect single-source (#29953624 Lane 1)', () => {
+  it('published status literals are byte-identical to the retired Hud private ones (zero visual change)', () => {
+    expect(STATUS_ERROR_COLOR).toBe('#e74c3c');
+    expect(STATUS_OK_COLOR).toBe('#2ecc71');
+    expect(STATUS_ERROR_TEXT_COLOR).toBe('#c0392b');
+    // The HP-low/error red deliberately matches the tank-burst red value
+    // (independent constants: either can restyle without the other).
+    expect(STATUS_ERROR_COLOR).toBe(BURST_TANK_COLOR);
+  });
+  it('CAMERA_DESIGN_ASPECT is the single 16/9 source (no private restatements)', () => {
+    expect(CAMERA_DESIGN_ASPECT).toBeCloseTo(16 / 9);
+    const src = readFileSync(resolve(process.cwd(), 'src/constants.ts'), 'utf8');
+    // Exactly one declaration; the half-extents default argument and the
+    // sun-shadow invalid-aspect fallback consume it, never restate it.
+    expect(src.match(/export const CAMERA_DESIGN_ASPECT = 16 \/ 9;/g)).toHaveLength(1);
+    expect(src).toContain('aspectRatio = CAMERA_DESIGN_ASPECT');
+    expect(src).toContain(': CAMERA_DESIGN_ASPECT;');
+    expect(src).not.toContain('const designAspect = 16 / 9');
+  });
+});
+
 describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
   it('published literals are byte-identical to the retired private ones (zero visual change)', () => {
     expect(AMBER_COLOR).toBe('#f5c542');
@@ -1456,7 +1480,7 @@ describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
       ['src/components/game/Shells.tsx', ['SHELL_COLOR', 'SHELL_EMISSIVE_COLOR'], ["'#f5c542'", '"#f5c542"', '"#f39c12"']],
       ['src/components/game/TankModel.tsx', ['BARREL_COLOR', 'MUZZLE_BORE_COLOR'], ["'#3c434c'", '"#3c434c"', '"#0b0d10"']],
       ['src/components/game/Effects.tsx', ['TREAD_MARK_COLOR'], ["'#9aa0a6'", '"#9aa0a6"']],
-      ['src/components/ui/Hud.tsx', ['AMBER_COLOR'], ["'#f5c542'", '"#f5c542"']],
+      ['src/components/ui/Hud.tsx', ['AMBER_COLOR', 'STATUS_ERROR_COLOR', 'STATUS_OK_COLOR', 'STATUS_ERROR_TEXT_COLOR'], ["'#f5c542'", '"#f5c542"', "'#e74c3c'", "'#2ecc71'", "'#c0392b'"]],
     ];
     for (const [rel, imports, literals] of guards) {
       const src = read(rel);

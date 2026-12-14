@@ -1237,6 +1237,51 @@ describe('short landscape phone touch layout (844x390)', () => {
     expect(scene, 'GameScene must feed the touch radar size/position to MiniMap').toContain('touchCss.radarSizePx');
     expect(scene).toContain('touchCss.radarBottomPx');
   });
+  it('touch scoreboard row cap rebuilds the shipped box height in BOTH orientations (#29953650)', () => {
+    // The scoreboard has no max-height: uncapped, every extra player
+    // added a 21px row downward over the P2P pill (portrait) / radar
+    // (landscape) — the shipped E2E overlap checks only ever saw 3
+    // local rows (the two dummies + me). touchLayoutCss now caps the
+    // rendered rows; the arithmetic below pins the capped box to the
+    // shipped heights the clearances were designed against
+    // (portrait: top 14 + 97 = 111 -> p2pTopPx 118; landscape: same
+    // 111 -> radar top 120).
+    const p = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });
+    const l = touchLayoutCss({ viewportWidthPx: 844, viewportHeightPx: 390 });
+    expect(p.scoreboardMaxRows).toBe(3); // header-line overflow, see below
+    expect(l.scoreboardMaxRows).toBe(3);
+    // Row pitch derived from the SHIPPED geometry, not guessed: the
+    // 3-row box bottom is 111px (the clearance constants were built
+    // against it: `p2pTopPx > 111`, landscape radar test >= 115).
+    // Box bottom = top 14 + padding 10 + header ~19.4 + rows*PITCH =>
+    // PITCH = (111-43.4)/3 ≈ 22.5px (conservative 23 below).
+    // DESIGN (forced by this arithmetic): cap = 3 in BOTH orientations
+    // and the overflow count rides INSIDE the header line — a separate
+    // `+N more` row-line would make the capped box 4 lines (bottom
+    // ~135), breaching p2pTopPx 118 and the landscape radar top 120.
+    // So the capped box rebuilds the EXACT shipped 3-row height at
+    // any player count; only the header gains `+N`.
+    const ROW_PX = 23;
+    const boxBottom = (rows: number) => 14 + 10 + 19.4 + rows * ROW_PX;
+    for (const total of [4, 11, 25]) { // all over the cap
+      const renderedRows = Math.min(total, 3); // header-line overflow adds NO row
+      // <=115 (not <=111): pitch 23 is conservative vs the derived
+      // 22.5, so bb(3)=112.4 — still 5.6px clear of p2pTopPx 118 and
+      // 7.6px clear of the landscape radar top 120.
+      expect(boxBottom(renderedRows), `portrait ${total} players`).toBeLessThanOrEqual(p.p2pTopPx); // clears the p2p pill
+      expect(boxBottom(renderedRows), `landscape ${total} players`).toBeLessThanOrEqual(390 - l.radarBottomPx - l.radarSizePx); // clears radar top 120
+    }
+    // Negative control in arithmetic: uncapped heights breach.
+    expect(boxBottom(4)).toBeGreaterThan(118); // portrait 4 players uncapped hits the p2p pill
+    expect(boxBottom(4)).toBeGreaterThan(120); // landscape 4 players uncapped hits the radar
+    // Source guard: Hud slices by the cap and renders the header-line
+    // overflow count; GameScene exposes the injection surface.
+    const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
+    expect(hud).toContain('css.scoreboardMaxRows');
+    expect(hud).toContain('scoreboard-more');
+    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(scene).toContain('__tank2tankInjectRemotes');
+  });
 });
 
 describe('homeScreenScale (entry screen fit on short viewports)', () => {

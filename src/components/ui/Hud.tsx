@@ -127,10 +127,27 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
         <span style={{ opacity: 0.6, fontSize: 12 }}>LV. 1 · FAST</span>
       </div>
 
-      {/* top-right scoreboard */}
+      {/* top-right scoreboard — row-capped on touch layouts: the box
+          has no max-height, so every extra player used to add a row
+          downward over the P2P pill (portrait) / radar (landscape).
+          RENDER BUDGET (measured, #29953650): the shipped 3-row box
+          bottom is 111px; p2pTopPx:118 and the landscape radar top
+          (120) were clearanced against exactly that. So the cap is 3
+          rows and the overflow count rides INSIDE the header line
+          (`SCOREBOARD +8`) — adding a separate `+N more` row-line
+          would rebuild the box 23px taller (bottom ~134) and breach
+          both clearances, reintroducing the overlap by construction.
+          Desktop keeps every row (space is not scarce there).
+          The local player is always shown (scores[0] by construction:
+          fighters then remotes), so a truncated lobby still names me. */}
       <div data-testid="scoreboard" style={{ ...pill, position: 'absolute', top: 'max(14px, env(safe-area-inset-top))', right: 'max(14px, env(safe-area-inset-right))', borderRadius: 18, minWidth: touchLayout ? css.scoreboardMinWidthPx : 168, ...(touchLayout ? { padding: '5px 10px' } : {}) }}>
-        <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, opacity: 0.55, marginBottom: 4 }}>SCOREBOARD</div>
-        {scores.map((s) => (
+        <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, opacity: 0.55, marginBottom: 4, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+          <span>SCOREBOARD</span>
+          {touchLayout && scores.length > css.scoreboardMaxRows && (
+            <span data-testid="scoreboard-more">+{scores.length - css.scoreboardMaxRows}</span>
+          )}
+        </div>
+        {(touchLayout ? scores.slice(0, Number.isFinite(css.scoreboardMaxRows) && css.scoreboardMaxRows > 0 ? css.scoreboardMaxRows : scores.length) : scores).map((s) => (
           <div key={s.name} data-player={s.name} data-hp={s.hp} data-alive={s.alive ? '1' : '0'} data-kills={s.kills} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13, padding: '1px 0' }}>
             <span>
               <span style={{ display: 'inline-block', width: 9, height: 9, borderRadius: 3, background: s.color, marginRight: 7 }} />

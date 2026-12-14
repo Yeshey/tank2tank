@@ -300,6 +300,34 @@ export function GameScene({ playerName }: GameSceneProps) {
     return () => { delete w.__tank2tankRemoteShellHit; };
   }, []);
 
+  // Scoreboard-growth diagnostic (same class as __tank2tankInjectHit):
+  // inject N synthetic remote `state` messages through the REAL handler
+  // so E2E can prove the touch scoreboard stays row-capped (and HUD
+  // non-overlapping) in a busy arena — a second browser per peer would
+  // be needed otherwise. Synthetic ids are unparseable peer ids (they
+  // pass canonicalisation unchanged) far outside handleRemoteMessage's
+  // self-echo guard. The roster prune (REMOTE_TIMEOUT_MS) clears them
+  // like any silent peer, so the injection is self-limiting.
+  useEffect(() => {
+    const w = window as unknown as {
+      __tank2tankInjectRemotes?: (count: number) => number;
+    };
+    w.__tank2tankInjectRemotes = (count: number): number => {
+      if (!Number.isFinite(count) || count <= 0) return 0;
+      const n = Math.min(64, Math.floor(count));
+      const t = nowMs();
+      for (let i = 0; i < n; i++) {
+        handleRemoteMessage({
+          kind: 'state', peerId: `e2e-remote-${i}`, seq: seqRef.current++, t,
+          name: `E2E-${i}`, color: '#888888', x: 50 + i * 3, z: 50 + i * 3,
+          hullYaw: 0, turretYaw: 0, speed: 0, hp: MAX_HP, alive: true,
+        }, `e2e-remote-${i}`);
+      }
+      return n;
+    };
+    return () => { delete w.__tank2tankInjectRemotes; };
+  }, [handleRemoteMessage]);
+
   // start/stop the libp2p node for the lifetime of the scene
   useEffect(() => {
     const client = createNetClient(handleRemoteMessage, {});

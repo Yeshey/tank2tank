@@ -84,17 +84,20 @@ export function noticeLifeSeconds(destroyed: boolean): number {
 }
 
 /** Notice opacity at `ageSeconds`: 1 until the fade window, then a linear
- *  ramp to 0 at end-of-life (and 0 past it). Invalid age -> 1 (a fresh
- *  notice must never render invisible); invalid life/fade fall back to
- *  the defaults, fade clamped into [0, life]. */
+ *  ramp to 0 at end-of-life (and 0 past it). Invalid age (NaN/negative)
+ *  -> 1 (a fresh notice must never render invisible); +Infinity age -> 0
+ *  (expired, never stuck full-opacity); invalid life/fade fall back to
+ *  the defaults, fade clamped into [0, life]. Unified invalid-input
+ *  policy with treadOpacity/burstVisual/prune* — see pruneBursts. */
 export function noticeOpacity(
   ageSeconds: number,
   lifeSeconds: number = HIT_NOTICE_LIFE_SECONDS,
   fadeSeconds: number = HIT_NOTICE_FADE_SECONDS,
 ): number {
-  if (!Number.isFinite(ageSeconds) || ageSeconds < 0) return 1;
-  const life = lifeSeconds > 0 ? lifeSeconds : HIT_NOTICE_LIFE_SECONDS;
+  const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : HIT_NOTICE_LIFE_SECONDS;
   const fade = Math.min(life, Math.max(0, Number.isFinite(fadeSeconds) ? fadeSeconds : HIT_NOTICE_FADE_SECONDS));
+  if (ageSeconds === Infinity) return 0;
+  if (!Number.isFinite(ageSeconds) || ageSeconds < 0) return 1;
   if (ageSeconds >= life) return 0;
   const fadeStart = life - fade;
   if (ageSeconds <= fadeStart) return 1;
@@ -123,25 +126,33 @@ export function nowSeconds(): number {
 }
 
 /** True once a notice of this kind has lived out its life and should be
- *  unmounted. Invalid age -> false (keep showing; never blank the pill
- *  on a clock glitch); invalid life falls back to the default. */
+ *  unmounted. Invalid age (NaN/negative) -> false (keep showing; never
+ *  blank the pill on a clock glitch); +Infinity age -> true (expired);
+ *  invalid life falls back to the default. */
 export function isNoticeExpired(
   ageSeconds: number,
   lifeSeconds: number = HIT_NOTICE_LIFE_SECONDS,
 ): boolean {
+  if (ageSeconds === Infinity) return true;
   if (!Number.isFinite(ageSeconds) || ageSeconds < 0) return false;
-  const life = lifeSeconds > 0 ? lifeSeconds : HIT_NOTICE_LIFE_SECONDS;
+  const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : HIT_NOTICE_LIFE_SECONDS;
   return ageSeconds >= life;
 }
 
-/** Bursts still alive at `nowSeconds` (age < life). Pure; invalid ages kept out. */
+/** Bursts still alive at `nowSeconds` (age < life). Pure.
+ *  Unified invalid-input policy (all expiry helpers in this file):
+ *  invalid life (<=0/NaN/±Infinity) falls back to the default life —
+ *  NEVER to "never expires"; an invalid `now` (NaN/-Infinity, e.g. a
+ *  clock glitch frame) keeps everything for this frame instead of
+ *  wiping the arena, while now=+Infinity correctly expires all. */
 export function pruneBursts<T extends BurstLifetime>(
   bursts: readonly T[],
   nowSeconds: number,
   lifeSeconds: number = IMPACT_BURST_LIFE_SECONDS,
 ): T[] {
-  if (!(lifeSeconds > 0)) return [];
-  return bursts.filter((b) => nowSeconds - b.bornAt < lifeSeconds);
+  const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : IMPACT_BURST_LIFE_SECONDS;
+  if (!Number.isFinite(nowSeconds) && nowSeconds !== Infinity) return [...bursts];
+  return bursts.filter((b) => nowSeconds - b.bornAt < life);
 }
 
 // Tread marks (Effects.TreadMark): the reference shows FAINT PAIRED tracks
@@ -164,24 +175,32 @@ export const TREAD_MARK_LATERAL_OFFSET = BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - 
 
 export interface TreadLifetime { bornAt: number }
 
-/** Treads still alive at `nowSeconds` (age < life). Pure. */
+/** Treads still alive at `nowSeconds` (age < life). Pure. Invalid-input
+ *  policy as in pruneBursts (invalid life -> default; NaN/-Infinity
+ *  `now` keeps all this frame; +Infinity expires all). */
 export function pruneTreads<T extends TreadLifetime>(
   treads: readonly T[],
   nowSeconds: number,
   lifeSeconds: number = TREAD_MARK_LIFE_SECONDS,
 ): T[] {
-  if (!(lifeSeconds > 0)) return [];
-  return treads.filter((t) => nowSeconds - t.bornAt < lifeSeconds);
+  const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : TREAD_MARK_LIFE_SECONDS;
+  if (!Number.isFinite(nowSeconds) && nowSeconds !== Infinity) return [...treads];
+  return treads.filter((t) => nowSeconds - t.bornAt < life);
 }
 
 /** Opacity at `ageSeconds`: full while fresh, linear fade over the last
- *  40% of life, 0 at/past end-of-life. Invalid age -> full (a mark just
- *  dropped by a glitchy clock must not pop in invisible-or-black). */
+ *  40% of life, 0 at/past end-of-life. Invalid age (NaN/negative) ->
+ *  full (a mark just dropped by a glitchy clock must not pop in
+ *  invisible-or-black); +Infinity age -> 0 (expired — the old guard
+ *  returned FULL opacity for Infinity, enshrined by a test, contradicting
+ *  pruneTreads which prunes it the same frame); invalid life -> default.
+ *  Unified policy: see pruneBursts. */
 export function treadOpacity(
   ageSeconds: number,
   lifeSeconds: number = TREAD_MARK_LIFE_SECONDS,
 ): number {
-  const life = lifeSeconds > 0 ? lifeSeconds : TREAD_MARK_LIFE_SECONDS;
+  const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : TREAD_MARK_LIFE_SECONDS;
+  if (ageSeconds === Infinity) return 0;
   if (!Number.isFinite(ageSeconds) || ageSeconds < 0) return TREAD_MARK_OPACITY;
   const age = Math.min(ageSeconds, life);
   const fadeStart = life * 0.6;
@@ -238,13 +257,15 @@ export function treadStripQuaternion(yaw: number): THREE.Quaternion {
 }
 
 /** Pose of a burst at `ageSeconds`: ring expands ease-out while the flash
- *  sphere shrinks and both fade to 0 at end-of-life. NaN/negative age -> t=0. */
+ *  sphere shrinks and both fade to 0 at end-of-life. NaN/negative age ->
+ *  t=0 (fresh); +Infinity age -> t=1 (expired); invalid life -> default.
+ *  Unified policy: see pruneBursts. */
 export function burstVisual(
   ageSeconds: number,
   lifeSeconds: number = IMPACT_BURST_LIFE_SECONDS,
 ): { t: number; opacity: number; ringScale: number; sphereScale: number } {
-  const life = lifeSeconds > 0 ? lifeSeconds : IMPACT_BURST_LIFE_SECONDS;
-  const t = Number.isFinite(ageSeconds) ? Math.min(1, Math.max(0, ageSeconds / life)) : 0;
+  const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : IMPACT_BURST_LIFE_SECONDS;
+  const t = ageSeconds === Infinity ? 1 : Number.isFinite(ageSeconds) ? Math.min(1, Math.max(0, ageSeconds / life)) : 0;
   const easeOut = 1 - (1 - t) * (1 - t);
   return {
     t,

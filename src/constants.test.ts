@@ -108,6 +108,27 @@ describe('impact bursts (expanding flash that fades + expires)', () => {
     expect(pruneBursts([], 10)).toEqual([]);
     expect(pruneBursts(bs, 0.1)).toEqual(bs);
   });
+  it('invalid-input policy: bad life -> default life; NaN now keeps, +Infinity now expires all', () => {
+    // Old code: life<=0 returned [] (wiped the arena on a bad constant);
+    // life=Infinity meant never-expire (permanent litter); now=NaN wiped
+    // everything. Now: invalid life falls back to the default; a NaN/
+    // -Infinity `now` (clock-glitch frame) keeps items this frame, while
+    // now=+Infinity is genuinely past every end-of-life.
+    const bs = [at(0), at(0.2)];
+    expect(pruneBursts(bs, 0.7, Number.NaN)).toEqual([]); // default 0.45 life: ages 0.7/0.5 both past it
+    expect(pruneBursts(bs, 0.7, Infinity)).toEqual([]);
+    expect(pruneBursts(bs, 0.7, 0)).toEqual([]);
+    expect(pruneBursts(bs, 0.7, -1)).toEqual([]);
+    expect(pruneBursts(bs, Number.NaN)).toEqual(bs);
+    expect(pruneBursts(bs, -Infinity)).toEqual(bs);
+    expect(pruneBursts(bs, Infinity)).toEqual([]);
+    const ts2 = [at(0), at(20)];
+    expect(pruneTreads(ts2, 30, Number.NaN)).toEqual([ts2[1]]); // default 14s life
+    expect(pruneTreads(ts2, 30, Infinity)).toEqual([ts2[1]]);
+    expect(pruneTreads(ts2, Number.NaN)).toEqual(ts2);
+    expect(pruneTreads(ts2, -Infinity)).toEqual(ts2);
+    expect(pruneTreads(ts2, Infinity)).toEqual([]);
+  });
   it('wall bursts use the warm amber, not wall-grey-on-wall-grey', () => {
     // QA BUG-14: this test previously asserted only lifetimes while claiming
     // amber — it could not fail if the colour regressed. Assert the REAL
@@ -136,8 +157,16 @@ describe('impact bursts (expanding flash that fades + expires)', () => {
   it('burstVisual clamps invalid/over-age input instead of NaN-ing the scene', () => {
     expect(burstVisual(-1).t).toBe(0);
     expect(burstVisual(Number.NaN).t).toBe(0);
+    expect(burstVisual(-Infinity).t).toBe(0);
     expect(burstVisual(99).t).toBe(1);
     expect(burstVisual(99).opacity).toBe(0);
+    // unified policy: +Infinity age = expired (was wrongly read as fresh t=0)
+    expect(burstVisual(Infinity).t).toBe(1);
+    expect(burstVisual(Infinity).opacity).toBe(0);
+    // invalid life falls back to the default life, never never-expires
+    expect(burstVisual(99, Number.NaN).t).toBe(1);
+    expect(burstVisual(99, Infinity).t).toBe(1);
+    expect(burstVisual(99, 0).t).toBe(1);
   });
 });
 
@@ -170,10 +199,21 @@ describe('tread marks (paired fading tracks, reference trail)', () => {
     }
   });
 
-  it('treadOpacity never NaN/negative on invalid ages', () => {
+  it('treadOpacity never NaN/negative on invalid ages; +Infinity is EXPIRED (0)', () => {
+    // Unified invalid-input policy (see pruneBursts in constants.ts):
+    // NaN/negative age = transient glitch -> fresh/full; +Infinity age is
+    // unambiguously past end-of-life -> 0. The old test asserted FULL
+    // opacity for Infinity (QA P3 residual) while pruneTreads pruned the
+    // same mark the same frame — the rendered value contradicted expiry.
     expect(treadOpacity(-1)).toBe(TREAD_MARK_OPACITY);
     expect(treadOpacity(Number.NaN)).toBe(TREAD_MARK_OPACITY);
-    expect(treadOpacity(Infinity)).toBe(TREAD_MARK_OPACITY);
+    expect(treadOpacity(-Infinity)).toBe(TREAD_MARK_OPACITY);
+    expect(treadOpacity(Infinity)).toBe(0);
+    // invalid life falls back to the default instead of never expiring
+    expect(treadOpacity(999, Number.NaN)).toBe(0);
+    expect(treadOpacity(999, Infinity)).toBe(0);
+    expect(treadOpacity(999, 0)).toBe(0);
+    expect(treadOpacity(0, Number.NaN)).toBe(TREAD_MARK_OPACITY);
   });
 
   it('pair positions straddle the centre laterally, tracking heading (sin,cos)', () => {
@@ -350,12 +390,20 @@ describe('centre hit-notice expiry + fade (no permanent pill)', () => {
     expect(nowSeconds()).toBeGreaterThan(0);
   });
 
-  it('never NaN/negative; invalid age reads as a fresh notice', () => {
+  it('never NaN/negative; invalid age reads as a fresh notice; +Infinity is expired', () => {
     expect(noticeOpacity(Number.NaN)).toBe(1);
     expect(noticeOpacity(-5)).toBe(1);
+    expect(noticeOpacity(-Infinity)).toBe(1);
     expect(isNoticeExpired(Number.NaN)).toBe(false);
     expect(isNoticeExpired(-5)).toBe(false);
+    expect(isNoticeExpired(-Infinity)).toBe(false);
+    // unified policy: a +Infinity age is past every end-of-life, not fresh
+    expect(noticeOpacity(Infinity)).toBe(0);
+    expect(isNoticeExpired(Infinity)).toBe(true);
     expect(noticeOpacity(0.1, 0)).toBeGreaterThanOrEqual(0);
     expect(isNoticeExpired(999, 0)).toBe(true); // invalid life -> default, still expires
+    expect(isNoticeExpired(999, Number.NaN)).toBe(true);
+    expect(isNoticeExpired(999, Infinity)).toBe(true);
+    expect(noticeOpacity(999, Infinity)).toBe(0);
   });
 });

@@ -110,19 +110,32 @@ describe('parseBootstrapJson (dynamic discovery, directive P1-4)', () => {
     const out = parseBootstrapJson({ kuboMultiaddrs: [WT, WRD, '/ip6/2603::1/tcp/4001/p2p/12D3KooW'] });
     expect(out).toEqual([WT, WRD]);
   });
-  // #29953649 (QA BUG-21/24/27): the live :8451 dashboard still publishes a
-  // legacy `tailscaleWssMultiaddr` pointing at the dead :8453 WSS addr
-  // (Serve 404s it). Reading that field resurrected :8453 into every
-  // session even after all three repo sources dropped it. It is NOT read
-  // anymore; the same addr arriving via bootstrap[]/kuboMultiaddrs[] IS
-  // honoured (so a host-revived :8453 re-enters via the authoritative lists).
-  it('does NOT resurrect the dead :8453 addr from legacy tailscaleWssMultiaddr field', () => {
+  // #29953651: earlier slices dropped the dashboard's
+  // `tailscaleWssMultiaddr` (:8453 WSS) believing it dead, based on
+  // plain-GET 404 probes — but 404 on plain GET is NORMAL for a
+  // WebSocket-upgrade endpoint (the human directive warns of exactly
+  // this). Live-probed 2026-12-15: WS upgrade -> 101 Switching
+  // Protocols + `/multistream/1.0.0`, and a real js-libp2p dial to
+  // Kubo over :8453-only succeeds in 352ms. The field is therefore
+  // read again (through the same browser-dialable gate as the lists)
+  // and :8453 is restored in DEFAULT_BOOTSTRAP as the zero-expiry
+  // fallback behind WebTransport.
+  it('honours tailscaleWssMultiaddr from the live dashboard shape (live-probed :8453)', () => {
     const live8451Shape = {
       kuboMultiaddrs: [WT, '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooW', '/ip6/2603::1/udp/4001/quic-v1/p2p/12D3KooW'],
       tailscaleWssMultiaddr: WSS,
     };
-    expect(parseBootstrapJson(live8451Shape)).toEqual([WT]);
-    expect(parseBootstrapJson({ tailscaleWssMultiaddr: WSS })).toEqual([]);
+    expect(parseBootstrapJson(live8451Shape)).toEqual([WT, WSS]);
+    expect(parseBootstrapJson({ tailscaleWssMultiaddr: WSS })).toEqual([WSS]);
+    // still gated: a non-WSS / undialable value in that field is dropped
+    expect(parseBootstrapJson({ tailscaleWssMultiaddr: '/ip6/2603::1/tcp/4001/p2p/12D3KooW' })).toEqual([]);
+    expect(parseBootstrapJson({ tailscaleWssMultiaddr: 42 })).toEqual([]);
+  });
+  it('DEFAULT_BOOTSTRAP carries :8453 WSS second (zero-expiry WT fallback, live-probed)', () => {
+    expect(DEFAULT_BOOTSTRAP[1]).toBe('/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ');
+    expect(DEFAULT_BOOTSTRAP[0]).toContain('/webtransport/');
+    // survives on HTTPS origins (unlike the plain-ws fallback)
+    expect(usableBootstrap(DEFAULT_BOOTSTRAP, 'https:')).toContain(DEFAULT_BOOTSTRAP[1]);
   });
   it('honours the same WSS addr when it arrives via an authoritative list', () => {
     expect(parseBootstrapJson({ bootstrap: [WSS] })).toEqual([WSS]);
@@ -197,14 +210,11 @@ describe('public/bootstrap.json (BUG-13: shipped discovery file)', () => {
 });
 
 // QA BUG-21 (@b425b33): docs/deploy/bootstrap.json had DRIFTED from the
-// other two sources (missing the :8453 WSS addr, notes claiming it
-// "DROPPED" while DEFAULT_BOOTSTRAP + public/bootstrap.json kept it).
-// The :8453 addr is dead host-side (Tailscale Serve 404s it, re-probed
-// 2026-12-14/15), so it was REMOVED from all three sources — every
-// HTTPS session was burning dial attempts on a 404. The zero-expiry
-// fallback returns only when the host actually serves :8453
-// (humanRequests). This guard keeps all three sources byte-equal on
-// the addr list so they can never drift again.
+// other two sources. All three now carry [WebTransport, :8453 WSS,
+// ws-fallback] (:8453 restored #29953651 — live-probed working; an
+// earlier removal rested on plain-GET 404s, which are normal for WS
+// endpoints). This guard keeps all three sources byte-equal on the
+// addr list so they can never drift again.
 describe('docs/deploy/bootstrap.json (BUG-21: third source, no drift)', () => {
   const shipped = JSON.parse(readFileSync(resolve(process.cwd(), 'docs/deploy/bootstrap.json'), 'utf8')) as { bootstrap?: string[]; kuboPeerId?: string };
   it('mirrors DEFAULT_BOOTSTRAP exactly (no drift)', () => {

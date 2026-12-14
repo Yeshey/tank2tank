@@ -209,3 +209,36 @@ test('bootstrap.json ships in the build — joined peer has zero console errors 
     await new Promise<void>((r) => httpsServer.close(() => r()));
   }
 });
+
+// :8453 zero-expiry fallback (#29953651): an earlier slice removed the
+// Tailscale :8453 WSS addr from every bootstrap source believing it
+// dead host-side — the evidence was plain-GET 404 probes, which are
+// NORMAL for a WebSocket-upgrade endpoint (404 on GET; 101 on upgrade;
+// the human directive warns of exactly this misdiagnosis). Live proof
+// 2026-12-15: curl WS-upgrade -> 101 + `/multistream/1.0.0`, and a
+// js-libp2p node dials Kubo over :8453-only in 352ms. This spec pins
+// the browser leg: a peer whose ONLY bootstrap is the :8453 WSS addr
+// (`?bootstrap=` replaces defaults) comes online with a `wss`
+// transport — so the zero-expiry fallback can never silently rot
+// again (it is the addr that survives WebTransport certhash rotation,
+// since Tailscale Serve certs auto-renew).
+test('browser comes online via :8453 WSS-only bootstrap (zero-expiry fallback)', async ({ browser }) => {
+  test.setTimeout(180_000);
+  const WSS_ONLY = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const errs: string[] = [];
+  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
+  await page.goto(`/?bootstrap=${encodeURIComponent(WSS_ONLY)}`);
+  await page.getByPlaceholder('Tank Commander').fill('WssAlpha');
+  await page.getByRole('button', { name: 'Start Game' }).click();
+  await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => {
+    const t = await page.getByTestId('p2p-status').innerText();
+    return /^online:/.test(t) && t.includes('wss');
+  }, { timeout: 90_000, message: 'peer never came online via :8453 WSS-only bootstrap' }).toBe(true);
+  const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+  expect(real, real.join('\n')).toEqual([]);
+  await ctx.close().catch(() => undefined);
+});

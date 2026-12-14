@@ -851,13 +851,24 @@ export function cameraViewHalfExtents(aspectRatio = CAMERA_DESIGN_ASPECT, offset
  *  azimuth (at 0° this is the legacy right=+x, up=-z). Degenerate
  *  top-down offset (no ground component) falls back to that legacy
  *  basis instead of a zero vector. */
-export function cameraPanBasis(offset: THREE.Vector3 = BASE_CAMERA_OFFSET): { right: [number, number]; screenUp: [number, number] } {
+export type CameraPanBasis = { right: [number, number]; screenUp: [number, number] };
+/** Allocation-free path (#29953669 Lane 1): CameraRig's 60Hz useFrame
+ *  passes a reused `out` so the pan basis costs zero objects/frame. The
+ *  default (no `out`) still allocates a fresh result per call — every
+ *  existing caller/test is unchanged. Mutates and returns `out`. */
+export function cameraPanBasis(offset: THREE.Vector3 = BASE_CAMERA_OFFSET, out?: CameraPanBasis): CameraPanBasis {
+  const target: CameraPanBasis = out ?? { right: [0, 0], screenUp: [0, 0] };
   const groundDistance = Math.hypot(offset.x, offset.z);
-  if (!(groundDistance > 0)) return { right: [1, 0], screenUp: [0, -1] };
-  return {
-    right: [offset.z / groundDistance, -offset.x / groundDistance],
-    screenUp: [-offset.x / groundDistance, -offset.z / groundDistance],
-  };
+  if (!(groundDistance > 0)) {
+    target.right[0] = 1; target.right[1] = 0;
+    target.screenUp[0] = 0; target.screenUp[1] = -1;
+    return target;
+  }
+  target.right[0] = offset.z / groundDistance;
+  target.right[1] = -offset.x / groundDistance;
+  target.screenUp[0] = -offset.x / groundDistance;
+  target.screenUp[1] = -offset.z / groundDistance;
+  return target;
 }
 export const LOOK_AT_OFFSET = new THREE.Vector3(0, 0.2, 0); // Vertical offset for look-at target from tank base
 

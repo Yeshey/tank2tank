@@ -59,6 +59,7 @@ const LOCAL_FIGHTER_KEYS: ReadonlySet<string> = new Set(['local', ...DUMMIES.map
 const _mp = new THREE.Vector3();
 const _md = new THREE.Vector3();
 const _dp = new THREE.Vector3();
+const _tp = new THREE.Vector3(); // FrameDriver tread anchor probe (#29953669: no per-frame Vector3)
 
 export function GameScene({ playerName }: GameSceneProps) {
   // Adaptive DPR (#29953667 Lane 1, TOP MISSION B tail): starts at the
@@ -758,8 +759,8 @@ export function GameScene({ playerName }: GameSceneProps) {
         const speed = Math.hypot(vel.x, vel.z);
         const g = tank.group;
         if (g && speed > TREAD_MARK_MIN_SPEED) {
-          const p = new THREE.Vector3();
-          g.getWorldPosition(p);
+          g.getWorldPosition(_tp);
+          const p = _tp;
           const a = treadAnchor.current;
           if (!a || shouldDropTread(a.x, a.z, p.x, p.z)) {
             treadAnchor.current = { x: p.x, z: p.z };

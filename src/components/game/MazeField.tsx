@@ -6,6 +6,8 @@ import { MAZE_STREAM_CHECK_INTERVAL_MS } from '../../constants';
 import { WallInstances } from './RoundedWall';
 import type { TankRef } from './Tank';
 
+const _streamPos = new THREE.Vector3(); // reused by the 150ms stream check (#29953669: no per-tick alloc)
+
 interface MazeFieldProps {
   tankRef: React.RefObject<TankRef | null>;
   onWallsChange?: (walls: WallBox[]) => void;
@@ -55,8 +57,8 @@ export function MazeField({ tankRef, onWallsChange }: MazeFieldProps) {
     const id = window.setInterval(() => {
       const g = tankRef.current?.group;
       if (!g) return;
-      const p = new THREE.Vector3();
-      g.getWorldPosition(p);
+      g.getWorldPosition(_streamPos);
+      const p = _streamPos;
       const next = getChunksAround(p.x, p.z, 1).map(([x, z]) => `${x},${z}`);
       setChunkKeys((prev) =>
         prev.length === next.length && prev.every((k, i) => k === next[i]) ? prev : next,

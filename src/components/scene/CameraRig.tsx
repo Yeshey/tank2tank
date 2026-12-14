@@ -26,6 +26,12 @@ const finalDesiredCameraPosition = new THREE.Vector3();
 const desiredPanLookAtTargetOnPlane = new THREE.Vector3();
 const aspectOffsetVec = new THREE.Vector3();
 const tankFrameVec = new THREE.Vector3();
+const _panBasis: { right: [number, number]; screenUp: [number, number] } = { right: [0, 0], screenUp: [0, 0] };
+const _initPos = new THREE.Vector3();
+const _initLook = new THREE.Vector3();
+// Camera diagnostic, reused every frame (#29953669 Lane 1): the old
+// per-frame object + two fresh arrays were GC churn on the 60Hz path.
+const _cameraDiag: Tank2TankCameraDiag = { aspect: 0, pullback: 0, offset: [0, 0, 0], pan: [0, 0, 0] };
 // Camera-pullback diagnostic (same class as __tank2tankSunRig): the LIVE
 // offset is camera−tank (pan excluded), so a boot-time snapshot taken
 // before damping settles can false-fail — tests poll until it matches
@@ -62,14 +68,13 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
 
     useEffect(() => {
         if (tankRef.current?.group && !isInitialized) {
-            const tempTankPos = new THREE.Vector3();
-            tankRef.current.group.getWorldPosition(tempTankPos);
-            const initialCameraPos = tempTankPos.clone().add(cameraOffsetForAspect(size.width / Math.max(size.height, 1)));
-            camera.position.copy(initialCameraPos);
-            currentCameraPosition.current.copy(initialCameraPos);
-            const initialLookTarget = tempTankPos.clone().add(LOOK_AT_OFFSET);
-            camera.lookAt(initialLookTarget);
-            currentLookAt.current.copy(initialLookTarget);
+            tankRef.current.group.getWorldPosition(_initPos);
+            _initLook.copy(_initPos).add(cameraOffsetForAspect(size.width / Math.max(size.height, 1)));
+            camera.position.copy(_initLook);
+            currentCameraPosition.current.copy(_initLook);
+            _initLook.copy(_initPos).add(LOOK_AT_OFFSET);
+            camera.lookAt(_initLook);
+            currentLookAt.current.copy(_initLook);
             setIsInitialized(true);
         }
         const handleMouseMove = (event: MouseEvent) => {
@@ -83,14 +88,13 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
     useFrame((_, delta) => {
         if (!isInitialized) {
             if (tankRef.current?.group) {
-                const tempTankPos = new THREE.Vector3();
-                tankRef.current.group.getWorldPosition(tempTankPos);
-                const initialCameraPos = tempTankPos.clone().add(cameraOffsetForAspect(size.width / Math.max(size.height, 1)));
-                camera.position.copy(initialCameraPos);
-                currentCameraPosition.current.copy(initialCameraPos);
-                const initialLookTarget = tempTankPos.clone().add(LOOK_AT_OFFSET);
-                camera.lookAt(initialLookTarget);
-                currentLookAt.current.copy(initialLookTarget);
+                tankRef.current.group.getWorldPosition(_initPos);
+                _initLook.copy(_initPos).add(cameraOffsetForAspect(size.width / Math.max(size.height, 1)));
+                camera.position.copy(_initLook);
+                currentCameraPosition.current.copy(_initLook);
+                _initLook.copy(_initPos).add(LOOK_AT_OFFSET);
+                camera.lookAt(_initLook);
+                currentLookAt.current.copy(_initLook);
                 setIsInitialized(true);
             }
             return;
@@ -134,7 +138,7 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
         // axes, so the view center follows the cursor ON SCREEN. At the
         // legacy 0° azimuth this reduces to panAmountX / panAmountZ
         // unchanged (see cameraPanBasis in constants.ts).
-        const panBasis = cameraPanBasis();
+        const panBasis = cameraPanBasis(BASE_CAMERA_OFFSET, _panBasis);
         const panScreenRight = panAmountX;
         const panScreenUp = panAmountZ; // == -normalizedMouseY * panZMultiplier
         const panX = panScreenRight * panBasis.right[0] + panScreenUp * panBasis.screenUp[0];
@@ -189,13 +193,11 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
         // pullback field reports the TARGET scale (damping catches up
         // within ~1s), which is what tests poll for.
         tankFrameVec.copy(currentCameraPosition.current).sub(tankPositionVec);
-        const diag: Tank2TankCameraDiag = {
-            aspect: aspectNow,
-            pullback,
-            offset: [tankFrameVec.x, tankFrameVec.y, tankFrameVec.z],
-            pan: [worldPanOffset.x, worldPanOffset.y, worldPanOffset.z],
-        };
-        (window as unknown as { __tank2tankCamera?: Tank2TankCameraDiag }).__tank2tankCamera = diag;
+        _cameraDiag.aspect = aspectNow;
+        _cameraDiag.pullback = pullback;
+        _cameraDiag.offset[0] = tankFrameVec.x; _cameraDiag.offset[1] = tankFrameVec.y; _cameraDiag.offset[2] = tankFrameVec.z;
+        _cameraDiag.pan[0] = worldPanOffset.x; _cameraDiag.pan[1] = worldPanOffset.y; _cameraDiag.pan[2] = worldPanOffset.z;
+        (window as unknown as { __tank2tankCamera?: Tank2TankCameraDiag }).__tank2tankCamera = _cameraDiag;
     });
 
     return null;

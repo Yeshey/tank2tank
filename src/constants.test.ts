@@ -2899,3 +2899,52 @@ describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => 
     expect(WHEEL_RADIUS).toBeLessThan(TREAD_HEIGHT / 2 + 0.02);
   });
 });
+
+describe('zero-alloc 60Hz camera path (#29953669 Lane 1, TOP MISSION B tail)', () => {
+  it('cameraPanBasis out-param is identity-returning, value-exact vs fresh path (live, legacy, degenerate)', () => {
+    const s = Math.SQRT1_2;
+    const out = { right: [9, 9], screenUp: [9, 9] } as { right: [number, number]; screenUp: [number, number] };
+    const got = cameraPanBasis(BASE_CAMERA_OFFSET, out);
+    expect(got).toBe(out);
+    const fresh = cameraPanBasis(BASE_CAMERA_OFFSET);
+    expect(fresh).not.toBe(out);
+    expect(out.right[0]).toBeCloseTo(fresh.right[0], 12);
+    expect(out.right[1]).toBeCloseTo(fresh.right[1], 12);
+    expect(out.screenUp[0]).toBeCloseTo(fresh.screenUp[0], 12);
+    expect(out.screenUp[1]).toBeCloseTo(fresh.screenUp[1], 12);
+    expect(out.right[0]).toBeCloseTo(s, 5);
+    expect(out.right[1]).toBeCloseTo(-s, 5);
+    expect(out.screenUp[0]).toBeCloseTo(-s, 5);
+    expect(out.screenUp[1]).toBeCloseTo(-s, 5);
+    // Legacy straight-behind and degenerate top-down via the same out object.
+    const legacy = cameraPanBasis(new THREE.Vector3(0, 10, 8), out);
+    expect(legacy).toBe(out);
+    expect(out.right).toEqual([expect.closeTo(1, 5), expect.closeTo(0, 5)]);
+    expect(out.screenUp).toEqual([expect.closeTo(0, 5), expect.closeTo(-1, 5)]);
+    cameraPanBasis(new THREE.Vector3(0, 30, 0), out);
+    expect(Math.hypot(...out.right)).toBeCloseTo(1, 5);
+    expect(Math.hypot(...out.screenUp)).toBeCloseTo(1, 5);
+    // A fresh call after out-calls still allocates its own result (no shared-static leak).
+    const again = cameraPanBasis(BASE_CAMERA_OFFSET);
+    expect(again).not.toBe(out);
+    expect(again.right[0]).toBeCloseTo(s, 5);
+  });
+
+  it('CameraRig/GameScene/MazeField consume the reused temps — no per-frame Vector3 or diag object', () => {
+    const rig = readFileSync(resolve(process.cwd(), 'src/components/scene/CameraRig.tsx'), 'utf8');
+    expect(rig).toContain('cameraPanBasis(BASE_CAMERA_OFFSET, _panBasis)');
+    expect(rig).toContain('_cameraDiag.offset[0]');
+    expect(rig).toContain('_cameraDiag.pan[0]');
+    const useFrameBody = rig.slice(rig.indexOf('useFrame((_, delta)'));
+    expect(useFrameBody).not.toContain('new THREE.Vector3()');
+    expect(useFrameBody).not.toContain('.clone()');
+    expect(useFrameBody).not.toMatch(/const diag[^=]*=\s*\{/);
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    const fd = gs.slice(gs.indexOf('function FrameDriver()'));
+    expect(fd).toContain('g.getWorldPosition(_tp)');
+    expect(fd).not.toContain('new THREE.Vector3()');
+    const mf = readFileSync(resolve(process.cwd(), 'src/components/game/MazeField.tsx'), 'utf8');
+    expect(mf).toContain('g.getWorldPosition(_streamPos)');
+    expect(mf).not.toMatch(/setInterval[\s\S]*?new THREE\.Vector3\(\)/);
+  });
+});

@@ -20,6 +20,7 @@ import type { WallBox } from '../lib/maze';
 import {
   USE_ORTHOGRAPHIC_CAMERA, ORTHO_CAMERA_ZOOM, BASE_CAMERA_OFFSET, CAMERA_FOV, ORTHO_NEAR_CLIP, ORTHO_FAR_CLIP,
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, TANK_GROUND_Y,
+  TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, pruneTreads, shouldDropTread,
 } from '../constants';
 
 interface GameSceneProps {
@@ -30,6 +31,7 @@ interface Tread {
   id: number;
   position: [number, number, number];
   yaw: number;
+  bornAt: number;
 }
 
 interface DummyDef {
@@ -73,8 +75,13 @@ export function GameScene({ playerName }: GameSceneProps) {
   const [feed, setFeed] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [treads, setTreads] = useState<Tread[]>([]);
+  const treadsRef = useRef<Tread[]>(treads);
+  treadsRef.current = treads;
   const treadId = useRef(1);
-  const treadTimer = useRef(0);
+  // Distance anchor of the last drop: spacing along the ground is constant
+  // at any speed (the old 0.22s timer made fast tanks leave sparse dashes
+  // and slow tanks a solid smear).
+  const treadAnchor = useRef<{ x: number; z: number } | null>(null);
   const blipsRef = useRef<RadarBlip[]>([]);
 
   // ---- P2P networking (js-libp2p via skyloft Kubo bootstrap) ----
@@ -383,35 +390,45 @@ export function GameScene({ playerName }: GameSceneProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remoteWorld, remoteRoster]);
 
-  // per-frame: cooldown, tread marks, hit-notice fade
-  const frameState = useRef({ lastNoticeAt: 0 });
+  // per-frame: cooldown, tread marks (distance-spaced, fading, pruned),
+  // hit-notice fade. Treads used to spawn on a 0.22s timer as a single
+  // centre dash and NEVER expire (up to 260 permanent planes); now paired
+  // strips drop every TREAD_MARK_SPACING of travel and fade via
+  // pruneTreads/treadOpacity (see constants.ts + Effects.TreadMark).
   function FrameDriver() {
     const { clock } = useThree();
-    useFrame((_, delta) => {
+    useFrame((state, delta) => {
       if (cooldownRef.current > 0) {
         cooldownRef.current = Math.max(0, cooldownRef.current - delta);
         setCooldownUi(cooldownRef.current);
       }
+      // Expire faded treads even while parked (same lesson as bursts).
+      const live = pruneTreads(treadsRef.current, state.clock.elapsedTime);
+      if (live.length !== treadsRef.current.length) setTreads(live);
       const tank = tankRef.current;
       const me = fightersRef.current[localKey];
       if (tank?.rigidBody && me?.alive) {
-        treadTimer.current += delta;
         const vel = tank.rigidBody.linvel();
         const speed = Math.hypot(vel.x, vel.z);
-        if (speed > 1.5 && treadTimer.current > 0.22) {
-          treadTimer.current = 0;
-          const g = tank.group;
-          if (g) {
-            const p = new THREE.Vector3();
-            g.getWorldPosition(p);
+        const g = tank.group;
+        if (g && speed > TREAD_MARK_MIN_SPEED) {
+          const p = new THREE.Vector3();
+          g.getWorldPosition(p);
+          const a = treadAnchor.current;
+          if (!a || shouldDropTread(a.x, a.z, p.x, p.z)) {
+            treadAnchor.current = { x: p.x, z: p.z };
             const yaw = tank.getHullYaw();
             const id = treadId.current++;
-            setTreads((t) => [...t.slice(-260), { id, position: [p.x, 0.02, p.z], yaw }]);
+            const bornAt = state.clock.elapsedTime;
+            setTreads((t) => [...t.slice(-(TREAD_MARK_MAX - 1)), { id, position: [p.x, 0.02, p.z], yaw, bornAt }]);
           }
+        } else if (speed <= TREAD_MARK_MIN_SPEED) {
+          // Parked: reset the anchor so resuming motion drops a fresh mark
+          // instead of a stale-distance jump mark mid-corridor.
+          treadAnchor.current = null;
         }
       }
       void clock;
-      void frameState;
     });
     return null;
   }
@@ -496,7 +513,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               onKill={handleKill}
             />
             {treads.map((t) => (
-              <TreadMark key={t.id} position={t.position} yaw={t.yaw} />
+              <TreadMark key={t.id} position={t.position} yaw={t.yaw} bornAt={t.bornAt} />
             ))}
             <CameraRig tankRef={tankRef} />
             <FrameDriver />

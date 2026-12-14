@@ -72,6 +72,99 @@ export function pruneBursts<T extends BurstLifetime>(
   return bursts.filter((b) => nowSeconds - b.bornAt < lifeSeconds);
 }
 
+// Tread marks (Effects.TreadMark): the reference shows FAINT PAIRED tracks
+// trailing behind each moving tank — one strip under each tread. The old
+// marks were a single centre dash, spawned on a 0.22s TIMER (spacing along
+// the ground therefore grew with speed and vanished at crawl), rotated by
+// a formula only correct at cardinal headings, and NEVER expired (up to
+// 260 permanent planes). Now: paired strips offset to the tread centres,
+// dropped by DISTANCE travelled, yaw-correct at any heading, fading out
+// over TREAD_MARK_LIFE_SECONDS and pruned (pure helpers, unit-tested).
+export const TREAD_MARK_SPACING = 0.55; // world units of travel between drops
+export const TREAD_MARK_MIN_SPEED = 1.5; // below this the tank is effectively parked
+export const TREAD_MARK_LIFE_SECONDS = 14; // fade+expire window (long enough to read a trail, short enough to not litter)
+export const TREAD_MARK_MAX = 220; // max live PAIRS (each pair = 2 planes)
+export const TREAD_MARK_OPACITY = 0.38; // faint, per reference
+export const TREAD_MARK_WIDTH = TREAD_THICKNESS; // strip matches the tread it trails
+export const TREAD_MARK_LENGTH = 0.75; // slightly > spacing so consecutive drops overlap into a track
+export const TREAD_MARK_Y = 0.02; // just above the floor/grid
+export const TREAD_MARK_LATERAL_OFFSET = BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - 0.04; // tread-box centre (TankModel)
+
+export interface TreadLifetime { bornAt: number }
+
+/** Treads still alive at `nowSeconds` (age < life). Pure. */
+export function pruneTreads<T extends TreadLifetime>(
+  treads: readonly T[],
+  nowSeconds: number,
+  lifeSeconds: number = TREAD_MARK_LIFE_SECONDS,
+): T[] {
+  if (!(lifeSeconds > 0)) return [];
+  return treads.filter((t) => nowSeconds - t.bornAt < lifeSeconds);
+}
+
+/** Opacity at `ageSeconds`: full while fresh, linear fade over the last
+ *  40% of life, 0 at/past end-of-life. Invalid age -> full (a mark just
+ *  dropped by a glitchy clock must not pop in invisible-or-black). */
+export function treadOpacity(
+  ageSeconds: number,
+  lifeSeconds: number = TREAD_MARK_LIFE_SECONDS,
+): number {
+  const life = lifeSeconds > 0 ? lifeSeconds : TREAD_MARK_LIFE_SECONDS;
+  if (!Number.isFinite(ageSeconds) || ageSeconds < 0) return TREAD_MARK_OPACITY;
+  const age = Math.min(ageSeconds, life);
+  const fadeStart = life * 0.6;
+  if (age <= fadeStart) return TREAD_MARK_OPACITY;
+  return TREAD_MARK_OPACITY * (1 - (age - fadeStart) / (life - fadeStart));
+}
+
+/** XZ centres of the left/right tread strips for a tank at (x,z) with
+ *  hull yaw (heading = (sin yaw, cos yaw) in xz, as in MiniMap). The side
+ *  vector is the heading rotated 90°: (cos yaw, -sin yaw). Pure. */
+export function treadPairPositions(
+  x: number,
+  z: number,
+  yaw: number,
+): [[number, number], [number, number]] {
+  const sx = Math.cos(yaw);
+  const sz = -Math.sin(yaw);
+  const o = TREAD_MARK_LATERAL_OFFSET;
+  return [
+    [x - sx * o, z - sz * o],
+    [x + sx * o, z + sz * o],
+  ];
+}
+
+/** True once the tank has travelled `minDistance` from the last drop
+ *  anchor — distance-based, so track density is speed-independent. */
+export function shouldDropTread(
+  anchorX: number,
+  anchorZ: number,
+  x: number,
+  z: number,
+  minDistance: number = TREAD_MARK_SPACING,
+): boolean {
+  if (![anchorX, anchorZ, x, z, minDistance].every(Number.isFinite)) return false;
+  const dx = x - anchorX;
+  const dz = z - anchorZ;
+  return dx * dx + dz * dz >= minDistance * minDistance;
+}
+
+/** Quaternion orienting a ground-plane tread strip (plane local +Y = strip
+ *  length, +X = strip width, +Z = face normal) so at hull `yaw` the length
+ *  runs along the heading (sin yaw, 0, cos yaw), the width along the
+ *  lateral (cos yaw, 0, -sin yaw), and the face points UP. Basis columns
+ *  [lateral, -heading, up] are orthonormal + right-handed (lateral ×
+ *  -heading = up). The old Euler [-π/2, 0, -yaw] mirrored diagonal
+ *  headings (at 45° the strip ran 90° off); this is exact at every yaw. */
+export function treadStripQuaternion(yaw: number): THREE.Quaternion {
+  const m = new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)),
+    new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)),
+    new THREE.Vector3(0, 1, 0),
+  );
+  return new THREE.Quaternion().setFromRotationMatrix(m);
+}
+
 /** Pose of a burst at `ageSeconds`: ring expands ease-out while the flash
  *  sphere shrinks and both fade to 0 at end-of-life. NaN/negative age -> t=0. */
 export function burstVisual(

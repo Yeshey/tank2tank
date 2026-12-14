@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
 import {
   CAMERA_Y_OFFSET,
   CAMERA_Z_OFFSET,
@@ -16,6 +17,15 @@ import {
   IMPACT_BURST_MAX,
   pruneBursts,
   burstVisual,
+  TREAD_MARK_LIFE_SECONDS,
+  TREAD_MARK_MAX,
+  TREAD_MARK_OPACITY,
+  TREAD_MARK_SPACING,
+  pruneTreads,
+  treadOpacity,
+  treadPairPositions,
+  treadStripQuaternion,
+  shouldDropTread,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -89,6 +99,88 @@ describe('impact bursts (expanding flash that fades + expires)', () => {
     expect(burstVisual(Number.NaN).t).toBe(0);
     expect(burstVisual(99).t).toBe(1);
     expect(burstVisual(99).opacity).toBe(0);
+  });
+});
+
+describe('tread marks (paired fading tracks, reference trail)', () => {
+  const at = (bornAt: number) => ({ bornAt });
+  it('expire after their life (no permanent planes, unlike the old never-pruned list)', () => {
+    const ts = [at(0), at(5), at(13.9)];
+    expect(pruneTreads(ts, TREAD_MARK_LIFE_SECONDS)).toEqual([ts[1], ts[2]]); // 0-born exactly at EOL -> gone
+    expect(pruneTreads(ts, TREAD_MARK_LIFE_SECONDS + 5 + 0.01)).toEqual([ts[2]]);
+    expect(pruneTreads(ts, 1000)).toEqual([]);
+    expect(pruneTreads([], 10)).toEqual([]);
+    expect(TREAD_MARK_MAX).toBeGreaterThan(0);
+    expect(TREAD_MARK_LIFE_SECONDS).toBeGreaterThan(5); // a trail must outlive a corridor traversal
+  });
+
+  it('treadOpacity is full while fresh, fades over the last 40%, zero at end-of-life', () => {
+    expect(treadOpacity(0)).toBe(TREAD_MARK_OPACITY);
+    expect(treadOpacity(TREAD_MARK_LIFE_SECONDS * 0.5)).toBe(TREAD_MARK_OPACITY);
+    const late = treadOpacity(TREAD_MARK_LIFE_SECONDS * 0.8);
+    expect(late).toBeLessThan(TREAD_MARK_OPACITY);
+    expect(late).toBeGreaterThan(0);
+    expect(treadOpacity(TREAD_MARK_LIFE_SECONDS)).toBeCloseTo(0);
+    expect(treadOpacity(999)).toBe(0);
+    // monotonic non-increasing across the life
+    let prev = Infinity;
+    for (let a = 0; a <= TREAD_MARK_LIFE_SECONDS; a += 0.5) {
+      const o = treadOpacity(a);
+      expect(o).toBeLessThanOrEqual(prev);
+      prev = o;
+    }
+  });
+
+  it('treadOpacity never NaN/negative on invalid ages', () => {
+    expect(treadOpacity(-1)).toBe(TREAD_MARK_OPACITY);
+    expect(treadOpacity(Number.NaN)).toBe(TREAD_MARK_OPACITY);
+    expect(treadOpacity(Infinity)).toBe(TREAD_MARK_OPACITY);
+  });
+
+  it('pair positions straddle the centre laterally, tracking heading (sin,cos)', () => {
+    // yaw 0: heading (0,+1) in xz, lateral (1,0) -> strips split along x
+    const [l0, r0] = treadPairPositions(10, 20, 0);
+    expect(l0[1]).toBeCloseTo(20); expect(r0[1]).toBeCloseTo(20);
+    expect(l0[0]).toBeLessThan(10); expect(r0[0]).toBeGreaterThan(10);
+    expect(r0[0] - l0[0]).toBeGreaterThan(1); // ~BODY_WIDTH+tread apart
+    // yaw 90°: heading (+1,0), lateral (0,-1) -> strips split along z
+    const [l1, r1] = treadPairPositions(10, 20, Math.PI / 2);
+    expect(l1[0]).toBeCloseTo(10); expect(r1[0]).toBeCloseTo(10);
+    expect(Math.abs(r1[1] - l1[1])).toBeCloseTo(r0[0] - l0[0]);
+    // midpoint is always the tank centre, at any yaw
+    for (const yaw of [0.3, 1.2, 2.9, -2.0]) {
+      const [a, b] = treadPairPositions(-4, 7, yaw);
+      expect((a[0] + b[0]) / 2).toBeCloseTo(-4);
+      expect((a[1] + b[1]) / 2).toBeCloseTo(7);
+    }
+  });
+
+  it('strip quaternion: length along heading, face up, width lateral — at EVERY yaw', () => {
+    // Regression: the old Euler [-π/2, 0, -yaw] left the strip PERPENDICULAR
+    // to travel at 45° (|dot| = 0 measured) — tracks ran sideways diagonally.
+    for (const yaw of [0, Math.PI / 4, Math.PI / 2, Math.PI, 2.4, -1.1]) {
+      const q = treadStripQuaternion(yaw);
+      const len = new THREE.Vector3(0, 1, 0).applyQuaternion(q); // plane local +Y = length
+      const wid = new THREE.Vector3(1, 0, 0).applyQuaternion(q); // plane local +X = width
+      const nrm = new THREE.Vector3(0, 0, 1).applyQuaternion(q); // face normal
+      const heading = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+      const lateral = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+      expect(Math.abs(len.dot(heading))).toBeCloseTo(1, 10);
+      expect(Math.abs(wid.dot(lateral))).toBeCloseTo(1, 10);
+      expect(len.y).toBeCloseTo(0, 10);
+      expect(nrm.y).toBeCloseTo(1, 10); // face points UP (visible from elevated camera)
+      expect(len.dot(wid)).toBeCloseTo(0, 10);
+    }
+  });
+
+  it('drop spacing is by DISTANCE travelled, not time (speed-independent density)', () => {
+    expect(shouldDropTread(0, 0, 0.3, 0)).toBe(false); // moved, but < spacing
+    expect(shouldDropTread(0, 0, TREAD_MARK_SPACING, 0)).toBe(true); // exactly one spacing
+    expect(shouldDropTread(0, 0, 0, TREAD_MARK_SPACING * 2)).toBe(true);
+    expect(shouldDropTread(5, 5, 5, 5)).toBe(false); // parked
+    // diagonal distance counts Euclidean, not per-axis
+    expect(shouldDropTread(0, 0, TREAD_MARK_SPACING * 0.8, TREAD_MARK_SPACING * 0.8)).toBe(true);
+    expect(shouldDropTread(0, 0, Number.NaN, 0)).toBe(false);
   });
 });
 

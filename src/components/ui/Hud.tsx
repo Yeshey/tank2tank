@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FIRE_COOLDOWN, MAX_HP, noticeFadeStepMs, noticeOpacity, type KillFeedEntry } from '../../constants';
+import { FIRE_COOLDOWN, MAX_HP, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, type KillFeedEntry } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -80,6 +80,32 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
     // re-applying it must not restart the stamp-driven fade loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notice, noticeLife, stamp]);
+
+  // Kill-feed fade driver - the same snap-off class as the centre notice
+  // above: lines used to render full-opacity until pruneKillFeed dropped
+  // them at end-of-life (they snapped off). Each line is id-stamped, so
+  // opacity is a pure function of (now - bornAt); tick ourselves on the
+  // killFeedNextWakeMs grid (sleep to the fade window, then step through
+  // it) so lines fade over their last KILL_FEED_FADE_SECONDS. Identity of
+  // the feed array stands in for its contents: GameScene only ever
+  // replaces it via push/prune, never in place.
+  const [feedNow, setFeedNow] = useState(() => nowSeconds());
+  useEffect(() => {
+    setFeedNow(nowSeconds());
+    if (feed.length === 0) return;
+    let timer = 0;
+    let cancelled = false;
+    const tick = () => {
+      if (cancelled) return;
+      const nowValue = nowSeconds();
+      setFeedNow(nowValue);
+      const wait = killFeedNextWakeMs(feed, nowValue);
+      if (wait <= 0) return;
+      timer = window.setTimeout(tick, wait);
+    };
+    tick();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [feed]);
   return (
     <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 100, fontFamily: 'system-ui, sans-serif' }}>
       {/* top-left identity pill */}
@@ -120,7 +146,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
       {/* kill feed */}
       <div style={{ position: 'absolute', top: 86, right: 14, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-end' }}>
         {feed.map((f) => (
-          <div key={f.id} style={{ ...pill, fontSize: 12, padding: '4px 11px' }}>{f.text}</div>
+          <div key={f.id} data-testid="kill-feed-line" data-born-at={f.bornAt} style={{ ...pill, fontSize: 12, padding: '4px 11px', opacity: killFeedOpacity(Math.max(0, feedNow - f.bornAt)) }}>{f.text}</div>
         ))}
       </div>
 

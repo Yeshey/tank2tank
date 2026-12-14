@@ -483,6 +483,7 @@ export const MINIMAP_CANVAS_SCALE = 2;
 // and a timer firing after unmount called setState on a dead component.
 // Entries now carry a unique id + raise stamp; pruning is stamp-driven.
 export const KILL_FEED_LIFE_SECONDS = 5;
+export const KILL_FEED_FADE_SECONDS = 0.6; // last slice of life where the line fades (was: snapped off full-opacity at prune, same class as the centre-notice snap-off fixed in #29953569)
 export const KILL_FEED_MAX = 4; // HUD shows at most the 4 newest lines
 export interface KillFeedEntry { id: number; text: string; bornAt: number }
 
@@ -494,6 +495,63 @@ export function pushKillFeedEntry(
 ): KillFeedEntry[] {
   const cap = Number.isFinite(max) && max > 0 ? Math.floor(max) : KILL_FEED_MAX;
   return [entry, ...feed].slice(0, cap);
+}
+
+/** Opacity of a kill-feed line at `ageSeconds`: 1 until the fade window
+ *  (last KILL_FEED_FADE_SECONDS of life), linear ramp to 0 at end-of-life.
+ *  Same unified invalid-input policy as noticeOpacity (which this mirrors
+ *  with the kill-feed defaults instead of the notice defaults): +Infinity
+ *  age -> 0 (expired, not stuck full-opacity); NaN/negative/-Infinity age
+ *  -> 1 (a just-pushed line on a glitch frame never renders invisible);
+ *  invalid life/fade fall back to the defaults, fade clamped into
+ *  [0, life]. Pure; unit-tested below. */
+export function killFeedOpacity(
+  ageSeconds: number,
+  lifeSeconds: number = KILL_FEED_LIFE_SECONDS,
+  fadeSeconds: number = KILL_FEED_FADE_SECONDS,
+): number {
+  const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : KILL_FEED_LIFE_SECONDS;
+  const fade = Math.min(life, Math.max(0, Number.isFinite(fadeSeconds) ? fadeSeconds : KILL_FEED_FADE_SECONDS));
+  if (ageSeconds === Infinity) return 0;
+  if (!Number.isFinite(ageSeconds) || ageSeconds < 0) return 1;
+  if (ageSeconds >= life) return 0;
+  const fadeStart = life - fade;
+  if (ageSeconds <= fadeStart) return 1;
+  return Math.max(0, 1 - (ageSeconds - fadeStart) / fade);
+}
+
+/** Milliseconds from `nowValue` (same clock as the entries' bornAt stamps,
+ *  see nowSeconds) until the next kill-feed opacity change the HUD should
+ *  wake for: sleep straight to the earliest fade-window start, then step
+ *  on the `stepMs` grid through it; 0 = nothing left to animate (empty
+ *  feed, every line expired/pruned, or now=+Infinity). Invalid step ->
+ *  NOTICE_FADE_STEP_MS. Ages clamp via noticeAgeSeconds, so an invalid
+ *  bornAt/now reads fresh instead of spinning. Pure; unit-tested below. */
+export function killFeedNextWakeMs(
+  feed: readonly KillFeedEntry[],
+  nowValue: number,
+  lifeSeconds: number = KILL_FEED_LIFE_SECONDS,
+  stepMs: number = NOTICE_FADE_STEP_MS,
+): number {
+  if (nowValue === Infinity || feed.length === 0) return 0;
+  const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : KILL_FEED_LIFE_SECONDS;
+  const step = Number.isFinite(stepMs) && stepMs > 0 ? stepMs : NOTICE_FADE_STEP_MS;
+  const fadeStart = life - Math.min(life, KILL_FEED_FADE_SECONDS);
+  let best = Infinity;
+  for (const e of feed) {
+    const age = noticeAgeSeconds(e.bornAt, nowValue);
+    if (age >= life) continue;
+    let wait: number;
+    if (age < fadeStart) {
+      wait = (fadeStart - age) * 1000;
+    } else {
+      const ageMs = age * 1000;
+      wait = (Math.floor(ageMs / step) + 1) * step - ageMs;
+      if (!(wait > 0)) wait = step;
+    }
+    if (wait < best) best = wait;
+  }
+  return Number.isFinite(best) ? Math.max(0, best) : 0;
 }
 
 /** Entries still alive at `nowSeconds` (age < life). Unified invalid-input

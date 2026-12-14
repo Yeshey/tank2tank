@@ -44,9 +44,12 @@ import {
   noticeFadeStepMs,
   NOTICE_FADE_STEP_MS,
   KILL_FEED_LIFE_SECONDS,
+  KILL_FEED_FADE_SECONDS,
   KILL_FEED_MAX,
   pushKillFeedEntry,
   pruneKillFeed,
+  killFeedOpacity,
+  killFeedNextWakeMs,
   type KillFeedEntry,
   isNoticeExpired,
   noticeAgeSeconds,
@@ -490,5 +493,84 @@ describe('kill feed (id-stamped lines expire on their own stamp)', () => {
     const grown = pushKillFeedEntry(feed, entry(2, 'b', 1), Number.NaN);
     expect(grown).toHaveLength(2);
     expect(KILL_FEED_LIFE_SECONDS).toBe(5); // the 5s life the old setTimeout hard-coded
+  });
+
+  it('lines fade over their last 0.6s instead of snapping off at prune (snap-off regression)', () => {
+    // Regression: pruneKillFeed drops a line at age >= life, and Hud rendered
+    // every line full-opacity until then - lines snapped off exactly like the
+    // centre notice did before #29953569. Opacity must be 1 before the fade
+    // window, strictly between inside it, 0 at/past end-of-life, on EACH
+    // entry's own stamp (duplicates fade independently).
+    const life = KILL_FEED_LIFE_SECONDS; // 5
+    const fadeStart = life - KILL_FEED_FADE_SECONDS; // 4.4
+    expect(KILL_FEED_FADE_SECONDS).toBe(0.6);
+    expect(killFeedOpacity(0)).toBe(1);
+    expect(killFeedOpacity(fadeStart - 0.01)).toBe(1);
+    expect(killFeedOpacity(fadeStart)).toBe(1);
+    expect(killFeedOpacity(fadeStart + KILL_FEED_FADE_SECONDS / 2)).toBeCloseTo(0.5);
+    expect(killFeedOpacity(life - 0.01)).toBeLessThan(0.1);
+    expect(killFeedOpacity(life)).toBe(0);
+    expect(killFeedOpacity(life * 3)).toBe(0);
+    // monotone non-increasing across the whole life
+    let prev = Infinity;
+    for (let a = 0; a <= life; a += 0.25) {
+      const o = killFeedOpacity(a);
+      expect(o).toBeLessThanOrEqual(prev);
+      prev = o;
+    }
+    // pruning (already covered above) and rendering MUST agree at the seam:
+    // the last rendered frame before prune is near-0, never full-opacity.
+    expect(pruneKillFeed([entry(1, 'a', 0)], life)).toEqual([]);
+    expect(killFeedOpacity(life - 0.05)).toBeLessThan(0.1);
+  });
+
+  it('opacity invalid-input policy matches noticeOpacity (fresh on glitch, expired on +Infinity)', () => {
+    expect(killFeedOpacity(Number.NaN)).toBe(1);
+    expect(killFeedOpacity(-5)).toBe(1);
+    expect(killFeedOpacity(-Infinity)).toBe(1);
+    expect(killFeedOpacity(Infinity)).toBe(0); // unified policy: +Infinity is expired, not fresh
+    // invalid life/fade fall back to the defaults (5s / 0.6s), never never-expire
+    expect(killFeedOpacity(999, Number.NaN)).toBe(0);
+    expect(killFeedOpacity(999, Infinity)).toBe(0);
+    expect(killFeedOpacity(999, 0)).toBe(0);
+    expect(killFeedOpacity(0, Number.NaN)).toBe(1);
+    expect(killFeedOpacity(4.7, 5, Number.NaN)).toBeCloseTo(0.5); // default fade window
+    expect(killFeedOpacity(4.7, 5, -1)).toBe(1); // negative fade clamps to 0 => no fade window, step-off at EOL only
+    expect(killFeedOpacity(4.7, 5, Infinity)).toBeCloseTo(0.5);
+  });
+
+  it('wake schedule sleeps to the fade window then steps on the grid; 0 when done', () => {
+    // Hud drives its tick loop from this: before any fade window opens it
+    // must sleep straight there (not spin at 50ms for 4.4s), inside the
+    // window it wakes on the NOTICE_FADE_STEP_MS grid, and it stops (0)
+    // once everything is pruned/expired - the snap-off driver must never
+    // poll forever in steady state.
+    const life = KILL_FEED_LIFE_SECONDS;
+    const fadeStart = life - KILL_FEED_FADE_SECONDS;
+    const fresh = [entry(1, 'a', 100)];
+    expect(killFeedNextWakeMs(fresh, 100)).toBeCloseTo(fadeStart * 1000, 6); // sleep to fade start
+    expect(killFeedNextWakeMs(fresh, 100 + fadeStart - 0.5)).toBeCloseTo(500, 6);
+    const inFade = killFeedNextWakeMs(fresh, 100 + fadeStart + 0.31);
+    expect(inFade).toBeGreaterThan(0);
+    expect(inFade).toBeLessThanOrEqual(NOTICE_FADE_STEP_MS);
+    expect(killFeedNextWakeMs(fresh, 100 + life)).toBe(0); // expired -> prune will drop it, nothing to animate
+    expect(killFeedNextWakeMs(fresh, 100 + life + 5)).toBe(0);
+    expect(killFeedNextWakeMs(fresh, 100 + 999)).toBe(0);
+    expect(killFeedNextWakeMs([], 100)).toBe(0); // empty feed: no loop
+    expect(killFeedNextWakeMs(fresh, Infinity)).toBe(0);
+    // multi-line: earliest wake wins (older line about to fade beats younger sleep)
+    const two = [entry(2, 'b', 104), entry(1, 'a', 100)]; // now=104.5: a fades (fadeStart 4.4), b sleeps ~4.9s
+    const w = killFeedNextWakeMs(two, 104.5);
+    expect(w).toBeGreaterThan(0);
+    expect(w).toBeLessThanOrEqual(NOTICE_FADE_STEP_MS);
+    // invalid step falls back to the default grid instead of spinning/NaN
+    expect(killFeedNextWakeMs(fresh, 100 + fadeStart + 0.31, life, Number.NaN)).toBeLessThanOrEqual(NOTICE_FADE_STEP_MS);
+    expect(killFeedNextWakeMs(fresh, 100 + fadeStart + 0.31, life, 0)).toBeLessThanOrEqual(NOTICE_FADE_STEP_MS);
+    // invalid life falls back to the default 5s life
+    expect(killFeedNextWakeMs(fresh, 100 + 999, Number.NaN)).toBe(0);
+    // NaN now / mixed-clock now clamps to fresh via noticeAgeSeconds (age 0):
+    // sleeps to the fade window instead of spinning or dying
+    expect(killFeedNextWakeMs(fresh, Number.NaN)).toBeCloseTo(fadeStart * 1000, 6);
+    expect(killFeedNextWakeMs(fresh, 3)).toBeCloseTo(fadeStart * 1000, 6);
   });
 });

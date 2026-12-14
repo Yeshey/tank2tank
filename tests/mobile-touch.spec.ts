@@ -141,6 +141,11 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   expect(Math.abs(framing.pts[1].x - framing.pts[0].x)).toBeGreaterThan(200); // ≥24u span covers ≥half the viewport width
 
   const drive = await boxWhenReady(page, 'drive-stick'); const aim = await boxWhenReady(page, 'aim-stick'); const fireBtn = await boxWhenReady(page, 'fire-button');
+  // Human playtest (2026-12-14): FIRE must be an easy thumb target —
+  // measured live box, not just the touchLayoutCss constant (1px
+  // tolerance for sub-pixel rounding; design size is 96px border-box).
+  expect(fireBtn!.width, 'FIRE button narrower than 96px design size').toBeGreaterThanOrEqual(95);
+  expect(fireBtn!.height, 'FIRE button shorter than 96px design size').toBeGreaterThanOrEqual(95);
 
   // Shell spy (same MutationObserver pattern as smoke.spec).
   await page.evaluate(() => {
@@ -553,6 +558,76 @@ test('mobile 390x844 stick-right drives right-screen from +Z spawn', async ({ pa
   const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
   expect(real, real.join('\n')).toEqual([]);
 });
+
+// SCREEN-DOWN + SCREEN-LEFT proofs (#29953628): stick-up/right were
+// E2E-proven (#29953616-18) but down/left were unit-only — the one
+// axis pair a player hits backing out of a corridor or dodging left.
+// Fresh page, spawn heading +Z (hullYaw=pi diag, camera at 45 deg:
+// screenUp=[-0.707,-0.707], right=[0.707,-0.707]):
+//  - stick-DOWN must displace along -screenUp ([0.707,0.707]) within
+//    1.5s (alongDown/travel > 0.5). Tank-relative driving reads <= 0
+//    here (hull faces +Z=[0,1], alongDown ~ -0.707*travel) and a
+//    flipped-y regression would read DOWN as up-screen — both fail.
+//  - stick-LEFT must displace majority along -right ([-0.707,0.707])
+//    within 1.5s (alongLeft/travel > 0.3, same 135deg-transient bound
+//    as stick-right; a flipped-x regression reads strongly positive
+//    alongRight instead). Tank-relative +Z reads alongLeft ~0.
+// Separate pages per direction: CDP touchEnd ends ALL points and
+// drive displacement can't be isolated in-place (see stick-right
+// test comment) — plus spawn heading must be verified fresh.
+for (const dir of [
+  { name: 'down', dx: 0, dy: 48, axis: 'alongDown' as const, bound: 0.5 },
+  { name: 'left', dx: -48, dy: 0, axis: 'alongLeft' as const, bound: 0.3 },
+]) {
+  test(`mobile 390x844 stick-${dir.name} drives ${dir.name}-screen from +Z spawn`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+    await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+    await page.getByPlaceholder('Tank Commander').fill(`Dir${dir.name}Tank`);
+    await page.getByRole('button', { name: 'Start Game' }).tap();
+    await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+    const drive = await boxWhenReady(page, 'drive-stick');
+    const dcx = drive!.x + drive!.width / 2, dcy = drive!.y + drive!.height / 2;
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+    const poseOf = () => page.evaluate(() => {
+      const w = window as unknown as {
+        __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+        __tank2tankCamera?: { offset: number[] };
+      };
+      return { p: w.__tank2tankPlayerPose?.() ?? null, off: w.__tank2tankCamera?.offset ?? null };
+    });
+    await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+    const before = await poseOf();
+    const yawDeg = Math.abs(((before.p!.hullYaw * 180) / Math.PI) % 360);
+    expect(Math.abs(yawDeg - 180), `stick-${dir.name} assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
+    await touch([{ id: 80, x: dcx, y: dcy }], 'touchStart');
+    await touch([{ id: 80, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchMove');
+    await page.waitForTimeout(1500);
+    const after = await poseOf();
+    expect(after.p && after.off, `stick-${dir.name} pose/camera missing`).toBeTruthy();
+    const dx = after.p!.x - before.p!.x;
+    const dz = after.p!.z - before.p!.z;
+    const travel = Math.hypot(dx, dz);
+    const gl = Math.hypot(after.off![0], after.off![2]) || 1;
+    const upX = -after.off![0] / gl, upZ = -after.off![2] / gl;
+    const rightX = after.off![2] / gl, rightZ = -after.off![0] / gl;
+    const alongDown = -(dx * upX + dz * upZ);
+    const alongLeft = -(dx * rightX + dz * rightZ);
+    const along = dir.axis === 'alongDown' ? alongDown : alongLeft;
+    expect(travel, `tank barely moved stick-${dir.name} (travel=${travel.toFixed(2)}u)`).toBeGreaterThan(2);
+    expect(along, `stick-${dir.name} did not drive ${dir.name}-screen (${dir.axis}=${along.toFixed(2)} travel=${travel.toFixed(2)}; tank-relative/y-flipped reads <= 0)`)
+      .toBeGreaterThan(dir.bound * travel);
+    await page.screenshot({ path: `test-results/mobile-stick-${dir.name}-390x844.png` });
+    await touch([{ id: 80, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchEnd');
+    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    expect(real, real.join('\n')).toEqual([]);
+  });
+}
 
 test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD live, non-overlapping, sticks survive', async ({ page }) => {
   const errors: string[] = [];

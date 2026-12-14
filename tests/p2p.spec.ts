@@ -229,13 +229,22 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     // `w:0,-1:h:-6:6` at z=-6 — every aligned shell died on it, so
     // hp never dropped no matter how good the aim poll was (54/18
     // aligned shots, zero hits, three runs). The avenue is
-    // isSpawnClear (maze.ts): x in (-4,26), z in (-1,7) — keep A
-    // INSIDE the plaza/avenue box instead of trusting a yaw target:
-    // closed-loop drive that corrects toward the avenue centreline
-    // z=3 and stops at x~8 (or once separation from B exceeds 6u
-    // while still inside the box). Membership + corridor are then
-    // guaranteed by the maze's own spawn override, not by luck.
-    const inAvenue = (p: { x: number; z: number }) => p.x > -3 && p.x < 25 && p.z > 0 && p.z < 6;
+    // isSpawnClear (maze.ts): radius-10 spawn disc OR avenue box
+    // x in (-4,26), z in (-1,7) — both are clear of walls by the
+    // maze's own override. #29953658 live-classified: the loop
+    // drives to (8,3) but only STOPS once inside the box AND sep>6;
+    // pulse-turn drift can carry A just past the box's north edge
+    // (z=-1.02 at x=8.9, run @3a2e5f3) where the loop keeps adding
+    // drive pulses toward (8,3) that the hull overshoots in 300ms
+    // steps, and the post-loop assert failed on 21mm of overshoot
+    // while the lane was in fact clear. Fix the TEST geometry, not
+    // the maze: treat the true isSpawnClear union as 'in avenue'
+    // (disc covers near-spawn overshoot; avenue lip covers z in
+    // (-1,7)) and correct toward the centreline with a deadband
+    // (steer only when |wantYaw-hullYaw|>0.25 already exists; add
+    // a position deadband so near-centreline poses coast-stop).
+    const inAvenue = (p: { x: number; z: number }) =>
+      p.x * p.x + p.z * p.z < 100 || (p.x > -4 && p.x < 26 && p.z > -1 && p.z < 7);
     const avenueDeadline = Date.now() + 30_000;
     while (Date.now() < avenueDeadline) {
       const p = await poseA(); const pbNow = await poseB();
@@ -243,13 +252,22 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       const sepNow = Math.hypot(p.x - pbNow.x, p.z - pbNow.z);
       if (inAvenue(p) && p.x >= 8 && sepNow > 6) break;
       // Steer toward avenue point (8, 3): face that point, then W.
+      // Position deadband (#29953658): within 1.2u of the target
+      // point, coast -- a 350ms W pulse at full throttle overshoots
+      // the centreline by more than the remaining distance and the
+      // loop yo-yos across the box edge instead of settling.
+      const distToTarget = Math.hypot(8 - p.x, 3 - p.z);
+      if (distToTarget < 1.2 && inAvenue(p)) break;
       const wantYaw = Math.atan2(8 - p.x, 3 - p.z);
       const errYaw = wrap(wantYaw - p.hullYaw);
+      // Pulse length scales with remaining distance (min 120ms) so
+      // the final approach does not blow through the deadband.
+      const driveMs = Math.max(120, Math.min(350, Math.round(distToTarget * 90)));
       if (Math.abs(errYaw) > 0.25) {
         const k = steerKey(errYaw);
         await pageA.keyboard.down(k); await pageA.waitForTimeout(200); await pageA.keyboard.up(k);
       } else {
-        await pageA.keyboard.down('w'); await pageA.waitForTimeout(350); await pageA.keyboard.up('w');
+        await pageA.keyboard.down('w'); await pageA.waitForTimeout(driveMs); await pageA.keyboard.up('w');
       }
       await pageA.waitForTimeout(150);
     }
@@ -259,9 +277,21 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     expect(Number.isFinite(sep) && sep > 4, `separation after avenue drive = ${sep.toFixed(2)}u (need >4 for a clean shell corridor)`).toBe(true);
     expect(paS && inAvenue(paS), `A must sit inside the spawn avenue for a clear lane to B (pa=${JSON.stringify(paS)})`).toBe(true);
 
-    // B observes A's shells in its sim (fire leg). Observer installed
-    // BEFORE the firing loop; shells can live <0.5s, so -- the same
-    // MutationObserver discipline as A's own shell watch above.
+    // B observes A's shells in its sim (fire leg). #29953658
+    // (Lane 0, live-classified over 3 runs): NO DOM observer can
+    // prove this -- React batches B's remote-shell add + same-
+    // frame impact-expire into a single commit, so shell-count
+    // text goes 0->0 with ZERO mutations (mutlog empty while B's
+    // notice 'Hit by Alpha!' and hp 100->66 prove both legs
+    // landed). Receipt is therefore read from the app's own
+    // diagnostic counter `__tank2tankRemoteFireCount` (incremented
+    // in the fire handler, before setShells), baseline-captured
+    // before the loop; the DOM observer is kept only as a
+    // best-effort secondary signal.
+    const remoteFireBaseB = await pageB.evaluate(() => {
+      const w = window as unknown as { __tank2tankRemoteFireCount?: () => number };
+      return w.__tank2tankRemoteFireCount?.() ?? -1;
+    }).catch(() => -1);
     await pageB.evaluate(() => {
       const w = window as unknown as { __remoteShellSeen: boolean };
       w.__remoteShellSeen = false;
@@ -401,7 +431,17 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       noticeA: await pageA.getByTestId('centre-notice').innerText().catch(() => '(none)'),
     };
     console.log('[p2p remote-hit diag]', JSON.stringify(diag));
-    const remoteShellSeen = await pageB.evaluate(() => (window as unknown as { __remoteShellSeen?: boolean }).__remoteShellSeen === true).catch(() => false);
+    // Counter read BEFORE any further long poll (#29953658: a prior
+    // run read -1 -- the 600s test timeout had already restarted
+    // pageB, so the fresh page had no counter; base=1 proved the
+    // probe works, the read order was the only defect).
+    const remoteFireNowB = await pageB.evaluate(() => {
+      const w = window as unknown as { __tank2tankRemoteFireCount?: () => number };
+      return w.__tank2tankRemoteFireCount?.() ?? -1;
+    }).catch(() => -1);
+    console.log(`[p2p remote-fire] B count base=${remoteFireBaseB} now=${remoteFireNowB}`);
+    const remoteShellDomB = await pageB.evaluate(() => (window as unknown as { __remoteShellSeen?: boolean }).__remoteShellSeen === true).catch(() => false);
+    const remoteShellSeen = (remoteFireBaseB >= 0 && remoteFireNowB > remoteFireBaseB) || remoteShellDomB;
     expect(remoteShellSeen, 'B never observed a shell from A in its own sim (fire-leg receipt)').toBe(true);
     expect(victimHp, `B hp never dropped after ${shots} aimed shots (hit-leg receipt; victimHp=${victimHp})`).toBeLessThan(100);
     expect(victimHp, 'B hp drop must be exactly one SHELL_DAMAGE (100-34=66)').toBe(66);

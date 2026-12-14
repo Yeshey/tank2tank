@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { touchInput, resetTouchInput } from '../../helpers/touchInput';
-import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX, TOUCH_FLOAT_ZONE_LANDSCAPE_PX } from '../../constants';
+import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX } from '../../constants';
 
 /**
  * Floating multi-touch twin thumbsticks + FIRE button (human playtest
@@ -223,7 +223,7 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   );
 }
 
-export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = 96 }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number }) {
+export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = 96, floatZonePx = TOUCH_FLOAT_ZONE_PX }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number; floatZonePx?: number }) {
   // Held FIRE pointerIds (not a boolean): releasing one finger must
   // never cancel another finger's hold on the button (QA LOW).
   const firePointerIdsRef = useRef<Set<number>>(new Set());
@@ -318,7 +318,12 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
 
   if (!enabled) return null;
 
-  const zonePx = typeof window !== 'undefined' && window.innerHeight <= 480 ? TOUCH_FLOAT_ZONE_LANDSCAPE_PX : TOUCH_FLOAT_ZONE_PX;
+  // Zone height comes from the caller via touchLayoutCss.floatZonePx —
+  // sized so even a zone-TOP floating spawn clears the lifted HP/hint
+  // row (portrait 176 / landscape 148px; floatingStickTopPx invariant).
+  // The old innerHeight<=480 guess used 200px landscape, whose
+  // zone-top base (390-200-48=142) sat inside the HP row (194).
+  const zonePx = floatZonePx;
 
   return (
     <div

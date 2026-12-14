@@ -19,12 +19,17 @@ loaded). See `AGENTS.md`, `ROADMAP.md`, `MEMORY.md`, `WORKFLOW.md`.
 - Enter a callsign, click **Start Game**. `WASD`/arrows drive, mouse aims
   the turret (view pans slightly toward the cursor), click or `Space`
   fires. **On phones/tablets** (touch/coarse pointer or ≤640px wide) the
-  desktop keys are replaced by **multi-touch twin thumbsticks**: left
-  stick drives, right stick aims (push it to the rim to fire) and the red
-  **FIRE** button (centred between the sticks) fires on press/hold — both
+  desktop keys are replaced by **floating multi-touch twin thumbsticks**:
+  touch anywhere on your screen half and the stick spawns under your thumb —
+  left stick drives *screen-relative* (push up = up-screen at the 45° camera,
+  any hull heading), right stick aims (it never fires), and the red ≥96px
+  **FIRE** button (centred between the sticks) is the only shot, on press/hold — both
   thumbs work simultaneously, the page never scrolls/zooms mid-battle, and
-  the HUD/radar shrink and lift clear of the sticks (portrait 390×844 and
-  short landscape 844×390 phones both verified non-overlapping). The pill HUD shows P2P status (relay/player/topic peers, transport)
+  the HUD/radar shrink and lift clear of the sticks — at rest AND while a
+  floating stick is spawned/deflected at the top of its zone (portrait
+  390×844 and short landscape 844×390 phones both verified non-overlapping
+  in `tests/mobile-touch.spec.ts`, incl. an eyeballed 390×844 screenshot).
+  The pill HUD shows P2P status (relay/player/topic peers, transport)
   and the radar (bottom-right) shows walls, your heading and nearby tanks.
   No account, no external requests: the build is fully self-contained
   (relative `base: './'`, bundled studio environment — zero CDN fetches).
@@ -79,9 +84,11 @@ and re-share blocks P2P (Helia/bitswap on the shared libp2p node).
   reserved host-side but NOT served/advertised — removed from all three
   bootstrap sources per QA BUG-21; re-add together if/when the host
   serves it.)
-- **`hyrulecastle`** (`ssh yeshey@hyrulecastle`, x86_64, may be off overnight):
-  real cross-NAT second browser peer for skyloft ↔ castle P2P tests —
-  skip gracefully if unreachable.
+- **`hyrulecastle`** (`ssh yeshey@hyrulecastle`, x86_64 + RTX 2060, may be
+  off overnight): run heavy builds/E2E there via
+  `/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh <cmd>` (auto
+  falls back to skyloft under flock). Real cross-NAT second browser peer
+  for skyloft ↔ castle P2P tests — skip gracefully if unreachable.
 
 ## Layout
 

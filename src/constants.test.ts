@@ -28,6 +28,9 @@ import {
   touchLayoutSignature,
   isShortLandscapePhone,
   touchLayoutCss,
+  TOUCH_FLOAT_ZONE_PX,
+  TOUCH_FLOAT_ZONE_LANDSCAPE_PX,
+  floatingStickTopPx,
   touchAimDirection,
   touchDriveAxes,
   screenRelativeDriveAxes,
@@ -1010,6 +1013,31 @@ describe('short landscape phone touch layout (844x390)', () => {
     expect(css.hintBottomPx).toBe(css.hpBottomPx); // hint shares the HP row in landscape
     expect(css.killFeedTopPx).toBeLessThan(390 - css.radarBottomPx - css.radarSizePx); // kill feed above radar, no clash
     expect(css.killFeedOnLeft).toBe(true); // landscape: kill feed hangs under the name pill (right edge full)
+  });
+  it('floating-stick zone clears lifted HP/hint/radar at the zone-top spawn (both orientations)', () => {
+    // Regression (#29953617 residual): the 260/200px zones let a
+    // floating base spawned at the zone top reach y=520 portrait /
+    // y=142 landscape — straight over the HP pill / radar. The zones
+    // are now sized so floatingStickTopPx sits AT the lowest lifted
+    // HUD bottom edge: portrait hint row (844-240=604), landscape HP
+    // row (390-196=194). Radar spans sit above those edges, so the
+    // same bound clears radar too.
+    expect(TOUCH_FLOAT_ZONE_PX).toBe(176);
+    expect(TOUCH_FLOAT_ZONE_LANDSCAPE_PX).toBe(148);
+    const p = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });
+    const l = touchLayoutCss({ viewportWidthPx: 844, viewportHeightPx: 390 });
+    expect(p.floatZonePx).toBe(TOUCH_FLOAT_ZONE_PX);
+    expect(l.floatZonePx).toBe(TOUCH_FLOAT_ZONE_LANDSCAPE_PX);
+    const pTop = floatingStickTopPx({ viewportHeightPx: 844, zonePx: p.floatZonePx, stickBasePx: p.stickBasePx });
+    expect(pTop).toBeGreaterThanOrEqual(844 - p.hintBottomPx); // hint bottom edge
+    expect(pTop).toBeGreaterThanOrEqual(844 - p.hpBottomPx); // HP bottom edge
+    expect(pTop).toBeGreaterThanOrEqual(844 - p.radarBottomPx - p.radarSizePx); // radar top
+    const lTop = floatingStickTopPx({ viewportHeightPx: 390, zonePx: l.floatZonePx, stickBasePx: l.stickBasePx });
+    expect(lTop).toBeGreaterThanOrEqual(390 - l.hpBottomPx);
+    expect(lTop).toBeGreaterThanOrEqual(390 - l.hintBottomPx);
+    expect(lTop).toBeGreaterThanOrEqual(390 - l.radarBottomPx - l.radarSizePx);
+    // invalid input never silently "clears" — reads as +inf (below all)
+    expect(floatingStickTopPx({ viewportHeightPx: Number.NaN, zonePx: 176, stickBasePx: 128 })).toBe(Number.POSITIVE_INFINITY);
   });
   it('portrait geometry clears sticks/scoreboard on 390x844 (E2E boxes)', () => {
     const css = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });

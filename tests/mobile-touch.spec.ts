@@ -29,6 +29,27 @@ async function boxWhenReady(page: Page, id: string, timeout = 15_000) {
   return box!;
 }
 
+/** While-held occlusion (#29953617 residual): a FLOATING stick spawned
+ *  at the TOP of its zone must not cover radar/HP/scoreboard/hint.
+ *  Compares the live deflected stick box against the live HUD boxes
+ *  (the at-rest checker above only sees the corner ghosts). */
+async function expectFloatingSticksClearHud(page: Page) {
+  const hits = await page.evaluate(() => {
+    const rect = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect() ?? null;
+    const sticks = [rect('drive-stick'), rect('aim-stick')].filter(Boolean) as DOMRect[];
+    const hud = ['radar', 'hp-pill', 'scoreboard', 'controls-hint-pill']
+      .map((id) => ({ id, r: rect(id) })).filter((x) => x.r && x.r.width > 0);
+    const out: string[] = [];
+    for (const s of sticks) for (const h of hud) {
+      const r = h.r!;
+      if (s.left < r.right && r.left < s.right && s.top < r.bottom && r.top < s.bottom)
+        out.push(`floating stick x ${h.id} (stick top ${s.top.toFixed(0)} bottom ${s.bottom.toFixed(0)} vs ${h.id} top ${r.top.toFixed(0)} bottom ${r.bottom.toFixed(0)})`);
+    }
+    return out;
+  });
+  expect(hits, `floating stick occludes HUD while held: ${hits.join('; ')}`).toEqual([]);
+}
+
 async function expectNonOverlappingHud(page: Page, width: number, height: number) {
   // Every visible HUD/stick box inside the viewport and pairwise disjoint
   // (scoreboard + hp-pill + hint included — the landscape radar used to
@@ -173,9 +194,7 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   const etravel = Math.hypot(edx, edz);
   const egl = Math.hypot(early.off![0], early.off![2]) || 1;
   const eUpX = -early.off![0] / egl, eUpZ = -early.off![2] / egl;
-  const eRightX = early.off![2] / egl, eRightZ = -early.off![0] / egl;
   const eAlongUp = edx * eUpX + edz * eUpZ;
-  const eAlongRight = edx * eRightX + edz * eRightZ;
   expect(etravel, `tank barely moved in early drive window (travel=${etravel.toFixed(2)}u)`).toBeGreaterThan(2);
   // Bound 0.5: the hull starts ~135 deg off the desired heading and
   // the turn transient arcs the chord (probe batches read 0.63-0.92);
@@ -210,15 +229,34 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   expect(floating, 'drive stick missing while held').not.toBeNull();
   expect(Math.abs(floating!.cx - dcx), 'drive stick did not float-spawn at the thumb x').toBeLessThan(30);
   expect(Math.abs(floating!.cy - dcy), 'drive stick did not float-spawn at the thumb y').toBeLessThan(30);
+  // WHILE-HELD occlusion (#29953617): the drive stick is floating at
+  // the thumb (centre of the floating box) — its box must clear the
+  // radar/HP/scoreboard/hint live boxes right now, not just at rest.
+  await expectFloatingSticksClearHud(page);
+  // Zone-TOP spawn: press near the very top of the aim zone (right
+  // half, y at the zone ceiling found from the live aim-stick ghost
+  // top minus travel) and deflect hard — the spawned base must still
+  // clear the radar. (Old 260px zone: base top 520 sat inside the
+  // radar span 460-564.) Release finger 1 first to keep it single-
+  // touch simple, then screenshot the held, deflected state.
+  await touch([{ id: 1, x: dcx, y: dcy - 48 }], 'touchEnd');
+  await page.waitForTimeout(300);
+  const aimNow = await boxWhenReady(page, 'aim-stick');
+  const azTopY = aimNow.y + aimNow.height / 2 - 120; // near zone ceiling
+  const azx = Math.min(aimNow.x + aimNow.width / 2, 390 - 70);
+  await touch([{ id: 60, x: azx, y: azTopY }], 'touchStart');
+  await touch([{ id: 60, x: azx, y: azTopY - 44 }], 'touchMove');
+  await page.waitForTimeout(400);
+  await expectFloatingSticksClearHud(page);
+  await page.screenshot({ path: 'test-results/mobile-floating-held.png' });
+  await touch([{ id: 60, x: azx, y: azTopY - 44 }], 'touchEnd');
   // (The settled screen-relative displacement is asserted in the
   // early window above — later windows slide along maze walls.)
   // Turret flick timing (2026-12-14): release aim, push it opposite,
   // time the 180 deg swing via the live turret-yaw diagnostic — at
   // ~300 deg/s a half-turn lands in <1.2s (90 deg/s took 2s).
-  await touch([{ id: 1, x: dcx, y: dcy - 48 }, { id: 2, x: acx + 34, y: acy - 34 }], 'touchEnd');
-  await page.waitForTimeout(300);
-  // CDP needs a touchStart before the next touchMove (the flick below
-  // re-presses finger 2 fresh) — the touchEnd above closed the session.
+  // The touchEnd above closed the CDP session, so the flick below
+  // re-presses finger 2 fresh with a touchStart first.
   const yawOf = () => page.evaluate(() => {
     const w = window as unknown as { __tank2tankTurretYaw?: () => number | null };
     return w.__tank2tankTurretYaw?.() ?? null;

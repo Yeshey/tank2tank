@@ -704,7 +704,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           drive/fire after the rotate (#29953598, sixth leg of
           #29953591-95). Remount drops every owner/id/knob; the finger must
           lift and re-touch, exactly like the blur/pagehide releases. */}
-      {touchLayout && <TouchControls key={touchSignature} enabled={alive} stickBasePx={touchCss.stickBasePx} stickTravelPx={touchCss.stickTravelPx} firePx={touchCss.firePx} />}
+      {touchLayout && <TouchControls key={touchSignature} enabled={alive} stickBasePx={touchCss.stickBasePx} stickTravelPx={touchCss.stickTravelPx} firePx={touchCss.firePx} floatZonePx={touchCss.floatZonePx} />}
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
       <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>
       <span data-testid="p2p-status" style={{ display: 'none' }}>{netStatus.state}:{netStatus.peers}:{netStatus.transports.join(',')}:{netStatus.peerId}:{netStatus.relayPeers}:{netStatus.playerPeers}:{netStatus.topicPeers}:{netStatus.ipfsSeeded ? 1 : 0}:{netStatus.blocksServed}:{netStatus.blocksFetched}</span>

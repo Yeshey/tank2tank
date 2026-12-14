@@ -999,11 +999,33 @@ export const TOUCH_AIM_FIRE_MAGNITUDE = 0.85;
 
 /** Height (px) of the bottom band where floating stick origins may
  *  spawn (see TouchControls): the lower strip of each screen half.
- *  Higher spawns would let a thumb drag the base over the lifted
- *  radar/HP row; the bottom-band clamp keeps those HUD piles clear
- *  at rest AND while a stick is deflected. */
-export const TOUCH_FLOAT_ZONE_PX = 260;
-export const TOUCH_FLOAT_ZONE_LANDSCAPE_PX = 200;
+ *  Sized so a base spawned at the zone TOP still clears the lifted
+ *  HP/hint row (floatingStickTopPx >= lowest HUD bottom edge):
+ *  portrait 176 → worst top 844-176-64=604 == hint bottom edge
+ *  (844-240); landscape 148 → 390-148-48=194 == HP/hint row bottom
+ *  (390-196). The 260/200 predecessors overlapped HP/hint at the
+ *  zone-top spawn — unit-tested invariant, E2E-proven while held. */
+export const TOUCH_FLOAT_ZONE_PX = 176;
+export const TOUCH_FLOAT_ZONE_LANDSCAPE_PX = 148;
+
+/** Top edge (viewport y) of a floating stick base spawned at the very
+ *  TOP of its zone: `viewportHeight - zonePx - basePx/2` (the zone's
+ *  top touch lands at y = H-zonePx; origin clamping only insets by
+ *  base/2+4 from the screen edges, so the worst case is a full base
+ *  half above that point). The E2E occlusion check compares this
+ *  against the HP-pill bottom / radar top edges — a floating stick
+ *  deflecting at the zone-top spawn must still clear both. */
+export function floatingStickTopPx(args: {
+  viewportHeightPx: number;
+  zonePx: number;
+  stickBasePx: number;
+}): number {
+  const h = args?.viewportHeightPx;
+  const z = args?.zonePx;
+  const b = args?.stickBasePx;
+  if (!Number.isFinite(h) || !Number.isFinite(z) || !Number.isFinite(b)) return Number.POSITIVE_INFINITY;
+  return h - z - b / 2;
+}
 
 /** Radial clamp + dead-zone for a raw stick offset in px. Returns the
  *  deflection clamped to unit length (over-travel past the rim saturates
@@ -1215,6 +1237,12 @@ export interface TouchLayoutCss {
   /** top-centre P2P pill top offset on touch layouts (portrait: below
    *  the scoreboard row; landscape: beside it) */
   p2pTopPx: number;
+  /** bottom-band height (px) where floating stick origins may spawn.
+   *  Sized (TOUCH_FLOAT_ZONE_*) so floatingStickTopPx at the zone-top
+   *  spawn sits exactly at the lowest lifted-HUD bottom edge (hint
+   *  row portrait, HP row landscape) — a deflected floating stick
+   *  never covers HP/radar/hint. Unit + E2E invariant. */
+  floatZonePx: number;
 }
 
 /** Compact HomeScreen (.home-screen-box) scale for the entry screen.
@@ -1278,6 +1306,7 @@ export function touchLayoutCss(probe?: {
       killFeedTopPx: 60,
       killFeedOnLeft: true,
       p2pTopPx: 66,
+      floatZonePx: TOUCH_FLOAT_ZONE_LANDSCAPE_PX,
     };
   }
   return {
@@ -1294,6 +1323,7 @@ export function touchLayoutCss(probe?: {
     killFeedTopPx: 162,
     killFeedOnLeft: false,
     p2pTopPx: 118,
+    floatZonePx: TOUCH_FLOAT_ZONE_PX,
   };
 }
 

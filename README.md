@@ -18,7 +18,12 @@ loaded). See `AGENTS.md`, `ROADMAP.md`, `MEMORY.md`, `WORKFLOW.md`.
   (latest CID is in `docs/deploy/bootstrap.json` / served `bootstrap.json`)
 - Enter a callsign, click **Start Game**. `WASD`/arrows drive, mouse aims
   the turret (view pans slightly toward the cursor), click or `Space`
-  fires. The pill HUD shows P2P status (relay/player/topic peers, transport)
+  fires. **On phones/tablets** (touch/coarse pointer or ≤640px wide) the
+  desktop keys are replaced by **multi-touch twin thumbsticks**: left
+  stick drives, right stick aims (push it to the rim to fire) and the red
+  **FIRE** button (centred between the sticks) fires on press/hold — both
+  thumbs work simultaneously, the page never scrolls/zooms mid-battle, and
+  the HUD/radar shrink and lift clear of the sticks. The pill HUD shows P2P status (relay/player/topic peers, transport)
   and the radar (bottom-right) shows walls, your heading and nearby tanks.
   No account, no external requests: the build is fully self-contained
   (relative `base: './'`, bundled studio environment — zero CDN fetches).
@@ -46,7 +51,7 @@ Production build + checks (the gate every commit must pass):
 npm run build          # tsc -b && vite build  -> dist/ (relative ./assets/... refs)
 npm run lint           # eslint ., zero errors
 npm run test           # vitest unit tests (maze, combat, protocol, remoteWorld, netClient)
-npm run test:e2e       # playwright: smoke + p2p + prod-kubo specs (hermetic local relay)
+npm run test:e2e       # playwright: smoke + mobile-touch + p2p + prod-kubo specs (hermetic local relay)
 ```
 
 `nix flake update` bumps the whole toolchain (nixpkgs, Node, Kubo,
@@ -79,5 +84,5 @@ and re-share blocks P2P (Helia/bitswap on the shared libp2p node).
 - `src/components/` — React Three Fiber scene, HUD, radar, tanks, shells
 - `src/lib/` — deterministic maze, combat, protocol, net client (libp2p), IPFS seeding
 - `src/constants.ts` — camera/tank/combat tuning (single source; camera at (16,22,16) ≈ 45° diagonal iso overview, ~31.6u distance, FOV 38, per reference; studio sun + shadow rig follow the tank through the infinite maze)
-- `tests/` — Playwright specs (`smoke`, `p2p`, `prod-kubo`) + hermetic relay helper
+- `tests/` — Playwright specs (`smoke`, `mobile-touch` (390×844 multi-touch), `p2p`, `prod-kubo`) + hermetic relay helper
 - `scripts/` — `pin.sh` (IPFS publish), `kubo-pubsub-forward.sh`, `test-relay.mjs`

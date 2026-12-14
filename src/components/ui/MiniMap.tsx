@@ -134,7 +134,7 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false }: MiniMapPr
       style={{
         position: 'absolute',
         right: 'max(16px, env(safe-area-inset-right))',
-        bottom: compact ? 'max(158px, calc(env(safe-area-inset-bottom) + 150px))' : 16,
+        bottom: compact ? 'max(198px, calc(env(safe-area-inset-bottom) + 190px))' : 16,
         width: cssSize, height: cssSize,
         borderRadius: '50%', pointerEvents: 'none', zIndex: 100,
         filter: 'drop-shadow(0 4px 14px rgba(60,70,90,0.25))',

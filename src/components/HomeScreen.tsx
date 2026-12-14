@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './HomeScreen.css'; // We'll create this CSS file
+import { isTouchLayoutEnabled } from '../constants';
 
 interface HomeScreenProps {
   onStart: (name: string) => void; // Callback function when starting
@@ -42,6 +43,11 @@ export function HomeScreen({ onStart }: HomeScreenProps) {
           autoFocus // Focus the input on load
         />
         <button onClick={handleStartClick}>Start Game</button>
+        <p data-testid="controls-hint" style={{ marginTop: 12, fontSize: 13, opacity: 0.75 }}>
+          {isTouchLayoutEnabled()
+            ? '📱 Touch twin sticks: left to drive, right to aim — FIRE button (or push the aim stick to the rim) to shoot.'
+            : '⌨️ WASD to drive · mouse to aim · click / Space to fire.'}
+        </p>
       </div>
     </div>
   );

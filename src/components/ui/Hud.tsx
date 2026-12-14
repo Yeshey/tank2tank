@@ -132,9 +132,10 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
         ))}
       </div>
 
-      {/* bottom-left health + reload — on touch layouts it lifts above
-          the drive stick so HP stays readable while steering */}
-      <div style={{ ...pill, position: 'absolute', left: 'max(14px, env(safe-area-inset-left))', bottom: touchLayout ? 'max(158px, calc(env(safe-area-inset-bottom) + 150px))' : 14, width: touchLayout ? 168 : 210, borderRadius: 18, ...(touchLayout ? { padding: '5px 11px' } : {}) }}>
+      {/* bottom-left health + reload — on touch layouts it lifts well
+          above the drive stick (bottom:190) so the hint pill (152) and
+          the stick labels stay clear; MiniMap mirrors this height */}
+      <div style={{ ...pill, position: 'absolute', left: 'max(14px, env(safe-area-inset-left))', bottom: touchLayout ? 'max(198px, calc(env(safe-area-inset-bottom) + 190px))' : 14, width: touchLayout ? 168 : 210, borderRadius: 18, ...(touchLayout ? { padding: '5px 11px' } : {}) }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>
           <span>HP {Math.round(hp)}/{MAX_HP}</span>
           <span style={{ opacity: 0.6 }}>{cooldownLeft > 0.02 ? 'RELOADING…' : 'READY'}</span>
@@ -148,7 +149,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
       </div>
 
       {/* kill feed */}
-      <div style={{ position: 'absolute', top: touchLayout ? 74 : 86, right: 'max(14px, env(safe-area-inset-right))', display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-end' }}>
+      <div style={{ position: 'absolute', top: touchLayout ? 104 : 86, right: 'max(14px, env(safe-area-inset-right))', display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-end' }}>
         {feed.map((f) => (
           <div key={f.id} data-testid="kill-feed-line" data-born-at={f.bornAt} style={{ ...pill, fontSize: 12, padding: '4px 11px', opacity: killFeedOpacity(Math.max(0, feedNow - f.bornAt)) }}>{f.text}</div>
         ))}
@@ -161,9 +162,16 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
         </div>
       )}
 
-      {/* P2P / IPFS status pill (bottom centre-left, above controls hint) */}
+      {/* P2P / IPFS status pill — desktop: bottom-centre above the hint.
+          Touch (390px portrait): the bottom-centre stack (HP left, radar
+          right, hint centre, FIRE between the sticks) has no free slot, so
+          it becomes a short top-centre pill (state + players only; the
+          transport list would overflow the centred pill onto the
+          scoreboard) below the name/scoreboard row. */}
       {netStatus && (
-        <div style={{ ...pill, position: 'absolute', bottom: touchLayout ? 'max(158px, calc(env(safe-area-inset-bottom) + 150px))' : 52, left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', maxWidth: touchLayout ? '86vw' : undefined, overflow: 'hidden' }} data-testid="p2p-pill">
+        <div style={{ ...pill, position: 'absolute', ...(touchLayout
+          ? { top: 'max(66px, calc(env(safe-area-inset-top) + 58px))', left: '50%', transform: 'translateX(-50%)', maxWidth: '92vw' }
+          : { bottom: 52, left: '50%', transform: 'translateX(-50%)' }), fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }} data-testid="p2p-pill">
           <span style={{ width: 8, height: 8, borderRadius: 999, background: netStatus.state === 'online' ? '#2ecc71' : netStatus.state === 'error' ? '#e74c3c' : '#f5c542', display: 'inline-block' }} />
           <span style={{ fontWeight: 700 }}>
             {netStatus.state === 'online'
@@ -177,14 +185,14 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
                   : 'P2P CONNECTING…'}
           </span>
           <span style={{ opacity: 0.65 }}>
-            {netStatus.playerPeers} player{netStatus.playerPeers === 1 ? '' : 's'} · {netStatus.relayPeers} relay{netStatus.transports.length > 0 ? ` · ${netStatus.transports.join(' + ')}` : ''}
+            {netStatus.playerPeers} player{netStatus.playerPeers === 1 ? '' : 's'}{touchLayout ? '' : ` · ${netStatus.relayPeers} relay${netStatus.transports.length > 0 ? ` · ${netStatus.transports.join(' + ')}` : ''}`}
           </span>
           {netStatus.state === 'error' && <span style={{ color: '#c0392b' }}>{netStatus.error}</span>}
         </div>
       )}
 
       {/* controls hint */}
-      <div style={{ position: 'absolute', bottom: touchLayout ? 'max(158px, calc(env(safe-area-inset-bottom) + 150px))' : 14, left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: '#7a8494', background: 'rgba(255,255,255,0.65)', padding: '4px 12px', borderRadius: 999, maxWidth: '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+      <div style={{ position: 'absolute', bottom: touchLayout ? 'max(160px, calc(env(safe-area-inset-bottom) + 152px))' : 14, left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: '#7a8494', background: 'rgba(255,255,255,0.65)', padding: '4px 12px', borderRadius: 999, maxWidth: '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {touchLayout ? 'Left stick drive · right stick aim · FIRE / push stick to shoot' : 'WASD drive · mouse aim · click / Space fire'}
       </div>
     </div>

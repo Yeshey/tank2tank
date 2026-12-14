@@ -11,6 +11,8 @@ import { touchStickVector, TOUCH_AIM_FIRE_MAGNITUDE } from '../../constants';
  *   mouse button), and the big FIRE button fires on press/hold — either
  *   can be used while the other thumb drives (multi-touch).
  * - Each stick captures its own pointerId, so both thumbs work at once.
+ * - FIRE sits centred between the sticks (portrait 390px has no room
+ *   for three 128px-wide controls in a row: 128+84+128+margins > 390).
  *
  * Sticks write the shared `touchInput` singleton (60fps, no React
  * re-renders in the scene); only the knob offset is local React state.
@@ -89,7 +91,7 @@ function ThumbStick({ testId, label, side, onVector }: StickProps) {
       onContextMenu={(e) => e.preventDefault()}
       style={{
         position: 'absolute',
-        bottom: 'max(18px, env(safe-area-inset-bottom))',
+        bottom: 'max(36px, env(safe-area-inset-bottom))',
         [side]: 'max(18px, env(safe-area-inset-left))',
         width: BASE_PX,
         height: BASE_PX,
@@ -180,8 +182,15 @@ export function TouchControls({ enabled }: { enabled: boolean }) {
   };
 
   // Tank died / component unmounts: never leave a stick stuck on.
+  // Clearing only the singleton is not enough: a held FIRE button's
+  // ref survived death and re-asserted firing=true on the next
+  // aim-stick move after respawn (ghost shot). Drop both held refs.
   useEffect(() => {
-    if (!enabled) resetTouchInput();
+    if (!enabled) {
+      fireHeldRef.current = false;
+      aimFullPushRef.current = false;
+      resetTouchInput();
+    }
   }, [enabled]);
   useEffect(() => resetTouchInput, []);
 
@@ -214,8 +223,9 @@ export function TouchControls({ enabled }: { enabled: boolean }) {
         onContextMenu={(e) => e.preventDefault()}
         style={{
           position: 'absolute',
-          right: 'max(162px, calc(env(safe-area-inset-right) + 150px))',
-          bottom: 'max(30px, env(safe-area-inset-bottom))',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          bottom: 'max(28px, env(safe-area-inset-bottom))',
           width: 84,
           height: 84,
           borderRadius: '50%',

@@ -12,6 +12,11 @@ import {
   cameraViewMetrics,
   cameraViewHalfExtents,
   cameraPanBasis,
+  TOUCH_AIM_FIRE_MAGNITUDE,
+  isTouchLayoutEnabled,
+  touchAimDirection,
+  touchDriveAxes,
+  touchStickVector,
   SUN_OFFSET,
   SUN_SHADOW_HALF_EXTENT,
   SUN_SHADOW_FAR,
@@ -771,5 +776,67 @@ describe('destroyed tank scale (death/respawn ease instead of pop/stay-solid)', 
     expect(destroyedScaleAt(Number.NaN, 100, false)).toBe(1);
     expect(destroyedScaleAt(100, Number.NaN, false)).toBe(1);
     expect(destroyedScaleAt(100, Infinity, false)).toBe(1);
+  });
+});
+
+// --- Mobile twin-stick touch controls (#29953579 salvaged, verified here) ---
+describe('touchStickVector', () => {
+  it('dead-zones small deflections and rescales surviving travel to full at the rim', () => {
+    expect(touchStickVector(0, 0, 100)).toEqual({ x: 0, y: 0, magnitude: 0 });
+    expect(touchStickVector(10, 0, 100)).toEqual({ x: 0, y: 0, magnitude: 0 }); // inside 0.12 deadzone
+    expect(touchStickVector(50, 0, 100).x).toBeCloseTo((0.5 - 0.12) / 0.88, 10);
+    expect(touchStickVector(100, 0, 100).x).toBeCloseTo(1, 10);
+    // over-travel clamps to unit length, never beyond the rim
+    const over = touchStickVector(300, 400, 100);
+    expect(Math.hypot(over.x, over.y)).toBeCloseTo(1, 10);
+    expect(over.magnitude).toBeCloseTo(1, 10);
+  });
+
+  it('invalid input reads as centred, never NaN into the physics', () => {
+    expect(touchStickVector(NaN, 5, 100)).toEqual({ x: 0, y: 0, magnitude: 0 });
+    expect(touchStickVector(5, Infinity, 100)).toEqual({ x: 0, y: 0, magnitude: 0 });
+    expect(touchStickVector(5, 5, 0)).toEqual({ x: 0, y: 0, magnitude: 0 });
+    expect(touchStickVector(5, 5, -10)).toEqual({ x: 0, y: 0, magnitude: 0 });
+  });
+});
+
+describe('touchDriveAxes / touchAimDirection (WASD-equivalent axes)', () => {
+  it('up = forward, down = reverse, left = A-torque, right = D-torque (analog-scaled)', () => {
+    expect(touchDriveAxes({ x: 0, y: -1 }).throttle).toBeCloseTo(1); // turn is -0 here (=-x)
+    expect(touchDriveAxes({ x: 0, y: -1 }).turn).toBeCloseTo(0);
+    expect(touchDriveAxes({ x: 0, y: 1 }).throttle).toBeCloseTo(-1);
+    expect(touchDriveAxes({ x: 0, y: 1 }).turn).toBeCloseTo(0);
+    expect(touchDriveAxes({ x: -1, y: 0 }).turn).toBe(1); // 'a' key in useTankControls
+    expect(touchDriveAxes({ x: 1, y: 0 }).turn).toBe(-1); // 'd' key
+    expect(touchDriveAxes({ x: 0.5, y: -0.25 })).toEqual({ throttle: 0.25, turn: -0.5 });
+    const poisoned = touchDriveAxes({ x: NaN, y: Infinity }); // -0 axes (=-y,=-x): toBeCloseTo, not toEqual
+    expect(poisoned.throttle).toBeCloseTo(0);
+    expect(poisoned.turn).toBeCloseTo(0);
+  });
+
+  it('aim direction is ON-SCREEN at the 45° camera: up aims away (screenUp basis), right aims screen-right', () => {
+    const basis = cameraPanBasis(); // live (16,22,16): right=[~.707,-.707], screenUp=[-.707,-.707]
+    const up = touchAimDirection({ x: 0, y: -1 }, basis)!;
+    expect(up.x).toBeCloseTo(basis.screenUp[0], 6);
+    expect(up.z).toBeCloseTo(basis.screenUp[1], 6);
+    const right = touchAimDirection({ x: 1, y: 0 }, basis)!;
+    expect(right.x).toBeCloseTo(basis.right[0], 6);
+    expect(right.z).toBeCloseTo(basis.right[1], 6);
+    expect(Math.hypot(up.x, up.z)).toBeCloseTo(1, 10); // unit ground direction
+    expect(touchAimDirection({ x: 0, y: 0 }, basis)).toBeNull(); // centred: turret holds heading
+    expect(touchAimDirection({ x: scriptNaN(), y: 0 }, basis)).toBeNull();
+    expect(TOUCH_AIM_FIRE_MAGNITUDE).toBeGreaterThan(0.5); // push-to-fire zone sits in the rim band, not mid-stick
+  });
+});
+
+function scriptNaN(): number { return Number.NaN; }
+
+describe('isTouchLayoutEnabled', () => {
+  it('coarse pointer or any touch points win; narrow width counts; wide mouse-only desktop does not', () => {
+    expect(isTouchLayoutEnabled({ coarsePointer: true, maxTouchPoints: 0, viewportWidthPx: 1280 })).toBe(true);
+    expect(isTouchLayoutEnabled({ coarsePointer: false, maxTouchPoints: 5, viewportWidthPx: 1280 })).toBe(true);
+    expect(isTouchLayoutEnabled({ coarsePointer: false, maxTouchPoints: 0, viewportWidthPx: 390 })).toBe(true);
+    expect(isTouchLayoutEnabled({ coarsePointer: false, maxTouchPoints: 0, viewportWidthPx: 1280 })).toBe(false);
+    expect(isTouchLayoutEnabled({ coarsePointer: false, maxTouchPoints: 0, viewportWidthPx: 1280.5 })).toBe(false);
   });
 });

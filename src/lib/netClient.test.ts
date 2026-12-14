@@ -1,5 +1,37 @@
 import { describe, expect, it } from 'vitest';
-import { parseBootstrapJson, usableBootstrap } from './netClient';
+import { CID } from 'multiformats/cid';
+import { peerIdFromString } from '@libp2p/peer-id';
+import { parseBootstrapJson, scrubMessagePeerIds, usableBootstrap } from './netClient';
+import type { NetMessage } from './protocol';
+
+// QA BUG-11 regression: a gossipsub/state message whose peerId arrives
+// in CID/base32 spelling must be scrubbed to the bare form — otherwise
+// RemoteWorld stores the same peer twice and counts ghosts.
+describe('scrubMessagePeerIds (BUG-11)', () => {
+  const BARE = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const CID_FORM = CID.createV1(0x72, peerIdFromString(BARE).toMultihash()).toString();
+
+  it('canonicalises a CID-form state peerId', () => {
+    const m: NetMessage = { kind: 'state', peerId: CID_FORM, seq: 1, t: 0, name: 'X', color: '#fff', x: 0, z: 0, hullYaw: 0, turretYaw: 0, speed: 0, hp: 100, alive: true };
+    const out = scrubMessagePeerIds(m);
+    expect(out.kind).toBe('state');
+    if (out.kind === 'state') expect(out.peerId).toBe(BARE);
+    expect(m.kind === 'state' && m.peerId).toBe(CID_FORM); // original untouched
+  });
+
+  it('canonicalises hit victim/shooter, leaves other fields alone', () => {
+    const m: NetMessage = { kind: 'hit', victim: CID_FORM, shooter: `z${BARE}`, shooterName: 'X', damage: 25 };
+    const out = scrubMessagePeerIds(m);
+    expect(out).toEqual({ kind: 'hit', victim: BARE, shooter: BARE, shooterName: 'X', damage: 25 });
+  });
+
+  it('is a no-op (identity) when ids are already canonical or non-peer fixtures', () => {
+    const m: NetMessage = { kind: 'bye', peerId: BARE };
+    expect(scrubMessagePeerIds(m)).toBe(m);
+    const fixture: NetMessage = { kind: 'bye', peerId: 'peer-a' };
+    expect(scrubMessagePeerIds(fixture)).toBe(fixture);
+  });
+});
 
 // QA BUG-1 (#6): on HTTPS origins the insecure ws:// bootstrap can never
 // connect (Mixed Content) — it must be filtered out so the peer connects

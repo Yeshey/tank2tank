@@ -33,8 +33,7 @@ import { bootstrap } from '@libp2p/bootstrap';
 import { pubsubPeerDiscovery } from '@libp2p/pubsub-peer-discovery';
 import { decodeMessage, encodeMessage, type NetMessage } from './protocol';
 import { multiaddr } from '@multiformats/multiaddr';
-import { peerIdFromString } from '@libp2p/peer-id';
-import { base58btc } from 'multiformats/bases/base58';
+import { canonicalPeerId, peerIdFromAny } from './peerId';
 
 export const GAME_TOPIC = 'tank2tank/v1';
 
@@ -175,12 +174,40 @@ export function usableBootstrap(list: string[], protocol: string | undefined): s
 /** Kubo peer id — connections to it are 'relay', everyone else is a player. */
 const KUBO_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
 
+/** Same peer? (any spelling — BUG-11). Exported for tests. */
+const samePeer = (a: string, b: string): boolean =>
+  a !== '' && b !== '' && canonicalPeerId(a) === canonicalPeerId(b);
+
+/**
+ * Scrub a received message's peer-id fields to canonical spelling
+ * (BUG-11): the sender's `peerId` (state/fire/bye) and a hit's
+ * `victim`/`shooter` may arrive CID-form from a peer whose own app
+ * stamped ids differently — the roster must never store two spellings
+ * of one peer. Pure (returns a new object only when something changed)
+ * so it is unit-testable without a libp2p node.
+ */
+export function scrubMessagePeerIds<M extends NetMessage>(m: M): M {
+  const out: Record<string, unknown> = { ...(m as unknown as Record<string, unknown>) };
+  let changed = false;
+  for (const k of ['peerId', 'victim', 'shooter'] as const) {
+    const v = out[k];
+    if (typeof v === 'string' && v) {
+      const c = canonicalPeerId(v);
+      if (c !== v) { out[k] = c; changed = true; }
+    }
+  }
+  return changed ? (out as M) : m;
+}
+
 const transportLabel = (remoteAddrs: readonly { toString(): string }[]): string[] => {
   const labels = new Set<string>();
   for (const ma of remoteAddrs) {
     const s = ma.toString();
-    if (s.includes('/webrtc')) labels.add('webrtc');
-    else if (s.includes('/p2p-circuit')) labels.add('circuit-relay');
+    // QA BUG-12: a RELAYED conn's addr is …/p2p-circuit/webrtc/p2p/… —
+    // circuit-relay must win over webrtc or relayed conns mislabel as
+    // proven-direct DataChannels.
+    if (s.includes('/p2p-circuit')) labels.add('circuit-relay');
+    else if (s.includes('/webrtc')) labels.add('webrtc');
     else if (s.includes('/webtransport')) labels.add('webtransport');
     else if (s.includes('/wss')) labels.add('wss');
     else if (s.includes('/ws')) labels.add('ws');
@@ -223,7 +250,7 @@ export function createNetClient(
   const collectBootstrapIds = (list: string[]) => {
     for (const ma of list) {
       const m = /\/p2p\/([^/]+)\s*$/.exec(ma);
-      if (m) bootstrapPeerIds.add(m[1]);
+      if (m) bootstrapPeerIds.add(canonicalPeerId(m[1]));
     }
   };
   collectBootstrapIds(bootstrapList);
@@ -235,18 +262,27 @@ export function createNetClient(
   };
 
   // peer ids reported by the app layer (RemoteWorld roster) — BUG-8.
+  // QA BUG-11: reported ids are canonicalised at the door — the roster
+  // may report bare-base58 while gossipsub/peerstore ids arrive in CID
+  // base32 form; canonical keys keep one peer = one count entry.
   let reportedPlayers = new Set<string>();
+  const canonSet = (ids: Iterable<string>) => new Set(canonicalPeerIdSet(ids));
+  const canonicalPeerIdSet = (ids: Iterable<string>) => {
+    const out = new Set<string>();
+    for (const id of ids) { const c = canonicalPeerId(id); if (c) out.add(c); }
+    return out;
+  };
 
   const refreshPeers = () => {
     if (!node) return;
     const conns = node.getConnections();
     const transports = new Set<string>();
     let relayPeers = 0;
-    const directPlayers = new Set<string>(reportedPlayers);
+    const directPlayers = canonSet(reportedPlayers);
     const seen = new Set<string>();
     for (const c of conns) {
       for (const l of transportLabel([c.remoteAddr])) transports.add(l);
-      const rid = c.remotePeer.toString();
+      const rid = canonicalPeerId(c.remotePeer.toString());
       if (seen.has(rid)) continue;
       seen.add(rid);
       if (bootstrapPeerIds.has(rid)) relayPeers += 1;
@@ -266,10 +302,11 @@ export function createNetClient(
       // itself, which only forwards); getMeshPeers() is the actual
       // gossipsub mesh — the peers this node exchanges messages with.
       // QA BUG-8 count = (direct ∪ mesh ∪ subscribers) − relays − self.
-      const cand = new Set<string>();
-      for (const s of pubsub.getSubscribers?.(topic) ?? []) cand.add(s.toString());
-      for (const s of pubsub.getMeshPeers?.(topic) ?? []) cand.add(String(s));
-      const selfId = node.peerId.toString();
+      const cand = canonSet([
+        ...(pubsub.getSubscribers?.(topic) ?? []).map((s) => s.toString()),
+        ...(pubsub.getMeshPeers?.(topic) ?? []).map((s) => String(s)),
+      ]);
+      const selfId = canonicalPeerId(node.peerId.toString());
       for (const sid of cand) {
         if (sid === selfId || bootstrapPeerIds.has(sid)) continue;
         directPlayers.add(sid);
@@ -323,11 +360,16 @@ export function createNetClient(
   // only signals the SDP handshake and gameplay flows browser<->browser
   // over a WebRTC DataChannel (directive P0-3).
   const upgradeAttempts = new Map<string, number>();
-  const tryUpgradeToWebRTC = (peerIdStr: string) => {
-    if (!node || stopped || !peerIdStr) return;
-    if (bootstrapPeerIds.has(peerIdStr) || peerIdStr === node.peerId.toString()) return;
+  const tryUpgradeToWebRTC = (rawPeerIdStr: string) => {
+    if (!node || stopped || !rawPeerIdStr) return;
+    // QA BUG-11: canonicalise FIRST. The old code fed the raw gossipsub
+    // `from` string to peerIdFromString(x, base58btc) inside the .get()
+    // argument — a CID-form id threw synchronously, before .catch could
+    // attach (uncaught pageerror) and skipped the constructed-addr dials.
+    const peerIdStr = canonicalPeerId(rawPeerIdStr);
+    if (bootstrapPeerIds.has(peerIdStr) || peerIdStr === canonicalPeerId(node.peerId.toString())) return;
     const conns = node.getConnections();
-    const direct = conns.some((c) => c.remotePeer.toString() === peerIdStr && c.remoteAddr.toString().includes('/webrtc'));
+    const direct = conns.some((c) => canonicalPeerId(c.remotePeer.toString()) === peerIdStr && c.remoteAddr.toString().includes('/webrtc') && !c.remoteAddr.toString().includes('/p2p-circuit'));
     if (direct) { upgradeAttempts.delete(peerIdStr); return; }
     const now = Date.now();
     const last = upgradeAttempts.get(peerIdStr) ?? 0;
@@ -339,6 +381,7 @@ export function createNetClient(
     //    <relay>/p2p-circuit/webrtc/p2p/<self> reservation addr);
     // 2) constructed <bootstrap-relay>/p2p-circuit/webrtc/p2p/<remote>;
     // 3) constructed from our own reservation addrs.
+    const parsedPeerId = peerIdFromAny(peerIdStr);
     const doDial = () => {
       if (stopped || !node) return;
       if (addrs.size === 0) return; // no targets yet; retry later
@@ -354,11 +397,9 @@ export function createNetClient(
     };
     // peerStore.get THROWS for unknown peers (v3) — catch per-branch so a
     // peerstore miss never aborts the constructed-addr dials below.
-    void node.peerStore
-      // gossipsub `from` ids may be multibase-form (e.g. z…): pass the
-      // base58btc decoder so peerIdFromString accepts every encoding
-      // instead of throwing InvalidParametersError (live #11).
-      .get(peerIdFromString(peerIdStr, base58btc))
+    void (parsedPeerId
+      ? node.peerStore.get(parsedPeerId)
+      : Promise.resolve(undefined))
       .then((peer) => {
         for (const a of peer?.addresses ?? []) {
           const s = a.multiaddr.toString();
@@ -459,7 +500,7 @@ export function createNetClient(
       node.addEventListener('peer:discovery', (evt) => {
         const info = (evt as CustomEvent<{ id?: { toString(): string }; multiaddrs?: readonly { toString(): string }[] }>).detail;
         const discId = info?.id?.toString();
-        if (discId) tryUpgradeToWebRTC(discId);
+        if (discId) tryUpgradeToWebRTC(canonicalPeerId(discId));
         const addrs = (info?.multiaddrs ?? []).filter((ma) => {
           const s = ma.toString();
           return s.includes('/webrtc') || s.includes('/p2p-circuit') || s.includes('/ip4/127.0.0.1');
@@ -513,14 +554,18 @@ export function createNetClient(
         if (!evt.detail.data) return;
         const msg = decodeMessage(evt.detail.data);
         if (!msg) return;
-        const from = evt.detail.from?.toString() ?? '';
+        const from = canonicalPeerId(evt.detail.from?.toString() ?? '');
         // Ignore gossipsub loopback of our own messages.
-        if (msg.kind !== 'hit' && 'peerId' in msg && msg.peerId === node!.peerId.toString()) return;
+        if (msg.kind !== 'hit' && 'peerId' in msg && samePeer(msg.peerId, node!.peerId.toString())) return;
         // Research P0-3: `state` proves the sender is a live player
         // (signed peerId) — a race-free trigger for the direct WebRTC
         // upgrade, unlike the one-shot peer:discovery event.
         if (msg.kind === 'state' && from) tryUpgradeToWebRTC(from);
-        onMessage(msg, from);
+        // QA BUG-11: hand the app a CANONICAL `from` and scrub the
+        // message's peerId/victim/shooter ids so the roster can never
+        // store two spellings of one peer.
+        const canonMsg = scrubMessagePeerIds(msg);
+        onMessage(canonMsg, from);
       });
       pubsub.subscribe(topic);
 
@@ -566,12 +611,12 @@ export function createNetClient(
     },
 
     reportPlayers(peerIds) {
-      reportedPlayers = new Set(peerIds);
+      reportedPlayers = canonSet(peerIds);
       if (node) {
         refreshPeers();
         // First `state` from a player (roster) => explicitly upgrade to
         // direct browser<->browser WebRTC via the relay address.
-        for (const id of peerIds) tryUpgradeToWebRTC(id);
+        for (const id of reportedPlayers) tryUpgradeToWebRTC(id);
       }
     },
 

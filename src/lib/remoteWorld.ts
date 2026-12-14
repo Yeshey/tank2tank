@@ -1,6 +1,7 @@
 // Pure bookkeeping for remote (networked) tanks: who is known, their
 // snapshot streams, and who has gone silent. No React/three — unit-tested.
 
+import { canonicalPeerId } from './peerId';
 import { SnapshotBuffer, type PoseSnapshot, type StateMessage } from './protocol';
 
 export interface RemoteTank {
@@ -22,10 +23,15 @@ export class RemoteWorld {
   constructor(private readonly now: () => number = () => performance.now()) {}
 
   applyState(m: StateMessage): void {
-    let t = this.tanks.get(m.peerId);
+    // QA BUG-11: key by CANONICAL id — the same peer may arrive in
+    // bare-base58 (`12D3…`) and CID/base32 (`bagqbe…`) spellings;
+    // keying raw strings made one peer two roster entries (ghosts,
+    // over-count) and left the stale spelling unprunable.
+    const peerId = canonicalPeerId(m.peerId);
+    let t = this.tanks.get(peerId);
     if (!t) {
       t = {
-        peerId: m.peerId,
+        peerId,
         name: m.name,
         color: m.color,
         buffer: new SnapshotBuffer(),
@@ -33,7 +39,7 @@ export class RemoteWorld {
         hp: m.hp,
         alive: m.alive,
       };
-      this.tanks.set(m.peerId, t);
+      this.tanks.set(peerId, t);
     }
     t.name = m.name;
     t.color = m.color;
@@ -44,7 +50,7 @@ export class RemoteWorld {
   }
 
   remove(peerId: string): boolean {
-    return this.tanks.delete(peerId);
+    return this.tanks.delete(canonicalPeerId(peerId));
   }
 
   /** Drop tanks not heard from within `timeoutMs`. Returns removed ids. */
@@ -75,7 +81,7 @@ export class RemoteWorld {
   }
 
   get(peerId: string): RemoteTank | undefined {
-    return this.tanks.get(peerId);
+    return this.tanks.get(canonicalPeerId(peerId));
   }
 
   get size(): number {

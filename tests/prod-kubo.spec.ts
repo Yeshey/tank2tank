@@ -7,14 +7,23 @@ import { expect, test } from '@playwright/test';
 // thing whose absence caused remote-count=0 forever at 8ab049d.
 
 test('two browsers mesh through real skyloft Kubo (production bootstrap)', async ({ browser }) => {
+  // GAP-1 (#29953653): the direct-webrtc poll below wants up to 120s
+  // on top of mesh polls — the 120s global budget would cap it (same
+  // masking bug p2p.spec hit for BUG-12); give 420s.
+  test.setTimeout(420_000);
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const pageA = await ctxA.newPage();
   const pageB = await ctxB.newPage();
   const errs: string[] = [];
+  const traceA: string[] = [];
+  const traceB: string[] = [];
   for (const [p, n] of [[pageA, 'A'], [pageB, 'B']] as const) {
     p.on('pageerror', (e) => errs.push(`${n} pageerror: ${e.message}`));
-    p.on('console', (m) => { if (m.type() === 'error') errs.push(`${n} console: ${m.text()}`); });
+    // GAP-1: keep upgrade-dial breadcrumbs for trace loops (filter at
+    // the listener or the tail window is evicted by console spam —
+    // same lesson as p2p.spec #29953644).
+    p.on('console', (m) => { if (m.type() === 'error') errs.push(`${n} console: ${m.text()}`); if (m.text().includes('[netClient] upgrade')) (n === 'A' ? traceA : traceB).push(m.text().slice(0, 200)); });
     p.on('requestfailed', (r) => errs.push(`${n} reqfail: ${r.url()} ${r.failure()?.errorText}`));
   }
   const ext: string[] = [];
@@ -43,6 +52,34 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
   // THE regression assertion: peers actually discover each other via Kubo
   await expect(pageA.getByTestId('remote-count')).toHaveText('1', { timeout: 90_000 });
   await expect(pageB.getByTestId('remote-count')).toHaveText('1', { timeout: 90_000 });
+  // GAP-1 (QA @7138a09 P1): direct browser<->browser WebRTC
+  // DataChannel upgrade THROUGH production Kubo, not just via the
+  // test relay (p2p.spec proves that leg). Kubo signals SDP over
+  // its circuit relay; gameplay must leave the relay. transportLabel
+  // counts a conn as `webrtc` ONLY when its addr carries /webrtc
+  // without /p2p-circuit (BUG-12 labelling), so this field proves a
+  // direct conn. At-least-one-page (dialer side keeps the label;
+  // the listener may retain its circuit-relay label). Manual trace
+  // poll (p2p.spec pattern): static-message expect.poll failures
+  // show only the locator — useless for classifying mesh-vs-
+  // signaling stalls; snapshot both statuses + upgrade tails.
+  {
+    const deadline = Date.now() + 120_000;
+    let last = '';
+    let upgraded = false;
+    while (Date.now() < deadline) {
+      try {
+        const [ta, tb] = await Promise.all([
+          pageA.getByTestId('p2p-status').innerText(),
+          pageB.getByTestId('p2p-status').innerText(),
+        ]);
+        if (ta.split(':')[2]?.includes('webrtc') || tb.split(':')[2]?.includes('webrtc')) { upgraded = true; break; }
+        last = `A[${ta} remote=${await pageA.getByTestId('remote-count').innerText().catch(() => '?')}] B[${tb} remote=${await pageB.getByTestId('remote-count').innerText().catch(() => '?')}] upgradeA=${traceA.slice(-3).join(' | ')} upgradeB=${traceB.slice(-3).join(' | ')}`;
+      } catch { /* page mid-nav; keep polling */ }
+      await new Promise((r) => setTimeout(r, 10_000));
+    }
+    expect(upgraded, `neither peer upgraded to direct webrtc through prod Kubo (GAP-1) — timed out after 120000ms. Last trace: ${last}`).toBe(true);
+  }
   // cross-fire still works through production topology
   await pageA.mouse.move(1000, 380); await pageA.mouse.down(); await pageA.waitForTimeout(150);
   await pageA.mouse.up();

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -538,22 +538,83 @@ describe('circuitListenAddrs (GAP-1/BUG-31: specific relay reservations)', () =>
   const RELAY_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
   const WSS = `/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/${RELAY_ID}`;
   const WT6 = `/ip6/2603:c027:8700:c37e::1/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/${RELAY_ID}`;
+  // DEFAULT_BOOTSTRAP shape (WT first, :8453 WSS second) — the exact
+  // list a Safari-class browser (no WebTransport global) boots with.
+  const WT_DEFAULT = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/' + RELAY_ID;
+  // Explicit capability sets (the builder's 3rd arg) — WT-present vs
+  // Safari-class WT-absent. Omitting the arg reads real globals
+  // (Node: neither — the two-arg calls below pin WT-present here via
+  // the historical expectations, so pass caps explicitly everywhere
+  // the WT addr is asserted).
+  const FULL = { webTransport: true, rtcPeerConnection: true };
+  const NO_WT = { webTransport: false, rtcPeerConnection: true };
+  const NO_RTC = { webTransport: true, rtcPeerConnection: false };
+  const BARE = { webTransport: false, rtcPeerConnection: false };
   it('appends /p2p-circuit to browser-dialable bootstrap relays (trailing /p2p/<id>)', () => {
-    expect(circuitListenAddrs([WSS], 'https:')).toEqual([`${WSS}/p2p-circuit`]);
-    expect(circuitListenAddrs([WT6], 'https:')).toEqual([`${WT6}/p2p-circuit`]);
-    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws/p2p/' + RELAY_ID], 'http:')).toEqual([`/ip4/127.0.0.1/tcp/14001/ws/p2p/${RELAY_ID}/p2p-circuit`]);
+    expect(circuitListenAddrs([WSS], 'https:', FULL)).toEqual([`${WSS}/p2p-circuit`]);
+    expect(circuitListenAddrs([WT6], 'https:', FULL)).toEqual([`${WT6}/p2p-circuit`]);
+    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws/p2p/' + RELAY_ID], 'http:', FULL)).toEqual([`/ip4/127.0.0.1/tcp/14001/ws/p2p/${RELAY_ID}/p2p-circuit`]);
   });
   it('drops insecure ws:// relays on https: (mixed-content can never reserve there)', () => {
-    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws/p2p/' + RELAY_ID], 'https:')).toEqual([]);
+    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws/p2p/' + RELAY_ID], 'https:', FULL)).toEqual([]);
   });
   it('drops addrs without a trailing relay PeerID and non-browser-dialable addrs', () => {
-    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/4001/p2p/' + RELAY_ID], 'http:')).toEqual([]); // raw TCP
-    expect(circuitListenAddrs(['/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/' + RELAY_ID], 'https:')).toEqual([]); // ip4 WT (BUG-23)
-    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws'], 'http:')).toEqual([]); // no /p2p/<id>
-    expect(circuitListenAddrs(['', 'garbage'], 'http:')).toEqual([]);
+    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/4001/p2p/' + RELAY_ID], 'http:', FULL)).toEqual([]); // raw TCP
+    expect(circuitListenAddrs(['/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/' + RELAY_ID], 'https:', FULL)).toEqual([]); // ip4 WT (BUG-23)
+    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws'], 'http:', FULL)).toEqual([]); // no /p2p/<id>
+    expect(circuitListenAddrs(['', 'garbage'], 'http:', FULL)).toEqual([]);
   });
   it('dedupes and preserves order', () => {
-    expect(circuitListenAddrs([WSS, WT6, WSS], 'https:')).toEqual([`${WSS}/p2p-circuit`, `${WT6}/p2p-circuit`]);
+    expect(circuitListenAddrs([WSS, WT6, WSS], 'https:', FULL)).toEqual([`${WSS}/p2p-circuit`, `${WT6}/p2p-circuit`]);
+  });
+  // Human mobile report 2026-12-14 (~20:15 CET): Safari has NO
+  // WebTransport global. The old builder emitted
+  // `…/webtransport/…/p2p/<relay>/p2p-circuit` anyway; its circuit-
+  // relay listener then tried to reserve over a WT underlay that
+  // cannot be dialed (WT dialFilter=[] without the global), the
+  // listen failed, and under FATAL_ALL the whole node threw
+  // UnsupportedListenAddressesError when no listen succeeded.
+  it('Safari-class (no WebTransport): WT circuit listen is NEVER emitted — :8453 WSS alone (https)', () => {
+    expect(circuitListenAddrs([WT_DEFAULT, WSS], 'https:', NO_WT)).toEqual([`${WSS}/p2p-circuit`]);
+    expect(circuitListenAddrs([WT6], 'https:', NO_WT)).toEqual([]);
+    expect(circuitListenAddrs([WSS], 'https:', NO_WT)).toEqual([`${WSS}/p2p-circuit`]);
+  });
+  it('WT present: WT circuit listen IS emitted (full-capability desktop path unchanged)', () => {
+    expect(circuitListenAddrs([WT_DEFAULT, WSS], 'https:', FULL)).toEqual([`${WT_DEFAULT}/p2p-circuit`, `${WSS}/p2p-circuit`]);
+  });
+  it('webrtc-direct underlay gated on RTCPeerConnection; ws/wss always dialable', () => {
+    const WRTCD = `/ip4/143.47.53.175/udp/4001/quic-v1/webrtc-direct/certhash/uEiX/p2p/${RELAY_ID}`;
+    expect(circuitListenAddrs([WRTCD], 'https:', FULL)).toEqual([`${WRTCD}/p2p-circuit`]);
+    expect(circuitListenAddrs([WRTCD], 'https:', NO_RTC)).toEqual([]);
+    expect(isCircuitListenUnderlayDialable(WSS, BARE)).toBe(true);
+    expect(isCircuitListenUnderlayDialable('/dns4/x/tcp/443/ws/p2p/' + RELAY_ID, BARE)).toBe(true);
+    expect(isCircuitListenUnderlayDialable(WT6, BARE)).toBe(false);
+    expect(isCircuitListenUnderlayDialable(WT6, FULL)).toBe(true);
+    expect(isCircuitListenUnderlayDialable('/ip4/127.0.0.1/tcp/4001/p2p/' + RELAY_ID, FULL)).toBe(false);
+  });
+  it('omitted caps default to the real globals (Node/vitest: no WebTransport global → WT dropped)', () => {
+    // vitest runs in Node where globalThis.WebTransport is undefined,
+    // so the default-capability call must behave like Safari-class.
+    expect(circuitListenAddrs([WT6, WSS], 'https:')).toEqual([`${WSS}/p2p-circuit`]);
+  });
+});
+
+describe('browserTransports (capability-gated registration)', () => {
+  const factories = {
+    webSockets: () => 'ws' as const,
+    webRTC: () => 'webrtc' as const,
+    webRTCDirect: () => 'direct' as const,
+    webTransport: () => 'wt' as const,
+    circuitRelay: () => 'circuit' as const,
+  };
+  it('full-capability browser registers every transport', () => {
+    expect(browserTransports(factories, { webTransport: true, rtcPeerConnection: true })).toEqual(['ws', 'webrtc', 'circuit', 'direct', 'wt']);
+  });
+  it('Safari-class (no WebTransport, RTC present): no WT transport, direct kept', () => {
+    expect(browserTransports(factories, { webTransport: false, rtcPeerConnection: true })).toEqual(['ws', 'webrtc', 'circuit', 'direct']);
+  });
+  it('no RTCPeerConnection: neither WT nor webrtc-direct registered', () => {
+    expect(browserTransports(factories, { webTransport: false, rtcPeerConnection: false })).toEqual(['ws', 'webrtc', 'circuit']);
   });
 });
 

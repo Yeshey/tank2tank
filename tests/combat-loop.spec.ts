@@ -17,7 +17,9 @@ import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
 let relay: TestRelay | null = null;
 
 test.beforeAll(async () => {
-  relay = await startTestRelay(14003);
+  // Port 0 (BUG-16): combat-loop was the last spec still pinning a fixed
+  // relay port (14003), colliding with concurrent worktree agents.
+  relay = await startTestRelay();
 });
 
 test.afterAll(async () => {
@@ -223,26 +225,43 @@ test('hit -> kill -> respawn against the training dummy, zero page errors', asyn
     return true;
   };
   let observedDead = false;
+  // BUG-17 (QA @eaf3173): capture the kill-feed text in the SAME <=250ms
+  // poll that observes death. The feed line lives only
+  // KILL_FEED_LIFE_SECONDS=5s; under host load the old post-loop
+  // `toContainText` poll started after detection lag had already eaten
+  // most of that window and expired (2/2 QA failures at the old :245,
+  // product kill path proven correct). Reading textContent here is
+  // timeout-free, so the captured string is asserted after the loop.
+  let capturedFeed = '';
+  const feedTexts = async () =>
+    page.getByTestId('kill-feed-line').allTextContents().catch(() => [] as string[]);
   const killDeadline = Date.now() + 90_000;
   while (!observedDead && Date.now() < killDeadline) {
     await quickFireAtDummy();
     for (let i = 0; i < 6 && !observedDead; i++) {
+      const texts = await feedTexts();
+      const joined = texts.join('\n');
+      if (joined.includes('destroyed')) capturedFeed = joined;
       if ((await dummyRow.getAttribute('data-alive')) === '0') observedDead = true;
       else if (Number(await localRow.getAttribute('data-kills')) > killsBefore) observedDead = true;
       else await page.waitForTimeout(250);
     }
   }
   expect(observedDead, 'dummy never died after repeated aimed hits').toBe(true);
-  // data-hp=0 only holds inside the 2.5s dead window (same state
-  // transition as alive=0 in damageFighter); if detection lagged past
-  // respawn the kills-counter path above already proved the kill and
-  // the respawn assertions below cover the rest.
-  if ((await dummyRow.getAttribute('data-alive')) === '0') {
-    await expect(dummyRow).toHaveAttribute('data-hp', '0', { timeout: 2_000 });
+  // BUG-17: the old two-read `data-hp='0'` assert is dropped — hp=0 only
+  // holds inside the 2.5s dead window (same transition as alive=0), so
+  // under load it read 100 (already respawned) after the kill was
+  // proven. The kills-counter increment + captured feed below are the
+  // persistent proofs; respawn asserts cover the rest.
+  if (!capturedFeed) {
+    // Feed state updates land in the same commit as the kill, so this
+    // is normally already captured; one short bounded poll covers a
+    // poll that raced the React commit.
+    await expect
+      .poll(async () => (await feedTexts()).join('\n'), { timeout: 5_000 })
+      .toContain('destroyed');
   }
-  // Kill-feed line lives KILL_FEED_LIFE_SECONDS=5s only — assert NOW
-  // before any respawn wait eats it (first green-ish run lost it).
-  await expect(page.getByTestId('kill-feed-line').first()).toContainText('destroyed', { timeout: 5_000 });
+  expect(capturedFeed || (await feedTexts()).join('\n'), 'kill-feed line never appeared').toContain('destroyed');
   // ≥ killsBefore+1, not exactly 1: burst fire at the weapon cadence
   // can land a further killing shell on the respawned dummy.
   await expect

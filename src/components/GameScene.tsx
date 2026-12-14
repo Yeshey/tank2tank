@@ -476,16 +476,21 @@ export function GameScene({ playerName }: GameSceneProps) {
       },
       getHp: () => fightersRef.current[key]?.hp ?? 0,
       applyHit: (_shooter: string, damage: number) => {
-        const now = nowSeconds();
-        let died = false;
-        setFighters((prev) => {
-          const cur = prev[key];
-          if (!cur) return prev;
-          const r = damageFighter(cur, damage, now, RESPAWN_DELAY);
-          died = r.died;
-          return { ...prev, [key]: r.state };
-        });
-        return died;
+        // Compute `died` SYNCHRONOUSLY from the ref, not inside the
+        // setFighters updater: React does not run updaters before the
+        // next line executes, so the old `died = r.died` inside the
+        // updater was still false when Shells read the return value —
+        // onKill (kill-feed line + kills increment) silently never
+        // fired for local/dummy kills (QA BUG-17 root cause: the spec's
+        // feed poll timed out with the kill itself proven). Updating
+        // the ref immediately also makes a second shell in the same
+        // frame see the pre-hit hp/alive state.
+        const cur = fightersRef.current[key];
+        if (!cur) return false;
+        const r = damageFighter(cur, damage, nowSeconds(), RESPAWN_DELAY);
+        fightersRef.current = { ...fightersRef.current, [key]: r.state };
+        setFighters((prev) => (prev[key] === cur ? { ...prev, [key]: r.state } : prev));
+        return r.died;
       },
     });
     const localAndDummies = [mk(localKey), ...DUMMIES.map((d) => mk(d.key))];

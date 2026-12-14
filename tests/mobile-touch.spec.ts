@@ -168,6 +168,10 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   // forward push (screen-up from drive centre) + aim push hard up-right rim
   await touch([{ id: 1, x: dcx, y: dcy }, { id: 2, x: acx, y: acy }], 'touchStart');
   await touch([{ id: 1, x: dcx, y: dcy - 48 }, { id: 2, x: acx + 34, y: acy - 34 }], 'touchMove');
+  // (Stick-right is proven in the DEDICATED test below on a fresh page:
+  // CDP touchEnd ends ALL points and a synthetic pointercancel does not
+  // release a real captured finger (handlers are pointerId-guarded), so
+  // an in-place up->right flip cannot be isolated in this test.)
   // Early-window screen-relative measurement (probe-verified): from
   // spawn the hull faces +Z; stick-up must displace along screenUp
   // within 1.5s (alongUp/travel ~0.9). The OLD tank-relative mapping
@@ -496,6 +500,60 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   expect(real, real.join('\n')).toEqual([]);
 });
 
+// SCREEN-RIGHT proof (#29953618, human-playtest direction): the
+// 390x844 test above proves stick-UP in the early window; stick-RIGHT
+// was only unit-pinned. Fresh page, spawn heading +Z (verified via
+// hullYaw = atan2(fwd.x,fwd.z) = pi): a hard right push must displace
+// the tank majority along camera-right in 1.5s (tank-relative driving
+// +Z reads alongRight 0). Bound 0.3: the 135deg turn transient arcs
+// the chord (same probe lesson as stick-up; settled projection is
+// unit-pinned). Also the eyeballed 390x844 screenshot for this run.
+test('mobile 390x844 stick-right drives right-screen from +Z spawn', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+  await page.getByPlaceholder('Tank Commander').fill('RightTank');
+  await page.getByRole('button', { name: 'Start Game' }).tap();
+  await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+  const drive = await boxWhenReady(page, 'drive-stick');
+  const dcx = drive!.x + drive!.width / 2, dcy = drive!.y + drive!.height / 2;
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+  const poseOf = () => page.evaluate(() => {
+    const w = window as unknown as {
+      __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+      __tank2tankCamera?: { offset: number[] };
+    };
+    return { p: w.__tank2tankPlayerPose?.() ?? null, off: w.__tank2tankCamera?.offset ?? null };
+  });
+  // Wait for the pose diag (mounts after Suspense) BEFORE touching.
+  await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+  const before = await poseOf();
+  const yawDeg = Math.abs(((before.p!.hullYaw * 180) / Math.PI) % 360);
+  expect(Math.abs(yawDeg - 180), `stick-right assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
+  await touch([{ id: 70, x: dcx, y: dcy }], 'touchStart');
+  await touch([{ id: 70, x: dcx + 48, y: dcy }], 'touchMove');
+  await page.waitForTimeout(1500);
+  const after = await poseOf();
+  expect(after.p && after.off, 'stick-right pose/camera missing').toBeTruthy();
+  const dx = after.p!.x - before.p!.x;
+  const dz = after.p!.z - before.p!.z;
+  const travel = Math.hypot(dx, dz);
+  const gl = Math.hypot(after.off![0], after.off![2]) || 1;
+  const alongRight = dx * (after.off![2] / gl) + dz * (-after.off![0] / gl);
+  expect(travel, `tank barely moved stick-right (travel=${travel.toFixed(2)}u)`).toBeGreaterThan(2);
+  expect(alongRight, `stick-right did not drive right-screen (alongRight=${alongRight.toFixed(2)} travel=${travel.toFixed(2)}; tank-relative +Z reads 0)`)
+    .toBeGreaterThan(0.3 * travel);
+  await page.screenshot({ path: 'test-results/mobile-stick-right-390x844.png' });
+  await touch([{ id: 70, x: dcx + 48, y: dcy }], 'touchEnd');
+  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  expect(real, real.join('\n')).toEqual([]);
+});
+
 test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD live, non-overlapping, sticks survive', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
@@ -624,7 +682,24 @@ test.describe('mobile landscape 844x390', () => {
     const push = Math.min(drive!.width, 96) / 2 - 4;
     await touch([{ id: 1, x: dcx, y: dcy }, { id: 2, x: acx, y: acy }], 'touchStart');
     await touch([{ id: 1, x: dcx, y: dcy - push }, { id: 2, x: acx + push * 0.7, y: acy - push * 0.7 }], 'touchMove');
-    await page.waitForTimeout(2500);
+    await page.waitForTimeout(500);
+    // WHILE-HELD occlusion, landscape (#29953618): portrait proved a
+    // floating stick never covers radar/HP/scoreboard/hint (#29953617);
+    // landscape has its own floatZonePx/radar tuck — prove it live too
+    // incl. a zone-top aim spawn (deflect hard up from the zone ceiling).
+    await expectFloatingSticksClearHud(page);
+    const aimNow = await boxWhenReady(page, 'aim-stick');
+    const azTopY = aimNow.y + aimNow.height / 2 - 110; // near landscape zone ceiling (148px band)
+    const azx = Math.min(aimNow.x + aimNow.width / 2, 844 - 60);
+    await touch([{ id: 1, x: dcx, y: dcy - push }, { id: 60, x: azx, y: azTopY }], 'touchStart');
+    await touch([{ id: 1, x: dcx, y: dcy - push }, { id: 60, x: azx, y: azTopY - 34 }], 'touchMove');
+    await page.waitForTimeout(400);
+    await expectFloatingSticksClearHud(page);
+    await page.screenshot({ path: 'test-results/mobile-floating-held-844x390.png' });
+    await touch([{ id: 60, x: azx, y: azTopY - 34 }], 'touchEnd');
+    await touch([{ id: 1, x: dcx, y: dcy - push }], 'touchStart');
+    await touch([{ id: 1, x: dcx, y: dcy - push }], 'touchMove');
+    await page.waitForTimeout(1600);
     const firedBySticks = await page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true);
     expect(firedBySticks, 'aim-stick rim push fired without the FIRE button (landscape)').toBe(false);
     // Isolated FIRE-button path: release both thumbs, wait out cooldown

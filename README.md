@@ -80,10 +80,9 @@ and re-share blocks P2P (Helia/bitswap on the shared libp2p node).
 ## Test machines
 
 - **`skyloft`** (aarch64, this hosting target): Kubo online, Tailscale
-  Serve `:8451` (live/bootstrap), `:8452` (IPFS gateway). (:8453 WSS is
-  reserved host-side but NOT served/advertised — removed from all three
-  bootstrap sources per QA BUG-21; re-add together if/when the host
-  serves it.)
+  Serve `:8451` (live/bootstrap), `:8452` (IPFS gateway), `:8453` WSS swarm
+  (zero-expiry fallback behind WebTransport — live-probed 101 upgrade;
+  a plain GET 404 is normal for a WS endpoint, never diagnose it that way).
 - **`hyrulecastle`** (`ssh yeshey@hyrulecastle`, x86_64 + RTX 2060, may be
   off overnight): run heavy builds/E2E there via
   `/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh <cmd>` (auto

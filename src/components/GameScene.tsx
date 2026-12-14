@@ -154,6 +154,14 @@ export function GameScene({ playerName }: GameSceneProps) {
 
   useEffect(() => {
     const w = window as unknown as {
+      __tank2tankJuice?: () => { pitch: number; roll: number; bob: number; recoil: number; squash: number; wheelAngle: number } | null;
+    };
+    w.__tank2tankJuice = () => tankRef.current?.getJuice?.() ?? null;
+    return () => { delete w.__tank2tankJuice; };
+  }, []);
+
+  useEffect(() => {
+    const w = window as unknown as {
       __tank2tankTurretYaw?: () => number | null;
     };
     const _tq = new THREE.Quaternion();
@@ -240,6 +248,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         if (r.state === cur) return; // already dead: duplicate hit claim
         fightersRef.current = { ...fightersRef.current, [localKey]: r.state };
         setFighters((prev) => (prev[localKey] === cur ? { ...prev, [localKey]: r.state } : prev));
+        tankRef.current?.kickVisual?.('impact');
         if (r.died) {
           killsRef.current[msg.shooter] = (killsRef.current[msg.shooter] ?? 0) + 1;
           pushFeedRef.current(`🎯 ${msg.shooterName} destroyed ${cur.name}`);
@@ -500,6 +509,8 @@ export function GameScene({ playerName }: GameSceneProps) {
       owner: localKey,
     };
     setShells((s) => [...s, shell]);
+    // Cosmetic recoil (#29953660): barrel droop spring kick — visual only.
+    tank.kickVisual?.('recoil');
     // broadcast the shot so remote peers simulate the same shell
     const net = netRef.current;
     if (net && localPeerIdRef.current) {
@@ -580,7 +591,10 @@ export function GameScene({ playerName }: GameSceneProps) {
 
   const handleImpact = useCallback(
     (rec: { victim?: string; shooter?: string; at?: THREE.Vector3 }) => {
-      if (rec.victim === localKey) showNotice('💥 Hit! Hull damaged');
+      if (rec.victim === localKey) {
+        showNotice('💥 Hit! Hull damaged');
+        tankRef.current?.kickVisual?.('impact');
+      }
       // remote victim: victim-authoritative — send a hit claim
       if (rec.victim && rec.victim !== localKey && rec.shooter === localKey) {
         const net = netRef.current;

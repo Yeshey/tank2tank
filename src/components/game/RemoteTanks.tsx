@@ -5,7 +5,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import type { RemoteWorld } from '../../lib/remoteWorld';
 import { angleDelta } from '../../lib/protocol';
-import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds } from '../../constants';
+import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStep, springKick, hullAccelFromVelocity, springTargets, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, type SpringState } from '../../constants';
 
 export interface RemoteRosterEntry {
   peerId: string;
@@ -36,6 +36,22 @@ interface RemoteVisual {
   speedEma: number;
   /** current motion verdict mirrored for the React `visible` prop flip */
   moving: boolean;
+  /** Cosmetic spring state (#29953660): derived from interpolated pose
+   *  velocity — zero new wire fields. Angles live on the juice wrapper
+   *  around TankModel; squash scales the outer group. */
+  juiceGroup: THREE.Group | null;
+  barrel: THREE.Group | null;
+  wheelRefs: (THREE.Group | null)[];
+  pitch: SpringState;
+  roll: SpringState;
+  bob: SpringState;
+  recoilState: SpringState;
+  recoilPrevYaw: number | null;
+  prevVx: number;
+  prevVz: number;
+  seeded: boolean;
+  wheelAngle: number;
+  lastRecoilAt: number | null;
 }
 
 
@@ -63,9 +79,23 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
   }, [rosterIds]);
 
   const setVisual = (peerId: string, patch: Partial<RemoteVisual>) => {
-    const cur = visuals.current.get(peerId) ?? { group: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false };
+    const cur = visuals.current.get(peerId) ?? { group: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, wheelAngle: 0, lastRecoilAt: null };
     visuals.current.set(peerId, { ...cur, ...patch });
   };
+
+  const setWheel = (peerId: string, index: number, g: THREE.Group | null) => {
+    const cur = visuals.current.get(peerId);
+    if (!cur) return;
+    cur.wheelRefs[index] = g;
+  };
+
+  const wheelCb = (peerId: string, index: number) => {
+    let byPeer = wheelCbCache.current.get(peerId);
+    if (!byPeer) { byPeer = []; wheelCbCache.current.set(peerId, byPeer); }
+    if (!byPeer[index]) byPeer[index] = (g: THREE.Group | null) => setWheel(peerId, index, g);
+    return byPeer[index];
+  };
+  const wheelCbCache = useRef(new Map<string, ((g: THREE.Group | null) => void)[]>());
 
   useFrame((_state, delta) => {
     const now = nowSeconds();
@@ -76,6 +106,8 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
       // First sighting seeds lastX/lastZ (no verdict jump); a teleport
       // (respawn) reads as one fast frame but the EMA + threshold keep
       // it a brief dim, and the tag re-brightens as the tank settles.
+      const prevPoseX = v.lastX;
+      const prevPoseZ = v.lastZ;
       if (v.lastX !== null && v.lastZ !== null && delta > 0) {
         const inst = Math.hypot(pose.x - v.lastX, pose.z - v.lastZ) / delta;
         v.speedEma = nameTagSpeedEmaStep(v.speedEma, inst, delta);
@@ -91,6 +123,36 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
       v.group.position.set(pose.x, TANK_GROUND_Y, pose.z);
       v.group.rotation.set(0, pose.hullYaw - Math.PI, 0);
       if (v.turret) v.turret.rotation.set(0, angleDelta(pose.hullYaw, pose.turretYaw), 0);
+      // Cosmetic springs from interpolated velocity (#29953660) — the
+      // same pure helpers the local tank uses; zero wire changes. Turret
+      // yaw SNAP between samples (publisher rotate-to-fire) reads as a
+      // recoil kick: a fresh >0.35 rad solve in <100ms. Pose velocity
+      // from sampled positions (the name-tag inst/EMA above).
+      const dt = Math.min(Math.max(delta, 0), 0.05);
+      if (!v.seeded) { v.prevVx = 0; v.prevVz = 0; v.seeded = true; }
+      const nowMsV = now * 1000;
+      if (v.recoilPrevYaw !== null && pose.turretYaw !== undefined) {
+        const dYaw = Math.abs(angleDelta(v.recoilPrevYaw, pose.turretYaw));
+        if (dYaw > 0.35 && (v.lastRecoilAt === null || nowMsV - v.lastRecoilAt > 100)) {
+          v.lastRecoilAt = nowMsV;
+          v.recoilState = springKick(v.recoilState, RECOIL_KICK_VELOCITY);
+        }
+      }
+      v.recoilPrevYaw = pose.turretYaw ?? null;
+      const vx = delta > 0 && prevPoseX !== null ? (pose.x - prevPoseX) / delta : 0;
+      const vz = delta > 0 && prevPoseZ !== null ? (pose.z - prevPoseZ) / delta : 0;
+      const acc = hullAccelFromVelocity(v.prevVx, v.prevVz, vx, vz, pose.hullYaw, dt);
+      const speed = Math.hypot(vx, vz);
+      const tg = springTargets(acc.fwdAcc, acc.latAcc, speed);
+      v.pitch = springStep(v.pitch, tg.pitch, dt);
+      v.roll = springStep(v.roll, tg.roll, dt);
+      v.bob = springStep(v.bob, tg.bob, dt);
+      v.prevVx = vx; v.prevVz = vz;
+      v.recoilState = springStep(v.recoilState, 0, dt, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
+      v.wheelAngle += speed * WHEEL_SPIN_PER_SPEED * dt;
+      if (v.juiceGroup) { v.juiceGroup.rotation.set(v.pitch.x, 0, v.roll.x); v.juiceGroup.position.set(0, v.bob.x, 0); }
+      if (v.barrel) v.barrel.rotation.set(v.recoilState.x, 0, 0);
+      for (const w of v.wheelRefs) if (w) w.rotation.x = -v.wheelAngle;
       // Stamp alive flips (first sighting seeds the state without a
       // flip), then ease the group scale to/from 0 — hidden only at 0.
       if (v.alive !== pose.alive) {
@@ -110,15 +172,19 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
           key={t.peerId}
           ref={(g: THREE.Group | null) => setVisual(t.peerId, { group: g })}
         >
-          <TankModel
-            turretRef={(turret: THREE.Group | null) => setVisual(t.peerId, { turret })}
-            color={t.color}
-          >
-            {/* Parked = full tag, driving = dimmed ghost (#29953614) —
-                was hardcoded `visible`, so moving remotes shouted a
-                full-opacity label forever while the local tag hid. */}
-            <PlayerNameTag name={t.name} visible={!movingByPeer[t.peerId]} />
-          </TankModel>
+          <group ref={(g: THREE.Group | null) => setVisual(t.peerId, { juiceGroup: g })}>
+            <TankModel
+              turretRef={(turret: THREE.Group | null) => setVisual(t.peerId, { turret })}
+              barrelRef={(b: THREE.Group | null) => setVisual(t.peerId, { barrel: b })}
+              wheelRefs={WHEEL_ZS.flatMap((_, i) => [wheelCb(t.peerId, i), wheelCb(t.peerId, i + WHEEL_ZS.length)])}
+              color={t.color}
+            >
+              {/* Parked = full tag, driving = dimmed ghost (#29953614) —
+                  was hardcoded `visible`, so moving remotes shouted a
+                  full-opacity label forever while the local tag hid. */}
+              <PlayerNameTag name={t.name} visible={!movingByPeer[t.peerId]} />
+            </TankModel>
+          </group>
         </group>
       ))}
     </group>

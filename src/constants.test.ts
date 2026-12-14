@@ -153,6 +153,7 @@ import {
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, TURRET_VISUAL_SCALE_Y,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
+  springStep, springKick, hullAccelFromVelocity, springTargets, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
   STATE_PUBLISH_INTERVAL_MS,
   REMOTE_PRUNE_INTERVAL_MS,
@@ -2508,5 +2509,125 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
     expect(gs).toContain('CANVAS_DPR');
     expect(gs).not.toContain('dpr={[1, 2]}');
+  });
+});
+
+describe('cosmetic spring juice (#29953660 Lane 1 — giggly feel, visual only)', () => {
+  it('springStep is under-damped: overshoots target then settles (zeta<1 jiggle)', () => {
+    let s = { x: 0, v: 0 };
+    let peak = 0;
+    for (let t = 0; t < 3; t += 1 / 60) {
+      s = springStep(s, 1, 1 / 60);
+      peak = Math.max(peak, s.x);
+    }
+    expect(peak).toBeGreaterThan(1.05); // overshoot proves under-damping
+    expect(s.x).toBeCloseTo(1, 1); // settled after 3s
+    expect(Math.abs(s.v)).toBeLessThan(0.05);
+  });
+
+  it('springStep returns a fresh state and holds on invalid delta', () => {
+    const s0 = { x: 0.5, v: 1 };
+    const s1 = springStep(s0, 0, 0);
+    expect(s1).toEqual({ x: 0.5, v: 1 });
+    expect(s1).not.toBe(s0);
+    expect(springStep(s0, 0, Number.NaN)).toEqual({ x: 0.5, v: 1 });
+    expect(springStep(s0, 0, -1)).toEqual({ x: 0.5, v: 1 });
+  });
+
+  it('springStep survives poisoned state/target/params (falls back to defaults)', () => {
+    const s = springStep({ x: Number.NaN, v: Infinity } as never, Number.NaN, 1 / 60, Number.NaN, -1);
+    expect(Number.isFinite(s.x)).toBe(true);
+    expect(Number.isFinite(s.v)).toBe(true);
+    // invalid stiffness/zeta fall back to defaults: step toward 0 from x=0.1 moves toward 0
+    const s2 = springStep({ x: 0.1, v: 0 }, 0, 1 / 60, 0, 0);
+    expect(s2.x).toBeLessThan(0.1);
+  });
+
+  it('springStep long frames are capped (no explosion on hitch)', () => {
+    const s = springStep({ x: 0, v: 0 }, 1, 10);
+    expect(Math.abs(s.x)).toBeLessThan(2);
+    expect(Number.isFinite(s.x)).toBe(true);
+  });
+
+  it('recoil spring: kick then overshoot/settle (barrel droop)', () => {
+    let s = springKick({ x: 0, v: 0 }, RECOIL_KICK_VELOCITY);
+    expect(s.v).toBe(RECOIL_KICK_VELOCITY);
+    let peak = 0;
+    for (let t = 0; t < 1.5; t += 1 / 60) {
+      s = springStep(s, 0, 1 / 60, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
+      peak = Math.max(peak, s.x);
+    }
+    expect(peak).toBeGreaterThan(0.02);
+    expect(Math.abs(s.x)).toBeLessThan(0.01);
+  });
+
+  it('squash spring: kick decays toward 0 bounded by IMPACT_SQUASH_MAX', () => {
+    let s = springKick({ x: 0, v: 0 }, IMPACT_SQUASH_KICK_VELOCITY);
+    let peak = 0;
+    for (let t = 0; t < 1.5; t += 1 / 60) {
+      s = springStep(s, 0, 1 / 60, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA);
+      peak = Math.max(peak, s.x);
+    }
+    expect(peak).toBeGreaterThan(0);
+    expect(Math.abs(s.x)).toBeLessThan(0.01);
+    expect(IMPACT_SQUASH_MAX).toBeLessThan(0.3); // readable but sane
+  });
+
+  it('hullAccelFromVelocity: forward accel reads positive along heading (sin,cos)', () => {
+    // yaw=pi (forward (0,-1) in XZ... heading (sin pi, cos pi)=(0,-1))
+    const a = hullAccelFromVelocity(0, 0, 0, -10, Math.PI, 0.5);
+    expect(a.fwdAcc).toBeCloseTo(20, 5);
+    expect(a.latAcc).toBeCloseTo(0, 5);
+    // yaw=0, velocity change purely +x is lateral (right)
+    const b = hullAccelFromVelocity(0, 0, 5, 0, 0, 0.5);
+    expect(b.fwdAcc).toBeCloseTo(0, 5);
+    expect(b.latAcc).toBeCloseTo(10, 5);
+  });
+
+  it('hullAccelFromVelocity: invalid delta/samples yield 0 (jiggle rests)', () => {
+    expect(hullAccelFromVelocity(0, 0, 10, 0, 0, 0)).toEqual({ fwdAcc: 0, latAcc: 0 });
+    expect(hullAccelFromVelocity(Number.NaN, 0, 0, 0, 0, 0.5)).toEqual({ fwdAcc: 0, latAcc: 0 });
+  });
+
+  it('springTargets: pitch under accel, roll into turn, bob at speed — all clamped', () => {
+    const t1 = springTargets(10, 0, 0);
+    expect(t1.pitch).toBeCloseTo(10 * SPRING_PITCH_PER_ACCEL, 10);
+    expect(t1.pitch).toBeLessThanOrEqual(SPRING_PITCH_MAX);
+    expect(springTargets(1e6, 0, 0).pitch).toBe(SPRING_PITCH_MAX);
+    expect(springTargets(0, 1e6, 0).roll).toBe(SPRING_ROLL_MAX);
+    expect(springTargets(-1e6, 0, 0).pitch).toBe(-SPRING_PITCH_MAX);
+    const tBob = springTargets(0, 0, 10);
+    expect(tBob.bob).toBeLessThan(0); // compressed under drive
+    expect(Math.abs(tBob.bob)).toBeLessThanOrEqual(SPRING_BOB_MAX);
+    expect(springTargets(Number.NaN, Number.NaN, Number.NaN)).toEqual({ pitch: 0, roll: 0, bob: 0 });
+  });
+
+  it('spring constants are the shipped under-damped tuning', () => {
+    expect(SPRING_DAMPING_ZETA).toBeLessThan(1);
+    expect(SPRING_DAMPING_ZETA).toBeGreaterThan(0);
+    expect(RECOIL_DAMPING_ZETA).toBeLessThan(1);
+    expect(WHEEL_SPIN_PER_SPEED).toBeCloseTo(1 / 0.24, 10);
+    expect(SPRING_STIFFNESS).toBeGreaterThan(0);
+  });
+
+  it('Tank/RemoteTanks consume the spring helpers (no private reimplementation)', () => {
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    const rem = readFileSync(resolve(process.cwd(), 'src/components/game/RemoteTanks.tsx'), 'utf8');
+    const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    for (const n of ['springStep', 'springKick', 'hullAccelFromVelocity', 'springTargets']) {
+      expect(tank, `Tank must consume ${n}`).toContain(n);
+      expect(rem, `RemoteTanks must consume ${n}`).toContain(n);
+    }
+    expect(tm).toContain('barrelRef');
+    expect(tm).toContain('wheelRefs');
+  });
+
+  it('juice never writes the Rapier body (visual-only proof)', () => {
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    // kickVisual mutates only spring state; no setLinvel/setAngvel outside the dead-park block
+    const kickBlock = tank.slice(tank.indexOf('kickVisual:'), tank.indexOf('getJuice:'));
+    expect(kickBlock).not.toContain('setLinvel');
+    expect(kickBlock).not.toContain('setAngvel');
+    expect(tank).toContain('juiceGroupRef');
   });
 });

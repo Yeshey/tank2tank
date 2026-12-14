@@ -190,6 +190,51 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     ).toBeGreaterThan(0.8);
   }
 
+  // Cosmetic spring juice (#29953660 Lane 1, TOP MISSION C): the visual
+  // springs must read idle at rest and deflect under drive — pitch/bob
+  // nonzero while accelerating, wheels spun, all settling back near 0
+  // after release — WITHOUT changing physics (the BUG-29 displacement
+  // asserts above/below already passed with juice active). Reads the
+  // __tank2tankJuice diagnostic (Tank.getJuice): pure unit tests in
+  // constants.test.ts pin the spring math; this proves the wiring.
+  {
+    const readJuice = () => page.evaluate(() => {
+      const w = window as unknown as { __tank2tankJuice?: () => { pitch: number; roll: number; bob: number; recoil: number; squash: number; wheelAngle: number } | null };
+      return w.__tank2tankJuice?.() ?? null;
+    });
+    await expect.poll(async () => (await readJuice()) !== null, { timeout: 30_000, message: '__tank2tankJuice surface never appeared' }).toBe(true);
+    await page.waitForTimeout(1500); // settle any residual juice from the drive above
+    const idle = await readJuice();
+    expect(idle, 'juice missing at idle').not.toBeNull();
+    expect(Math.abs(idle!.pitch), `juice pitch not idle at rest (pitch=${idle!.pitch.toFixed(3)})`).toBeLessThan(0.01);
+    expect(Math.abs(idle!.bob), `juice bob not idle at rest (bob=${idle!.bob.toFixed(3)})`).toBeLessThan(0.01);
+    await page.screenshot({ path: 'docs/screenshots/juice-idle.png' });
+    await page.keyboard.down('w');
+    // Poll until the springs visibly deflect (accel pitch or speed bob) —
+    // under SwiftShader load the accel ramp is slow, so wait for the
+    // deflection rather than sampling once at a fixed time.
+    let peakPitch = 0;
+    let peakBob = 0;
+    await expect.poll(async () => {
+      const j = await readJuice();
+      if (!j) return 0;
+      peakPitch = Math.max(peakPitch, Math.abs(j.pitch));
+      peakBob = Math.max(peakBob, Math.abs(j.bob));
+      return Math.max(peakPitch / 0.01, peakBob / 0.008);
+    }, { timeout: 15_000, message: 'juice never deflected under W drive (pitch/bob stayed ~0)' }).toBeGreaterThan(1);
+    await page.screenshot({ path: 'docs/screenshots/juice-accel.png' });
+    await page.keyboard.up('w');
+    const driven = await readJuice();
+    expect(driven, 'juice missing under drive').not.toBeNull();
+    expect(driven!.wheelAngle, `wheels never spun under drive (wheelAngle=${driven!.wheelAngle.toFixed(2)})`).toBeGreaterThan(1);
+    // Settle: after release the springs must come back near rest (the
+    // overshoot is transient — a stuck pitch would read as a tilt bug).
+    await page.waitForTimeout(2500);
+    const settled = await readJuice();
+    expect(settled, 'juice missing after settle').not.toBeNull();
+    expect(Math.abs(settled!.pitch), `juice pitch stuck after settle (pitch=${settled!.pitch.toFixed(3)})`).toBeLessThan(0.02);
+  }
+
 
 
   // Watch shell-count with a MutationObserver: a shell can live <0.5s

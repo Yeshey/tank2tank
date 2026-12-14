@@ -1120,12 +1120,16 @@ describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () 
 });
 
 describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
-  it('major lines sit on maze cell edges; 4 minor tiles per cell', () => {
+  it('major lines sit on maze cell edges; 8 minor tiles per cell', () => {
     // QA P3 @0c27431: the old (2u, 12u) pairing put majors every TWO
     // cells and the fine grid was near-invisible at gameplay zoom.
+    // QA P3 @002970d (screenshot vs arena-view.jpg): even 4 tiles/cell
+    // (1.5u) read coarser than the reference's dense fine tiles — the
+    // whole frame showed only a handful of crossing lines. 8 tiles.
     expect(GRID_MAJOR_SIZE).toBe(CELL);
-    expect(GRID_MINOR_SIZE).toBe(CELL / 4);
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(4);
+    expect(GRID_MINOR_SIZE).toBe(CELL / 8);
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(8);
+    expect(GRID_MINOR_SIZE).toBeLessThan(CELL / 4); // finer than the 1.5u QA nit
   });
   it('InfiniteGridHelper carries the configured sizes/colour/fade', () => {
     const helper = new InfiniteGridHelper(GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE);
@@ -1194,9 +1198,10 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
     // reference ordering floor(white) > grid > walls with a wide gap.
     const wall = luminance(WALL_COLOR);
     const grid = luminance('#d3d8de');
-    expect(1 - wall).toBeGreaterThan(0.4); // vs white clear colour
+    expect(1 - wall).toBeGreaterThan(0.35); // vs white clear colour (QA @002970d: still pale)
     expect(grid - wall).toBeGreaterThan(0.2); // walls darker than grid lines
-    expect(WALL_COLOR).toBe('#adb4be');
+    expect(WALL_COLOR).toBe('#9aa3ae');
+    expect(wall).toBeLessThan(luminance('#adb4be')); // one step darker than the pre-002970d grey
   });
 });
 

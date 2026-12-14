@@ -12,13 +12,15 @@ export const RAYCAST_PLANE_SIDE_LENGTH = 10000; // e.g., 10km, can be same or la
 
 // Floor grid (InfiniteGridHelper sizes): maze CELLs are 6u wide
 // (src/lib/maze.ts), so the REAL cell edges must be the major lines
-// (size2 = 6u) and the minor grid subdivides each cell into 4 tiles
-// (size1 = 1.5u) — the reference floor's fine light tiles. The old
+// (size2 = 6u) and the minor grid subdivides each cell into 8 tiles
+// (size1 = 0.75u) — the reference floor's fine light tiles. The old
 // (2u, 12u) pairing put major lines every TWO cells and left the fine
-// grid near-invisible (QA P3 @0c27431). Kept as literals here (not an
+// grid near-invisible (QA P3 @0c27431); 4 tiles/cell (1.5u) still read
+// coarser than the reference's dense fine tiles in the QA @002970d
+// screenshot, hence 8. Kept as literals here (not an
 // import of CELL) so constants stays dependency-free; the unit test
-// pins the 4-tiles-per-cell relationship against maze.CELL directly.
-export const GRID_MINOR_SIZE = 1.5; // world units between fine floor-tile lines
+// pins the 8-tiles-per-cell relationship against maze.CELL directly.
+export const GRID_MINOR_SIZE = 0.75; // world units between fine floor-tile lines
 export const GRID_MAJOR_SIZE = 6; // world units between major lines (= one maze cell)
 export const GRID_COLOR = 0xd3d8de; // faint light-gray (QA BUG-7)
 export const GRID_FADE_DISTANCE = 140; // shader fade-to-transparent range
@@ -729,10 +731,11 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // Medium-light studio grey. QA @ca83ceb P3: the old #d9dde2 was lighter than
 // the floor grid lines (#d3d8de) and only ~0.28 luminance below the white
 // clear colour, so walls washed into the floor at overview zoom — reference
-// walls are a clearly darker grey than its white tiles. #adb4be sits ~0.5
-// below white and below the grid, while staying light (ordering pinned by
-// unit test in constants.test.ts).
-export const WALL_COLOR = '#adb4be';
+// walls are a clearly darker grey than its white tiles. #adb4be improved
+// that, but QA @002970d still read the walls pale/slab-like vs the
+// reference's mid-grey — #9aa3ae darkens one step (wider white/grid gaps
+// pinned by unit test in constants.test.ts) while staying light.
+export const WALL_COLOR = '#9aa3ae';
 
 /** Corner radius cap for maze walls (world units). QA P3 @002970d: the old
  *  hardcoded 0.32 in RoundedWall read slab-like / squarer than the reference's

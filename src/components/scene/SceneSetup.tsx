@@ -55,9 +55,10 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
             // ... Grid helper creation ...
             // QA BUG-7: reference grid is faint light-gray — lighter colour
             // (#d3d8de vs bluer/heavier #c4c9d1) so lines recede under walls/tank.
-            // Finer cell-aligned tiles (#29953606): 1.5u minor lines (4 per
-            // 6u maze cell) under 6u major cell-edge lines — replaces the
-            // coarse (2u, 12u) pairing QA flagged as too sparse (P3).
+            // Finer cell-aligned tiles (#29953606, refined #29953613): 0.75u
+            // minor lines (8 per 6u maze cell, QA @002970d "grid still
+            // coarser than ref") under 6u major cell-edge lines — replaces
+            // the coarse (2u, 12u) pairing QA flagged as too sparse (P3).
             const helper = new InfiniteGridHelper(
                 GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE
             );

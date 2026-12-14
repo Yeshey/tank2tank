@@ -469,7 +469,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         {SHOW_FPS_STATS && <Stats />}
         <Physics gravity={[0, -9.81, 0]}>
           <Suspense fallback={null}>
-            <SceneSetup ref={groundPlaneRef} />
+            <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
             <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={[0, 0.5, 0]} groundPlaneRef={groundPlaneRef} />
             {DUMMIES.map((d) => (
               <Tank

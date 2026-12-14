@@ -11,7 +11,7 @@ Track progress by checking off milestones (`[x]`) only after they are **verified
 ## M1 — Reference-Faithful Visuals, Infinite Deterministic Maze & Gameplay
 - [ ] **Visual fidelity to `docs/reference/arena-view.jpg` ONLY (close-up reference deleted by the user 2026-12-13 — forgotten entirely):**
   - [x] Crisp bright white infinite grid floor with subtle light-gray grid lines.
-  - [x] Thick rounded white/light-gray maze walls casting soft studio shadows.
+  - [x] Thick rounded white/light-gray maze walls casting soft studio shadows. *(#29953559 Lane 1: sun+shadow rig now follows the tank on a 1u snap grid — previously shadows vanished >~20u from origin in the infinite maze; `sunRigForTarget` unit-tested.)*
   - [x] Simple toy-like rounded tank model (rounded hull, rounded turret, cylindrical barrel with hollow muzzle, dark treads with 5 road wheels per side, subtle trailing tread marks on the floor).
   - [x] Clean minimal pill HUD badges matching the reference aesthetic. *(All verified #1 via screenshot + Playwright; fine polish ongoing.)*
 - [x] **Infinite deterministic procedural maze:**

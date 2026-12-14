@@ -1,5 +1,5 @@
 import { forwardRef, useRef, useMemo, useEffect } from 'react';
-import { useThree } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 // No longer need useFrame here if it was only for the grid
 // No longer need TankRef type here
 // import { useFrame } from '@react-three/fiber';
@@ -9,15 +9,17 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import * as THREE from 'three';
 import { InfiniteGridHelper } from '../../helpers/InfiniteGridHelper'; // ADJUST PATH AS NEEDED
-import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH } from '../../constants';
+import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, SUN_SHADOW_HALF_EXTENT, sunRigForTarget } from '../../constants';
+import type { TankRef } from '../game/Tank';
 
-// --- Remove tankRef from the interface ---
-type SceneSetupProps = Record<string, unknown>;
+// --- tankRef is optional: when wired, the studio sun follows the tank ---
+interface SceneSetupProps {
+    /** local tank, so the sun/shadow rig can follow it through the infinite maze */
+    tankRef?: React.RefObject<TankRef | null>;
+}
 
 export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
-    // Remove tankRef from the props destructuring
-    // ({ tankRef }, ref) => {
-    (_props, ref) => {
+    ({ tankRef }, ref) => {
 
         // tankWorldPos is no longer needed if grid isn't moved manually
         // const tankWorldPos = useMemo(() => new THREE.Vector3(), []);
@@ -60,6 +62,39 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
         // Ref for the grid helper primitive (optional, only needed if accessed)
         const gridPrimitiveRef = useRef<InfiniteGridHelper>(null!);
 
+        // --- Studio sun rig follows the local tank (infinite maze) ---
+        // The light used to sit fixed at [10,18,6] with a ±15u shadow box at
+        // the origin: past spawn every wall/tank shadow silently vanished.
+        // Snap the rig to a 1u grid (sunRigForTarget) so shadows stay crisp
+        // around the player and do not crawl/shimmer while driving.
+        const sunRef = useRef<THREE.DirectionalLight>(null!);
+        const sunTargetRef = useRef<THREE.Object3D>(null!);
+        const sunRigKey = useRef('');
+        useFrame(() => {
+            const light = sunRef.current;
+            const target = sunTargetRef.current;
+            const group = tankRef?.current?.group;
+            if (!light || !target || !group) return;
+            const p = group.position; // group is world-aligned (no transformed parent)
+            const key = `${Math.round(p.x)}:${Math.round(p.z)}`;
+            if (key === sunRigKey.current) return;
+            sunRigKey.current = key;
+            const rig = sunRigForTarget(p.x, p.z);
+            light.position.set(...rig.lightPosition);
+            target.position.set(...rig.targetPosition);
+            target.updateMatrixWorld();
+        });
+
+        useEffect(() => {
+            const light = sunRef.current;
+            if (!light) return;
+            (light.target as THREE.Object3D) ??= new THREE.Object3D();
+            scene.add(light.target);
+            return () => {
+                scene.remove(light.target);
+            };
+        }, [scene]);
+
         // --- Ensure the useFrame that moved the grid IS REMOVED ---
         /*
          useFrame(() => {
@@ -73,18 +108,21 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
                 {/* ... Lights, Environment ... */}
                  <ambientLight intensity={1} />
                  <directionalLight
+                    ref={sunRef}
                     position={[10, 18, 6]}
                     intensity={2.2}
                     castShadow
-                    // ... shadow props ...
-                     shadow-mapSize-width={2048}
+                    shadow-mapSize-width={2048}
                     shadow-mapSize-height={2048}
-                    shadow-camera-far={50}
-                    shadow-camera-left={-15}
-                    shadow-camera-right={15}
-                    shadow-camera-top={15}
-                    shadow-camera-bottom={-15}
+                    shadow-camera-far={SUN_SHADOW_FAR}
+                    shadow-camera-left={-SUN_SHADOW_HALF_EXTENT}
+                    shadow-camera-right={SUN_SHADOW_HALF_EXTENT}
+                    shadow-camera-top={SUN_SHADOW_HALF_EXTENT}
+                    shadow-camera-bottom={-SUN_SHADOW_HALF_EXTENT}
+                    shadow-bias={-0.0004}
                 />
+                {/* sun target object, moved with the light by the rig above */}
+                <object3D ref={sunTargetRef} position={[0, 0, 0]} />
                 {/* env lighting: bundled RoomEnvironment (see envMap above) — no CDN fetch */}
 
                 {/* Primitive for the grid helper */}

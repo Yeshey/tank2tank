@@ -101,6 +101,28 @@ export const MAX_WORLD_PAN_DISTANCE = 2.0; // NEW: Max distance (world units) mo
 export const POSITION_LERP_FACTOR = 0.05; // Smoothing for camera position
 export const LOOK_AT_LERP_FACTOR = 0.07;  // Smoothing for look-at target
 
+// Studio sun (SceneSetup): the maze streams infinitely, so the directional
+// light + its shadow camera must FOLLOW the local tank. A light fixed at the
+// origin with a ±15u shadow box only casts shadows near spawn — driving a few
+// dozen units out silently loses every wall/tank shadow (reference demands
+// soft studio shadows everywhere). The rig snaps to a 1u grid so the shadow
+// map does not shimmer/crawl as the tank moves smoothly.
+export const SUN_OFFSET: [number, number, number] = [10, 18, 6];
+export const SUN_SHADOW_HALF_EXTENT = 22; // covers the ~10u-span play view + mouse pan
+export const SUN_SHADOW_FAR = 60;
+export const SUN_SNAP = 1; // world-unit grid the sun rig snaps to
+export function sunRigForTarget(x: number, z: number): {
+  lightPosition: [number, number, number];
+  targetPosition: [number, number, number];
+} {
+  const sx = Math.round(x / SUN_SNAP) * SUN_SNAP;
+  const sz = Math.round(z / SUN_SNAP) * SUN_SNAP;
+  return {
+    lightPosition: [sx + SUN_OFFSET[0], SUN_OFFSET[1], sz + SUN_OFFSET[2]],
+    targetPosition: [sx, 0, sz],
+  };
+}
+
 export const USE_ORTHOGRAPHIC_CAMERA = false;
 export const ORTHO_CAMERA_ZOOM = 38; // tighter iso framing, matching the perspective path's closer view
 export const ORTHO_NEAR_CLIP = 0.1;

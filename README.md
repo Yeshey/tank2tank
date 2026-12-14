@@ -78,6 +78,6 @@ and re-share blocks P2P (Helia/bitswap on the shared libp2p node).
 
 - `src/components/` — React Three Fiber scene, HUD, radar, tanks, shells
 - `src/lib/` — deterministic maze, combat, protocol, net client (libp2p), IPFS seeding
-- `src/constants.ts` — camera/tank/combat tuning (single source; camera at 18/14 ≈ 52° elevated-iso per reference)
+- `src/constants.ts` — camera/tank/combat tuning (single source; camera at 10/8 ≈ 51° elevated-iso, 12.8u distance, per reference; studio sun + shadow rig follow the tank through the infinite maze)
 - `tests/` — Playwright specs (`smoke`, `p2p`, `prod-kubo`) + hermetic relay helper
 - `scripts/` — `pin.sh` (IPFS publish), `kubo-pubsub-forward.sh`, `test-relay.mjs`

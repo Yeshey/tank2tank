@@ -1,107 +1,99 @@
-# QA Report — Tank2Tank @ `2d161ee`
+# QA Report — Tank2Tank @ `4157c6b`
 
-- **Tested Commit:** `2d161ee` — merge of `fa2883e fix(net-ipfs): canonical PeerIDs everywhere — QA BUG-11 (#29953626)` (+ `d6456c1` destroyed-tank 0.35s ease, `5d15dbf` prior QA) over `c5328fa`. Range `c5328fa..2d161ee` src diff: `src/lib/peerId.ts` (new), `netClient.ts`, `remoteWorld.ts`, `Tank.tsx`, `RemoteTanks.tsx`, `GameScene.tsx`, `constants.ts` + tests.
-- **Branch / worktree:** `t3/2f66326c` at `/home/yeshey/.t3/worktrees/tank2tank/t3-2f66326c-4ae02b4c1563e36a`
-- **Date / hosts:** 2026-12-14, all probes on **skyloft** (`aarch64-linux`, Kubo 0.43.2, PeerID `12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`). **`hyrulecastle` unreachable:** `ssh -o ConnectTimeout=4 yeshey@hyrulecastle true` → timeout/255 (checked parent twice) — cross-host skipped per directive, `crossHostVerified: false`.
-- **Pinned CID tested:** `bafybeife6ilqyshmcvp5qezsopz4hwyye3g52zuxgl5bnm3yksguwba4fe` (recursive pin ✅, gateway `:8181` + HTTPS `:8452` 200). **STALE PIN:** fresh `2d161ee` `dist/index.html` differs from pinned CID at byte 327 (`index-ClTHAyo7.js`/`vendor-libp2p-U5KQ8Qh7.js` vs pinned `index-BlPCa5fF.js`/`vendor-libp2p-W1pqgMkk.js`) — gateway still serves `c5328fa` build; `scripts/pin.sh` re-pin needed. Local E2E (smoke/p2p/prod-kubo) ran the fresh build; gateway-peer probe ran the stale pinned build (both noted per-test below).
-- **Hosts ran what:** skyloft only. Parallel: build+unit sub-agent PASS; Kubo sub-agent failed on credentials — parent re-proved Kubo directly; code-audit sub-agent still running at report time (parent audited `peerId.ts`/`transportLabel` directly). Sequential Playwright on ports 4173/14001/14002 (verified free before/after). No app source modified; only this report + `docs/screenshots/*2d161ee.png`.
-- **Reference image policy:** compared **only** against `docs/reference/arena-view.jpg`. (Close-up reference deleted 2026-12-13 is **not** used/refereced.)
+- **Tested Commit:** `4157c6b` — `feat(M1 mobile): verify twin-stick touch controls on 390x844 (#29953582)` over `83e8aca` (camera pull-back `(16,22,16)` FOV38 45° iso) + `86539ed` (bootstrap.json in CID, single cached probe — QA BUG-13) over `2d161ee`.
+- **Branch / worktree:** `t3/9a5c9b39` at `/home/yeshey/.t3/worktrees/tank2tank/t3-9a5c9b39-8fdee53676429a70`
+- **Date / hosts:** 2026-12-14, **skyloft only** (`aarch64-linux`, load avg ~11 — another agent's build was running concurrently, which matters for the p2p flake analysis below). **`hyrulecastle` unreachable:** `ssh -o ConnectTimeout=4 yeshey@hyrulecastle true` → timeout/124 ×3 checks — cross-host skipped per directive, `crossHostVerified: false`.
+- **Pinned CID tested:** `bafybeicnfx2okfztkqkflzygpxdhpxal7tlr7ogar22byztripslv7r3qm` — recursive pin ✅, `:8181` + HTTPS `:8452` 200, and **byte-identical to fresh `4157c6b` dist** (`index.html` diff empty; `index-YeR9M5YI.js`/`vendor-libp2p-U5KQ8Qh7.js`/`vendor-three-BBKPKMcX.js`/`vendor-rapier-BodjHcp2.js` hashes match). Stale-pin defect from @2d161ee:**FIXED**. In-CID `bootstrap.json` 200 on both gateways, byte-identical to `public/bootstrap.json`.
+- **Method:** 3 parallel sub-agent probes (build+unit, code audit, Kubo — all in worktrees/readonly); parent ran Playwright sequential on ports 4173/14001-14003 (verified free before/after), cleanup via trap/kills, `node_modules`/`dist`/`test-results` removed. No app source modified; only this report + `docs/screenshots/*4157c6b.png`.
+- **Reference image policy:** compared **only** against `docs/reference/arena-view.jpg`. (Deleted close-up reference is **not** used/referenced.)
 
 ## Verdict: **PARTIAL**
 
-Big progress: **BUG-11 canonical-PeerID fix verified live** — E2E **3/4** this run (was 1/4 at c5328fa): smoke PASS, `p2p.spec` PASS incl. direct-WeRTC upgrade poll, prod-kubo WS PASS; prod-kubo HTTPS **meshed both ways** but failed the strict zero-console gate on bootstrap 404s (2/peer, carried BUG-13 — now the *sole* E2E failure). No `bagqbe…` pageerror, no roster ghosts in any run; unit **88/88** (+15 peerId/remoteWorld/netClient regression tests).
+Real progress on every @2d161ee P1: **camera ✅** (spacious 45° diagonal iso, maze on all sides, tank ~10% of frame), **mobile ✅** (twin sticks + centred FIRE, non-overlapping 390×844, simultaneous multi-touch drive+aim+fire E2E pass), **BUG-13 ✅** (bootstrap.json ships in CID, single session-cached `./` probe, zero console errors on gateway peer), **stale pin ✅**, **BUG-11/12 kept ✅** (prod-Kubo HTTPS mesh + webtransport both ways), build/lint/unit **100/100**.
 
 Why PARTIAL, not PASS:
-1. **BUG-2 (P0, still open) — seeding never completes.** Gateway peer (pinned CID, HTTPS): `online:1:webtransport:…:1:0:1:0:0:26` — `{seeded}:{served}:{fetched}` = `0:0:26` after ~47s (fetched climbing 2→26, seeded stuck 0). Stale pin confound noted, but `ipfsSeed.ts` unchanged in-range; no `@helia/verified-fetch`/SW. `ipfsVerified=false` (fetch ✅, seeding ❌).
-2. **BUG-13 (P2, gate-blocking) — bootstrap.json missing everywhere.** 404 on `:8181` + `:8452`; client probes `./bootstrap.json`+`../bootstrap.json` every start → 404+400 per peer → HTTPS E2E red for the 3rd consecutive run despite meshing.
-3. **Stale gateway pin** (above) — players via IPFS get c5328fa, not 2d161ee. Builder ops fix (`pin.sh`), not a code defect, but blocks CID-match QA.
-4. **Human-directive gaps:** camera still `(0,10,8)` FOV42 straight-behind (not pulled-back 45° diagonal iso); **no touch/thumbstick controls at all** (`grep touch/thumbstick/coarse` in `src/` = 0 hits) — mobile playability priority unlanded.
+1. **BUG-15 (new, P0/P1) — local-relay `p2p.spec` failed 3/3 runs** (`remote-count` stuck 0; 3rd run didn't even reach `online`). Two prior runs are plausibly load-flake (skyloft load ~11 from a concurrent agent build), but 3/3 deterministic-looking failure after a pass @2d161ee must be treated as a suspected regression from the `netClient.ts` bootstrap-cache change — **needs a clean-host re-run to classify**. Production Kubo topology still meshes, so real players are unaffected today.
+2. **BUG-2 (P0, still open) — seeding never completes.** Fresh-pin gateway peer @60s: `online:1:webtransport:…:1:0:0:0:0:2` = `{seeded}:{served}:{fetched}` = `0:0:2` (flapped connecting↔online). No `@helia/verified-fetch`/SW. `ipfsVerified=false` (fetch ✅, seeding ❌). Plus code audit: announce fires once (no per-connect re-announce despite comment), served/fetched counters measure blockstore traffic, not network serves.
+3. **Prod-Kubo WS test timeout** (peer B never `online`+relay=1 in 60s) while HTTPS + BUG-13 tests passed in the same run — consistent with host overload, but unproven-clean.
 
-`p2pVerified=true` for same-host (local-relay direct WebRTC + Kubo WS mesh both proven); `crossHostVerified=false` (castle off).
+`p2pVerified=false` this run: same-host mesh *was* proven via production Kubo HTTPS (2 peers, webtransport, remote=1 both ways) but the strict local-relay spec that previously proved direct-WebRTC upgrade failed 3/3, so the full P2P claim (incl. direct upgrade) is not re-verified at this commit. `ipfsVerified=false` (seeding), `crossHostVerified=false` (castle off).
 
 ## Check Matrix
 
 | Area | Result | Evidence |
 |---|---|---|
-| Build (`nix develop`, `npm ci --prefer-offline && npm run build && npm run lint`) | ✅ PASS | Exit 0 incl. lint (sub-agent + parent). Chunk warnings only (`vendor-rapier` 2.10MB, `vendor-libp2p` 925kB, `vendor-three` 697kB). `base:'./'` ✅. Fresh dist ≠ pinned CID (stale pin, see above). |
-| Unit tests (`npm run test`) | ✅ PASS | **88/88** (constants 43, peerId 8, protocol 8, maze 7, combat 7, remoteWorld 5, netClient 10). Run twice (sub-agent + parent), identical. |
-| Builder E2E (sequential, clean ports) | ⚠️ **3/4** | Smoke ✅ 17.5s zero pageerrors (incl. sun-rig-follow). `p2p.spec` ✅ 1.1m — both `remote-count=1`, cross-drive held, shell seen, **direct `webrtc` upgrade poll passed**, zero real errors. Prod-kubo WS ✅ 1.3m pair — both online relay=1, `remote=1` both ways. Prod-kubo HTTPS ❌ — meshed (`remote=1`, players≥1 both) then failed zero-console on 2×404/peer (BUG-13). |
-| Visuals vs `docs/reference/arena-view.jpg` | ⚠️ PARTIAL | `latest-2d161ee.png` (smoke): white grid floor, thick rounded off-white/gray walls, soft shadows, blue rounded tank, charcoal treads, pill HUD, circular radar domed, tread tracks faint. Matches reference directionally, **but camera still straight-behind close-up** (tank ~15-20% frame, maze cropped on left/right) vs reference wide 45° iso with maze on all 4 sides — human directive explicitly flags this. 5 wheels not countable at 1280×800 SwiftShader. `p2p-a-2d161ee.png`: Alpha blue tank + green Bravo tank both visible same arena ✅. `gw-2d161ee.png`: same arena via pinned CID, “P2P RELAY ONLY · 0 players · 1 relay” pill. |
-| Infinite maze (determinism/connectivity) | ✅ PASS | 7/7 maze tests + congruent walls across local/gateway/p2p screenshots (same spawn geometry). Long-drive soak still not done. |
-| Minimap / radar | ✅ PASS | All screenshots: walls fill disc, player dot+heading centred, remote dots in p2p shots. |
-| Combat (drive/aim/fire/hit) | ✅ PASS (local+remote-state) | Smoke shell + dummy + sun-rig; p2p cross-drive held `remote=1`, shell on A; remote shell *receipt* on B not directly asserted (spec fires from A, checks A shell-count). |
-| IPFS fetch (gateway load) | ✅ PASS (stale build) | CID recursive ✅; `:8181`+`:8452` 200; headless entered arena from `/ipfs/<CID>/` (pinned c5328fa build, see stale-pin note), canvas+radar, HP100. |
-| IPFS browser seeding (Helia/Bitswap) | ❌ **FAIL (carried BUG-2)** | Gateway peer: `{seeded}:{served}:{fetched}` = `0:0:2` at online → `0:0:26` after ~47s. No verified-fetch/SW (grep 0 hits `src/`). Counters only in hidden `p2p-status` span; visible pill shows state/players/relay/transports only. |
-| Same-host P2P via local relay (`p2p.spec`, relay :14001) | ✅ **PASS (BUG-11 fixed)** | Was `remote-count=0` @60s at c5328fa → this run passed full spec incl. 120s direct-`webrtc` poll (1.1m total). No pageerrors. |
-| Same-host P2P via production Kubo (`skyloft`) | ⚠️ **PASS mesh / FAIL console gate** | WS test ✅ passed outright. HTTPS test meshed both ways (`remote=1`, playerPeers≥1) — BUG-11 roster now correct under Kubo too — sole failure = bootstrap 404 console errors (BUG-13). Kubo healthy: pubsub peers 34→26 both topics during runs. Gateway single peer showed `webtransport` only (expected, no peer to upgrade to). |
-| Cross-host P2P (`skyloft` ↔ `hyrulecastle`) | ⏭️ **SKIPPED** | SSH timeout/255 ×2. `crossHostVerified=false`. |
-| Mobile / touch (human directive 2026-12-14) | ❌ **FAIL (not implemented)** | `grep -rn touchstart/onTouch/thumbstick/coarse/touch-action src/` = 0 hits. No virtual sticks, no `hasTouch` handling, HomeScreen still “WASD/mouse”. Not E2E-tested (nothing to test). |
-| Maintainability / upstream audit | ✅ PASS w/ nits | No js-libp2p patches/forks/`patchOverrides` (package.json clean, exact pins libp2p 3.5.6 / helia 7.2.1). New `peerId.ts` is upstream-shaped (multiformats decode, bytes-canonical, never-throws) — exactly the right layer. Nits carried: hand-rolled DAG walk + Proxy served-counter + `as never` casts in `ipfsSeed.ts`; allow-all `connectionGater` (documented deliberate); `tagMeshPeers:false` workaround. |
+| Build (`nix develop`, `npm ci --prefer-offline && npm run build && npm run lint`) | ✅ PASS | Exit 0 all steps (parent + sub-agent, ~115s). Chunk warnings only (rapier 2.10MB, libp2p 925kB, three 697kB). `base:'./'` ✅. Fresh dist == pinned CID (byte-identical index). |
+| Unit tests (`npm run test`) | ✅ PASS | **100/100** (constants 50, netClient 15, peerId 8, protocol 8, maze 7, combat 7, remoteWorld 5). Run twice, identical. |
+| Smoke E2E (`smoke.spec`) | ✅ PASS | 1 passed in pair run (57.1s for smoke+mobile), zero page errors, shell fired, sun-rig followed off spawn. Screenshot `latest-4157c6b.png`. |
+| Mobile E2E (`mobile-touch.spec`, 390×844 hasTouch) | ✅ PASS | Twin sticks + FIRE visible, HUD pairwise non-overlapping & on-screen, simultaneous 2-point touch drove tank off spawn + fired shell, zero errors. `mobile-4157c6b.png`. Caveat (audit): assertion is `sticks \|\| button` — FIRE-button-under-sticks not isolated. |
+| Visuals vs `docs/reference/arena-view.jpg` | ✅ PASS (best yet) | `latest-4157c6b.png` + `gw-4157c6b.png`: **wide 45° diagonal iso**, white tiled grid floor at 45°, thick rounded off-white/gray maze walls on all 4 sides, soft shadows, blue rounded tank (~8–10% frame), charcoal treads, faint tracks, pill HUD, circular radar. Matches reference framing. 5 wheels not countable at SwiftShader res. |
+| Infinite maze (determinism/connectivity) | ✅ PASS | 7/7 maze tests; audit: `WORLD_SEED=1337`, integer-only hash32+mulberry32, per-block seeded backtracker+22% braid, `Math.max` cross-block boundary agreement, no `Math.random`/`Date.now`. Congruent spawn geometry across local/gateway/mobile shots. Long-drive soak still not done. |
+| Minimap / radar | ✅ PASS | Walls fill disc, player centred in all shots; mobile 104px disc non-overlapping. |
+| Combat (drive/aim/fire/hit) | ✅ PASS | Smoke shell+dummy; mobile sticks fire; p2p cross-fire not reached this run (remote-count gate). Remote shell receipt still unasserted by specs. |
+| IPFS fetch (gateway load) | ✅ PASS (fresh pin) | CID recursive ✅; `:8181`/`:8452` 200 for `/`, index, all assets, `bootstrap.json`; headless entered arena from `/ipfs/<CID>/` HTTPS, HP100, zero console errors. Only 404 anywhere: gateway-root `/bootstrap.json` (never probed by current code). |
+| IPFS browser seeding (Helia/Bitswap) | ❌ **FAIL (carried BUG-2)** | Gateway peer (fresh pin): `{seeded}:{served}:{fetched}`=`0:0:2` @60s, state flapping connecting↔online. No verified-fetch/SW (grep 0). Audit: hand-rolled DAG walk (`ipfsSeed.ts:168-183`), one-shot announce (`:186`), Proxy counters = blockstore traffic not network serves (`:41-80`). Counters hidden in `p2p-status` span; visible pill shows state/players/relay/transport only. |
+| Same-host P2P via local relay (`p2p.spec`, relay :14001) | ❌ **FAIL 3/3 (BUG-15, new)** | Runs 1–2: both `online`, `remote-count=0` @60s (pill “RELAY ONLY · 0 players · 1 relay · ws”). Run 3: failed earlier — peer A never `online` in 60s. Passed @2d161ee (1.1m). Host load ~11 (concurrent agent build) — re-run on idle host required to classify flake vs regression. Suspect: `netClient.ts` bootstrap-cache diff (explicit `?bootstrap=` path unchanged on inspection — `explicitBootstrap` skips fetch, so probe theory is weak; more likely relay/mesh timing under load, or Helia startup contention). |
+| Same-host P2P via production Kubo (`skyloft`) | ⚠️ **2/3** | HTTPS test ✅ meshed both ways (webtransport online, remote=1, players≥1, zero errors). BUG-13 test ✅ (bootstrap 200 + zero console errors). WS test ❌ peer B never `online`+relay=1 in 60s — same-run HTTPS success + load ~11 ⇒ likely overload flake, not topology regression. Kubo healthy: 29 swarm peers, 2 pubsub topics subscribed. |
+| Cross-host P2P (`skyloft` ↔ `hyrulecastle`) | ⏭️ **SKIPPED** | SSH timeout ×3. `crossHostVerified:false`. |
+| Mobile / touch | ✅ PASS (1 audit caveat) | See mobile E2E row. Audit MEDIUM: touch layout decided once at mount (`GameScene.tsx:320`) — rotate/resize after mount never re-evaluates. LOW: `user-scalable=no` a11y tradeoff; FIRE button pointerId-less. |
+| Maintainability / upstream audit | ✅ PASS w/ nits | No js-libp2p patches/forks/`overrides`; exact pins libp2p 3.5.6/helia 7.2.1/@helia/*. Camera/bootstrap/maze match claims exactly. Nits: `ipfsSeed.ts` hand-walk + `as never` casts + one-shot announce; `tagMeshPeers:false`; deny-none `connectionGater` (documented); gossipsub private-surface casts; `^` ranges on three/rapier stack; unused `greenlet`; shadow extent proven only @16:9 (ultrawide corner clip possible); `:8453` WSS listed but host-dead (code self-flags). |
 
-## Prior-bug status (from `c5328fa` report)
+## Prior-bug status (from `2d161ee` report)
 
-| Prior bug | Status at `2d161ee` |
+| Prior bug | Status at `4157c6b` |
 |---|---|
-| BUG-11 Helia peerstore/roster | ✅ **FIXED** (`fa2883e`): canonical bare-base58-by-multihash-bytes keying (`peerId.ts`), `peerIdFromAny` never-throws for upgrade dials, RemoteWorld+roster+counts canonical. Live: p2p.spec + prod-kubo WS pass, HTTPS meshes, zero `bagqbe…` pageerrors, exact `remote=1` both ways. |
-| BUG-12 WebRTC upgrade/label | ✅ **FIXED** (`fa2883e` rider): `transportLabel` checks `/p2p-circuit` before `/webrtc` (`netClient.ts:209-210`); `p2p.spec` direct-webrtc poll now executes and **passes** (local relay). Kubo-topology direct upgrade still unproven (gateway peer alone; WS/HTTPS tests don't assert a direct browser↔browser conn through Kubo). |
-| BUG-2 Helia seeding | ❌ **Still open** — `seeded=0 served=0` (fetched=26) on gateway peer; unchanged code in-range. CAVEAT: gateway peer ran *stale pinned c5328fa build*; re-probe after re-pin before final closure judgement. P0. |
-| BUG-13 bootstrap.json/`:8453` drift | ❌ **Still open, now sole E2E failure** — `bootstrap.json` 404 on `:8181`+`:8452` (parent curl this run); HTTPS E2E red on probe 404s 3rd run running despite correct mesh. `:8453` in `DEFAULT_BOOTSTRAP` vs “DROPPED” comment drift unchanged. P2→gate-blocking. |
-| BUG-1/3/4/5/7/9/14 | ✅ Kept — HTTPS WebTransport bootstrap works; no FPS overlay (`latest`/`p2p-a` clean); sun-rig assertion passed in smoke. |
-| BUG-6/8 HUD counts | ✅ Fixed via BUG-11 (pill `1 player` in p2p-a shot agrees with remote-count=1; no ghosts). |
-| Destroyed-tank ease (`d6456c1`) | ⚠️ Code present (`Tank.tsx`/`RemoteTanks.tsx` +38 lines, in-range); not visually exercised by E2E this run (nobody died in specs). Unit-covered only. |
-| Camera pull-back + mobile (directive) | ❌ **Not landed** — `(0,10,8)` unchanged; zero touch code. P1 per directive (Lane-1 priority #2). |
+| BUG-13 bootstrap.json | ✅ **FIXED** (`86539ed`): ships in CID (200 both gateways), single session-cached `./bootstrap.json` probe, `../` gone. Gateway peer: zero console errors. Dedicated BUG-13 E2E ✅. |
+| Stale pin | ✅ **FIXED**: pinned CID `bafybeicn…` byte-identical to fresh `4157c6b` dist. |
+| Camera pull-back | ✅ **FIXED** (`83e8aca`): `(16,22,16)` FOV38, azimuth-aware pan, `SUN_SHADOW_HALF_EXTENT=30`. Screenshot matches reference framing. |
+| Mobile touch | ✅ **FIXED** (`4157c6b`): twin sticks + centred FIRE + `touch-action:none`, 390×844 E2E ✅. Audit caveats above. |
+| BUG-11 Helia peerstore/roster | ✅ Kept: no `bagqbe…` anywhere; HTTPS mesh exact counts; 100/100 unit incl. peerId regressions. |
+| BUG-12 WebRTC upgrade/label | ⚠️ **Unproven this run**: label fix in code, but `p2p.spec` (the direct-upgrade poll) failed before reaching it. Re-prove on clean re-run. |
+| BUG-2 Helia seeding | ❌ **Still open** on fresh pin: `seeded=0 served=0 fetched=2` @60s; no verified-fetch/SW; one-shot announce + blockstore-traffic counters (audit). P0. |
 
 ## Defects (exact repro, prioritized)
 
-### BUG-13 (gate-blocking) — bootstrap.json absent everywhere; probe 404s fail HTTPS E2E despite correct mesh
+### BUG-15 (new, P0 until classified) — local-relay p2p.spec fails 3/3 (was PASS @2d161ee)
 ```bash
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8181/bootstrap.json          # 404
-curl -sk -o /dev/null -w '%{http_code}\n' https://skyloft.tailb6874b.ts.net:8452/bootstrap.json  # 404
-nix develop --command bash -c 'npx playwright test tests/prod-kubo.spec.ts'
-# HTTPS test: meshed remote=1 both ways, then:
-# Error: A console: Failed to load resource: 404 (Not Found)  x2/peer -> expect(real).toEqual([]) FAILS (:132)
+uptime  # load avg ~11 (concurrent agent vite build on skyloft)
+nix develop --command bash -c 'npx playwright test tests/p2p.spec.ts'
+# runs 1-2: both online (1 relay, ws), then:
+# Error: expect(remote-count).toHaveText("1") — Received: "0" Timeout: 60000ms (p2p.spec.ts:48)
+# run 3: peer A never 'online' within 60s (p2p.spec.ts:42)
 ```
-Client `fetchDynamicBootstrap` (`netClient.ts:150`) probes `./bootstrap.json` then `../bootstrap.json` with no negative caching; `docs/deploy/bootstrap.json` exists in-repo but is never published to gateway root or into the CID. **Fix:** publish real `bootstrap.json` (gateway root + pinned in CID via `pin.sh`, single source of truth with `DEFAULT_BOOTSTRAP`), or silence/negative-cache probes on `/ipfs/<CID>/` pages. Interim: filter bootstrap-probe 404s in the HTTPS spec *with tracking issue* — preferred is silence (strict gate caught real mesh correctness this run; don't weaken it permanently).
+Prod-Kubo HTTPS mesh in the same window ✅, so discovery/roster code works against Kubo. **First action: re-run on an idle host (or hyrulecastle) before touching code.** If it reproduces clean, bisect `2d161ee..4157c6b` netClient diff (bootstrap cache is the only net-relevant change; explicit-bootstrap path *looks* untouched — verify `dynamicBootstrapCache` can't leak across the two pages/contexts, and that Helia `startIpfsSeed` isn't delaying pubsub join under load).
 
-### BUG-2 (P0) — seeding counters never flip; no Bitswap fetch path; no HUD diagnostics
-Gateway peer (pinned CID HTTPS, stale build — re-probe after re-pin): `online:1:webtransport:12D3KooWPdFd…:1:0:1:0:0:26` = `seeded=0 served=0 fetched=26` after ~47s. Fix as before: await/log DAG walk, real Bitswap-outbound served counter, visible HUD CID/seeded/served, `@helia/verified-fetch` or SW gateway. Gate: gateway-blocked fresh peer boots via Bitswap; first peer `served>0`.
+### BUG-2 (P0) — seeding counters never flip; announce once; counters ≠ network serves
+Gateway peer (fresh pin, HTTPS): `online:1:webtransport:12D3KooWKey…:1:0:0:0:0:2` @60s, flapping connecting↔online, zero console errors. Fix: re-announce on `peer:connect` (comment at `ipfsSeed.ts:10` claims upstream does — it doesn't), real Bitswap-outbound served counter (not blockstore `get`s), visible HUD CID/seeded/served, evaluate `@helia/verified-fetch`/SW gateway per AGENTS.md §2. Gate: gateway-blocked fresh peer boots via Bitswap; first peer served>0 against a *network* counter.
 
-### STALE-PIN (ops, P1) — gateway serves c5328fa, not 2d161ee
-```bash
-diff <(curl -s http://127.0.0.1:8181/ipfs/bafybeife6ilqyshmcvp5qezsopz4hwyye3g52zuxgl5bnm3yksguwba4fe/) dist/index.html
-# line 8 differs: pinned index-BlPCa5fF.js vs local index-ClTHAyo7.js
-```
-Run `scripts/pin.sh` for 2d161ee, publish new CID (+`bootstrap.json` per BUG-13), update `docs/deploy/bootstrap.json` `cid`/notes. Until then IPFS players miss the BUG-11 fix.
-
-### Directive gaps (P1, Lane-1) — camera + mobile
-`constants.ts:357-364` still `CAMERA_Y_OFFSET=10, Z=8, FOV=42` straight-behind; screenshot tank ~15-20% of frame vs reference ~8-10% in wide iso. Zero touch controls in `src/`. Per 2026-12-14 directive these outrank micro-visual tweaks: pull camera to diagonal `(16,22,16)`-equivalent (widen `SUN_SHADOW_HALF_EXTENT`), add dual thumbsticks + `touch-action:none`, verify 390×844 `hasTouch` Playwright.
+### Directive residuals (P1/P2)
+Touch layout mount-only (`GameScene.tsx:320` — re-evaluate on resize/orientation/coarse-pointer change); FIRE-button simultaneous-fire assertion (split the `\|\|` in `mobile-touch.spec.ts:98`); `:8453` WSS host-side dead (Serve config — humanRequests); ultrawide shadow coverage; `user-scalable=no` a11y decision.
 
 ### P3 residuals
-Kubo-topology direct WebRTC (browser↔browser through Kubo relay, not just local test-relay) unproven; remote-shell receipt unasserted; destroyed-tank ease not E2E-exercised; long-drive maze soak + real-GPU FPS still not done; rapier 2.1MB chunk; `ipfsSeed.ts` `as never` casts + Proxy counter semantics.
+Direct browser↔browser WebRTC through Kubo topology unproven (local-relay poll unreachable this run); remote-shell receipt unasserted; destroyed-tank ease not E2E-exercised; long-drive maze soak + real-GPU FPS not done; rapier 2.1MB chunk; unused `greenlet`; `^`-ranged three stack.
 
 ## What IS solid (keep)
-BUG-11 fix is the right upstream-shaped solution (canonicalize by multihash bytes at every boundary, never-throw decode) with regression tests incl. the exact QA `bagqbe…` string; BUG-12 label precedence + live direct-WebRTC pass on local relay; prod-Kubo WS mesh + HTTPS mesh now correct (exact counts, no ghosts/pageerrors); build/lint/unit 88/88; smoke sun-rig + shell + zero errors; maze/radar/combat local paths; Kubo healthy (pubsub 26-34 peers both topics); no dependency patches.
+Camera finally matches the reference (wide 45° iso, maze everywhere, small tank) with derived shadow/pan math + unit tests; mobile twin-stick is genuinely multi-touch (per-pointer capture, singleton input state, analogue→WASD mapping) and E2E-proven at 390×844 with non-overlap guards; BUG-13 fix is the right shape (ship the file in the CID + one cached same-origin probe, mirrored addrs enforced by test); pin is now fresh and byte-identical; BUG-11 canonical PeerIDs held under Kubo HTTPS mesh; maze determinism integer-pure; zero dependency patches; 100/100 unit.
 
 ## Prioritized Fixes for the Builder
-1. **P0 / BUG-13 (unblocks E2E gate):** publish `bootstrap.json` (gateway root + in CID + `pin.sh`), negative-cache probes. Gate: prod-kubo 2/2 ×3.
-2. **P0 / stale pin:** re-pin 2d161ee (and successors) via `pin.sh`; record new CID. Gate: fresh dist byte-identical to gateway CID.
-3. **P0 / BUG-2:** finish seeding + verified-fetch/SW + visible HUD diagnostics; re-probe gateway peer on *fresh* pin. Gate: gateway-blocked peer boots via Bitswap, first peer served>0.
-4. **P1 / directive:** camera pull-back to 45° iso + shadow extent; dual-thumbstick mobile controls + 390×844 touch E2E.
-5. **P1 / BUG-12 remainder:** prove direct browser↔browser WebRTC through Kubo topology in prod-kubo spec.
-6. **P3:** remote-shell receipt assertion, destroyed-tank E2E, long-drive soak, chunk diet. Re-run cross-host when hyrulecastle is powered.
+1. **P0 / BUG-15:** clean-host (idle skyloft or hyrulecastle) re-run of `p2p.spec` ×2; if red, bisect bootstrap-cache diff. Gate: p2p.spec PASS incl. direct-webrtc poll. **Do not weaken timeouts to mask it.**
+2. **P0 / BUG-2:** per-connect re-announce, honest Bitswap served counter, visible HUD IPFS diagnostics, verified-fetch/SW evaluation. Gate: gateway-blocked peer boots via Bitswap, first peer network-served>0, on fresh pin.
+3. **P1:** touch-layout re-evaluation on resize/orientation; split mobile FIRE assertion; re-run prod-kubo WS test on idle host.
+4. **P1 (human):** skyloft Tailscale Serve `:8453` WSS (currently 404 host-side) so the zero-expiry fallback is real, not just listed.
+5. **P3:** Kubo-topology direct-WebRTC assertion in prod-kubo spec; remote-shell receipt; destroyed-tank E2E; long-drive soak; chunk diet; pin three-stack deps.
 
 ## Repro summary (commands used)
 ```bash
-git rev-parse HEAD  # 2d161ee
+git rev-parse HEAD  # 4157c6b
 nix develop --command bash -c 'npm ci --prefer-offline --no-audit --no-fund && npm run build && npm run lint && npm run test'
-#   build+lint PASS (chunk warnings only), unit 88/88; fresh dist/index.html != pinned CID (stale pin, byte 327)
-nix develop --command bash -c 'npx playwright test tests/smoke.spec.ts'      # 1 passed (17.5s, zero page errors, sun-rig followed)
-nix develop --command bash -c 'npx playwright test tests/p2p.spec.ts'        # 1 passed (1.1m; remote=1 both, cross-drive, shell, direct webrtc poll OK)
-nix develop --command bash -c 'npx playwright test tests/prod-kubo.spec.ts'  # WS passed; HTTPS meshed then FAIL zero-console (bootstrap 404 x2/peer)
-# gateway peer (pinned CID bafybeife… HTTPS, QaGw2d161ee, STALE c5328fa build): online ~24s webtransport,
-#   {seeded}:{served}:{fetched}=0:0:26 @~47s, logs = bootstrap 404+400 only; screenshot gw-2d161ee.png
-# Kubo: id=12D3KooWE22D… (kubo/0.43.2), pubsub/peers 26-34 both topics, pin recursive, gateway 200 :8181+:8452, bootstrap.json 404 both
-# hyrulecastle: ssh ConnectTimeout=4 -> timeout/255 (x2) — cross-host skipped
+#   all exit 0; unit 100/100; dist/bootstrap.json present; dist/index.html == pinned CID (byte-identical)
+nix develop --command bash -c 'npx playwright test tests/smoke.spec.ts tests/mobile-touch.spec.ts'  # 2 passed (57.1s)
+nix develop --command bash -c 'npx playwright test tests/p2p.spec.ts'   # FAIL x3 (see BUG-15; host load ~11)
+nix develop --command bash -c 'npx playwright test tests/prod-kubo.spec.ts'  # 2 passed (HTTPS mesh + BUG-13), WS FAIL (B never online)
+# gateway peer (fresh CID bafybeicn… HTTPS :8452, QaGw4157): online ~40s webtransport, {seeded}:{served}:{fetched}=0:0:2 @60s, LOGS=[]; gw-4157c6b.png
+# Kubo: id=12D3KooWE22D… kubo/0.43.2, pin recursive, 29 swarm peers, topics tank2tank/v1 + _peer-discovery subscribed,
+#   /ipfs/<CID>/bootstrap.json 200 (matches public/), gateway-root /bootstrap.json 404 (never probed)
+# hyrulecastle: ssh ConnectTimeout=4 -> timeout x3 — cross-host skipped
+# NOTE: p2p.spec screenshots from failing runs were discarded (spec screenshots only on pass) — no p2p-*-4157c6b.png claimed.
 ```
 
-Screenshots: `docs/screenshots/latest-2d161ee.png` (smoke), `p2p-a-2d161ee.png`/`p2p-b-2d161ee.png` (local-relay mesh), `gw-2d161ee.png` (pinned-CID gateway peer, stale build). (`latest.png`/`p2p-a.png` also written by specs; reverted to committed versions — canonical copies are the `*2d161ee.png` files.)
+Screenshots: `docs/screenshots/latest-4157c6b.png` (smoke, wide iso), `mobile-4157c6b.png` (390×844 twin sticks), `gw-4157c6b.png` (fresh-pin gateway peer). (`latest.png` also written by smoke spec; reverted to committed version — canonical copy is `latest-4157c6b.png`.)

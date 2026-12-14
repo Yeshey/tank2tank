@@ -740,6 +740,64 @@ test('mobile 390x844 stick-down-left drives down-left-screen from +Z spawn', asy
   expect(real, real.join('\n')).toEqual([]);
 });
 
+// TURNING-diagonal proofs (#29953631): the remaining antipode pair
+// up-left/down-right — the only deflections that ask for a 90deg turn
+// (desired ground +-1,0 at the 45deg camera: screenUp+(-right)=[-1.414,0],
+// -screenUp+right=[1.414,0]). The up-right/down-left pair (#29953629/30)
+// map to [0,-1]/[0,+1] = the spawn heading / its reverse with ~zero turn.
+// Here the hull MUST slew 90deg before full drive; the 1.5s window +
+// 0.3*travel bound (same 135deg-transient bound as stick-right/left)
+// leaves room for that transient while still failing a dead/absent
+// screen-relative mapping (a flipped-x regression reads ~0 along the
+// desired axis, tank-relative reads dz-dominant).
+for (const dir of [
+  { name: 'up-left', dx: -34, dy: -34, target: [-1, 0] as [number, number] },
+  { name: 'down-right', dx: 34, dy: 34, target: [1, 0] as [number, number] },
+]) {
+  test(`mobile 390x844 stick-${dir.name} drives ${dir.name}-screen from +Z spawn`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+    await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+    await page.getByPlaceholder('Tank Commander').fill('DiagTank');
+    await page.getByRole('button', { name: 'Start Game' }).tap();
+    await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+    const drive = await boxWhenReady(page, 'drive-stick');
+    const dcx = drive!.x + drive!.width / 2, dcy = drive!.y + drive!.height / 2;
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+    const poseOf = () => page.evaluate(() => {
+      const w = window as unknown as {
+        __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+      };
+      return w.__tank2tankPlayerPose?.() ?? null;
+    });
+    await expect.poll(async () => (await poseOf()) !== null, { timeout: 30_000 }).toBe(true);
+    const before = await poseOf();
+    const yawDeg = Math.abs(((before!.hullYaw * 180) / Math.PI) % 360);
+    expect(Math.abs(yawDeg - 180), `stick-${dir.name} assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
+    await touch([{ id: 92, x: dcx, y: dcy }], 'touchStart');
+    await touch([{ id: 92, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchMove');
+    await page.waitForTimeout(1500);
+    const after = await poseOf();
+    expect(after, `stick-${dir.name} pose missing`).toBeTruthy();
+    const dx = after!.x - before!.x;
+    const dz = after!.z - before!.z;
+    const travel = Math.hypot(dx, dz);
+    const along = dx * dir.target[0] + dz * dir.target[1];
+    expect(travel, `tank barely moved stick-${dir.name} (travel=${travel.toFixed(2)}u)`).toBeGreaterThan(2);
+    expect(along, `stick-${dir.name} did not drive ${dir.name}-screen (along=${along.toFixed(2)} dx=${dx.toFixed(2)} dz=${dz.toFixed(2)} travel=${travel.toFixed(2)}; 90deg transient bound 0.3*travel; tank-relative reads dz-dominant, flipped-axis reads ~0)`)
+      .toBeGreaterThan(0.3 * travel);
+    await page.screenshot({ path: `test-results/mobile-stick-${dir.name}-390x844.png` });
+    await touch([{ id: 92, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchEnd');
+    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    expect(real, real.join('\n')).toEqual([]);
+  });
+}
+
 test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD live, non-overlapping, sticks survive', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));

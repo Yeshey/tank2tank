@@ -30,6 +30,10 @@ import {
   touchLayoutCss,
   touchAimDirection,
   touchDriveAxes,
+  screenRelativeDriveAxes,
+  TOUCH_TURRET_ROTATE_SPEED,
+  TURRET_ROTATE_SPEED,
+  SCREEN_RELATIVE_TURN_GAIN,
   touchStickVector,
   touchFireHeld,
   touchFiring,
@@ -916,18 +920,10 @@ describe('touchStickVector', () => {
   });
 });
 
-describe('touchDriveAxes / touchAimDirection (WASD-equivalent axes)', () => {
-  it('up = forward, down = reverse, left = A-torque, right = D-torque (analog-scaled)', () => {
-    expect(touchDriveAxes({ x: 0, y: -1 }).throttle).toBeCloseTo(1); // turn is -0 here (=-x)
-    expect(touchDriveAxes({ x: 0, y: -1 }).turn).toBeCloseTo(0);
-    expect(touchDriveAxes({ x: 0, y: 1 }).throttle).toBeCloseTo(-1);
-    expect(touchDriveAxes({ x: 0, y: 1 }).turn).toBeCloseTo(0);
-    expect(touchDriveAxes({ x: -1, y: 0 }).turn).toBe(1); // 'a' key in useTankControls
-    expect(touchDriveAxes({ x: 1, y: 0 }).turn).toBe(-1); // 'd' key
-    expect(touchDriveAxes({ x: 0.5, y: -0.25 })).toEqual({ throttle: 0.25, turn: -0.5 });
-    const poisoned = touchDriveAxes({ x: NaN, y: Infinity }); // -0 axes (=-y,=-x): toBeCloseTo, not toEqual
-    expect(poisoned.throttle).toBeCloseTo(0);
-    expect(poisoned.turn).toBeCloseTo(0);
+describe('touchDriveAxes (legacy tank-relative helper) / touchAimDirection', () => {
+  it('legacy mapping kept for reference only — the drive hook uses screenRelativeDriveAxes', () => {
+    expect(touchDriveAxes({ x: 0, y: -1 }).throttle).toBeCloseTo(1);
+    expect(touchDriveAxes({ x: -1, y: 0 }).turn).toBe(1);
   });
 
   it('aim direction is ON-SCREEN at the 45° camera: up aims away (screenUp basis), right aims screen-right', () => {
@@ -941,7 +937,47 @@ describe('touchDriveAxes / touchAimDirection (WASD-equivalent axes)', () => {
     expect(Math.hypot(up.x, up.z)).toBeCloseTo(1, 10); // unit ground direction
     expect(touchAimDirection({ x: 0, y: 0 }, basis)).toBeNull(); // centred: turret holds heading
     expect(touchAimDirection({ x: scriptNaN(), y: 0 }, basis)).toBeNull();
-    expect(TOUCH_AIM_FIRE_MAGNITUDE).toBeGreaterThan(0.5); // push-to-fire zone sits in the rim band, not mid-stick
+    expect(TOUCH_AIM_FIRE_MAGNITUDE).toBeGreaterThan(0.5); // legacy constant retained; firing ignores it
+  });
+});
+
+describe('screenRelativeDriveAxes (2026-12-14 mobile fix: stick-up = up-screen)', () => {
+  const basis = cameraPanBasis(); // live 45 deg: right=[~.707,-.707], screenUp=[-.707,-.707] (x,z)
+  const fwd = (deg: number) => { const r = (deg * Math.PI) / 180; return { x: Math.sin(r) * -1, z: Math.cos(r) * -1 }; }; // hull forward = -Z rotated by yaw deg (three yaw)
+  it('stick-up drives up-screen whatever the hull heading: throttle is the projection onto hull forward', () => {
+    // Desired ground dir for stick-up = basis.screenUp = [-.707,-.707].
+    for (const yaw of [0, 90, 180, -90, 45]) {
+      const f = fwd(yaw);
+      const a = screenRelativeDriveAxes({ x: 0, y: -1 }, f, basis);
+      const expected = basis.screenUp[0] * f.x + basis.screenUp[1] * f.z;
+      expect(a.throttle, `yaw=${yaw}`).toBeCloseTo(Math.max(-1, Math.min(1, expected)), 6);
+    }
+  });
+  it('turn = signed crossY(forward, desired) x gain, clamped to [-1,1] with A/D signs', () => {
+    // Hull facing -Z (yaw 0, f=[0,-1]); stick-right desired = basis.right=[.707,-.707].
+    const right = screenRelativeDriveAxes({ x: 1, y: 0 }, fwd(0), basis);
+    const crossRight = -1 * basis.right[0] - 0; // uz*dx - ux*dz = -1*.707 - 0 = -.707 (right = D = -torque)
+    expect(right.turn).toBeCloseTo(Math.max(-1, Math.min(1, SCREEN_RELATIVE_TURN_GAIN * crossRight)), 6);
+    expect(right.turn).toBeLessThan(0); // D-torque sign
+    const left = screenRelativeDriveAxes({ x: -1, y: 0 }, fwd(0), basis);
+    expect(left.turn).toBeCloseTo(-right.turn, 6); // symmetric, A-torque + sign
+    expect(left.turn).toBeGreaterThan(0);
+    // desired exactly along forward: full throttle, zero turn; opposite: full reverse.
+    const along = screenRelativeDriveAxes({ x: 0, y: -1 }, { x: basis.screenUp[0], z: basis.screenUp[1] }, basis);
+    expect(along.throttle).toBeCloseTo(1, 6);
+    expect(along.turn).toBeCloseTo(0, 6);
+    expect(screenRelativeDriveAxes({ x: 0, y: -1 }, { x: -basis.screenUp[0], z: -basis.screenUp[1] }, basis).throttle).toBeCloseTo(-1);
+  });
+  it('centred stick and poisoned input read exactly zero, never NaN', () => {
+    expect(screenRelativeDriveAxes({ x: 0, y: 0 }, fwd(30), basis)).toEqual({ throttle: 0, turn: 0 });
+    const poisoned = screenRelativeDriveAxes({ x: NaN, y: Infinity }, fwd(0), basis);
+    expect(Number.isFinite(poisoned.throttle) && Number.isFinite(poisoned.turn)).toBe(true);
+    expect(screenRelativeDriveAxes({ x: 1, y: 0 }, { x: NaN, z: NaN }, basis)).toEqual({ throttle: 0, turn: 0 });
+  });
+  it('touch turret speed ~300 deg/s, roughly 3x the shared mouse speed (human playtest)', () => {
+    expect(TOUCH_TURRET_ROTATE_SPEED).toBeGreaterThan((Math.PI * 270) / 180);
+    expect(TOUCH_TURRET_ROTATE_SPEED).toBeLessThanOrEqual((Math.PI * 360) / 180);
+    expect(TOUCH_TURRET_ROTATE_SPEED).toBeGreaterThan(TURRET_ROTATE_SPEED * 2.5);
   });
 });
 
@@ -978,7 +1014,7 @@ describe('short landscape phone touch layout (844x390)', () => {
   it('portrait geometry clears sticks/scoreboard on 390x844 (E2E boxes)', () => {
     const css = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });
     expect(css).toMatchObject({
-      landscape: false, stickBasePx: 128, stickTravelPx: 52, firePx: 84,
+      landscape: false, stickBasePx: 128, stickTravelPx: 52, firePx: 96,
       radarSizePx: 104, hpBottomPx: 280, hintBottomPx: 240, radarBottomPx: 280, killFeedTopPx: 162,
     });
     // portrait clearance (E2E boxes): hint bottom edge (844-180=664)
@@ -1113,10 +1149,10 @@ describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () 
     held.delete(7);
     expect(touchFireHeld(held)).toBe(false);
   });
-  it('firing is the OR of button-hold and aim-stick fire zone', () => {
+  it('firing is the FIRE button ONLY — aim-stick push never fires (2026-12-14)', () => {
     expect(touchFiring(false, false)).toBe(false);
     expect(touchFiring(true, false)).toBe(true);
-    expect(touchFiring(false, true)).toBe(true);
+    expect(touchFiring(false, true)).toBe(false); // rim push = aim only
     expect(touchFiring(true, true)).toBe(true);
   });
 });

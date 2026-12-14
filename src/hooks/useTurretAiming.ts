@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 // Import constant
-import { TURRET_ROTATE_SPEED, touchAimDirection } from '../constants'; // Adjust path if needed
+import { TURRET_ROTATE_SPEED, TOUCH_TURRET_ROTATE_SPEED, touchAimDirection } from '../constants'; // Adjust path if needed
 import { touchInput } from '../helpers/touchInput';
 
 // Helper vectors/quaternions (keep these)
@@ -26,7 +26,7 @@ export function useTurretAiming(
     // Shared by mouse aim (raycast point -> direction) and the touch aim
     // stick (direction straight from the stick) so both paths turn the
     // turret with identical speed/epsilon behaviour.
-    const rotateTowardDirection = useCallback((dx: number, dz: number, delta: number) => {
+    const rotateTowardDirection = useCallback((dx: number, dz: number, delta: number, speed: number = TURRET_ROTATE_SPEED) => {
         if (!turretRef.current || !tankVisualRef.current) return;
         turretRef.current.getWorldPosition(turretWorldPos);
         tankVisualRef.current.getWorldQuaternion(tankWorldQuat);
@@ -39,7 +39,7 @@ export function useTurretAiming(
         parentInverseQuat.copy(tankWorldQuat).invert();
         targetLocalQuat.copy(parentInverseQuat).multiply(targetWorldQuat);
 
-        const step = TURRET_ROTATE_SPEED * delta;
+        const step = speed * delta;
         const currentQuat = turretRef.current.quaternion;
         const angleDiff = currentQuat.angleTo(targetLocalQuat);
 
@@ -60,7 +60,9 @@ export function useTurretAiming(
         // anyway). Stick released -> mouse aim resumes unchanged.
         if (touchInput.aim.active) {
             const dir = touchAimDirection(touchInput.aim);
-            if (dir) rotateTowardDirection(dir.x, dir.z, delta);
+            // ~300 deg/s on the touch stick (was the shared 90 deg/s:
+            // human playtest 2026-12-14 called touch aiming broken).
+            if (dir) rotateTowardDirection(dir.x, dir.z, delta, TOUCH_TURRET_ROTATE_SPEED);
             return;
         }
 

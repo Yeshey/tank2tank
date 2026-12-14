@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import {
   MOVE_FORCE, BRAKE_FORCE_MULTIPLIER, MAX_LINEAR_VELOCITY,
   TURN_TORQUE, BRAKE_TORQUE_MULTIPLIER, MAX_ANGULAR_VELOCITY,
-  touchDriveAxes, keysAreStuck,
+  screenRelativeDriveAxes, keysAreStuck,
 } from '../constants';
 import { touchInput } from '../helpers/touchInput';
 
@@ -110,18 +110,31 @@ export function useTankControls(
     let applyingForce = false;
     let applyingTorque = false;
 
-    // Touch drive stick (mobile): analog axes onto the same impulses as
-    // WASD — throttle scales the forward impulse, turn scales the steer
-    // torque, so a soft push creeps and full push = full key. The stick
-    // is additive with keys (either input drives).
-    const stick = touchDriveAxes(touchInput.drive);
+    // Touch drive stick (mobile): SCREEN-relative (human playtest
+    // 2026-12-14 — tank-relative stick-up fought the 45 deg camera).
+    // Desired ground direction comes from the stick through the camera
+    // pan basis; throttle/turn are its projection onto the live hull
+    // forward (see screenRelativeDriveAxes). Hull forward from the body
+    // quaternion, same _forwardDir basis the impulse below uses.
+    _forwardDir.set(0, 0, -1).applyQuaternion(_worldQuat);
+    const stick = screenRelativeDriveAxes(
+      touchInput.drive,
+      { x: _forwardDir.x, z: _forwardDir.z },
+    );
     if (touchInput.drive.active && Math.abs(stick.throttle) > 0.001) {
       _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(MOVE_FORCE * delta * stick.throttle);
       rb.applyImpulse(_impulse, true);
       applyingForce = true;
     }
     if (touchInput.drive.active && Math.abs(stick.turn) > 0.001) {
-      _torque.set(0, TURN_TORQUE * delta * stick.turn, 0);
+      // Angular damping while the stick steers: proportional turn alone
+      // (capped at MAX_ANGULAR_VELOCITY, generic brake gated off while
+      // applyingTorque) oscillated ±40° around the desired heading in
+      // the probe — counter-torque opposing current yaw rate settles
+      // the hull onto the stick direction. Touch branch only: keyboard
+      // feel unchanged.
+      const damp = THREE.MathUtils.clamp(_angVel.y / MAX_ANGULAR_VELOCITY, -1, 1) * 0.4;
+      _torque.set(0, TURN_TORQUE * delta * (stick.turn - damp), 0);
       rb.applyTorqueImpulse(_torque, true);
       applyingTorque = true;
     }

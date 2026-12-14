@@ -1,25 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { touchInput, resetTouchInput } from '../../helpers/touchInput';
-import { touchStickVector, TOUCH_AIM_FIRE_MAGNITUDE, touchFireHeld, touchFiring } from '../../constants';
+import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX, TOUCH_FLOAT_ZONE_LANDSCAPE_PX } from '../../constants';
 
 /**
- * Multi-touch twin thumbsticks + FIRE button for phones/tablets.
+ * Floating multi-touch twin thumbsticks + FIRE button (human playtest
+ * 2026-12-14: fixed-corner sticks were terrible — thumbs had to land
+ * exactly on the 128px bases, and stick-up fought the 45 deg camera).
  *
- * - LEFT stick: drive (up = forward, down = reverse, left/right = steer).
- * - RIGHT stick: aim the turret in the pushed direction; pushing it most
- *   of the way fires repeatedly while held (hold-to-fire, like holding the
- *   mouse button), and the big FIRE button fires on press/hold — either
- *   can be used while the other thumb drives (multi-touch).
- * - Each stick captures its own pointerId, so both thumbs work at once.
- * - FIRE sits centred between the sticks (portrait 390px has no room
- *   for three 128px-wide controls in a row: 128+84+128+margins > 390).
+ * - FLOATING origin: each stick owns a transparent ZONE covering its
+ *   screen half's bottom band (TOUCH_FLOAT_ZONE_PX). A pointer-down
+ *   anywhere in the zone spawns the stick base at the thumb; the knob
+ *   follows relative displacement from that origin; release despawns
+ *   back to the idle corner ghost (a resting landmark, and the
+ *   `data-testid` box E2E geometry asserts against at rest). The
+ *   zone captures its pointerId, so moves outside the band still
+ *   steer, and both thumbs work simultaneously, independently.
+ * - LEFT stick: drive, SCREEN-relative (stick-up = up-screen at the
+ *   45 deg camera via cameraPanBasis — see screenRelativeDriveAxes;
+ *   the hook converts, this file only reports screen deflection).
+ * - RIGHT stick: aim the turret in the pushed direction. Aiming NEVER
+ *   fires (push-to-fire removed 2026-12-14); shots come only from
+ *   the FIRE button (hold-to-fire at reload cadence).
+ * - FIRE sits centred between the sticks, on top of the zones
+ *   (portrait 390px has no room for three big controls in a row).
  *
  * Sticks write the shared `touchInput` singleton (60fps, no React
- * re-renders in the scene); only the knob offset is local React state.
- * `touch-action: none` on the whole overlay stops scroll / pinch-zoom /
- * pull-to-refresh mid-battle. Mounted only on touch layouts (see
- * isTouchLayoutEnabled in GameScene) and only while its `enabled` gate
- * (tank alive) — `enabled=false` force-releases both sticks.
+ * re-renders in the scene); only knob/origin is local React state.
+ * `touch-action: none` stops scroll / pinch-zoom / pull-to-refresh
+ * mid-battle. Mounted only on touch layouts and only while `enabled`
+ * (tank alive) — `enabled=false` force-releases everything.
  */
 
 const STICK_RADIUS_PX = 52; // knob travel radius (from centre to rim, inset by knob r)
@@ -31,27 +40,30 @@ interface StickProps {
   label: string;
   side: 'left' | 'right';
   onVector: (x: number, y: number, magnitude: number, active: boolean) => void;
-  /** stick base diameter + knob travel; TouchControls picks these from
-   *  constants.touchLayoutCss (128/52 portrait, 96/38 short landscape) */
+  /** stick base diameter + knob travel; picked from touchLayoutCss
+   *  (128/52 portrait, 96/38 short landscape) */
   basePx?: number;
   travelPx?: number;
+  /** bottom-band height (px) of this stick's floating zone */
+  zonePx?: number;
 }
 
-function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx = STICK_RADIUS_PX }: StickProps) {
+function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx = STICK_RADIUS_PX, zonePx = TOUCH_FLOAT_ZONE_PX }: StickProps) {
   const knobPx = Math.round((KNOB_PX / BASE_PX) * basePx);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const [active, setActive] = useState(false);
-  const baseRef = useRef<HTMLDivElement>(null);
+  // Floating origin (viewport px) while held; null = idle corner ghost.
+  const [origin, setOrigin] = useState<{ x: number; y: number } | null>(null);
+  const originRef = useRef<{ x: number; y: number } | null>(null);
   const pointerIdRef = useRef<number | null>(null);
 
   const apply = useCallback(
     (clientX: number, clientY: number) => {
-      const el = baseRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const v = touchStickVector(clientX - cx, clientY - cy, travelPx);
+      // Origin fixed at the down point: deflection is relative to it,
+      // so the base never chases the thumb (classic floating stick).
+      const o = originRef.current;
+      if (!o) return;
+      const v = touchStickVector(clientX - o.x, clientY - o.y, travelPx);
       setKnob({ x: v.x * travelPx, y: v.y * travelPx });
       onVector(v.x, v.y, v.magnitude, true);
     },
@@ -60,14 +72,25 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
 
   const release = useCallback(() => {
     pointerIdRef.current = null;
+    originRef.current = null;
     setKnob({ x: 0, y: 0 });
     setActive(false);
+    setOrigin(null);
     onVector(0, 0, 0, false);
   }, [onVector]);
 
   const handleDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pointerIdRef.current !== null) return; // already owned by another finger
     pointerIdRef.current = e.pointerId;
+    const margin = basePx / 2 + 4;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : e.clientX;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : e.clientY;
+    const o = {
+      x: Math.max(margin, Math.min(e.clientX, Math.max(margin, vw - margin))),
+      y: Math.max(margin, Math.min(e.clientY, Math.max(margin, vh - margin))),
+    };
+    originRef.current = o;
+    setOrigin(o);
     e.currentTarget.setPointerCapture(e.pointerId);
     setActive(true);
     e.preventDefault();
@@ -119,12 +142,13 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
     };
   }, [release]);
 
+  const idleStyle: React.CSSProperties = origin
+    ? { position: 'fixed', left: origin.x - basePx / 2, top: origin.y - basePx / 2 }
+    : { position: 'absolute', bottom: 'max(36px, env(safe-area-inset-bottom))', [side]: 'max(12px, env(safe-area-inset-left))' };
+
   return (
     <div
-      ref={baseRef}
-      data-testid={testId}
-      role="application"
-      aria-label={label}
+      data-testid={`${testId}-zone`}
       onPointerDown={handleDown}
       onPointerMove={handleMove}
       onPointerUp={handleUp}
@@ -133,15 +157,10 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
       onContextMenu={(e) => e.preventDefault()}
       style={{
         position: 'absolute',
-        bottom: 'max(36px, env(safe-area-inset-bottom))',
-        [side]: 'max(18px, env(safe-area-inset-left))',
-        width: basePx,
-        height: basePx,
-        borderRadius: '50%',
-        background: active ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.28)',
-        border: '1.5px solid rgba(140,150,165,0.55)',
-        boxShadow: '0 4px 16px rgba(60,70,90,0.18)',
-        backdropFilter: 'blur(6px)',
+        [side === 'left' ? 'left' : 'right']: 0,
+        bottom: 0,
+        width: '50%',
+        height: zonePx,
         touchAction: 'none',
         userSelect: 'none',
         WebkitUserSelect: 'none',
@@ -151,49 +170,67 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
       }}
     >
       <div
-        data-testid={`${testId}-knob`}
+        data-testid={testId}
+        role="application"
+        aria-label={label}
         style={{
-          position: 'absolute',
-          left: '50%',
-          top: '50%',
-          width: knobPx,
-          height: knobPx,
+          ...idleStyle,
+          width: basePx,
+          height: basePx,
+          boxSizing: 'border-box',
           borderRadius: '50%',
-          background: 'rgba(93,173,226,0.85)',
-          border: '1.5px solid rgba(70,130,180,0.7)',
-          transform: `translate(-50%, -50%) translate(${knob.x}px, ${knob.y}px)`,
+          background: active ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.28)',
+          border: '1.5px solid rgba(140,150,165,0.55)',
+          boxShadow: '0 4px 16px rgba(60,70,90,0.18)',
+          backdropFilter: 'blur(6px)',
           pointerEvents: 'none',
-        }}
-      />
-      <span
-        style={{
-          position: 'absolute',
-          left: '50%',
-          bottom: side === 'left' ? -20 : -20,
-          transform: 'translateX(-50%)',
-          fontSize: 11,
-          fontWeight: 700,
-          letterSpacing: 1,
-          color: '#5a6575',
-          textShadow: '0 1px 0 rgba(255,255,255,0.7)',
-          pointerEvents: 'none',
-          whiteSpace: 'nowrap',
         }}
       >
-        {label}
-      </span>
+        <div
+          data-testid={`${testId}-knob`}
+          style={{
+            position: 'absolute',
+            left: '50%',
+            top: '50%',
+            width: knobPx,
+            height: knobPx,
+            borderRadius: '50%',
+            background: 'rgba(93,173,226,0.85)',
+            border: '1.5px solid rgba(70,130,180,0.7)',
+            transform: `translate(-50%, -50%) translate(${knob.x}px, ${knob.y}px)`,
+            pointerEvents: 'none',
+          }}
+        />
+        <span
+          style={{
+            position: 'absolute',
+            left: '50%',
+            bottom: -20,
+            transform: 'translateX(-50%)',
+            fontSize: 11,
+            fontWeight: 700,
+            letterSpacing: 1,
+            color: '#5a6575',
+            textShadow: '0 1px 0 rgba(255,255,255,0.7)',
+            pointerEvents: 'none',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {label}
+        </span>
+      </div>
     </div>
   );
 }
 
-export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = 84 }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number }) {
+export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = 96 }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number }) {
   // Held FIRE pointerIds (not a boolean): releasing one finger must
   // never cancel another finger's hold on the button (QA LOW).
   const firePointerIdsRef = useRef<Set<number>>(new Set());
-  const aimFullPushRef = useRef(false);
 
   const syncFiring = useCallback(() => {
-    touchInput.firing = touchFiring(touchFireHeld(firePointerIdsRef.current), aimFullPushRef.current);
+    // FIRE button ONLY: aiming to the rim never fires (2026-12-14).
+    touchInput.firing = touchFiring(touchFireHeld(firePointerIdsRef.current), false);
   }, []);
 
   const onDrive = useCallback((x: number, y: number, _magnitude: number, active: boolean) => {
@@ -202,17 +239,13 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
     touchInput.drive.active = active;
   }, []);
 
-  const onAim = useCallback(
-    (x: number, y: number, magnitude: number, active: boolean) => {
-      touchInput.aim.x = x;
-      touchInput.aim.y = y;
-      touchInput.aim.active = active;
-      const was = aimFullPushRef.current;
-      aimFullPushRef.current = active && magnitude >= TOUCH_AIM_FIRE_MAGNITUDE;
-      if (was !== aimFullPushRef.current) syncFiring();
-    },
-    [syncFiring],
-  );
+  const onAim = useCallback((x: number, y: number, _magnitude: number, active: boolean) => {
+    touchInput.aim.x = x;
+    touchInput.aim.y = y;
+    touchInput.aim.active = active;
+    // Aiming never fires: touchInput.firing is owned solely by the
+    // FIRE pointer-set above.
+  }, []);
 
   const fireDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
@@ -237,11 +270,10 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
   // Tank died / component unmounts: never leave a stick stuck on.
   // Clearing only the singleton is not enough: a held FIRE button's
   // ref survived death and re-asserted firing=true on the next
-  // aim-stick move after respawn (ghost shot). Drop both held refs.
+  // aim-stick move after respawn (ghost shot). Drop the held refs.
   useEffect(() => {
     if (!enabled) {
       firePointerIdsRef.current.clear();
-      aimFullPushRef.current = false;
       resetTouchInput();
     }
   }, [enabled]);
@@ -264,7 +296,6 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
   useEffect(() => {
     const clearHeld = () => {
       firePointerIdsRef.current.clear();
-      aimFullPushRef.current = false;
       resetTouchInput();
     };
     const onVisibility = () => { if (document.visibilityState === 'hidden') clearHeld(); };
@@ -287,6 +318,8 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
 
   if (!enabled) return null;
 
+  const zonePx = typeof window !== 'undefined' && window.innerHeight <= 480 ? TOUCH_FLOAT_ZONE_LANDSCAPE_PX : TOUCH_FLOAT_ZONE_PX;
+
   return (
     <div
       data-testid="touch-controls"
@@ -301,8 +334,8 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
         fontFamily: 'system-ui, sans-serif',
       }}
     >
-      <ThumbStick testId="drive-stick" label="DRIVE" side="left" onVector={onDrive} basePx={stickBasePx} travelPx={stickTravelPx} />
-      <ThumbStick testId="aim-stick" label="AIM · PUSH TO FIRE" side="right" onVector={onAim} basePx={stickBasePx} travelPx={stickTravelPx} />
+      <ThumbStick testId="drive-stick" label="DRIVE" side="left" onVector={onDrive} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} />
+      <ThumbStick testId="aim-stick" label="AIM" side="right" onVector={onAim} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} />
       <button
         type="button"
         data-testid="fire-button"
@@ -320,6 +353,7 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
           bottom: 'max(28px, env(safe-area-inset-bottom))',
           width: firePx,
           height: firePx,
+          boxSizing: 'border-box',
           borderRadius: '50%',
           background: 'rgba(231,76,60,0.88)',
           border: '2px solid rgba(255,255,255,0.75)',
@@ -334,6 +368,7 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
           WebkitTapHighlightColor: 'transparent',
           pointerEvents: 'auto',
           cursor: 'pointer',
+          zIndex: 111,
         }}
       >
         FIRE

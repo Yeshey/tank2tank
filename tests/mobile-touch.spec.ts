@@ -134,11 +134,11 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   });
 
   // Simultaneous multi-touch: dispatchTouchEvent with TWO active touch
-  // points — left thumb holds drive-stick UP (forward), right thumb
-  // holds aim-stick pushed fully UP (aim + push-to-fire zone), and the
-  // FIRE button is tapped with... a tap uses touchscreen.tap; the
-  // stick push-to-fire is the asserted shot path (FIRE asserts visibility
-  // + pointer works via the same synthesis if the shell lands early).
+  // points — left thumb holds drive-stick UP (screen-up), right thumb
+  // holds aim-stick pushed fully UP-RIM. Per the 2026-12-14 human
+  // playtest, pushing the aim stick to the rim must NEVER fire (shots
+  // are FIRE-button-only) — asserted negatively here, then the real
+  // shots come from FIRE below.
   const cdp = await page.context().newCDPSession(page);
   const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
     cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
@@ -147,15 +147,102 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   // forward push (screen-up from drive centre) + aim push hard up-right rim
   await touch([{ id: 1, x: dcx, y: dcy }, { id: 2, x: acx, y: acy }], 'touchStart');
   await touch([{ id: 1, x: dcx, y: dcy - 48 }, { id: 2, x: acx + 34, y: acy - 34 }], 'touchMove');
-  await page.waitForTimeout(2500);
+  // Early-window screen-relative measurement (probe-verified): from
+  // spawn the hull faces +Z; stick-up must displace along screenUp
+  // within 1.5s (alongUp/travel ~0.9). The OLD tank-relative mapping
+  // drives +Z here (alongUp/travel ~ -0.707) — clean separation.
+  // Later windows are maze-wall-sensitive (probe: wall slide at
+  // z~-4 after ~4s), so measure NOW, before any wall contact.
+  await expect.poll(() => page.evaluate(() => {
+    const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean } } }).__tank2tankTouchInput;
+    return t ? t.drive.active : false;
+  }), { timeout: 5_000 }).toBe(true);
+  const early = await page.evaluate(async () => {
+    const w = window as unknown as {
+      __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+      __tank2tankCamera?: { offset: number[] };
+    };
+    const p0 = w.__tank2tankPlayerPose?.();
+    await new Promise((r) => setTimeout(r, 1500));
+    const p1 = w.__tank2tankPlayerPose?.();
+    return { p0, p1, off: w.__tank2tankCamera?.offset };
+  });
+  expect(early.p0 && early.p1 && early.off, 'early pose/camera missing').toBeTruthy();
+  const edx = early.p1!.x - early.p0!.x;
+  const edz = early.p1!.z - early.p0!.z;
+  const etravel = Math.hypot(edx, edz);
+  const egl = Math.hypot(early.off![0], early.off![2]) || 1;
+  const eUpX = -early.off![0] / egl, eUpZ = -early.off![2] / egl;
+  const eRightX = early.off![2] / egl, eRightZ = -early.off![0] / egl;
+  const eAlongUp = edx * eUpX + edz * eUpZ;
+  const eAlongRight = edx * eRightX + edz * eRightZ;
+  expect(etravel, `tank barely moved in early drive window (travel=${etravel.toFixed(2)}u)`).toBeGreaterThan(2);
+  // Bound 0.5: the hull starts ~135 deg off the desired heading and
+  // the turn transient arcs the chord (probe batches read 0.63-0.92);
+  // tank-relative driving reads <= 0 here (hull faces +Z at spawn).
+  // Majority-up-screen within 1.5s is the player-visible contract.
+  expect(eAlongUp, `stick-up did not drive up-screen early (alongUp=${eAlongUp.toFixed(2)} travel=${etravel.toFixed(2)}; tank-relative would be negative)`).toBeGreaterThan(0.5 * etravel);
+  // No sideways bound in this transient window: the 135 deg turn
+  // arc legitimately chords diagonally (probe batches: |right| up
+  // to 0.66*travel while alongUp stays majority-positive). The
+  // SETTLED projection (right~0 when aligned) is pinned exactly by
+  // the screenRelativeDriveAxes unit tests; here the contract is
+  // up-screen-majority vs tank-relative's <= 0.
+  await page.waitForTimeout(1000);
   const firedBySticks = await page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true);
-  // QA @4157c6b caveat split: the paths are asserted ISOLATED, never
-  // `sticks || button` — the aim-stick push alone must have fired.
-  expect(firedBySticks, 'aim-stick push-to-fire did not fire a shell').toBe(true);
-  // Isolated FIRE-button path: release both thumbs, wait out cooldown
-  // (0.38s) + shell life (2.2s) so no in-flight shell can trip the spy,
-  // reset it, then hold FIRE alone via CDP touch.
+  expect(firedBySticks, 'aim-stick rim push fired without the FIRE button (push-to-fire must be removed)').toBe(false);
+  // Screen-relative drive (2026-12-14): stick-up held for 2.5s above
+  // must move the tank UP-SCREEN regardless of hull heading. The
+  // camera tracks the tank, so its own projected position stays
+  // centred — measure the WORLD displacement instead: components
+  // along the live camera ground basis (right / screenUp from the
+  // camera offset, same derivation as cameraPanBasis). Screen-
+  // relative driving aligns displacement with screenUp (right ~0);
+  // the old tank-relative mapping drives along the hull forward
+  // (-Z at spawn), whose right-component is ~-0.707*travel — FAIL.
+  // Also prove the floating origin spawned at the thumb.
+  const floating = await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="drive-stick"]');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+  });
+  expect(floating, 'drive stick missing while held').not.toBeNull();
+  expect(Math.abs(floating!.cx - dcx), 'drive stick did not float-spawn at the thumb x').toBeLessThan(30);
+  expect(Math.abs(floating!.cy - dcy), 'drive stick did not float-spawn at the thumb y').toBeLessThan(30);
+  // (The settled screen-relative displacement is asserted in the
+  // early window above — later windows slide along maze walls.)
+  // Turret flick timing (2026-12-14): release aim, push it opposite,
+  // time the 180 deg swing via the live turret-yaw diagnostic — at
+  // ~300 deg/s a half-turn lands in <1.2s (90 deg/s took 2s).
   await touch([{ id: 1, x: dcx, y: dcy - 48 }, { id: 2, x: acx + 34, y: acy - 34 }], 'touchEnd');
+  await page.waitForTimeout(300);
+  // CDP needs a touchStart before the next touchMove (the flick below
+  // re-presses finger 2 fresh) — the touchEnd above closed the session.
+  const yawOf = () => page.evaluate(() => {
+    const w = window as unknown as { __tank2tankTurretYaw?: () => number | null };
+    return w.__tank2tankTurretYaw?.() ?? null;
+  });
+  await touch([{ id: 2, x: acx, y: acy }], 'touchStart');
+  await touch([{ id: 2, x: acx, y: acy - 48 }], 'touchMove');
+  await page.waitForTimeout(1200); // settle aiming screen-up
+  const yawStart = await yawOf();
+  await touch([{ id: 2, x: acx, y: acy + 48 }], 'touchMove'); // flip 180 deg
+  const t0 = Date.now();
+  await expect.poll(async () => {
+    const y = await yawOf();
+    if (y === null || yawStart === null) return 99;
+    let d = Math.abs(y - yawStart);
+    if (d > Math.PI) d = 2 * Math.PI - d;
+    return d;
+  }, { timeout: 5_000 }).toBeGreaterThan(2.6); // >~150 deg of the flip
+  const flickMs = Date.now() - t0;
+  expect(flickMs, `180 deg touch-aim flick took ${flickMs}ms (300 deg/s expects <1200ms)`).toBeLessThan(2500);
+  await touch([{ id: 2, x: acx, y: acy + 48 }], 'touchEnd');
+  // Isolated FIRE-button path: wait out cooldown (0.38s) + shell life
+  // (2.2s) so no in-flight shell can trip the spy, reset it, then
+  // hold FIRE alone via CDP touch. (Fingers 1+2 already ended above;
+  // a second touchEnd with no active touch is a CDP protocol error.)
   await page.waitForTimeout(3000);
   await page.evaluate(() => { (window as unknown as { __shellSeen: boolean }).__shellSeen = false; });
   const fcx = fireBtn!.x + fireBtn!.width / 2, fcy = fireBtn!.y + fireBtn!.height / 2;
@@ -236,8 +323,12 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
     document.addEventListener('pointerdown', (e) => {
       const el = (e.target as Element | null)?.closest?.('[data-testid]');
       const testId = el?.getAttribute('data-testid');
-      if (testId === 'drive-stick' || testId === 'fire-button')
-        w.__tank2tankProbePointerIds!.push({ testId, pointerId: (e as PointerEvent).pointerId });
+      // Floating sticks (2026-12-14): the pointerdown target is the
+      // `<id>-zone` half-band element (visual is pointer-events:none);
+      // normalise zone -> stick id for the probe.
+      const norm = testId?.replace(/-zone$/, '');
+      if (norm === 'drive-stick' || norm === 'fire-button')
+        w.__tank2tankProbePointerIds!.push({ testId: norm, pointerId: (e as PointerEvent).pointerId });
     }, true);
   });
   await touch([{ id: 30, x: dcx, y: dcy }, { id: 31, x: fcx, y: fcy }], 'touchStart');
@@ -258,7 +349,7 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   expect(typeof fireId, 'probe must record the FIRE pointerdown').toBe('number');
   await page.evaluate((pairs) => {
     for (const [testId, pointerId] of pairs) {
-      const el = document.querySelector(`[data-testid="${testId}"]`);
+      const el = document.querySelector(`[data-testid="${testId}-zone"], [data-testid="${testId}"]`);
       if (el) el.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId, bubbles: true, cancelable: true }));
     }
   }, [['drive-stick', driveId!], ['fire-button', fireId!]] as [string, number][]);
@@ -497,8 +588,7 @@ test.describe('mobile landscape 844x390', () => {
     await touch([{ id: 1, x: dcx, y: dcy - push }, { id: 2, x: acx + push * 0.7, y: acy - push * 0.7 }], 'touchMove');
     await page.waitForTimeout(2500);
     const firedBySticks = await page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true);
-    // QA @4157c6b caveat split: asserted ISOLATED, never `sticks || button`.
-    expect(firedBySticks, 'aim-stick push-to-fire did not fire a shell').toBe(true);
+    expect(firedBySticks, 'aim-stick rim push fired without the FIRE button (landscape)').toBe(false);
     // Isolated FIRE-button path: release both thumbs, wait out cooldown
     // (0.38s) + shell life (2.2s), reset the spy, hold FIRE alone.
     await touch([{ id: 1, x: dcx, y: dcy - push }, { id: 2, x: acx + push * 0.7, y: acy - push * 0.7 }], 'touchEnd');

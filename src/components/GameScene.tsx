@@ -128,6 +128,26 @@ export function GameScene({ playerName }: GameSceneProps) {
     return () => { delete w.__tank2tankPlayerPose; };
   }, []);
 
+  // Same diagnostic class: live turret world yaw (barrel direction as
+  // atan2(x,z) of the turret quaternion's -Z, 0 pointing -Z) so the
+  // mobile E2E can time a 180 deg touch-aim flick against
+  // TOUCH_TURRET_ROTATE_SPEED (~300 deg/s) instead of eyeballing frames.
+  useEffect(() => {
+    const w = window as unknown as {
+      __tank2tankTurretYaw?: () => number | null;
+    };
+    const _tq = new THREE.Quaternion();
+    const _tv = new THREE.Vector3();
+    w.__tank2tankTurretYaw = () => {
+      const turret = tankRef.current?.turret;
+      if (!turret) return null;
+      turret.getWorldQuaternion(_tq);
+      _tv.set(0, 0, -1).applyQuaternion(_tq);
+      return Math.atan2(_tv.x, _tv.z);
+    };
+    return () => { delete w.__tank2tankTurretYaw; };
+  }, []);
+
   const [treads, setTreads] = useState<Tread[]>([]);
   const treadsRef = useRef<Tread[]>(treads);
   treadsRef.current = treads;

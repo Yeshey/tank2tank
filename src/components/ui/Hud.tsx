@@ -210,7 +210,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
 
       {/* controls hint */}
       <div data-testid="controls-hint-pill" style={{ position: 'absolute', bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14, left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: '#7a8494', background: 'rgba(255,255,255,0.65)', padding: '4px 12px', borderRadius: 999, maxWidth: '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-        {touchLayout ? 'Left stick drive · right stick aim · FIRE / push stick to shoot' : 'WASD drive · mouse aim · click / Space fire'}
+        {touchLayout ? 'Drag anywhere on your half: left drives · right aims · FIRE shoots' : 'WASD drive · mouse aim · click / Space fire'}
       </div>
     </div>
   );

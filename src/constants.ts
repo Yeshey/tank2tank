@@ -373,6 +373,12 @@ export const MAX_ANGULAR_VELOCITY = 2.5; // Increased from 2.0
 // =====================================================================
 export const TURRET_ROTATE_SPEED = Math.PI * 0.5;
 
+/** Touch-aim turret speed (rad/s): ~300 deg/s. The shared 90 deg/s above
+ *  crawls on mobile (a 180 deg flick took 2s — human playtest 2026-12-14
+ *  called touch aiming broken). Mouse aim keeps the calm shared speed;
+ *  the touch path passes this instead (see useTurretAiming). */
+export const TOUCH_TURRET_ROTATE_SPEED = (Math.PI * 300) / 180;
+
 // =====================================================================
 // Camera Settings - No changes needed unless physics changes warrant them
 // =====================================================================
@@ -983,9 +989,21 @@ export function minimapPoint(
  *  and a held tank must not creep or spin. */
 export const TOUCH_STICK_DEADZONE = 0.12;
 
-/** Aim-stick magnitude at/above which holding the stick fires (the
- *  push-to-fire zone at the rim); below it the stick only aims. */
+/** Aim-stick push-to-fire REMOVED (human playtest 2026-12-14): aiming
+ *  hard at the rim fired unintentionally. The aim stick only aims now;
+ *  shots come from the FIRE button (hold-to-fire) — touchFiring's second
+ *  input stays in the signature for call-site stability but is pinned
+ *  false by TouchControls, and the constant is kept (unused by firing)
+ *  only so old imports/tests fail loudly rather than silently. */
 export const TOUCH_AIM_FIRE_MAGNITUDE = 0.85;
+
+/** Height (px) of the bottom band where floating stick origins may
+ *  spawn (see TouchControls): the lower strip of each screen half.
+ *  Higher spawns would let a thumb drag the base over the lifted
+ *  radar/HP row; the bottom-band clamp keeps those HUD piles clear
+ *  at rest AND while a stick is deflected. */
+export const TOUCH_FLOAT_ZONE_PX = 260;
+export const TOUCH_FLOAT_ZONE_LANDSCAPE_PX = 200;
 
 /** Radial clamp + dead-zone for a raw stick offset in px. Returns the
  *  deflection clamped to unit length (over-travel past the rim saturates
@@ -1012,15 +1030,53 @@ export function touchStickVector(
   return { x: dxPx * scale, y: dyPx * scale, magnitude: mag };
 }
 
-/** Drive-stick deflection -> tank axes: `throttle` forward(+)/reverse(-)
- *  as the full WASD W/S impulse, `turn` steer left(+)/right(-) as the full
- *  WASD A/D torque (sign conventions match useTankControls: A = +torque,
- *  D = -torque). Analog magnitude scales the impulse the same way holding
- *  the key part-way would if keys were analog, so a soft push creeps. */
+/** Screen-relative drive axes (human playtest 2026-12-14: the old
+ *  tank-relative mapping was unplayable at the 45 deg camera — stick-up
+ *  did not mean up-screen). Twin-stick semantics: convert the stick
+ *  deflection through the camera pan basis to a desired ground
+ *  direction `d`, then throttle = d . hullForward (component along
+ *  where the hull already points), turn = signed crossY(hullForward,
+ *  d) = f.z*d.x - f.x*d.z, scaled by TURN_GAIN and CLAMPED (unlike
+ *  throttle, which is a true projection and needs no clamp). Sign
+ *  conventions match useTankControls: A = +torque, D = -torque, so
+ *  crossY > 0 (desired is CCW from forward, seen from above) turns
+ *  left. The caller gates on magnitude: |d| comes from the stick
+ *  deflection length (already dead-zoned by touchStickVector, so a
+ *  centred stick reads exactly 0). Never NaN: invalid hull forward
+ *  -> (0,0). */
+/** Legacy tank-relative drive mapping (stick-up = throttle) kept for
+ *  reference/tests only — the drive hook uses screenRelativeDriveAxes
+ *  below (tank-relative up fought the 45 deg camera, 2026-12-14). */
 export function touchDriveAxes(stick: { x: number; y: number }): { throttle: number; turn: number } {
   const x = Number.isFinite(stick?.x) ? stick.x : 0;
   const y = Number.isFinite(stick?.y) ? stick.y : 0;
   return { throttle: Math.max(-1, Math.min(1, -y)), turn: Math.max(-1, Math.min(1, -x)) };
+}
+
+export const SCREEN_RELATIVE_TURN_GAIN = 2.5;
+export function screenRelativeDriveAxes(
+  stick: { x: number; y: number },
+  hullForward: { x: number; z: number },
+  basis: { right: [number, number]; screenUp: [number, number] } = cameraPanBasis(),
+): { throttle: number; turn: number } {
+  const sx = Number.isFinite(stick?.x) ? stick.x : 0;
+  const sy = Number.isFinite(stick?.y) ? stick.y : 0;
+  const fx = Number.isFinite(hullForward?.x) ? hullForward.x : 0;
+  const fz = Number.isFinite(hullForward?.z) ? hullForward.z : 0;
+  const fl = Math.hypot(fx, fz);
+  if (!(fl > 1e-9)) return { throttle: 0, turn: 0 };
+  const ux = fx / fl, uz = fz / fl;
+  const up = -sy; // screen-up is -y in DOM coordinates
+  const dx = sx * basis.right[0] + up * basis.screenUp[0];
+  const dz = sx * basis.right[1] + up * basis.screenUp[1];
+  const throttle = dx * ux + dz * uz;
+  const crossY = uz * dx - ux * dz;
+  const turn = Math.max(-1, Math.min(1, SCREEN_RELATIVE_TURN_GAIN * crossY));
+  // `+ 0` collapses -0 (centred stick) to +0 so exact-equality checks hold.
+  return {
+    throttle: (Number.isFinite(throttle) ? Math.max(-1, Math.min(1, throttle)) : 0) + 0,
+    turn: (Number.isFinite(turn) ? turn : 0) + 0,
+  };
 }
 
 /** Aim-stick deflection (screen space: +x right, +y DOWN on screen) -> a
@@ -1056,11 +1112,13 @@ export function touchFireHeld(heldPointerIds: ReadonlySet<number>): boolean {
   return heldPointerIds.size > 0;
 }
 
-/** Overall firing intent on a touch layout: the FIRE button is held OR
- *  the aim stick is pushed into its fire zone. Either source alone
- *  fires; releasing one while the other is still held keeps firing. */
-export function touchFiring(fireHeld: boolean, aimPushingToFire: boolean): boolean {
-  return fireHeld || aimPushingToFire;
+/** Overall firing intent on a touch layout: FIRE button ONLY (aim-stick
+ *  push-to-fire removed 2026-12-14 — aiming must never shoot). The
+ *  second parameter is retained for signature stability and IGNORED:
+ *  pushing the aim stick to the rim never fires, pinned by unit test. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- retained for signature stability, intentionally ignored (FIRE-only)
+export function touchFiring(fireHeld: boolean, _aimPushingToFire: boolean): boolean {
+  return fireHeld;
 }
 
 /** Stuck-latched-key verdict for the drive hook: keys latched while
@@ -1210,7 +1268,7 @@ export function touchLayoutCss(probe?: {
       landscape: true,
       stickBasePx: 96,
       stickTravelPx: 38,
-      firePx: 72,
+      firePx: 96,
       radarSizePx: 80,
       scoreboardMinWidthPx: 132,
       hpBottomPx: 196,
@@ -1226,7 +1284,7 @@ export function touchLayoutCss(probe?: {
     landscape: false,
     stickBasePx: 128,
     stickTravelPx: 52,
-    firePx: 84,
+    firePx: 96,
     radarSizePx: 104,
     scoreboardMinWidthPx: 118,
     hpBottomPx: 280,

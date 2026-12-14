@@ -83,6 +83,20 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
     release();
   };
 
+  // Lost-focus: a blur/tab-hide mid-hold may swallow the pointerup.
+  // Release unconditionally (release() with no owner is a no-op
+  // vector-wise: it just recentres + reports inactive, which is
+  // already the idle state).
+  useEffect(() => {
+    const onVisibility = () => { if (document.visibilityState === 'hidden') release(); };
+    window.addEventListener('blur', release);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', release);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [release]);
+
   return (
     <div
       ref={baseRef}
@@ -200,6 +214,35 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
     }
   }, [enabled]);
   useEffect(() => resetTouchInput, []);
+
+  // Lost-focus fail-safe (mobile twin of the keyboard fix in
+  // useTankControls, #29953591): if the window blurs / the tab is
+  // hidden while a thumb holds FIRE, the pointerup may never be
+  // delivered to this button (call, notification shade, app switch)
+  // and the shared singleton would keep firing forever. Clear every
+  // held FIRE pointer id and reset the singleton on blur /
+  // visibility-hidden. Each ThumbStick does the same for itself
+  // (release() recentres its knob and zeroes its vector); the two
+  // converge to all-released in either listener order because
+  // syncFiring recomputes from the cleared set and the parent reset
+  // zeroes the singleton. A still-down finger after refocus cannot
+  // re-acquire a stick until it lifts and touches again (its moves
+  // fail the pointerId check against a null owner) — the safe
+  // direction, exactly like a keyup-after-blur on desktop.
+  useEffect(() => {
+    const clearHeld = () => {
+      firePointerIdsRef.current.clear();
+      aimFullPushRef.current = false;
+      resetTouchInput();
+    };
+    const onVisibility = () => { if (document.visibilityState === 'hidden') clearHeld(); };
+    window.addEventListener('blur', clearHeld);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', clearHeld);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   if (!enabled) return null;
 

@@ -143,6 +143,41 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   ).toBe(true);
   await touch([{ id: 10, x: fcx, y: fcy }], 'touchEnd');
 
+  // Lost-focus fail-safe (#29953592): holding a stick across a blur
+  // (call / app-switch) must not leave the tank driving forever —
+  // the pointerup is never delivered, so TouchControls must release
+  // on blur itself (mobile twin of the keyboard fix proven in
+  // smoke.spec). Hold drive up, snapshot the sun rig, dispatch blur
+  // with NO touchEnd, then assert the tank brakes (<6u in 1.2s; a
+  // latched full-push stick covers ~14u at MAX_LINEAR_VELOCITY).
+  await page.waitForTimeout(3000); // drain shells/cooldown first
+  await touch([{ id: 20, x: dcx, y: dcy }], 'touchStart');
+  await touch([{ id: 20, x: dcx, y: dcy - 48 }], 'touchMove');
+  await page.waitForTimeout(400);
+  const readRigEarly = () => page.evaluate(() => {
+    const rig = (window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } }).__tank2tankSunRig;
+    return rig ? [...rig.targetPosition] : null;
+  });
+  const beforeBlur = await readRigEarly();
+  expect(beforeBlur, 'sun rig missing before touch-blur phase').not.toBeNull();
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  // Deterministic gate: the shared stick state itself must read
+  // released while the physical finger is still down (travel below
+  // is only a secondary, wall-sensitive symptom).
+  await expect.poll(
+    () => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
+      return t ? (t.drive.active === false && t.firing === false) : false;
+    }),
+    { timeout: 5_000 },
+  ).toBe(true);
+  await page.waitForTimeout(1200);
+  const afterBlur = await readRigEarly();
+  expect(afterBlur, 'sun rig missing after touch-blur phase').not.toBeNull();
+  const blurTravel = Math.hypot(afterBlur![0] - beforeBlur![0], afterBlur![2] - beforeBlur![2]);
+  expect(blurTravel, `tank kept driving after lost-focus touch (travel=${blurTravel.toFixed(1)}u)`).toBeLessThan(6);
+  await touch([{ id: 20, x: dcx, y: dcy - 48 }], 'touchEnd'); // physical lift after the fact; stick already released
+
   // Tank actually moved off spawn under the drive stick (sun rig follows).
   const moved = await page.evaluate(async () => {
     const w = window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } };

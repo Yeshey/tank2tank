@@ -29,6 +29,13 @@ export const touchInput: TouchInputState = {
   firing: false,
 };
 
+// Test-only diagnostic surface (same class as `window.__tank2tankSunRig`):
+// lets E2E assert a stick/FIRE actually released on blur without
+// inferring it from tank travel (a wall-wedged tank travels ~0 either way).
+if (typeof window !== 'undefined') {
+  (window as unknown as { __tank2tankTouchInput?: TouchInputState }).__tank2tankTouchInput = touchInput;
+}
+
 /** Test/pause reset: every stick centred, no fire. */
 export function resetTouchInput(): void {
   touchInput.drive.x = 0;

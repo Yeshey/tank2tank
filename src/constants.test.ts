@@ -2267,3 +2267,37 @@ describe('touch-control geometry single-source (#29953645 Lane 1)', () => {
     expect(c).not.toMatch(/stickTravelPx: 38,/);
   });
 });
+
+describe('README runbook accuracy (#29953654 Lane 1 clean-clone)', () => {
+  const readme = () => readFileSync(resolve(process.cwd(), 'README.md'), 'utf8');
+  it('bootstrap files carry no CID — README must not claim the latest CID lives there', () => {
+    for (const rel of ['docs/deploy/bootstrap.json', 'public/bootstrap.json']) {
+      const parsed = JSON.parse(readFileSync(resolve(process.cwd(), rel), 'utf8')) as Record<string, unknown>;
+      expect(parsed.cid, `${rel} must not carry a cid field`).toBeUndefined();
+      expect(parsed.latestCid, `${rel} must not carry a latestCid field`).toBeUndefined();
+    }
+    const r = readme();
+    expect(r).not.toMatch(/latest CID is in `docs\/deploy\/bootstrap\.json`/);
+    // the honest source of the CID: the served dashboard + the pin output
+    expect(r).toContain('latestCid');
+    expect(r).toContain('scripts/pin.sh');
+  });
+  it('clean-clone traps stay documented: build-before-E2E, dev port, ?bootstrap=, prod specs not hermetic', () => {
+    const r = readme();
+    // playwright serves dist/ — a fresh clone must build first
+    expect(r).toContain('npm run build');
+    expect(r).toContain('vite preview');
+    expect(r).toContain('Timed out waiting from config.webServer');
+    // dev server port + non-interactive nix form
+    expect(r).toContain('localhost:5173');
+    expect(r).toContain('nix develop --command');
+    // ?bootstrap= replaces defaults (tests / alternate relay)
+    expect(r).toContain('?bootstrap=');
+    // prod-kubo specs need the live host — not hermetic
+    expect(r).toContain('tests/prod-kubo.spec.ts');
+    expect(r).toMatch(/not\s+hermetic/);
+    // no stale claims back
+    expect(r).not.toContain('push rim to fire');
+    expect(r).not.toContain('latest CID is in');
+  });
+});

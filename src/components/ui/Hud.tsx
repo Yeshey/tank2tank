@@ -1,4 +1,5 @@
-import { FIRE_COOLDOWN, MAX_HP, noticeOpacity } from '../../constants';
+import { useEffect, useRef, useState } from 'react';
+import { FIRE_COOLDOWN, MAX_HP, noticeFadeStepMs, noticeOpacity } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -18,6 +19,12 @@ interface HudProps {
   notice: string | null;
   /** seconds since the notice was raised (drives the expiry fade) */
   noticeAgeSeconds?: number;
+  /** raise stamp (performance-clock seconds, see constants.nowSeconds);
+   *  when set, the pill fades itself per noticeFadeStepMs from this stamp
+   *  instead of relying on unrelated re-renders (which stop happening in
+   *  steady state - the snap-off bug). Callers that only pass an age keep
+   *  the legacy snapshot behaviour. */
+  noticeRaisedAtSeconds?: number | null;
   /** lifetime of the current notice kind (hit vs destroyed); see constants.noticeLifeSeconds */
   noticeLifeSeconds?: number;
   netStatus?: NetStatus;
@@ -36,8 +43,41 @@ const pill: React.CSSProperties = {
 
 /** Minimal pill HUD matching docs/reference/arena-view.jpg:
  *  name/status badge (TL), health+reload (BL), scoreboard (TR), kill feed. */
-export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeLifeSeconds: noticeLife }: HudProps) {
+export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife }: HudProps) {
   const reloadPct = Math.max(0, Math.min(1, 1 - cooldownLeft / FIRE_COOLDOWN));
+
+  // Centre-notice fade driver. Bursts/treads fade via useFrame; this DOM
+  // pill used to sample its opacity from a render-time age snapshot -
+  // but in steady state nothing re-renders the HUD during the fade
+  // window (net polling is gated off once players are seen), so the pill
+  // snapped off instead of fading. When the caller passes the raise
+  // stamp, tick opacity ourselves on the tested fade grid
+  // (noticeOpacity/noticeFadeStepMs) until end-of-life, then stop.
+  const [noticeOpacityNow, setNoticeOpacityNow] = useState(() => noticeOpacity(noticeAgeSeconds, noticeLife));
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const stamp = noticeRaisedAtSeconds ?? undefined;
+  useEffect(() => {
+    // Fresh snapshot value for this render (covers the legacy age-only path).
+    setNoticeOpacityNow(noticeOpacity(noticeAgeSeconds, noticeLife));
+    if (stamp === undefined) return;
+    let timer = 0;
+    let cancelled = false;
+    const tick = () => {
+      if (cancelled) return;
+      const age = Math.max(0, performance.now() / 1000 - stamp);
+      const opacity = noticeOpacity(age, noticeLife);
+      setNoticeOpacityNow(opacity);
+      if (noticeRef.current) noticeRef.current.style.opacity = String(opacity);
+      const wait = noticeFadeStepMs(age, noticeLife);
+      if (wait <= 0) return;
+      timer = window.setTimeout(tick, wait);
+    };
+    tick();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+    // noticeAgeSeconds intentionally excluded: it is the snapshot fallback,
+    // re-applying it must not restart the stamp-driven fade loop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notice, noticeLife, stamp]);
   return (
     <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 100, fontFamily: 'system-ui, sans-serif' }}>
       {/* top-left identity pill */}
@@ -84,7 +124,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
 
       {/* centre notice (respawn etc.) */}
       {notice && (
-        <div style={{ position: 'absolute', top: '38%', left: '50%', transform: 'translateX(-50%)', ...pill, fontSize: 17, fontWeight: 700, opacity: noticeOpacity(noticeAgeSeconds, noticeLife) }}>
+        <div ref={noticeRef} data-testid="centre-notice" style={{ position: 'absolute', top: '38%', left: '50%', transform: 'translateX(-50%)', ...pill, fontSize: 17, fontWeight: 700, opacity: noticeOpacityNow }}>
           {notice}
         </div>
       )}

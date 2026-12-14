@@ -40,6 +40,9 @@ import {
   RESPAWN_DELAY,
   noticeLifeSeconds,
   noticeOpacity,
+  noticeOpacityAt,
+  noticeFadeStepMs,
+  NOTICE_FADE_STEP_MS,
   isNoticeExpired,
   noticeAgeSeconds,
   nowSeconds,
@@ -405,5 +408,42 @@ describe('centre hit-notice expiry + fade (no permanent pill)', () => {
     expect(isNoticeExpired(999, Number.NaN)).toBe(true);
     expect(isNoticeExpired(999, Infinity)).toBe(true);
     expect(noticeOpacity(999, Infinity)).toBe(0);
+  });
+
+  it('noticeOpacityAt + fade-step schedule actually drive the DOM pill fade (snap-off regression)', () => {
+    // Regression: the pill sampled opacity from a render-time age
+    // snapshot, and in steady state nothing re-rendered during the fade
+    // window, so it snapped off. Hud now ticks noticeOpacityAt on the
+    // noticeFadeStepMs grid. Simulate that loop: opacity must be 1
+    // before the window, strictly between 0 and 1 inside it, 0 at/past
+    // end-of-life, and the schedule must sleep to the fade window then
+    // step ~50ms at a time until expiry.
+    const raised = 100;
+    const life = HIT_NOTICE_LIFE_SECONDS; // 2.2; fade window = last 0.6s
+    expect(noticeOpacityAt(raised, raised)).toBe(1);
+    expect(noticeOpacityAt(raised, raised + life - 0.6 - 0.01)).toBe(1);
+    const mid = noticeOpacityAt(raised, raised + life - 0.3);
+    expect(mid).toBeGreaterThan(0);
+    expect(mid).toBeLessThan(1);
+    expect(mid).toBeCloseTo(0.5); // linear fade midpoint
+    expect(noticeOpacityAt(raised, raised + life)).toBe(0);
+    expect(noticeOpacityAt(raised, raised + life + 5)).toBe(0);
+    // no raise stamp recorded -> legacy fully-opaque read (age 0)
+    expect(noticeOpacityAt(null, raised + life + 5)).toBe(1);
+    expect(noticeOpacityAt(undefined, raised)).toBe(1);
+    // mixed-clock now (THREE elapsed < performance stamp) clamps to fresh
+    expect(noticeOpacityAt(raised, 3)).toBe(1);
+    // schedule: wake exactly at the fade window, then grid steps, then stop
+    expect(noticeFadeStepMs(0, life)).toBeCloseTo((life - 0.6) * 1000, 6); // sleep to fade start
+    const inFade = noticeFadeStepMs(life - 0.31, life);
+    expect(inFade).toBeGreaterThan(0);
+    expect(inFade).toBeLessThanOrEqual(NOTICE_FADE_STEP_MS);
+    expect(noticeFadeStepMs(life, life)).toBe(0);
+    expect(noticeFadeStepMs(Infinity, life)).toBe(0);
+    // transient invalid ages poll one step; invalid life/step use defaults
+    expect(noticeFadeStepMs(Number.NaN, life)).toBe(NOTICE_FADE_STEP_MS);
+    expect(noticeFadeStepMs(-1, life)).toBe(NOTICE_FADE_STEP_MS);
+    expect(noticeFadeStepMs(0, Number.NaN)).toBeCloseTo((HIT_NOTICE_LIFE_SECONDS - 0.6) * 1000, 6);
+    expect(noticeFadeStepMs(life - 0.0001, life)).toBeGreaterThan(0);
   });
 });

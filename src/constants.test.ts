@@ -11,6 +11,12 @@ import {
   WALL_COLOR,
   WALL_CORNER_RADIUS,
   TANK_HULL_COLOR,
+  AMBER_COLOR,
+  SHELL_COLOR,
+  SHELL_EMISSIVE_COLOR,
+  BARREL_COLOR,
+  MUZZLE_BORE_COLOR,
+  TREAD_MARK_COLOR,
   WHEEL_ZS,
   wallCornerRadius,
   CAMERA_X_OFFSET,
@@ -1431,6 +1437,31 @@ describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/constants.ts'), 'utf8');
     for (const dead of ['MINIMAP_ENABLED', 'MINIMAP_UPDATE_INTERVAL', 'MAX_PAN_DISTANCE_HORIZONTAL', 'MAX_PAN_DISTANCE_VERTICAL_FORWARD', 'MAX_PAN_DISTANCE_VERTICAL_BACKWARD', 'REFERENCE_ASPECT_RATIO', 'WHEEL_SPACING ', 'MOUSE_PAN_FACTOR =']) {
       expect(src, `${dead} must stay deleted`).not.toContain(dead);
+    }
+  });
+});
+
+describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
+  it('published literals are byte-identical to the retired private ones (zero visual change)', () => {
+    expect(AMBER_COLOR).toBe('#f5c542');
+    expect(SHELL_COLOR).toBe(AMBER_COLOR);
+    expect(SHELL_EMISSIVE_COLOR).toBe('#f39c12');
+    expect(BARREL_COLOR).toBe('#3c434c');
+    expect(MUZZLE_BORE_COLOR).toBe('#0b0d10');
+    expect(TREAD_MARK_COLOR).toBe('#9aa0a6');
+  });
+  it('consumers read the constants, never private literals (drift guard)', () => {
+    const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    const guards: [string, string[], string[]][] = [
+      ['src/components/game/Shells.tsx', ['SHELL_COLOR', 'SHELL_EMISSIVE_COLOR'], ["'#f5c542'", '"#f5c542"', '"#f39c12"']],
+      ['src/components/game/TankModel.tsx', ['BARREL_COLOR', 'MUZZLE_BORE_COLOR'], ["'#3c434c'", '"#3c434c"', '"#0b0d10"']],
+      ['src/components/game/Effects.tsx', ['TREAD_MARK_COLOR'], ["'#9aa0a6'", '"#9aa0a6"']],
+      ['src/components/ui/Hud.tsx', ['AMBER_COLOR'], ["'#f5c542'", '"#f5c542"']],
+    ];
+    for (const [rel, imports, literals] of guards) {
+      const src = read(rel);
+      for (const name of imports) expect(src, `${rel} must consume ${name}`).toContain(name);
+      for (const lit of literals) expect(src, `${rel} must not hardcode ${lit}`).not.toContain(lit);
     }
   });
 });

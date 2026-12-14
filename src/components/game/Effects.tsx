@@ -7,6 +7,7 @@ import {
   treadOpacity,
   treadPairPositions,
   treadStripQuaternion,
+  TREAD_MARK_COLOR,
   TREAD_MARK_LENGTH,
   TREAD_MARK_OPACITY,
   TREAD_MARK_WIDTH,
@@ -66,7 +67,7 @@ export function TreadMark({ position, yaw, bornAt }: { position: [number, number
   const mat = useMemo(
     () =>
       new THREE.MeshBasicMaterial({
-        color: '#9aa0a6',
+        color: TREAD_MARK_COLOR,
         transparent: true,
         opacity: TREAD_MARK_OPACITY,
         depthWrite: false,

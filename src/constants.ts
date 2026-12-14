@@ -43,6 +43,10 @@ export const TURRET_RADIUS = 0.5;
 export const TURRET_HEIGHT = 0.5;
 
 // --- Barrel Changes ---
+/** Dark barrel steel + near-black muzzle bore (TankModel; was private
+ *  literals bypassing constants — single-sourced #29953623 Lane 1). */
+export const BARREL_COLOR = '#3c434c';
+export const MUZZLE_BORE_COLOR = '#0b0d10';
 export const BARREL_RADIUS = 0.11;
 export const BARREL_LENGTH = 0.95;
 export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - 0.12);
@@ -79,6 +83,12 @@ export const MAX_HP = 100;
 // Kinematic remote tanks sit at the same body-center height as a spawned
 // physics tank (RigidBody position y = 0.5).
 export const TANK_GROUND_Y = 0.5;
+/** Shared amber accent: in-flight shell body + HUD reload bar + the
+ *  net-status 'connecting' dot (was three private '#f5c542' literals —
+ *  single-sourced #29953623 Lane 1, same class as TANK_HULL_COLOR). */
+export const AMBER_COLOR = '#f5c542';
+export const SHELL_COLOR = AMBER_COLOR;
+export const SHELL_EMISSIVE_COLOR = '#f39c12';
 export const SHELL_DAMAGE = 34;
 export const SHELL_SPEED = 32;
 export const SHELL_LIFE = 2.2;
@@ -250,6 +260,10 @@ export const TREAD_MARK_MIN_SPEED = 1.5; // below this the tank is effectively p
 export const TREAD_MARK_LIFE_SECONDS = 14; // fade+expire window (long enough to read a trail, short enough to not litter)
 export const TREAD_MARK_MAX = 220; // max live PAIRS (each pair = 2 planes)
 export const TREAD_MARK_OPACITY = 0.38; // faint, per reference
+/** Tread-strip grey (Effects.TreadMark; was a private '#9aa0a6' literal
+ *  — same hex as MINIMAP_DEAD_BLIP_COLOR by design, kept semantically
+ *  separate so either can restyle independently, #29953623 Lane 1). */
+export const TREAD_MARK_COLOR = '#9aa0a6';
 export const TREAD_MARK_WIDTH = TREAD_THICKNESS; // strip matches the tread it trails
 export const TREAD_MARK_LENGTH = 0.75; // slightly > spacing so consecutive drops overlap into a track
 export const TREAD_MARK_Y = 0.02; // just above the floor/grid

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { RoundedBox } from '@react-three/drei';
 import {
   BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_EDGE_RADIUS, BODY_SMOOTHNESS,
-  TURRET_RADIUS, TURRET_HEIGHT, BARREL_RADIUS, BARREL_LENGTH,
+  TURRET_RADIUS, TURRET_HEIGHT, BARREL_RADIUS, BARREL_LENGTH, BARREL_COLOR, MUZZLE_BORE_COLOR,
   TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET, BARREL_Z_OFFSET,
   WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_ZS, WHEEL_Y_OFFSET, WHEEL_X_OFFSET,
   TANK_HULL_COLOR,
@@ -72,7 +72,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
         </RoundedBox>
         <mesh castShadow position={[0, 0.03, BARREL_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]}>
           <cylinderGeometry args={[BARREL_RADIUS, BARREL_RADIUS * 1.15, BARREL_LENGTH, 20]} />
-          <meshStandardMaterial color="#3c434c" metalness={0.55} roughness={0.4} />
+          <meshStandardMaterial color={BARREL_COLOR} metalness={0.55} roughness={0.4} />
         </mesh>
         {/* hollow muzzle bore */}
         <mesh
@@ -80,7 +80,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
           rotation={[Math.PI / 2, 0, 0]}
         >
           <cylinderGeometry args={[BARREL_RADIUS * 0.62, BARREL_RADIUS * 0.62, 0.02, 16]} />
-          <meshBasicMaterial color="#0b0d10" />
+          <meshBasicMaterial color={MUZZLE_BORE_COLOR} />
         </mesh>
         <group ref={muzzleRef ?? undefined} position={[0, 0.03, BARREL_Z_OFFSET - BARREL_LENGTH / 2]} />
       </group>

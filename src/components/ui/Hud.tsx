@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, MAX_HP, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, MAX_HP, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -149,7 +149,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
           <div style={{ width: `${(hp / MAX_HP) * 100}%`, height: '100%', background: hp > 35 ? TANK_HULL_COLOR : '#e74c3c', borderRadius: 999 }} />
         </div>
         <div style={{ height: 5, borderRadius: 999, background: '#eef1f5', marginTop: 5, overflow: 'hidden' }}>
-          <div style={{ width: `${reloadPct * 100}%`, height: '100%', background: '#f5c542', borderRadius: 999 }} />
+          <div style={{ width: `${reloadPct * 100}%`, height: '100%', background: AMBER_COLOR, borderRadius: 999 }} />
         </div>
       </div>
 
@@ -180,7 +180,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
         <div style={{ ...pill, position: 'absolute', ...(touchLayout
           ? { top: `max(${css.p2pTopPx}px, calc(env(safe-area-inset-top) + ${css.p2pTopPx - 8}px))`, left: '50%', transform: 'translateX(-50%)', maxWidth: '92vw' }
           : { top: `max(${DESKTOP_P2P_TOP_PX}px, env(safe-area-inset-top))`, left: '50%', transform: 'translateX(-50%)' }), fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }} data-testid="p2p-pill">
-          <span style={{ width: 8, height: 8, borderRadius: 999, background: netStatus.state === 'online' ? '#2ecc71' : netStatus.state === 'error' ? '#e74c3c' : '#f5c542', display: 'inline-block' }} />
+          <span style={{ width: 8, height: 8, borderRadius: 999, background: netStatus.state === 'online' ? '#2ecc71' : netStatus.state === 'error' ? '#e74c3c' : AMBER_COLOR, display: 'inline-block' }} />
           <span style={{ fontWeight: 700 }}>
             {netStatus.state === 'online'
               ? netStatus.playerPeers > 0

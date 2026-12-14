@@ -3,7 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { segmentBoxT, segmentPointT, type BoxXZ } from '../../lib/combat';
 import type { WallBox } from '../../lib/maze';
-import { BURST_TANK_COLOR, BURST_WALL_COLOR, IMPACT_BURST_MAX, SHELL_DAMAGE, pruneBursts } from '../../constants';
+import { BURST_TANK_COLOR, BURST_WALL_COLOR, IMPACT_BURST_MAX, SHELL_COLOR, SHELL_DAMAGE, SHELL_EMISSIVE_COLOR, pruneBursts } from '../../constants';
 
 export interface Burst {
   id: number;
@@ -138,7 +138,7 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
           position={s.from.toArray()}
         >
           <sphereGeometry args={[0.16, 14, 10]} />
-          <meshStandardMaterial color="#f5c542" emissive="#f39c12" emissiveIntensity={0.7} roughness={0.4} />
+          <meshStandardMaterial color={SHELL_COLOR} emissive={SHELL_EMISSIVE_COLOR} emissiveIntensity={0.7} roughness={0.4} />
         </mesh>
       ))}
       {bursts.map((b) => (

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { announceToBitswapPeers, dropHttpBlockBrokers, installBitswapServedCounter, lastSeededCids, pageCidFromLocation, seedCurrentPage, type IpfsSeedStats } from './ipfsSeed';
+import { announceToBitswapPeers, dropHttpBlockBrokers, installBitswapServedCounter, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedCurrentPage, seedWithRetries, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -408,6 +408,78 @@ describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswa
     expect(stats.walkIncomplete).toBe(true); // ...but did not complete
     const names = (helia as { blockBrokers: Array<{ name?: string }> }).blockBrokers.map((b) => b.name);
     expect(names).toContain('http'); // gateway kept for the unlanded remainder
+  });
+});
+
+describe('seedWithRetries (BUG-2 live-half: single-shot walk stranded late joiners)', () => {
+  it('retries until the walk completes (root missing on attempt 1, lands on attempt 2)', async () => {
+    const root = cid(71);
+    const file = cid(72);
+    let lsCalls = 0;
+    const { helia } = fakeHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: file }]]]),
+      // root is NOT cat-able: attempt 1's ls throws, then the cat
+      // fallback also fails, so the root never lands and the retry
+      // is the only path to seeded (the file's cat is irrelevant).
+      catCids: new Set([file.toString()]),
+    });
+    const origLs = (helia as unknown as { __unixfs: { ls: unknown } }).__unixfs.ls;
+    (helia as unknown as { __unixfs: { ls: unknown } }).__unixfs.ls = async function* (c: unknown, o?: unknown) {
+      lsCalls += 1;
+      if (lsCalls === 1) throw new Error('root fetch timed out (no peers yet)');
+      yield* (origLs as (c: unknown, o?: unknown) => AsyncGenerator<unknown>)(c, o);
+    };
+    const stats = freshStats();
+    await seedWithRetries(helia, stats, root.toString(), { retryDelayMs: 1 });
+    expect(stats.seeded).toBe(true);
+    expect(stats.walkIncomplete).toBe(false);
+    expect(lsCalls).toBeGreaterThanOrEqual(2); // attempt 2 really re-walked
+  });
+
+  it('stops after maxAttempts when the walk never completes', async () => {
+    const root = cid(81);
+    const { helia } = fakeHelia({ tree: new Map(), catCids: new Set<string>() });
+    let lsCalls = 0;
+    (helia as unknown as { __unixfs: { ls: unknown } }).__unixfs.ls = async function* () { lsCalls += 1; if (lsCalls < 0) yield undefined; throw new Error('always fails'); };
+    const stats = freshStats();
+    await seedWithRetries(helia, stats, root.toString(), { maxAttempts: 3, retryDelayMs: 1 });
+    expect(stats.seeded).toBe(false);
+    expect(lsCalls).toBe(3); // exactly maxAttempts walks, then gave up
+  });
+
+  it('stops retrying when isStopped flips (client stop)', async () => {
+    const root = cid(91);
+    const { helia } = fakeHelia({ tree: new Map(), catCids: new Set<string>() });
+    let lsCalls = 0;
+    (helia as unknown as { __unixfs: { ls: unknown } }).__unixfs.ls = async function* () { lsCalls += 1; if (lsCalls < 0) yield undefined; throw new Error('fails'); };
+    await seedWithRetries(helia, freshStats(), root.toString(), { maxAttempts: 8, retryDelayMs: 1, isStopped: () => true });
+    expect(lsCalls).toBe(1); // one walk, then honoured the stop
+  });
+
+  it('null cid / null helia is a no-op (never walks)', async () => {
+    await expect(seedWithRetries(null, freshStats(), cid(101).toString())).resolves.toBeUndefined();
+    await expect(seedWithRetries({}, freshStats(), null)).resolves.toBeUndefined();
+  });
+});
+
+describe('kickBitswapPeers (BUG-2 live-half: mounted-after-connect wantlist loss)', () => {
+  const fakeNode = (peers: string[]) => ({ getConnections: () => peers.map((p) => ({ remotePeer: p })) }) as never;
+  it('dispatches peer:connected for every current connection and returns the count', () => {
+    const dispatched: Array<{ t: string; detail: unknown }> = [];
+    const helia = { blockBrokers: [{ name: 'bitswap', bitswap: { network: { safeDispatchEvent: (t: string, o: { detail: unknown }) => { dispatched.push({ t, detail: o.detail }); return true; } } } }] };
+    expect(kickBitswapPeers(helia, fakeNode(['peer-a', 'peer-b']))).toBe(2);
+    expect(dispatched).toEqual([{ t: 'peer:connected', detail: 'peer-a' }, { t: 'peer:connected', detail: 'peer-b' }]);
+  });
+  it('no-op (0) when the bitswap network shape is absent or throws', () => {
+    expect(kickBitswapPeers({}, fakeNode(['peer-a']))).toBe(0);
+    expect(kickBitswapPeers(null, fakeNode(['peer-a']))).toBe(0);
+    expect(kickBitswapPeers({ blockBrokers: 'nope' }, fakeNode(['peer-a']))).toBe(0);
+    const boom = { blockBrokers: [{ bitswap: { network: { safeDispatchEvent: () => { throw new Error('boom'); } } } }] };
+    expect(kickBitswapPeers(boom, fakeNode(['peer-a']))).toBe(0); // per-conn catch, count stays honest
+  });
+  it('zero connections kicks nobody', () => {
+    const helia = { blockBrokers: [{ bitswap: { network: { safeDispatchEvent: () => true } } }] };
+    expect(kickBitswapPeers(helia, fakeNode([]))).toBe(0);
   });
 });
 

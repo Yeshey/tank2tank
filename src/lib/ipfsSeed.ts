@@ -346,6 +346,37 @@ export function dropHttpBlockBrokers(helia: unknown): number {
   } catch { return 0; }
 }
 
+/** Re-fire Bitswap's `peer:connected` for every peer we are ALREADY
+ *  connected to, right after Helia mounts (BUG-2 live-half, proven
+ *  2026-12-15 by tests/prod-kubo-bitswap.spec.ts diag): BUG-15 moved
+ *  Helia mounting to AFTER the libp2p node starts, so connections +
+ *  identify completed BEFORE Bitswap's topology registered. The
+ *  registrar only notifies topologies on NEW identifies
+ *  (`_onPeerIdentify` — registrar.js), and `Network.start()`'s
+ *  existing-connection sweep fires `peer:connected` synchronously
+ *  BEFORE `peerConnected` can `this.peers.set(...)` — the
+ *  `sendMessage` inside races the sweep and its registration lands
+ *  in a lost-update (wantlist broadcast then iterates an empty
+ *  `this.peers` map forever: wants are never sent, served stays 0,
+ *  no error anywhere). Re-dispatching `peer:connected` once mounted
+ *  (and on each walk retry) replays the full wantlist to every
+ *  current peer through the upstream `peerConnected` handler.
+ *  Feature-detected like the served tap: unknown shape => no-op. */
+export function kickBitswapPeers(helia: unknown, node: Libp2p): number {
+  try {
+    const h = helia as { blockBrokers?: Array<{ bitswap?: { network?: { safeDispatchEvent?: (t: string, o: unknown) => boolean } } }> };
+    const network = h.blockBrokers?.find((b) => typeof b?.bitswap?.network?.safeDispatchEvent === 'function')?.bitswap?.network;
+    if (!network) return 0;
+    let kicked = 0;
+    for (const conn of node.getConnections()) {
+      try {
+        if (network.safeDispatchEvent?.('peer:connected', { detail: conn.remotePeer })) kicked += 1;
+      } catch { /* one bad conn must not stop the sweep */ }
+    }
+    return kicked;
+  } catch { return 0; }
+}
+
 /** CIDs the last walk has PROVEN stored so far, kept so netClient
  *  can re-announce them on later peer connects. Grows incrementally
  *  during the walk (BUG-2 live half): a peer connecting mid-walk is
@@ -354,6 +385,47 @@ export function dropHttpBlockBrokers(helia: unknown): number {
  *  Module-level (one page = one seed); reset per walk. */
 let lastWalkedCids: unknown[] = [];
 export function lastSeededCids(): readonly unknown[] { return lastWalkedCids; }
+
+/** Retry wrapper around `seedCurrentPage` (BUG-2 live-half, proven
+ *  in tests/prod-kubo-bitswap.spec.ts): the walk used to run exactly
+ *  ONCE with a 60s deadline. A peer whose Helia mount is slow
+ *  (host load) and whose Bitswap peers connect after that window
+ *  timed out its root ls+cat, never landed the root, and NEVER
+ *  retried — seeded stayed 0 forever even with a seeder connected.
+ *  That is precisely the late-joiner topology BUG-2 exists for
+ *  (adopt blocks from peers), so the walk now retries until the
+ *  DAG is complete (`seeded && !walkIncomplete`), the attempt
+ *  budget is spent, or the client stops. Already-landed blocks
+ *  make re-walks cheap (local-store hits, no refetch), and a
+ *  partial walk keeps the HTTP broker (see seedCurrentPage), so
+ *  retries can still fall back to the gateway when it is reachable.
+ *  Fire-and-forget friendly: resolves when done/gave up, never throws. */
+export interface SeedRetryOptions extends SeedWalkOptions {
+  /** Max walk attempts (default 8 ≈ 10min worst case incl. delays). */
+  maxAttempts?: number;
+  /** Pause between attempts (default 15s). */
+  retryDelayMs?: number;
+  /** Stop retrying when true (netClient passes its stopped flag). */
+  isStopped?: () => boolean;
+}
+
+export async function seedWithRetries(
+  helia: unknown,
+  stats: IpfsSeedStats,
+  cidStr: string | null,
+  opts: SeedRetryOptions = {},
+): Promise<void> {
+  if (!cidStr || !helia) return;
+  const maxAttempts = Math.max(1, Math.floor(opts.maxAttempts ?? 8));
+  const delayMs = Math.max(0, opts.retryDelayMs ?? 15_000);
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try { await seedCurrentPage(helia, stats, cidStr, opts); } catch { /* seedCurrentPage never throws by design; belt-and-braces */ }
+    if (stats.seeded && !stats.walkIncomplete) return;
+    if (attempt >= maxAttempts || opts.isStopped?.()) return;
+    console.info('[ipfsSeed] walk incomplete (seeded=', stats.seeded, 'landed=', stats.blocksSeeded, '), retry', attempt + 1, '/', maxAttempts);
+    await new Promise((res) => setTimeout(res, delayMs));
+  }
+}
 
 export interface SeedWalkOptions {
   /** Stop STARTING new node fetches after this budget (in-flight

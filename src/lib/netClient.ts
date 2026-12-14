@@ -19,7 +19,7 @@
 // Kubo in ~6s.
 
 import { createLibp2p } from 'libp2p';
-import { announceToBitswapPeers, lastSeededCids, pageCidFromLocation, seedCurrentPage, startIpfsSeed, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
+import { announceToBitswapPeers, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedWithRetries, startIpfsSeed, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
 import type { Libp2p, Libp2pInit } from 'libp2p';
 import { webSockets } from '@libp2p/websockets';
 import { webRTC, webRTCDirect } from '@libp2p/webrtc';
@@ -797,15 +797,25 @@ export function createNetClient(
       // BUG-15: Helia/Bitswap now mounts onto the ALREADY-RUNNING node
       // above, in the background — discovery/dial/pubsub started
       // seconds ago and are unaffected if this is slow or fails.
-      // seedCurrentPage runs only once the handle lands (it needs a
-      // live Helia), chained off the same promise.
+      // The DAG walk runs only once the handle lands (it needs a
+      // live Helia), chained off the same promise — and RETRIES
+      // (seedWithRetries) until complete: a single 60s walk timed out
+      // its root fetch before Bitswap peers connected under load and
+      // never retried, stranding late joiners at seeded=0 (BUG-2
+      // live-half, proven in tests/prod-kubo-bitswap.spec.ts).
       void startIpfsSeed(node, ipfsStats)
         .then((handle) => {
           if (stopped) { void handle.stop().catch(() => undefined); return; }
           ipfsHandleRef.current = handle;
+          // BUG-2: replay peer:connected to Bitswap for connections
+          // that predated the Helia mount (see kickBitswapPeers) —
+          // without it the wantlist never reaches already-connected
+          // peers and adoption is dead. Re-kicked on every walk
+          // progress tick (new peers may have joined mid-walk).
+          kickBitswapPeers(handle.helia, node as Libp2p);
           const pageCid = typeof window !== 'undefined' ? pageCidFromLocation(window.location) : null;
           if (pageCid) {
-            void seedCurrentPage(handle.helia, ipfsStats, pageCid, { onProgress: () => refreshPeers() })
+            void seedWithRetries(handle.helia, ipfsStats, pageCid, { onProgress: () => { kickBitswapPeers(handle.helia, node!); refreshPeers(); }, isStopped: () => stopped })
               .then(() => refreshPeers())
               .catch(() => undefined);
           }

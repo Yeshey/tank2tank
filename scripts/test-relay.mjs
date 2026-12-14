@@ -32,7 +32,16 @@ const node = await createLibp2p({
     identify: identify(),
     relay: circuitRelayServer({
       advertise: true,
-      reservations: { maxReservations: 64, defaultDurationLimit: 60 * 60 * 1000 },
+      // BUG-2 live proof (#29953642): applyDefaultLimit defaults TRUE in
+      // js-libp2p circuit-relay-v2 — every relayed connection then gets
+      // the upstream defaults (128KiB data / 2min duration per
+      // constants.js) unless overridden. The old config raised only the
+      // duration, so relay-routed Bitswap adoption died at 128KiB
+      // (`TransferLimitError`) — gameplay state (small, <128KiB chunks)
+      // never noticed, only bulk block transfer did. Production Kubo
+      // reserves relayed connections with big/no limits; mirror that
+      // here so the hermetic relay matches production topology.
+      reservations: { maxReservations: 64, applyDefaultLimit: false },
     }),
     pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false }),
   },

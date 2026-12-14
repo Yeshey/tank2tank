@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FIRE_COOLDOWN, MAX_HP, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, MAX_HP, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -167,16 +167,19 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
         </div>
       )}
 
-      {/* P2P / IPFS status pill — desktop: bottom-centre above the hint.
-          Touch (390px portrait): the bottom-centre stack (HP left, radar
-          right, hint centre, FIRE between the sticks) has no free slot, so
-          it becomes a short top-centre pill (state + players only; the
-          transport list would overflow the centred pill onto the
-          scoreboard) below the name/scoreboard row. */}
+      {/* P2P / IPFS status pill — top-centre on every layout (QA P3
+          @ca83ceb: the desktop bottom-centre stack, p2p at bottom:52
+          over the hint at bottom:14, read crowded). Centre-top is the
+          slot the touch layout already uses (p2pTopPx below the
+          name/scoreboard row); desktop anchors it at DESKTOP_P2P_TOP_PX
+          in the same row as the name/scoreboard pills, between them.
+          Touch (390px portrait): short top-centre pill (state + players
+          only; the transport list would overflow onto the scoreboard)
+          below the name/scoreboard row. */}
       {netStatus && (
         <div style={{ ...pill, position: 'absolute', ...(touchLayout
           ? { top: `max(${css.p2pTopPx}px, calc(env(safe-area-inset-top) + ${css.p2pTopPx - 8}px))`, left: '50%', transform: 'translateX(-50%)', maxWidth: '92vw' }
-          : { bottom: 52, left: '50%', transform: 'translateX(-50%)' }), fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }} data-testid="p2p-pill">
+          : { top: `max(${DESKTOP_P2P_TOP_PX}px, env(safe-area-inset-top))`, left: '50%', transform: 'translateX(-50%)' }), fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }} data-testid="p2p-pill">
           <span style={{ width: 8, height: 8, borderRadius: 999, background: netStatus.state === 'online' ? '#2ecc71' : netStatus.state === 'error' ? '#e74c3c' : '#f5c542', display: 'inline-block' }} />
           <span style={{ fontWeight: 700 }}>
             {netStatus.state === 'online'

@@ -602,6 +602,21 @@ export const NAME_TAG_HALO_LINE_WIDTH_PX = 6; // (was 10)
 export const NAME_TAG_MAX_OPACITY = 0.85; // peak sprite opacity (was 1)
 export const NAME_TAG_MAX_TEXT_WIDTH_FRACTION = 0.88; // text may use at most this share of canvas width
 
+// Decluttered desktop HUD anchor (QA P3 @ca83ceb, last visual nit:
+// "bottom-center P2P+hint pills slightly crowded"). Desktop used to
+// stack the P2P pill at bottom:52 directly above the hint pill at
+// bottom:14 — two centred pills ~38px apart read as one crowded blob
+// in the reference-minimal HUD. The p2p pill now anchors top-centre
+// (the SAME centred slot the touch layout already uses, p2pTopPx) at a
+// fixed 14px inset so it clears the top-left name pill and never
+// collides with the scoreboard or kill feed: at 1280x800 the centred
+// pill (~510px wide) spans ~385..895px while the name pill ends
+// ~330px and the scoreboard starts ~1098px, and the desktop kill feed
+// (top:86, right edge) sits below the 14+~38px pill rather than under
+// it. Pure constant so the geometry is unit-pinned; the smoke E2E
+// asserts the live boxes do not overlap.
+export const DESKTOP_P2P_TOP_PX = 14;
+
 /** Shrink-to-fit font size for a name tag: `baseFontPx` when the
  *  measured text fits within `maxFraction` of the canvas, else scaled
  *  down proportionally (floored, never below 12px so even a very long

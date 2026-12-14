@@ -107,6 +107,27 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     return ra === '1' && rb === '1';
   });
 
+  // QA BUG-28 (#29953652): pill/roster agreement under load. The
+  // roster (remote-count) is proven 1 above; the hidden `p2p-status`
+  // player field (:5) and the visible pill must agree — QA @7138a09
+  // shipped a build where the pill sat at CONNECTING/0 players/0
+  // relay in the same frame the scoreboard listed both tanks.
+  // `playerPeerIds` union (roster floor) fixes the derivation; this
+  // pins the observable contract: playerPeers >= remote-count
+  // whenever the roster is live. (Configured topologies: 2 browser
+  // peers + relay, so remote-count=1.)
+  await pollUntil('pill player count disagrees with roster (BUG-28)', 60_000, async () => {
+    const [ta, tb, ra, rb] = await Promise.all([
+      pageA.getByTestId('p2p-status').innerText(),
+      pageB.getByTestId('p2p-status').innerText(),
+      pageA.getByTestId('remote-count').innerText(),
+      pageB.getByTestId('remote-count').innerText(),
+    ]);
+    const pa = Number(ta.split(':')[5]);
+    const pb = Number(tb.split(':')[5]);
+    return Number.isFinite(pa) && Number.isFinite(pb) && pa >= Number(ra) && pb >= Number(rb);
+  });
+
   // drive A forward a little; B must keep receiving state (still 1 remote)
   await pageA.keyboard.down('w');
   await pageA.waitForTimeout(1500);

@@ -44,11 +44,12 @@ export interface NetStatus {
   /** connections to bootstrap/relay peers (incl. Kubo) — NOT players. */
   relayPeers: number;
   /**
-   * Other PLAYER peers in the game topic: union of direct connection
-   * peers and gossipsub topic subscribers, minus bootstrap/relay peers
-   * and self (QA BUG-8: counting direct connections only left the pill
-   * at "0 players" while a remote tank was in match, because peers
-   * meshed purely through Kubo gossipsub have no direct connection).
+   * Other PLAYER peers in the game topic: union of the app-reported
+   * roster, direct connection peers and gossipsub topic peers, minus
+   * bootstrap/relay peers and self (QA BUG-8/BUG-28 — see
+   * `playerPeerIds`: the roster is a floor, so a transiently-empty
+   * mesh/subscriber/connection set can never flip the pill to
+   * CONNECTING/0 under a live roster).
    */
   playerPeers: number;
   /** gossipsub subscribers on the game topic (incl. relay/Kubo, excl. self). Diagnostics. */
@@ -456,6 +457,28 @@ export function nextBootstrapDialTargets(list: readonly string[], inFlight: Set<
 }
 
 /**
+ * QA BUG-28 (#29953652): derive the pill's player count. Input sets
+ * are ALREADY canonicalised by the caller (see refreshPeers). The
+ * roster set (peers whose signed `state` the app has actually
+ * received) is the FLOOR: gossipsub mesh/subscriber sets and the
+ * connection set are transport bookkeeping that can transiently read
+ * EMPTY while messages keep flowing (floodPublish through the
+ * forwarding-only Kubo relay, prune/graft churn, a dropped direct
+ * conn) — deriving the count from those alone flipped the pill to
+ * `P2P CONNECTING… 0 players · 0 relay` (QA @7138a09, error-context
+ * snapshot) while the scoreboard listed the opponent in the same
+ * frame. The roster can only SHRINK via an explicit report, so the
+ * count can never drop to 0 under a live roster. NetStatus doc:
+ * `playerPeers` is this union, never either source alone.
+ */
+export function playerPeerIds(reported: Iterable<string>, direct: Iterable<string>): Set<string> {
+  const out = new Set<string>();
+  for (const id of reported) if (id) out.add(id);
+  for (const id of direct) if (id) out.add(id);
+  return out;
+}
+
+/**
  * BUG-12: is the remote DCUtR-upgradeable right now? @libp2p/webrtc
  * `splitAddr` dials the circuit portion via transportManager — with
  * NO live relay connection that becomes a fresh relay dial whose
@@ -555,6 +578,9 @@ export function createNetClient(
     const conns = node.getConnections();
     const transports = new Set<string>();
     let relayPeers = 0;
+    // BUG-28: the roster seed is collected SEPARATELY from the transport
+    // sets and unioned at the end via `playerPeerIds` — it rides along
+    // here only as a working set, never as the sole source.
     const directPlayers = canonSet(reportedPlayers);
     const seen = new Set<string>();
     for (const c of conns) {
@@ -592,7 +618,9 @@ export function createNetClient(
     } catch {
       /* pubsub not ready yet; direct-connection count still applies */
     }
-    const playerPeers = directPlayers.size;
+    // BUG-28: union, never replace (see `playerPeerIds`) — the roster
+    // inside `directPlayers` is a floor; transport evidence only adds.
+    const playerPeers = playerPeerIds(reportedPlayers, directPlayers).size;
     // honest state: 'online' only with a live connection (relay or player)
     const connected = relayPeers + playerPeers > 0;
     emit({

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -459,5 +459,37 @@ describe('fetchDynamicBootstrap (BUG-13: single same-origin probe, session-cache
     stubWindow('https://127.0.0.1:9/');
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
     await expect(fetchDynamicBootstrap()).resolves.toEqual([]);
+  });
+});
+
+// QA BUG-28 (#29953652): the pill player count is DERIVED inside
+// refreshPeers from (roster ∪ direct-conns ∪ mesh/subscribers).
+// Under SwiftShader/Kubo-forwarding load the transport sets can
+// transiently read EMPTY while state messages keep flowing into the
+// roster — QA @7138a09 captured the pill at CONNECTING/0 players/0
+// relay in the same frame the scoreboard listed both tanks. The
+// roster is reported by the app layer from signed `state` receipts
+// and only shrinks via an explicit report, so it is the FLOOR
+// (`playerPeerIds` unions; refreshPeers never replaces).
+describe('playerPeerIds (BUG-28: roster is a floor, never erasable by transport sets)', () => {
+  const ROSTER = '12D3KooWrosterPeer0000000000000000';
+  const TRANSPORT = '12D3KooWtransportPeer00000000000';
+
+  it('empty transport sets cannot erase a live roster (the QA error-context frame)', () => {
+    expect(playerPeerIds([ROSTER], []).size).toBe(1);
+    expect(playerPeerIds([ROSTER], new Set<string>()).size).toBe(1);
+  });
+
+  it('unions roster + transport, dedupes overlap, drops empties', () => {
+    expect(playerPeerIds([ROSTER], [ROSTER, TRANSPORT, '']).size).toBe(2);
+    expect(playerPeerIds([], [TRANSPORT]).size).toBe(1);
+    expect(playerPeerIds([], []).size).toBe(0);
+    expect(playerPeerIds([''], ['']).size).toBe(0);
+  });
+
+  it('an explicit empty roster report is the ONLY way the floor drops', () => {
+    // Bye/prune paths call reportPlayers([]) — the count then honestly
+    // falls to the transport-evidence remainder (also empty here).
+    expect(playerPeerIds([], []).size).toBe(0);
   });
 });

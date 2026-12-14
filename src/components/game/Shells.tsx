@@ -3,12 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { segmentBoxT, segmentPointT, type BoxXZ } from '../../lib/combat';
 import type { WallBox } from '../../lib/maze';
-import { IMPACT_BURST_MAX, SHELL_DAMAGE, pruneBursts } from '../../constants';
-
-/** Warm amber reads on both the grey maze walls and the white floor;
- *  the old wall colour (#d9dde2 on #d9dde2 walls) was invisible. */
-export const BURST_WALL_COLOR = '#f5a623';
-export const BURST_TANK_COLOR = '#e74c3c';
+import { BURST_TANK_COLOR, BURST_WALL_COLOR, IMPACT_BURST_MAX, SHELL_DAMAGE, pruneBursts } from '../../constants';
 
 export interface Burst {
   id: number;

@@ -72,10 +72,30 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   expect(fired, 'expected a shell to be in flight after firing').toBe(true);
   await page.waitForTimeout(1500);
 
-  // Drive forward briefly — tread marks / motion must not error the page.
+  // QA BUG-14 integration check: drive well off spawn, then the studio sun
+  // rig (window.__tank2tankSunRig, set by SceneSetup from the tank's WORLD
+  // position) must have followed — pre-fix it stayed pinned at the origin
+  // cell because it read the Rapier child's local position.
   await page.keyboard.down('w');
   await page.waitForTimeout(1200);
   await page.keyboard.up('w');
+  const sunRig = await page.evaluate(async () => {
+    const w = window as unknown as { __tank2tankSunRig?: { lightPosition: number[]; targetPosition: number[] } };
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const rig = w.__tank2tankSunRig;
+      if (rig && (Math.abs(rig.targetPosition[0]) > 3 || Math.abs(rig.targetPosition[2]) > 3)) return rig;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return w.__tank2tankSunRig ?? null;
+  });
+  expect(sunRig, 'sun rig never followed the tank off spawn (BUG-14)').not.toBeNull();
+  expect(
+    Math.abs(sunRig!.targetPosition[0]) > 3 || Math.abs(sunRig!.targetPosition[2]) > 3,
+    `sun rig target still at spawn: ${JSON.stringify(sunRig)}`,
+  ).toBe(true);
+  expect(sunRig!.lightPosition[0] - sunRig!.targetPosition[0]).toBe(10); // SUN_OFFSET.x
+  expect(sunRig!.lightPosition[2] - sunRig!.targetPosition[2]).toBe(6); // SUN_OFFSET.z
 
   mkdirSync('docs/screenshots', { recursive: true });
   await page.screenshot({ path: 'docs/screenshots/latest.png' });

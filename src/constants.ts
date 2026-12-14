@@ -59,6 +59,13 @@ export const RESPAWN_DELAY = 2.5;
 // #d9dde2 on a #d9dde2 wall was invisible to boot).
 export const IMPACT_BURST_LIFE_SECONDS = 0.45;
 export const IMPACT_BURST_MAX = 16;
+/** Impact colours live here (not in Shells.tsx) so unit tests assert the
+ *  REAL values the renderer uses — the #29953561 test asserted only lifetimes
+ *  while claiming wall bursts were amber (QA BUG-14 false-confidence note).
+ *  Wall amber #f5a623 reads on #d9dde2 grey walls; tank red #e74c3c on hulls. */
+export const BURST_WALL_COLOR = '#f5a623';
+export const BURST_TANK_COLOR = '#e74c3c';
+export const BURST_DEFAULT_COLOR = '#ffb347';
 
 export interface BurstLifetime { bornAt: number }
 
@@ -332,8 +339,12 @@ export function sunRigForTarget(x: number, z: number): {
   lightPosition: [number, number, number];
   targetPosition: [number, number, number];
 } {
-  const sx = Math.round(x / SUN_SNAP) * SUN_SNAP;
-  const sz = Math.round(z / SUN_SNAP) * SUN_SNAP;
+  // QA BUG-14: a NaN/Infinity world position (physics hiccup) must not poison
+  // the light forever — treat it as the origin cell for that frame.
+  const safeX = Number.isFinite(x) ? x : 0;
+  const safeZ = Number.isFinite(z) ? z : 0;
+  const sx = Math.round(safeX / SUN_SNAP) * SUN_SNAP;
+  const sz = Math.round(safeZ / SUN_SNAP) * SUN_SNAP;
   return {
     lightPosition: [sx + SUN_OFFSET[0], SUN_OFFSET[1], sz + SUN_OFFSET[2]],
     targetPosition: [sx, 0, sz],

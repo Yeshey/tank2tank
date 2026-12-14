@@ -70,12 +70,18 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
         const sunRef = useRef<THREE.DirectionalLight>(null!);
         const sunTargetRef = useRef<THREE.Object3D>(null!);
         const sunRigKey = useRef('');
+        const sunWorldPos = useRef(new THREE.Vector3());
         useFrame(() => {
             const light = sunRef.current;
             const target = sunTargetRef.current;
             const group = tankRef?.current?.group;
             if (!light || !target || !group) return;
-            const p = group.position; // group is world-aligned (no transformed parent)
+            // QA BUG-14: the tank group is nested inside a Rapier RigidBody
+            // that syncs its WORLD transform — group.position (local) stays
+            // ~origin forever, so the rig never followed past spawn. Must use
+            // getWorldPosition (exactly as CameraRig does).
+            group.getWorldPosition(sunWorldPos.current);
+            const p = sunWorldPos.current;
             const key = `${Math.round(p.x)}:${Math.round(p.z)}`;
             if (key === sunRigKey.current) return;
             sunRigKey.current = key;
@@ -83,17 +89,28 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
             light.position.set(...rig.lightPosition);
             target.position.set(...rig.targetPosition);
             target.updateMatrixWorld();
+            // Test/diagnostic surface (QA BUG-14): lets the smoke E2E prove
+            // the rig follows the WORLD tank position after driving off
+            // spawn, instead of trusting the helper alone.
+            (window as unknown as { __tank2tankSunRig?: typeof rig }).__tank2tankSunRig = rig;
         });
 
         useEffect(() => {
             const light = sunRef.current;
-            if (!light) return;
-            (light.target as THREE.Object3D) ??= new THREE.Object3D();
-            scene.add(light.target);
+            const target = sunTargetRef.current;
+            if (!light || !target) return;
+            // QA BUG-14: the rendered <object3D ref={sunTargetRef}> must BE the
+            // light's target. Previously the effect added light.target's
+            // default (origin) target to the scene and useFrame moved a
+            // different, unreferenced object — the light aimed at (0,0,0)
+            // forever, skewing shadows away from spawn. The ref'd object is
+            // already in the scene graph (rendered below), so no scene.add.
+            light.target = target;
+            target.updateMatrixWorld();
             return () => {
-                scene.remove(light.target);
+                if (light.target === target) light.target = new THREE.Object3D();
             };
-        }, [scene]);
+        }, []);
 
         // --- Ensure the useFrame that moved the grid IS REMOVED ---
         /*

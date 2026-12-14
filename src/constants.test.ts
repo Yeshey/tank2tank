@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
+  BURST_DEFAULT_COLOR,
+  BURST_TANK_COLOR,
+  BURST_WALL_COLOR,
+  WALL_COLOR,
   CAMERA_Y_OFFSET,
   CAMERA_Z_OFFSET,
   SUN_OFFSET,
@@ -75,6 +79,21 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     expect(CAMERA_Y_OFFSET).toBe(10);
     expect(CAMERA_Z_OFFSET).toBe(8);
   });
+
+  // QA BUG-14 wiring regression (helper level): SceneSetup must feed the rig
+  // WORLD positions (tank group is nested in a Rapier RigidBody that syncs
+  // the parent, so local position stays ~origin) and assign the rendered
+  // target object to light.target. Helper side: non-finite input never
+  // poisons the rig.
+  it('non-finite tank positions fall back to the origin cell, never NaN', () => {
+    const origin = sunRigForTarget(0, 0);
+    for (const [x, z] of [[NaN, 5], [5, NaN], [Infinity, -Infinity], [NaN, NaN]] as const) {
+      const rig = sunRigForTarget(x, z);
+      expect([...rig.lightPosition, ...rig.targetPosition].every(Number.isFinite)).toBe(true);
+    }
+    expect(sunRigForTarget(NaN, NaN)).toEqual(origin);
+    expect(sunRigForTarget(NaN, 5)).toEqual(sunRigForTarget(0, 5));
+  });
 });
 
 describe('impact bursts (expanding flash that fades + expires)', () => {
@@ -90,6 +109,13 @@ describe('impact bursts (expanding flash that fades + expires)', () => {
     expect(pruneBursts(bs, 0.1)).toEqual(bs);
   });
   it('wall bursts use the warm amber, not wall-grey-on-wall-grey', () => {
+    // QA BUG-14: this test previously asserted only lifetimes while claiming
+    // amber — it could not fail if the colour regressed. Assert the REAL
+    // renderer colours (now single-sourced in constants) and their contrast.
+    expect(BURST_WALL_COLOR).toBe('#f5a623');
+    expect(BURST_TANK_COLOR).toBe('#e74c3c');
+    expect(BURST_DEFAULT_COLOR).toBe('#ffb347');
+    expect(BURST_WALL_COLOR).not.toBe(WALL_COLOR);
     expect(IMPACT_BURST_LIFE_SECONDS).toBeGreaterThan(0);
     expect(IMPACT_BURST_MAX).toBeGreaterThan(0);
   });

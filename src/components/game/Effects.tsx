@@ -1,7 +1,8 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import {
+  BURST_DEFAULT_COLOR,
   burstVisual,
   treadOpacity,
   treadPairPositions,
@@ -16,7 +17,7 @@ import {
  *  IMPACT_BURST_LIFE_SECONDS (ring grows ease-out, sphere shrinks, both
  *  fade) and is REMOVED by the parent once its lifetime elapses — bursts
  *  used to be permanent litter (see Shells.pruneBursts usage). */
-export function ImpactBurst({ position, color = '#ffb347', bornAt }: { position: [number, number, number]; color?: string; bornAt: number }) {
+export function ImpactBurst({ position, color = BURST_DEFAULT_COLOR, bornAt }: { position: [number, number, number]; color?: string; bornAt: number }) {
   const sphereMat = useMemo(
     () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false }),
     [color],
@@ -25,6 +26,13 @@ export function ImpactBurst({ position, color = '#ffb347', bornAt }: { position:
     () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.65, depthWrite: false, side: THREE.DoubleSide }),
     [color],
   );
+  const sphereGeo = useMemo(() => new THREE.SphereGeometry(0.28, 16, 12), []);
+  const ringGeo = useMemo(() => new THREE.RingGeometry(0.3, 0.55, 24), []);
+  // Manual materials/geometries are NOT auto-disposed by R3F (QA BUG-14 P3):
+  // every expired burst otherwise leaked GPU buffers for the session.
+  useEffect(() => () => {
+    sphereMat.dispose(); ringMat.dispose(); sphereGeo.dispose(); ringGeo.dispose();
+  }, [sphereMat, ringMat, sphereGeo, ringGeo]);
   const sphereRef = useRef<THREE.Mesh>(null);
   const ringRef = useRef<THREE.Mesh>(null);
   useFrame(({ clock }) => {
@@ -40,12 +48,8 @@ export function ImpactBurst({ position, color = '#ffb347', bornAt }: { position:
   });
   return (
     <group position={position}>
-      <mesh ref={sphereRef} material={sphereMat}>
-        <sphereGeometry args={[0.28, 16, 12]} />
-      </mesh>
-      <mesh ref={ringRef} material={ringMat} rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[0.3, 0.55, 24]} />
-      </mesh>
+      <mesh ref={sphereRef} material={sphereMat} geometry={sphereGeo} />
+      <mesh ref={ringRef} material={ringMat} geometry={ringGeo} rotation={[-Math.PI / 2, 0, 0]} />
     </group>
   );
 }
@@ -70,6 +74,7 @@ export function TreadMark({ position, yaw, bornAt }: { position: [number, number
     [],
   );
   const geo = useMemo(() => new THREE.PlaneGeometry(TREAD_MARK_WIDTH, TREAD_MARK_LENGTH), []);
+  useEffect(() => () => { mat.dispose(); geo.dispose(); }, [mat, geo]);
   useFrame(({ clock }) => {
     mat.opacity = treadOpacity(clock.elapsedTime - bornAt);
   });

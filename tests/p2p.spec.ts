@@ -25,7 +25,11 @@ async function join(page: import('@playwright/test').Page, name: string, trace?:
     // #29953644: keep upgrade-dial breadcrumbs for the trace loops
     // (same lesson as prod-kubo-bitswap.spec: filter at the listener
     // or the tail window is evicted by unrelated console spam).
-    if (trace && m.text().includes('[netClient] upgrade')) trace.push(m.text().slice(0, 200));
+    // #29953645 (BUG-26): bootstrap-dial failures captured too — a
+    // peer stuck connecting:0 with zero bootstrap lines in the
+    // trace was unclassifiable (the failure lived in status.error/
+    // HUD only); now the trace shows the actual dial errors.
+    if (trace && (m.text().includes('[netClient] upgrade') || m.text().includes('[netClient] bootstrap dial'))) trace.push(m.text().slice(0, 200));
   });
   await page.goto(`/${bootstrapQuery(relay!.addr)}`);
   await page.getByPlaceholder('Tank Commander').fill(name);
@@ -74,9 +78,19 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     throw new Error(`${label} — timed out after ${timeoutMs}ms. Last trace: ${last}`);
   };
 
-  // both peers should reach ONLINE with at least the relay connected
-  await expect(pageA.getByTestId('p2p-status')).toContainText('online', { timeout: 60_000 });
-  await expect(pageB.getByTestId('p2p-status')).toContainText('online', { timeout: 60_000 });
+  // both peers should reach ONLINE with at least the relay connected.
+  // #29953645 (QA BUG-26): was a bare 60s toContainText with no
+  // trace — a connecting:0 stall failed with zero diagnostics.
+  // Manual trace poll (same pattern as below): 120s budget (bootstrap
+  // dial signal is 30s; two settled-failed rounds + retry fit), err
+  // embeds both peers' p2p-status + bootstrap/upgrade log tails.
+  await pollUntil('both peers online (relay connected)', 120_000, async () => {
+    const [ta, tb] = await Promise.all([
+      pageA.getByTestId('p2p-status').innerText(),
+      pageB.getByTestId('p2p-status').innerText(),
+    ]);
+    return ta.startsWith('online') && tb.startsWith('online');
+  });
   await expect(pageA.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
   await expect(pageB.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
 

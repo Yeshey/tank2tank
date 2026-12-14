@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isDirectUpgradeAddr, isInsecureWsAddr, parseBootstrapJson, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -280,6 +280,40 @@ describe('claimUpgradeSlot (BUG-12: single-flight dial batches)', () => {
 // sides aborts handshakes (Remote sent GoAway in the live diag).
 // Only the smaller canonical PeerId initiates; the larger side
 // accepts and takes over initiating after the takeover window.
+describe('nextBootstrapDialTargets (BUG-26: single-flight bootstrap dials)', () => {
+  const A = '/ip4/127.0.0.1/tcp/14001/ws/p2p/12D3KooWRelay';
+  const B = '/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiA/p2p/12D3KooWKubo';
+
+  it('claims every not-in-flight addr once; overlapping rounds get nothing', () => {
+    const inFlight = new Set<string>();
+    expect(nextBootstrapDialTargets([A, B], inFlight)).toEqual([A, B]);
+    expect([...inFlight]).toEqual([A, B]);
+    // the old dialBootstrap fired a fresh round every 5s tick while
+    // the previous round's 15s dials were still pending — those
+    // rounds now claim zero targets until a dial settles+releases.
+    expect(nextBootstrapDialTargets([A, B], inFlight)).toEqual([]);
+  });
+
+  it('released addrs are claimable again (post-settle retry round)', () => {
+    const inFlight = new Set<string>();
+    nextBootstrapDialTargets([A, B], inFlight);
+    inFlight.delete(A); // A's dial settled (caller finally)
+    expect(nextBootstrapDialTargets([A, B], inFlight)).toEqual([A]);
+    expect(inFlight.has(A)).toBe(true);
+    expect(inFlight.has(B)).toBe(true); // B still flying, untouched
+  });
+
+  it('skips empty entries and is a no-op on an empty list', () => {
+    const inFlight = new Set<string>();
+    expect(nextBootstrapDialTargets([], inFlight)).toEqual([]);
+    expect(nextBootstrapDialTargets(['', A], inFlight)).toEqual([A]);
+  });
+
+  it('timeout budget gives one dial time to finish under load (was 15s)', () => {
+    expect(BOOTSTRAP_DIAL_TIMEOUT_MS).toBeGreaterThan(15_000);
+  });
+});
+
 describe('shouldInitiateUpgrade (BUG-12: glare tie-break)', () => {
   const A = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
   const B = '12D3KooWGSzc4bHy3ugnJ5CGjTyAyaNxt1Tk1UG4PSHRKK18uyRi';

@@ -15,6 +15,16 @@ import type { Libp2p } from 'libp2p';
 export interface IpfsSeedStats {
   cid: string | null;
   seeded: boolean;
+  /** CIDs proven stored by the walk (ls/cat succeeded for that node).
+   *  BUG-2 live half (QA @7f0201a): `seeded` used to flip only at the
+   *  very end of the walk — and unconditionally, even for nodes whose
+   *  fetches failed — so at 126s the pill still read `fetching · 0`
+   *  and nothing was announced to peers. Now a node counts here the
+   *  moment its block(s) actually landed, `seeded` flips as soon as
+   *  the root lands, and failed/budget-skipped nodes never count. */
+  blocksSeeded: number;
+  /** True when the walk stopped early (deadline) with nodes unvisited. */
+  walkIncomplete: boolean;
   blocksFetched: number;
   bytesFetched: number;
   blocksServed: number;
@@ -287,11 +297,28 @@ export async function announceToBitswapPeers(
   } catch { /* announce is best-effort */ }
 }
 
-/** Walked CIDs of the last successful seedCurrentPage, kept so
- *  netClient can re-announce them on later peer connects. Module-
- *  level (one page = one seed); overwritten per walk. */
+/** CIDs the last walk has PROVEN stored so far, kept so netClient
+ *  can re-announce them on later peer connects. Grows incrementally
+ *  during the walk (BUG-2 live half): a peer connecting mid-walk is
+ *  announced exactly the blocks already in the store, and can start
+ *  fetching/serving them before the DAG walk completes.
+ *  Module-level (one page = one seed); reset per walk. */
 let lastWalkedCids: unknown[] = [];
 export function lastSeededCids(): readonly unknown[] { return lastWalkedCids; }
+
+export interface SeedWalkOptions {
+  /** Stop STARTING new node fetches after this budget (in-flight
+   *  nodes settle on their own per-node timeout). Default 60_000 —
+   *  well inside QA/E2E observation windows, unlike the old
+   *  unbounded walk that was still on block 21 at 126s. */
+  deadlineMs?: number;
+  /** Called as each CID lands (netClient refreshes HUD counters). */
+  onProgress?: () => void;
+}
+
+const PER_NODE_TIMEOUT_MS = 30_000;
+const DEFAULT_WALK_DEADLINE_MS = 60_000;
+const WALK_CONCURRENCY = 4;
 
 /** Pull the current page CID DAG into the local blockstore (via the
  *  same-origin Kubo gateway HTTP broker), pin it, and announce every
@@ -323,6 +350,7 @@ export async function seedCurrentPage(
   helia: unknown,
   stats: IpfsSeedStats,
   cidStr: string | null,
+  opts: SeedWalkOptions = {},
 ): Promise<void> {
   if (!cidStr || !helia) return;
   try {
@@ -341,53 +369,90 @@ export async function seedCurrentPage(
     const fs = unixfs(h as never);
 
     console.info('[ipfsSeed] walk start', cidStr);
-    const walked: InstanceType<typeof CID>[] = [];
+    const deadlineMs = opts.deadlineMs ?? DEFAULT_WALK_DEADLINE_MS;
+    const startedAt = Date.now();
+    const landed: InstanceType<typeof CID>[] = [];
+    const landedSet = new Set<string>();
     const seen = new Set<string>();
-    const walk = async (cid: InstanceType<typeof CID>, depth: number): Promise<void> => {
+    // BUG-2 live half: `seeded` + the re-announce list grow
+    // INCREMENTALLY — a node counts only when its fetch actually
+    // succeeded (ls/cat drained without throwing), never on the old
+    // unconditional post-walk assignment. Failed/skipped nodes are
+    // never announced as if stored.
+    lastWalkedCids = landed;
+    const markLanded = (cid: InstanceType<typeof CID>) => {
+      const key = cid.toString();
+      if (landedSet.has(key)) return;
+      landedSet.add(key);
+      landed.push(cid);
+      stats.blocksSeeded = landed.length;
+      if (cid.toString() === root.toString()) stats.seeded = true;
+      opts.onProgress?.();
+    };
+
+    // Bounded-concurrency queue instead of unbounded Promise.all fan-
+    // out: gateway fetches stay polite (4 in flight) and the deadline
+    // gates STARTING new work, so the walk always ends promptly.
+    let incomplete = false;
+    let active = 0;
+    const queue: Array<{ cid: InstanceType<typeof CID>; depth: number }> = [];
+    const waiters: Array<() => void> = [];
+    const wake = () => { for (const w of waiters.splice(0)) w(); };
+    const pastDeadline = () => Date.now() - startedAt > deadlineMs;
+    const walkNode = async (cid: InstanceType<typeof CID>, depth: number): Promise<void> => {
       if (depth > 8 || seen.has(cid.toString())) return;
       seen.add(cid.toString());
-      walked.push(cid);
+      if (pastDeadline()) { incomplete = true; return; }
       const children: InstanceType<typeof CID>[] = [];
       let lsYielded = false;
       let lsFailed = false;
       try {
-        for await (const entry of fs.ls(cid, { signal: AbortSignal.timeout(90_000) })) {
+        for await (const entry of fs.ls(cid, { signal: AbortSignal.timeout(PER_NODE_TIMEOUT_MS) })) {
           lsYielded = true;
-          // Recurse into every yielded CID: a directory yields its
-          // children; a file/raw yields ITSELF (unixfs exporter
-          // semantics) — handled by the cat-drain below, NOT recursion.
           if (entry.cid.toString() !== cid.toString()) children.push(entry.cid);
         }
-      } catch (e) { lsFailed = true; /* not a listable node — fall through to cat */ console.info('[ipfsSeed] ls failed', cid.toString().slice(0, 12), e instanceof Error ? e.name : '?');
+      } catch (e) { lsFailed = true; console.info('[ipfsSeed] ls failed', cid.toString().slice(0, 12), e instanceof Error ? e.name : '?');
       }
       if (children.length > 0) {
-        // Fan out siblings: gateway block fetches are independent and
-        // sequential recursion took minutes for a 50-block build.
-        await Promise.all(children.map((c) => walk(c, depth + 1)));
+        markLanded(cid);
+        for (const c of children) {
+          if (seen.has(c.toString())) continue;
+          queue.push({ cid: c, depth: depth + 1 });
+        }
+        wake();
       } else if (lsYielded || lsFailed) {
-        // BUG-2 root cause (live-proven 2026-12-14 against installed
-        // @helia/unixfs ls.js): ls() on a non-directory YIELDS THE NODE
-        // ITSELF (type 'file'/'raw') and nothing else — so
-        // children.length===0 here. The old code only cat-drained when
-        // ls yielded NOTHING, so every file skipped the drain: ls
-        // stored only the file's root (unixfs metadata) block, never
-        // its data-chunk blocks. Peers could fetch index.html but not
-        // the multi-chunk JS assets — served stayed ~0 for the big
-        // blocks, and only the time-boxed pin walk partially fetched
-        // chunks afterwards. Cat-draining a self-yielded file (and
-        // any ls-failed leaf) forces every chunk through the gateway
-        // broker into the blockstore; incoming Bitswap wantlists then
-        // serve chunk CIDs from the store without needing them in
-        // the announce list (peers ask for them after parsing the
-        // file root block's links). Empty directories yield zero
-        // entries without failing — skipped here, correctly.
         try {
-          for await (const chunk of fs.cat(cid, { signal: AbortSignal.timeout(90_000) })) { void chunk; /* drain: forces block fetch + store */ }
-        } catch { /* directory/odd node: ls above already walked it */ }
+          for await (const chunk of fs.cat(cid, { signal: AbortSignal.timeout(PER_NODE_TIMEOUT_MS) })) { void chunk; }
+          markLanded(cid);
+        } catch { /* node did not land (odd node / fetch failed): never counted, never announced */ }
       }
     };
-    await walk(root, 0);
-    console.info('[ipfsSeed] walk done, walked=', walked.length);
+    const spawn = (job: { cid: InstanceType<typeof CID>; depth: number }): void => {
+      active += 1;
+      void walkNode(job.cid, job.depth)
+        .catch(() => undefined)
+        .finally(() => {
+          active -= 1;
+          wake();
+          pump();
+        });
+    };
+    const pump = (): void => {
+      while (active < WALK_CONCURRENCY && queue.length > 0) {
+        if (pastDeadline()) { incomplete = true; queue.length = 0; break; }
+        spawn(queue.shift()!);
+      }
+      wake();
+    };
+    queue.push({ cid: root, depth: 0 });
+    pump();
+    while (queue.length > 0 || active > 0) {
+      if (pastDeadline() && queue.length > 0) { incomplete = true; queue.length = 0; }
+      await new Promise<void>((res) => waiters.push(res));
+    }
+    const walked = landed;
+    stats.walkIncomplete = incomplete || !landedSet.has(root.toString());
+    console.info('[ipfsSeed] walk done, landed=', walked.length, 'incomplete=', stats.walkIncomplete);
 
     // Pinning is bookkeeping only (protects blocks from GC; serving
     // needs the blocks stored + announced, which the walk already
@@ -405,14 +470,13 @@ export async function seedCurrentPage(
       const msg = e instanceof Error ? `${e.name} ${e.message}` : String(e);
       console.info('[ipfsSeed] pin failed (non-fatal):', msg.slice(0, 200));
     }
-    stats.seeded = true;
-    lastWalkedCids = [...walked];
-    // Announce every walked block to CURRENTLY connected Bitswap
-    // peers (bitswap broker's announce = bitswap.notify, which pushes
-    // HAVE/block messages to peers holding a want). Peers connecting
-    // later are covered by per-connect re-announce (netClient wires
-    // `peer:connect` → announceToBitswapPeers(lastSeededCids())).
-    await announceToBitswapPeers(h, walked);
+    // NOTE: `seeded`/`lastWalkedCids` already reflect exactly the
+    // landed nodes (see markLanded) — pin failure must NOT flip them.
+    // Announce only LANDED blocks to CURRENTLY connected Bitswap
+    // peers; peers connecting later are covered by per-connect
+    // re-announce of lastSeededCids() (netClient) — which mid-walk
+    // now contains every block landed so far.
+    if (walked.length > 0) await announceToBitswapPeers(h, walked);
   } catch (e) {
     // Seeding is best-effort (dev origin/offline): log at info level so
     // the diagnostics stay visible WITHOUT tripping the zero-console-

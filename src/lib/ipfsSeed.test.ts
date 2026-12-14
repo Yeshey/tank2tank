@@ -77,7 +77,7 @@ vi.mock('@helia/unixfs', () => ({
 }));
 
 const freshStats = (): IpfsSeedStats => ({
-  cid: null, seeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0,
+  cid: null, seeded: false, blocksSeeded: 0, walkIncomplete: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0,
 });
 
 describe('seedCurrentPage (BUG-2)', () => {
@@ -184,6 +184,82 @@ describe('seedCurrentPage (BUG-2)', () => {
     await seedCurrentPage(helia, stats, root.toString());
     expect(stats.seeded).toBe(true);
     expect(catCalls).toEqual([file.toString()]); // exactly once; dirs never cat-ed
+  });
+
+  it('BUG-2 live: failed nodes never count as seeded/landed and are never announced (no unconditional post-walk flip)', async () => {
+    const root = cid(41); const bad = cid(42); const good = cid(43);
+    const { helia, announced, catCalls } = fakeHelia({
+      tree: new Map([
+        [root.toString(), [{ type: 'directory', cid: bad }, { type: 'file', cid: good }]],
+        [bad.toString(), [{ type: 'file', cid: bad }]], // self-yield, but cat throws (catCids excludes it)
+      ]),
+      catCids: new Set([good.toString()]),
+    });
+    const stats = freshStats();
+    await seedCurrentPage(helia, stats, root.toString());
+    expect(catCalls).toContain(bad.toString()); // attempted
+    expect(stats.seeded).toBe(true); // root landed
+    expect(stats.blocksSeeded).toBe(2); // root + good only
+    expect(new Set(announced)).toEqual(new Set([root.toString(), good.toString()]));
+    expect(lastSeededCids().map(String)).not.toContain(bad.toString());
+  });
+
+  it('BUG-2 live: root fetch failure leaves seeded=false, blocksSeeded=0, walkIncomplete=true, nothing announced', async () => {
+    const root = cid(44);
+    const { helia, announced } = fakeHelia({ tree: new Map(), catCids: new Set() });
+    const stats = freshStats();
+    await seedCurrentPage(helia, stats, root.toString());
+    expect(stats.seeded).toBe(false);
+    expect(stats.blocksSeeded).toBe(0);
+    expect(stats.walkIncomplete).toBe(true);
+    expect(announced).toEqual([]);
+  });
+
+  it('BUG-2 live: seeded flips incrementally as the root lands (progress fires before walk end)', async () => {
+    const root = cid(45); const file = cid(46);
+    const { helia } = fakeHelia({
+      tree: new Map([
+        [root.toString(), [{ type: 'file', cid: file }]],
+        [file.toString(), [{ type: 'file', cid: file }]],
+      ]),
+      catCids: new Set([file.toString()]),
+    });
+    const stats = freshStats();
+    const seen: Array<{ seeded: boolean; blocksSeeded: number }> = [];
+    await seedCurrentPage(helia, stats, root.toString(), {
+      onProgress: () => seen.push({ seeded: stats.seeded, blocksSeeded: stats.blocksSeeded }),
+    });
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    expect(seen[0]).toEqual({ seeded: true, blocksSeeded: 1 }); // already true mid-walk
+    expect(stats.blocksSeeded).toBe(2);
+    expect(stats.walkIncomplete).toBe(false);
+  });
+
+  it('BUG-2 live: deadline budget stops starting new fetches and reports walkIncomplete with partial landed set', async () => {
+    // Deterministic: 6 files, each cat takes 80ms (in-flight nodes are
+    // allowed to settle), concurrency is 4, deadline 30ms — so the
+    // first batch lands after the deadline and the queued remainder
+    // must never start. Instant fakes would race a 0ms deadline.
+    const root = cid(47);
+    const files = [48, 49, 50, 51, 52, 53].map(cid);
+    const { helia } = fakeHelia({
+      tree: new Map([[root.toString(), files.map((c) => ({ type: 'file', cid: c }))]]),
+      catCids: new Set(files.map((c) => c.toString())),
+    });
+    const catCalls: string[] = [];
+    (helia as unknown as { __unixfs: { cat: unknown } }).__unixfs.cat = async function* (c: InstanceType<typeof CID>) {
+      catCalls.push(c.toString());
+      await new Promise((r) => setTimeout(r, 80));
+      yield new Uint8Array([1]);
+    };
+    const stats = freshStats();
+    const t0 = Date.now();
+    await seedCurrentPage(helia, stats, root.toString(), { deadlineMs: 30 });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(stats.walkIncomplete).toBe(true);
+    expect(stats.seeded).toBe(true); // root landed before deadline
+    expect(stats.blocksSeeded).toBeLessThan(7); // queued remainder never landed
+    expect(catCalls.length).toBeLessThan(6); // queued remainder never started
   });
 
   it('is a no-op without a CID or helia', async () => {

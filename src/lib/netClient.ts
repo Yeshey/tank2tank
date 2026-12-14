@@ -62,6 +62,9 @@ export interface NetStatus {
   /** BUG-2: in-browser Helia/Bitswap seeding diagnostics. */
   ipfsCid: string | null;
   ipfsSeeded: boolean;
+  /** BUG-2 live half: CIDs proven stored mid-walk (incremental); walkIncomplete when the deadline cut the walk short. */
+  ipfsBlocksSeeded?: number;
+  ipfsWalkIncomplete?: boolean;
   blocksFetched: number;
   bytesFetched: number;
   blocksServed: number;
@@ -69,7 +72,7 @@ export interface NetStatus {
 }
 
 const emptyIpfsStats = (): IpfsSeedStats => ({
-  cid: null, seeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0,
+  cid: null, seeded: false, blocksSeeded: 0, walkIncomplete: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0,
 });
 
 export interface NetClient {
@@ -373,6 +376,8 @@ export function createNetClient(
       transports: [...transports],
       ipfsCid: ipfsStats.cid,
       ipfsSeeded: ipfsStats.seeded,
+      ipfsBlocksSeeded: ipfsStats.blocksSeeded,
+      ipfsWalkIncomplete: ipfsStats.walkIncomplete,
       blocksFetched: ipfsStats.blocksFetched,
       bytesFetched: ipfsStats.bytesFetched,
       blocksServed: ipfsStats.blocksServed,
@@ -661,7 +666,7 @@ export function createNetClient(
           ipfsHandleRef.current = handle;
           const pageCid = typeof window !== 'undefined' ? pageCidFromLocation(window.location) : null;
           if (pageCid) {
-            void seedCurrentPage(handle.helia, ipfsStats, pageCid)
+            void seedCurrentPage(handle.helia, ipfsStats, pageCid, { onProgress: () => refreshPeers() })
               .then(() => refreshPeers())
               .catch(() => undefined);
           }

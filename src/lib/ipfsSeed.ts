@@ -4,12 +4,13 @@
 // re-serve its blocks peer-to-peer (Bitswap /ipfs/bitswap/1.2.0) to
 // other browsers and skyloft's Kubo — keeping skyloft zero-overload.
 //
-// Upstream pattern (ipfs/helia): createHeliaLight + withHTTP +
-// withLibp2pLight(config) + withBitswap, stores in IndexedDB. Serving
+// Upstream pattern (ipfs/helia, BYO-node since BUG-15): createHeliaLight
+// + withHTTP + withBitswap on OUR already-started libp2p node
+// (libp2pRouting + components.libp2p), stores in IndexedDB. Serving
 // needs only the Bitswap protocol handler registered on the shared
 // node; there is no DHT client-side (announce = bitswap.notify to
 // connected peers, re-fired on every peer:connect upstream).
-import type { Libp2p, Libp2pInit } from 'libp2p';
+import type { Libp2p } from 'libp2p';
 
 export interface IpfsSeedStats {
   cid: string | null;
@@ -133,16 +134,46 @@ export function installBitswapServedCounter(helia: unknown, stats: IpfsSeedStats
 }
 
 /**
- * Create Helia sharing a libp2p node built from `libp2pOptions`.
+ * Create Helia (+ Bitswap + HTTP gateway broker) sharing an EXISTING,
+ * already-started libp2p node — BUG-15 fix (QA @3d68165 suspect #1).
+ *
+ * Before: netClient awaited `startIpfsSeed(libp2pOptions)` — which
+ * awaited dynamic imports, IDB open and the WHOLE Helia startup —
+ * before registering `peer:connect` or dialling bootstrap, so under
+ * host load the dial/discovery flow started 20-50s late and two-peer
+ * meshes timed out (4/4 red). Now netClient creates+starts the plain
+ * libp2p node FIRST (dialBootstrap/pubsub peer-discovery run
+ * immediately) and calls this in the background; Helia mounts onto
+ * that SAME node via the upstream BYO-node pattern documented in
+ * @helia/libp2p/routing.js (`libp2pRouting(node)` — "Use it directly
+ * when you create the libp2p node yourself, and do not combine it
+ * with withLibp2pLight"): pass `libp2pRouting(node)` as a router,
+ * expose the node as `helia.libp2p` + `components.libp2p` (Helia's
+ * components object is shared by reference with every broker —
+ * @helia/bitswap reads `components.libp2p` at construction), then
+ * `withHTTP` + `withBitswap` + `helia.start()`. Bitswap's
+ * `Network.start()` registers its protocol handler on the running
+ * node and fires `peer:connected` for existing connections, so
+ * seeding attaches to peers that connected before Helia finished.
+ *
+ * Identity note: withLibp2pLight previously loaded/created the
+ * peer key from our IDB datastore; a self-created node generates an
+ * EPHEMERAL Ed25519 key per page load (libp2p createLibp2p default).
+ * Ephemeral peerIds are fine here: relay reservations and gossipsub
+ * membership are per-session anyway, and nothing pins our PeerId
+ * across reloads. The datastore is still ours alone (pins/keychain).
+ *
  * Dynamically imports Helia so it stays out of the first-paint bundle
  * (its own vendor chunk). Never throws for store unavailability:
- * falls back to in-memory stores (seed-for-session only).
+ * falls back to in-memory stores (seed-for-session only). Throws
+ * only if Helia itself fails to start — the caller keeps the plain
+ * libp2p node running regardless (gameplay never depends on IPFS).
  */
 export async function startIpfsSeed(
-  libp2pOptions: Libp2pInit,
+  node: Libp2p,
   stats: IpfsSeedStats,
 ): Promise<IpfsSeedHandle> {
-  const [{ createHeliaLight }, { withLibp2pLight }, { withBitswap }, { withHTTP }] = await Promise.all([
+  const [{ createHeliaLight }, { libp2pRouting }, { withBitswap }, { withHTTP }] = await Promise.all([
     import('helia/light'),
     import('@helia/libp2p/light'),
     import('@helia/bitswap'),
@@ -187,23 +218,34 @@ export async function startIpfsSeed(
   // — no other gateway URLs are configured (delegatedRouters empty),
   // so no third party gains trust. On public https gateways these
   // flags are no-ops (https+public already passes the filter).
+  const heliaLight = createHeliaLight({
+    blockstore: counted,
+    datastore: datastore as never,
+    // BYO-node (BUG-15): route provider/peer lookups through OUR
+    // already-running node; expose it where @helia/bitswap reads it
+    // (`components.libp2p` at broker construction, `helia.libp2p`
+    // for @helia/libp2p consumers). Do NOT also add withLibp2pLight
+    // — upstream warns that creates a SECOND, separate node.
+    routers: [libp2pRouting(node) as never],
+    components: { libp2p: node } as never,
+  });
+  Object.defineProperty(heliaLight, 'libp2p', {
+    configurable: true,
+    enumerable: true,
+    value: node,
+  });
   const helia = await withBitswap(
-    withLibp2pLight(
-      withHTTP(createHeliaLight({ blockstore: counted, datastore: datastore as never }), {
-        recursiveGateways: gatewayOrigin ? [gatewayOrigin] : [],
-        delegatedRouters: [],
-        allowInsecure: true,
-        allowLocal: true,
-      }),
-      libp2pOptions as never,
-    ),
+    withHTTP(heliaLight as never, {
+      recursiveGateways: gatewayOrigin ? [gatewayOrigin] : [],
+      delegatedRouters: [],
+      allowInsecure: true,
+      allowLocal: true,
+    }),
     { runOnLimitedConnections: true, maxOutboundStreams: 16 },
   ).start();
 
   // BUG-2 audit fix: honest wire-level served counter (see above).
   installBitswapServedCounter(helia, stats);
-
-  const node = (helia as unknown as { libp2p: Libp2p }).libp2p;
   return {
     helia: helia as unknown,
     node,

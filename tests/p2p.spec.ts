@@ -55,26 +55,36 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   await expect(pageB.getByTestId('remote-count')).toHaveText('1', { timeout: 10_000 });
 
   // fire from A; a shell should exist on A's sim. Shells can live <0.5s in
-  // headless software-WebGL, so poll with a MutationObserver instead of
-  // toHaveText polling (which misses short-lived shells ~intermittently).
-  await pageA.mouse.move(1000, 380);
-  await pageA.waitForTimeout(400);
-  const sawShell = pageA.evaluate(() => new Promise<boolean>((resolve) => {
-    const el = document.querySelector('[data-testid="shell-count"]');
-    if (!el) return resolve(false);
-    if (el.textContent !== '0') return resolve(true);
-    const obs = new MutationObserver(() => {
-      if (el.textContent !== '0') { obs.disconnect(); resolve(true); }
-    });
-    obs.observe(el, { childList: true, characterData: true, subtree: true });
-    // BUG-10: 10s was flaky under software-WebGL load (scene still
-    // streaming maze chunks); allow 30s for the shell to be observed.
-    setTimeout(() => { obs.disconnect(); resolve(el.textContent !== '0'); }, 30_000);
-  }));
-  await pageA.mouse.down();
-  await pageA.waitForTimeout(120);
-  await pageA.mouse.up();
-  await expect(sawShell).resolves.toBe(true);
+  // headless software-WebGL, so watch shell-count with a MutationObserver
+  // (same pattern as smoke.spec) instead of toHaveText polling. A SINGLE
+  // click is not enough under load: the click can land while the turret
+  // is still slewing to the aim point / scene streaming, or during the
+  // 0.38s cooldown after driving — observed live 2026-12-15 (#29953635):
+  // the mesh formed (remote-count=1 both ways) but one click never
+  // produced an observed shell in 30s. Retry the click (cooldown-paced)
+  // until the observer sees a shell, like smoke's fire loop.
+  await pageA.evaluate(() => {
+    const w = window as unknown as { __shellSeen: boolean };
+    w.__shellSeen = false;
+    const check = () => {
+      const el = document.querySelector('[data-testid="shell-count"]');
+      if (el && el.textContent !== '0') { w.__shellSeen = true; observer.disconnect(); }
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+    check();
+  });
+  let fired = false;
+  for (let attempt = 0; attempt < 6 && !fired; attempt++) {
+    await pageA.mouse.move(1000, 380);
+    await pageA.waitForTimeout(400);
+    await pageA.mouse.down();
+    await pageA.waitForTimeout(120);
+    await pageA.mouse.up();
+    fired = await pageA.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true).catch(() => false);
+    if (!fired) await pageA.waitForTimeout(600); // let cooldown elapse
+  }
+  expect(fired, 'expected a shell to be in flight after firing').toBe(true);
 
   // P0-3: peers must upgrade beyond the relay to a DIRECT browser<->
   // browser WebRTC DataChannel (relay only signals the handshake).

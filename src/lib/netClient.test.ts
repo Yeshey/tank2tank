@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, __resetDynamicBootstrapCacheForTests, fetchDynamicBootstrap, parseBootstrapJson, scrubMessagePeerIds, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, __resetDynamicBootstrapCacheForTests, circuitUpgradeAddr, fetchDynamicBootstrap, parseBootstrapJson, scrubMessagePeerIds, usableBootstrap } from './netClient';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -96,6 +96,35 @@ describe('public/bootstrap.json (BUG-13: shipped discovery file)', () => {
     const usable = usableBootstrap(parsed, 'https:');
     expect(usable.some((m) => m.includes('/webtransport/'))).toBe(true);
     expect(usable.some((m) => m.includes('/ws/p2p/'))).toBe(false);
+  });
+});
+
+// QA BUG-12 (live-proven #29953635): the direct-WebRTC upgrade dial
+// addr must put /p2p-circuit BEFORE the relay's trailing /p2p/<id>.
+// The old append (`${ma}/p2p-circuit/...`) dropped the relay PeerID
+// where circuitRelayTransport requires it and every upgrade dial
+// failed instantly; a node-level probe with the correct shape dials
+// a direct /webrtc DataChannel in seconds.
+describe('circuitUpgradeAddr (BUG-12: relay + destination PeerIDs)', () => {
+  const RELAY_ID = '12D3KooWRelayPeerIdExample00000000000000000000000';
+  const PEER = '12D3KooWPlayerPeerIdExample0000000000000000000000';
+  it('inserts /p2p-circuit/webrtc before the trailing relay PeerID', () => {
+    const base = `/ip4/127.0.0.1/tcp/14001/ws/p2p/${RELAY_ID}`;
+    expect(circuitUpgradeAddr(base, PEER)).toBe(`${base}/p2p-circuit/webrtc/p2p/${PEER}`);
+  });
+  it('works for webtransport-style bootstrap addrs (trailing /p2p/<id>)', () => {
+    const base = `/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/${RELAY_ID}`;
+    const out = circuitUpgradeAddr(base, PEER);
+    expect(out).toBe(`${base}/p2p-circuit/webrtc/p2p/${PEER}`);
+    // both PeerIDs present, in order
+    expect(out!.indexOf(RELAY_ID)).toBeLessThan(out!.indexOf('/p2p-circuit'));
+  });
+  it('appends the relay PeerID when the base lacks a trailing one', () => {
+    const base = `/ip4/127.0.0.1/tcp/14001/ws/p2p/${RELAY_ID}/extra`;
+    expect(circuitUpgradeAddr(base, PEER)).toBe(`${base}/p2p/${RELAY_ID}/p2p-circuit/webrtc/p2p/${PEER}`);
+  });
+  it('returns null when no relay PeerID exists anywhere in the base', () => {
+    expect(circuitUpgradeAddr('/ip4/127.0.0.1/tcp/14001/ws', PEER)).toBeNull();
   });
 });
 

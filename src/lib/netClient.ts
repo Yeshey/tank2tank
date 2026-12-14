@@ -240,6 +240,28 @@ const transportLabel = (remoteAddrs: readonly { toString(): string }[]): string[
   return [...labels];
 };
 
+/**
+ * Build the direct-WebRTC upgrade dial addr through a relay:
+ * `<relay-addr>/p2p-circuit/webrtc/p2p/<peer>`. Circuit-relay
+ * addrs REQUIRE both PeerIDs: the relay's BEFORE /p2p-circuit and
+ * the destination's after /webrtc. Bootstrap multiaddrs end in a
+ * trailing `/p2p/<relayId>`, so /p2p-circuit must be INSERTED
+ * before it — appending after the PeerID yields an addr the
+ * circuit-relay transport rejects outright ("did not have both
+ * relay and destination PeerIDs", proven live #29953635). If the
+ * base has no trailing /p2p/<id>, append the relay id first
+ * (extracted from the base when it contains one, else null —
+ * without a relay PeerID no valid circuit addr exists).
+ * Pure + unit-tested (BUG-12).
+ */
+export function circuitUpgradeAddr(base: string, peerIdStr: string): string | null {
+  const m = /^(.*\/p2p\/[^/]+)$/.exec(base);
+  if (m) return `${m[1]}/p2p-circuit/webrtc/p2p/${peerIdStr}`;
+  const any = /\/p2p\/([^/]+)/.exec(base);
+  if (!any) return null;
+  return `${base}/p2p/${any[1]}/p2p-circuit/webrtc/p2p/${peerIdStr}`;
+}
+
 export function readBootstrapFromQuery(): string[] {
   if (typeof window === 'undefined') return [];
   const raw = new URLSearchParams(window.location.search).get('bootstrap');
@@ -412,10 +434,12 @@ export function createNetClient(
       if (addrs.size === 0) return; // no targets yet; retry later
       upgradeAttempts.set(peerIdStr, Date.now());
       for (const a of addrs) {
+        console.info('[netClient] upgrade dial ->', a.slice(0, 160));
         void node.dial(multiaddr(a), { signal: AbortSignal.timeout(20_000) })
           .then(() => refreshPeers())
           .catch((e) => {
             const msg = e instanceof Error ? e.message : String(e);
+            console.info('[netClient] upgrade dial failed:', a.slice(0, 80), msg.slice(0, 180));
             emit({ error: `webrtc upgrade dial failed: ${msg.slice(0, 140)}` });
           });
       }
@@ -433,10 +457,30 @@ export function createNetClient(
       })
       .catch(() => undefined)
       .finally(() => {
-        for (const ma of bootstrapList) addrs.add(`${ma}/p2p-circuit/webrtc/p2p/${peerIdStr}`);
+        // BUG-12 root cause (live-proven 2026-12-15, #29953635): the
+        // old `${bootstrapMa}/p2p-circuit/webrtc/p2p/<peer>` append
+        // put /p2p-circuit AFTER the relay PeerID segment, dropping
+        // the relay id circuitRelayTransport requires before it —
+        // every upgrade dial failed instantly ("did not have both
+        // relay and destination PeerIDs") while a node-level probe
+        // with the correct shape dials a direct /webrtc
+        // DataChannel in seconds. Pure helper `circuitUpgradeAddr`
+        // (unit-tested) owns the surgery.
+        for (const ma of bootstrapList) {
+          const u = circuitUpgradeAddr(ma, peerIdStr);
+          if (u) addrs.add(u);
+        }
         for (const ma of node!.getMultiaddrs()) {
           const s = ma.toString();
-          if (s.includes('/p2p-circuit')) addrs.add(`${s}/webrtc/p2p/${peerIdStr}`);
+          // Our own reservation addr already ends
+          // `…/p2p-circuit/p2p/<us>` — the destination form wants
+          // `…/p2p-circuit/webrtc/p2p/<peer>`: insert /webrtc before
+          // the trailing /p2p/<us> (the old `${s}/webrtc/…` appended
+          // AFTER our own peerId, equally malformed).
+          if (s.includes('/p2p-circuit') && !s.includes('/p2p-circuit/webrtc')) {
+            const fixed = s.replace(/\/p2p\/[^/]+$/, `/webrtc/p2p/${peerIdStr}`);
+            if (fixed !== s) addrs.add(fixed);
+          }
         }
         doDial();
       });
@@ -494,17 +538,16 @@ export function createNetClient(
           }),
         },
       };
-      // BUG-2: mount Helia+Bitswap on this exact libp2p config so the
-      // browser seeds game blocks P2P. Any Helia failure degrades to a
-      // plain libp2p node — gameplay must never depend on IPFS seeding.
-      let heliaHandle: IpfsSeedHandle | null = null;
-      try {
-        heliaHandle = await startIpfsSeed(libp2pOptions, ipfsStats);
-        node = heliaHandle.node;
-        ipfsHandleRef.current = heliaHandle;
-      } catch {
-        node = await createLibp2p(libp2pOptions);
-      }
+      // BUG-15 (QA @3d68165 suspect #1): create + START the plain
+      // libp2p node FIRST and register dial/discovery/pubsub wiring
+      // immediately — Helia mounts onto this same running node in the
+      // background at the end of start() (startIpfsSeed(node, ...)).
+      // Awaiting full Helia startup here (dynamic imports + IDB open +
+      // mixins) delayed peer:connect registration and the first
+      // bootstrap dial by 20-50s under host load, and two-peer meshes
+      // timed out 4/4. If Helia later fails, gameplay keeps running
+      // on this node — IPFS seeding is best-effort by design.
+      node = await createLibp2p(libp2pOptions);
 
       node.addEventListener('peer:connect', () => {
         refreshPeers();
@@ -607,17 +650,23 @@ export function createNetClient(
       emit({ peerId: node.peerId.toString() });
       refreshPeers();
 
-      // BUG-2: populate + pin + announce the page CID DAG in the
-      // background (same-origin Kubo gateway), then serve it over
-      // Bitswap to connected peers. No-op off /ipfs/ origins.
-      if (ipfsHandleRef.current && typeof window !== 'undefined') {
-        const pageCid = pageCidFromLocation(window.location);
-        if (pageCid) {
-          void seedCurrentPage(ipfsHandleRef.current.helia, ipfsStats, pageCid)
-            .then(() => refreshPeers())
-            .catch(() => undefined);
-        }
-      }
+      // BUG-15: Helia/Bitswap now mounts onto the ALREADY-RUNNING node
+      // above, in the background — discovery/dial/pubsub started
+      // seconds ago and are unaffected if this is slow or fails.
+      // seedCurrentPage runs only once the handle lands (it needs a
+      // live Helia), chained off the same promise.
+      void startIpfsSeed(node, ipfsStats)
+        .then((handle) => {
+          if (stopped) { void handle.stop().catch(() => undefined); return; }
+          ipfsHandleRef.current = handle;
+          const pageCid = typeof window !== 'undefined' ? pageCidFromLocation(window.location) : null;
+          if (pageCid) {
+            void seedCurrentPage(handle.helia, ipfsStats, pageCid)
+              .then(() => refreshPeers())
+              .catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
     },
 
     async stop() {

@@ -1254,3 +1254,139 @@ test('mobile 390x844 mid-screen stick-right drives right-screen (no clamp bias)'
   const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
   expect(real, real.join('\n')).toEqual([]);
 });
+
+// LANDSCAPE MID-SCREEN FLOATING PROOFS (#29953648): #29953646/#29953647
+// proved full-height floating spawns + raw-point deflection in PORTRAIT
+// only. Landscape has its own clamp inputs (base 96px, hudClearBottom
+// 196 on a 390px-tall frame -> minOriginY 194): a landscape-only wiring
+// regression (wrong hudClearBottom fed, origin-relative deflection
+// reverting in the landscape mount, FIRE centre swallowing the spawn)
+// would pass every portrait proof and the corner-spawn landscape tests.
+// Mid-arena left-half thumb (90,120): old shallow band could never spawn
+// there (148px band top ~242); the clamped origin (~242) must clear the
+// live HP/hint row, deflect from the RAW point, and drive up-screen.
+// Fresh page per gesture (CDP touchEnd ends ALL points).
+test.describe('mobile 844x390 mid-screen floating sticks', () => {
+  test.use({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+
+  test('mobile 844x390 mid-screen thumb spawns floating stick below HUD and drives up-screen', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+    await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+    await page.getByPlaceholder('Tank Commander').fill('LandMidTank');
+    await page.getByRole('button', { name: 'Start Game' }).tap();
+    await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+    const poseOf = () => page.evaluate(() => {
+      const w = window as unknown as {
+        __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+        __tank2tankCamera?: { offset: number[] };
+      };
+      return { p: w.__tank2tankPlayerPose?.() ?? null, off: w.__tank2tankCamera?.offset ?? null };
+    });
+    await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+    const before = await poseOf();
+    const yawDeg = Math.abs(((before.p!.hullYaw * 180) / Math.PI) % 360);
+    expect(Math.abs(yawDeg - 180), `landscape mid-screen assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
+    // Mid-arena LEFT-half thumb (90,120): inside the old dead zone
+    // (148px band top was y~242). Deflect straight up (-38px travel).
+    await touch([{ id: 110, x: 90, y: 120 }], 'touchStart');
+    await touch([{ id: 110, x: 90, y: 82 }], 'touchMove');
+    await expect.poll(() => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean } } }).__tank2tankTouchInput;
+      return t ? t.drive.active : false;
+    }), { timeout: 5_000 }).toBe(true);
+    // Spawned base: clamped just below the lifted HP/hint row (on a
+    // 844x390 frame the row sits ~194 from the bottom, so centre ~242);
+    // its TOP must clear the live HP pill bottom edge, and the centre
+    // must sit far above the idle corner ghost (~294).
+    const spawned = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="drive-stick"]');
+      const hp = document.querySelector('[data-testid="hp-pill"]');
+      if (!el || !hp) return null;
+      const r = el.getBoundingClientRect(); const h = hp.getBoundingClientRect();
+      return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, top: r.top, hpBottom: h.bottom, w: r.width, h: r.height };
+    });
+    expect(spawned, 'drive stick missing after landscape mid-screen touch').not.toBeNull();
+    expect(spawned!.w, `landscape drive base must be the shrunk 96px (got ${spawned!.w.toFixed(0)})`).toBeGreaterThanOrEqual(95);
+    expect(spawned!.top, `landscape mid-screen spawn covers the HP row (stick top ${spawned!.top.toFixed(0)} vs HP bottom ${spawned!.hpBottom.toFixed(0)})`).toBeGreaterThanOrEqual(spawned!.hpBottom - 1);
+    expect(spawned!.cy, `landscape mid-screen thumb did not spawn a floating stick (centre y=${spawned!.cy.toFixed(0)}; idle ghost ~294, clamped spawn ~242)`).toBeLessThan(275);
+    await expectFloatingSticksClearHud(page);
+    await page.waitForTimeout(1500);
+    const after = await poseOf();
+    expect(after.p && after.off, 'landscape mid-screen pose/camera missing').toBeTruthy();
+    const dx = after.p!.x - before.p!.x;
+    const dz = after.p!.z - before.p!.z;
+    const travel = Math.hypot(dx, dz);
+    const gl = Math.hypot(after.off![0], after.off![2]) || 1;
+    const alongUp = dx * (-after.off![0] / gl) + dz * (-after.off![2] / gl);
+    expect(travel, `tank barely moved from landscape mid-screen spawn (travel=${travel.toFixed(2)}u)`).toBeGreaterThan(2);
+    expect(alongUp, `landscape mid-screen stick-up did not drive up-screen (alongUp=${alongUp.toFixed(2)} travel=${travel.toFixed(2)})`).toBeGreaterThan(0.5 * travel);
+    await page.screenshot({ path: 'test-results/mobile-land-mid-screen-spawn-844x390.png' });
+    await touch([{ id: 110, x: 90, y: 82 }], 'touchEnd');
+    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    expect(real, real.join('\n')).toEqual([]);
+  });
+
+  // LANDSCAPE CLAMP-BIAS FIDELITY (#29953647 landscape twin): pushing
+  // RIGHT from a clamped mid-arena spawn must read pure right. A
+  // landscape-restore of clamped-origin deflection reads up-right
+  // (clamp offset ~122px >> 38px travel -> y ~ -0.95).
+  test('mobile 844x390 mid-screen stick-right drives right-screen (no clamp bias)', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+    await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+    await page.getByPlaceholder('Tank Commander').fill('LandMidRight');
+    await page.getByRole('button', { name: 'Start Game' }).tap();
+    await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+    const poseOf = () => page.evaluate(() => {
+      const w = window as unknown as {
+        __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+        __tank2tankCamera?: { offset: number[] };
+      };
+      return { p: w.__tank2tankPlayerPose?.() ?? null, off: w.__tank2tankCamera?.offset ?? null };
+    });
+    await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+    const before = await poseOf();
+    // Mid-arena LEFT-half thumb (90,120) -> clamped visual spawn below
+    // the HP row (~242). Push RIGHT (+38px = full landscape travel).
+    await touch([{ id: 111, x: 90, y: 120 }], 'touchStart');
+    await touch([{ id: 111, x: 128, y: 120 }], 'touchMove');
+    await expect.poll(() => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean } } }).__tank2tankTouchInput;
+      return t ? t.drive.active : false;
+    }), { timeout: 5_000 }).toBe(true);
+    const vec = await page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { x: number; y: number } } }).__tank2tankTouchInput;
+      return t ? { x: t.drive.x, y: t.drive.y } : null;
+    });
+    expect(vec, 'landscape drive vector missing').not.toBeNull();
+    expect(vec!.x, `landscape mid-screen stick-right vector not right-dominant (x=${vec!.x.toFixed(2)} y=${vec!.y.toFixed(2)}; clamped-origin reads up-dominant)`).toBeGreaterThan(0.7);
+    expect(Math.abs(vec!.y), `landscape mid-screen stick-right vector biased up-screen (y=${vec!.y.toFixed(2)}; clamped-origin ~-0.95)`).toBeLessThan(0.3);
+    await expectFloatingSticksClearHud(page);
+    await page.waitForTimeout(1500);
+    const after = await poseOf();
+    expect(after.p && after.off, 'landscape mid-screen-right pose/camera missing').toBeTruthy();
+    const dx = after.p!.x - before.p!.x;
+    const dz = after.p!.z - before.p!.z;
+    const travel = Math.hypot(dx, dz);
+    const gl = Math.hypot(after.off![0], after.off![2]) || 1;
+    const alongRight = dx * (after.off![2] / gl) + dz * (-after.off![0] / gl);
+    expect(travel, `tank barely moved from landscape mid-screen stick-right (travel=${travel.toFixed(2)}u)`).toBeGreaterThan(2);
+    expect(alongRight, `landscape mid-screen stick-right did not drive right-screen (alongRight=${alongRight.toFixed(2)} travel=${travel.toFixed(2)}; clamp-biased stick reads up-screen)`).toBeGreaterThan(0.5 * travel);
+    await page.screenshot({ path: 'test-results/mobile-land-mid-screen-right-844x390.png' });
+    await touch([{ id: 111, x: 128, y: 120 }], 'touchEnd');
+    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    expect(real, real.join('\n')).toEqual([]);
+  });
+});

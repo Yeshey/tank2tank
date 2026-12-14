@@ -173,11 +173,27 @@ export async function startIpfsSeed(
 
   const counted = countingBlockstore(blockstore, stats) as never;
   const gatewayOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+  // BUG-2 root cause #5 (live-proven 2026-12-14): the trustless-gateway
+  // broker filters providers through `filterNonHTTPMultiaddrs`
+  // (@helia/trustless-gateway-client utils.js) with defaults
+  // `allowInsecure=false, allowLocal=false` — an http:// or loopback
+  // same-origin gateway (Kubo :8181 http, Tailscale :8452 https to a
+  // private name) is FILTERED OUT before any fetch, so every walk
+  // block dies with LoadBlockFailedError and fetched stays 0. The
+  // recGateways fallback router returns the same-origin URL as a
+  // multiaddr provider, which the filter then drops. Passing
+  // allowInsecure+allowLocal through withHTTP's init (forwarded to
+  // trustlessGatewayBlockBroker) admits ONLY that same-origin gateway
+  // — no other gateway URLs are configured (delegatedRouters empty),
+  // so no third party gains trust. On public https gateways these
+  // flags are no-ops (https+public already passes the filter).
   const helia = await withBitswap(
     withLibp2pLight(
       withHTTP(createHeliaLight({ blockstore: counted, datastore: datastore as never }), {
         recursiveGateways: gatewayOrigin ? [gatewayOrigin] : [],
         delegatedRouters: [],
+        allowInsecure: true,
+        allowLocal: true,
       }),
       libp2pOptions as never,
     ),
@@ -291,21 +307,38 @@ export async function seedCurrentPage(
       walked.push(cid);
       const children: InstanceType<typeof CID>[] = [];
       let lsYielded = false;
+      let lsFailed = false;
       try {
         for await (const entry of fs.ls(cid, { signal: AbortSignal.timeout(90_000) })) {
           lsYielded = true;
           // Recurse into every yielded CID: a directory yields its
           // children; a file/raw yields ITSELF (unixfs exporter
-          // semantics) — the recursive walk then cat-drains it.
+          // semantics) — handled by the cat-drain below, NOT recursion.
           if (entry.cid.toString() !== cid.toString()) children.push(entry.cid);
         }
-      } catch (e) { /* not a listable node — fall through to cat */ console.info('[ipfsSeed] ls failed', cid.toString().slice(0, 12), e instanceof Error ? e.name : '?');
+      } catch (e) { lsFailed = true; /* not a listable node — fall through to cat */ console.info('[ipfsSeed] ls failed', cid.toString().slice(0, 12), e instanceof Error ? e.name : '?');
       }
       if (children.length > 0) {
         // Fan out siblings: gateway block fetches are independent and
         // sequential recursion took minutes for a 50-block build.
         await Promise.all(children.map((c) => walk(c, depth + 1)));
-      } else if (!lsYielded) {
+      } else if (lsYielded || lsFailed) {
+        // BUG-2 root cause (live-proven 2026-12-14 against installed
+        // @helia/unixfs ls.js): ls() on a non-directory YIELDS THE NODE
+        // ITSELF (type 'file'/'raw') and nothing else — so
+        // children.length===0 here. The old code only cat-drained when
+        // ls yielded NOTHING, so every file skipped the drain: ls
+        // stored only the file's root (unixfs metadata) block, never
+        // its data-chunk blocks. Peers could fetch index.html but not
+        // the multi-chunk JS assets — served stayed ~0 for the big
+        // blocks, and only the time-boxed pin walk partially fetched
+        // chunks afterwards. Cat-draining a self-yielded file (and
+        // any ls-failed leaf) forces every chunk through the gateway
+        // broker into the blockstore; incoming Bitswap wantlists then
+        // serve chunk CIDs from the store without needing them in
+        // the announce list (peers ask for them after parsing the
+        // file root block's links). Empty directories yield zero
+        // entries without failing — skipped here, correctly.
         try {
           for await (const chunk of fs.cat(cid, { signal: AbortSignal.timeout(90_000) })) { void chunk; /* drain: forces block fetch + store */ }
         } catch { /* directory/odd node: ls above already walked it */ }

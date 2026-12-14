@@ -382,6 +382,11 @@ export function GameScene({ playerName }: GameSceneProps) {
     const key = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         e.preventDefault();
+        // Ignore key-repeat: the OS refires keydown ~30x/s while held,
+        // and fire()'s cooldown tap alone would turn a held spacebar
+        // into a permanent full-auto stream + page scroll attempts.
+        // One press = one shot command; the cooldown owns cadence.
+        if (e.repeat) return;
         fireRef.current();
       }
     };

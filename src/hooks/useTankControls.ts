@@ -27,13 +27,28 @@ export function useTankControls(
     if (!enabled) return;
     const down = (e: KeyboardEvent) => { keysPressed.current[e.key.toLowerCase()] = true; };
     const up = (e: KeyboardEvent) => { keysPressed.current[e.key.toLowerCase()] = false; };
+    // Focus lost before keyup (Alt-Tab to another app, incoming call,
+    // screen-reader jump): the keyup is never delivered, so a latched
+    // drive key would pin the tank at full throttle forever. Clear
+    // every latched key on blur / tab-hidden — it is a no-op in normal
+    // focused play and the correct fail-safe: no input seen, no drive.
+    const clearAll = () => { keysPressed.current = {}; };
+    const onVisibility = () => { if (document.visibilityState === 'hidden') clearAll(); };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', clearAll);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', clearAll);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [enabled]);
+
+  // Unmount (or the alive gate drops): never leave latched keys behind
+  // for a remount to resurrect as phantom throttle.
+  useEffect(() => () => { keysPressed.current = {}; }, []);
 
   const updateMovement = useCallback((delta: number) => {
     const rb = rigidBodyRef.current;

@@ -104,6 +104,39 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   expect(sunRig!.lightPosition[0] - sunRig!.targetPosition[0]).toBe(10); // SUN_OFFSET.x
   expect(sunRig!.lightPosition[2] - sunRig!.targetPosition[2]).toBe(6); // SUN_OFFSET.z
 
+  // Stale-key fail-safe (#29953591): a keyup lost to blur must not
+  // leave the tank pinned at full throttle. Hold W, let it move off
+  // spawn, then dispatch blur WITHOUT keyup — the latched key must
+  // clear (useTankControls blur/visibilitychange reset) and the tank
+  // must brake to a stop instead of driving on indefinitely. If the
+  // latch survived, the tank keeps accelerating and travels far past
+  // the post-blur snapshot; a cleared latch brakes it out (no force,
+  // damping) so displacement settles well under the driven distance.
+  await page.keyboard.down('w');
+  await page.waitForFunction(
+    () => {
+      const rig = (window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } }).__tank2tankSunRig;
+      return !!rig && (Math.abs(rig.targetPosition[0]) > 6 || Math.abs(rig.targetPosition[2]) > 6);
+    },
+    { timeout: 30_000 },
+  );
+  const readRig = () => page.evaluate(() => {
+    const rig = (window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } }).__tank2tankSunRig;
+    return rig ? [...rig.targetPosition] : null;
+  });
+  const beforeBlur = await readRig();
+  expect(beforeBlur, 'sun rig missing before blur phase').not.toBeNull();
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.waitForTimeout(1200);
+  const afterBlur = await readRig();
+  expect(afterBlur, 'sun rig missing after blur phase').not.toBeNull();
+  const blurTravel = Math.hypot(afterBlur![0] - beforeBlur![0], afterBlur![2] - beforeBlur![2]);
+  // Under a latched W the tank reaches MAX_LINEAR_VELOCITY (12 u/s) and
+  // covers ~14u in this window; brake+damping stops it in ~1-2u. 6u
+  // separates the two regimes with margin for SwiftShader frame slack.
+  expect(blurTravel, `tank kept driving after lost-focus keyup (travel=${blurTravel.toFixed(1)}u)`).toBeLessThan(6);
+  await page.keyboard.up('w'); // in case the blur never cleared it, don't leak into later phases
+
   mkdirSync('docs/screenshots', { recursive: true });
   await page.screenshot({ path: 'docs/screenshots/latest.png' });
 

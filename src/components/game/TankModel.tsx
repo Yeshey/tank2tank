@@ -1,6 +1,9 @@
-import { forwardRef } from 'react';
+import { forwardRef, useMemo } from 'react';
 import * as THREE from 'three';
-import { RoundedBox } from '@react-three/drei';
+import {
+  pooledRoundedBoxGeometry, pooledCylinderGeometry,
+  pooledStandardMaterial, pooledBasicMaterial,
+} from '../../helpers/pooledGeometry';
 import {
   BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_EDGE_RADIUS, BODY_SMOOTHNESS,
   TURRET_RADIUS, TURRET_HEIGHT, BARREL_RADIUS, BARREL_LENGTH, BARREL_COLOR, MUZZLE_BORE_COLOR,
@@ -32,30 +35,41 @@ interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
 
 /** Toy-like rounded tank per docs/reference/arena-view.jpg:
  *  rounded hull, charcoal treads with 5 road wheels/side, rounded turret,
- *  cylindrical barrel with hollow muzzle. */
+ *  cylindrical barrel with hollow muzzle. All geometries/materials are
+ *  process-lifetime pooled (#29953664 Lane 1) — identical parameters to the
+ *  old drei/JSX minting, shared across the local + remote tanks instead of
+ *  ~26 fresh allocations per mount; never disposed (see pooledGeometry.ts). */
 export const TankModel = forwardRef<THREE.Group, TankModelProps>(
-  ({ turretRef, muzzleRef, barrelRef, wheelRefs, color = TANK_HULL_COLOR, ...props }, ref) => (
+  ({ turretRef, muzzleRef, barrelRef, wheelRefs, color = TANK_HULL_COLOR, ...props }, ref) => {
+    const geos = useMemo(() => ({
+      hull: pooledRoundedBoxGeometry(BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_SMOOTHNESS, BODY_EDGE_RADIUS),
+      tread: pooledRoundedBoxGeometry(TREAD_THICKNESS, TREAD_HEIGHT, TREAD_LENGTH, TREAD_SMOOTHNESS, TREAD_EDGE_RADIUS),
+      turret: pooledRoundedBoxGeometry(TURRET_RADIUS * TURRET_WIDTH_FACTOR, TURRET_HEIGHT, TURRET_RADIUS * TURRET_DEPTH_FACTOR, TURRET_SMOOTHNESS, TURRET_EDGE_RADIUS),
+      wheel: pooledCylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_SEGMENTS),
+      hub: pooledCylinderGeometry(WHEEL_HUB_RADIUS, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS),
+      barrel: pooledCylinderGeometry(BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH, BARREL_SEGMENTS),
+      bore: pooledCylinderGeometry(BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS),
+    }), []);
+    const mats = useMemo(() => ({
+      hull: pooledStandardMaterial({ color, metalness: HULL_METALNESS, roughness: HULL_ROUGHNESS }),
+      tread: pooledStandardMaterial({ color: TREAD_COLOR, metalness: TREAD_METALNESS, roughness: TREAD_ROUGHNESS }),
+      turret: pooledStandardMaterial({ color, metalness: TURRET_METALNESS, roughness: TURRET_ROUGHNESS }),
+      wheel: pooledStandardMaterial({ color: WHEEL_COLOR, metalness: WHEEL_METALNESS, roughness: WHEEL_ROUGHNESS }),
+      hub: pooledStandardMaterial({ color: WHEEL_HUB_COLOR, metalness: WHEEL_HUB_METALNESS, roughness: WHEEL_HUB_ROUGHNESS }),
+      barrel: pooledStandardMaterial({ color: BARREL_COLOR, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
+      bore: pooledBasicMaterial({ color: MUZZLE_BORE_COLOR }),
+    }), [color]);
+    return (
     <group ref={ref} {...props}>
-      <RoundedBox
-        args={[BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH]}
-        radius={BODY_EDGE_RADIUS}
-        smoothness={BODY_SMOOTHNESS}
-        castShadow receiveShadow
-      >
-        <meshStandardMaterial color={color} metalness={HULL_METALNESS} roughness={HULL_ROUGHNESS} />
-      </RoundedBox>
+      <mesh geometry={geos.hull} material={mats.hull} castShadow receiveShadow />
 
       {/* Treads + 5 road wheels per side */}
       {[-1, 1].map((side) => (
         <group key={side}>
-          <RoundedBox
-            args={[TREAD_THICKNESS, TREAD_HEIGHT, TREAD_LENGTH]}
-            radius={TREAD_EDGE_RADIUS} smoothness={TREAD_SMOOTHNESS}
+          <mesh geometry={geos.tread} material={mats.tread}
             position={[side * (BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - TREAD_CENTER_INSET), WHEEL_Y_OFFSET - TREAD_Y_DROP, 0]}
             castShadow receiveShadow
-          >
-            <meshStandardMaterial color={TREAD_COLOR} metalness={TREAD_METALNESS} roughness={TREAD_ROUGHNESS} />
-          </RoundedBox>
+          />
           {WHEEL_ZS.map((z, wheelIndex) => (
             // Ref: pale disc + dark hub cap on the charcoal tread. Both
             // cylinders share the wheel centre (hub thicker, so its cap
@@ -65,14 +79,8 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             // cylinder-axis alignment (rotation.z = 90deg).
             <group key={`${side}-${z}`} ref={wheelRefs?.[((side + 1) / 2) * WHEEL_ZS.length + wheelIndex]} position={[side * (WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET), WHEEL_Y_OFFSET, z]}>
              <group rotation={[0, 0, Math.PI / 2]}>
-              <mesh castShadow>
-                <cylinderGeometry args={[WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_SEGMENTS]} />
-                <meshStandardMaterial color={WHEEL_COLOR} metalness={WHEEL_METALNESS} roughness={WHEEL_ROUGHNESS} />
-              </mesh>
-              <mesh castShadow>
-                <cylinderGeometry args={[WHEEL_HUB_RADIUS, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS]} />
-                <meshStandardMaterial color={WHEEL_HUB_COLOR} metalness={WHEEL_HUB_METALNESS} roughness={WHEEL_HUB_ROUGHNESS} />
-              </mesh>
+              <mesh geometry={geos.wheel} material={mats.wheel} castShadow />
+              <mesh geometry={geos.hub} material={mats.hub} castShadow />
              </group>
             </group>
           ))}
@@ -89,31 +97,20 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             on fire springs back with overshoot). Origin at the turret
             centre so the barrel pivots where it leaves the turret. */}
        <group ref={barrelRef}>
-        <RoundedBox
-          args={[TURRET_RADIUS * TURRET_WIDTH_FACTOR, TURRET_HEIGHT, TURRET_RADIUS * TURRET_DEPTH_FACTOR]}
-          radius={TURRET_EDGE_RADIUS} smoothness={TURRET_SMOOTHNESS}
-          castShadow receiveShadow
-        >
-          <meshStandardMaterial color={color} metalness={TURRET_METALNESS} roughness={TURRET_ROUGHNESS} />
-        </RoundedBox>
-        <mesh castShadow position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH, BARREL_SEGMENTS]} />
-          <meshStandardMaterial color={BARREL_COLOR} metalness={BARREL_METALNESS} roughness={BARREL_ROUGHNESS} />
-        </mesh>
+        <mesh geometry={geos.turret} material={mats.turret} castShadow receiveShadow />
+        <mesh geometry={geos.barrel} material={mats.barrel} castShadow position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]} />
         {/* hollow muzzle bore */}
-        <mesh
+        <mesh geometry={geos.bore} material={mats.bore}
           position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET - BARREL_LENGTH / 2 - MUZZLE_BORE_INSET]}
           rotation={[Math.PI / 2, 0, 0]}
-        >
-          <cylinderGeometry args={[BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS]} />
-          <meshBasicMaterial color={MUZZLE_BORE_COLOR} />
-        </mesh>
+        />
         <group ref={muzzleRef ?? undefined} position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET - BARREL_LENGTH / 2]} />
        </group>
        </group>
       </group>
       {props.children}
     </group>
-  ),
+    );
+  },
 );
 TankModel.displayName = 'TankModel';

@@ -88,7 +88,7 @@ export const IMPACT_BURST_MAX = 16;
 /** Impact colours live here (not in Shells.tsx) so unit tests assert the
  *  REAL values the renderer uses — the #29953561 test asserted only lifetimes
  *  while claiming wall bursts were amber (QA BUG-14 false-confidence note).
- *  Wall amber #f5a623 reads on #d9dde2 grey walls; tank red #e74c3c on hulls. */
+ *  Wall amber #f5a623 reads on the grey walls; tank red #e74c3c on hulls. */
 export const BURST_WALL_COLOR = '#f5a623';
 export const BURST_TANK_COLOR = '#e74c3c';
 export const BURST_DEFAULT_COLOR = '#ffb347';
@@ -674,7 +674,13 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // Maze walls: deterministic generator in src/lib/maze.ts (legacy random-wall
 // constants removed)
 // =====================================================================
-export const WALL_COLOR = '#d9dde2'; // Light studio grey (matches reference)
+// Medium-light studio grey. QA @ca83ceb P3: the old #d9dde2 was lighter than
+// the floor grid lines (#d3d8de) and only ~0.28 luminance below the white
+// clear colour, so walls washed into the floor at overview zoom — reference
+// walls are a clearly darker grey than its white tiles. #adb4be sits ~0.5
+// below white and below the grid, while staying light (ordering pinned by
+// unit test in constants.test.ts).
+export const WALL_COLOR = '#adb4be';
 
 // =====================================================================
 // Mini-map (NEW)

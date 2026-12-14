@@ -1172,7 +1172,14 @@ export function createNetClient(
     }
     for (const ma of node.getMultiaddrs()) {
       const s = ma.toString();
-      if (s.includes('/p2p-circuit') && !s.includes('/p2p-circuit/webrtc')) {
+      // #29953670 (own-reservation twin of #29953669): our advertised
+      // circuit addr derives from whichever relay reservation landed —
+      // gate it by the same underlay predicate so a WT-underlay
+      // reservation form can never become an upgrade dial target on a
+      // WT-less browser (the `isDirectUpgradeAddr` peerstore leg and
+      // target-1 leg were already gated; this own-addr leg was the last
+      // ungated one). Pure string check on the underlay prefix.
+      if (s.includes('/p2p-circuit') && !s.includes('/p2p-circuit/webrtc') && isCircuitListenUnderlayDialable(s, browserCaps)) {
         pushAddr(s.replace(/\/p2p\/[^/]+$/, `/webrtc/p2p/${peerIdStr}`));
       }
     }

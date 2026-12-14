@@ -1257,6 +1257,22 @@ const TOUCH_STICK_DEADZONE = 0.12;
 export const TOUCH_FLOAT_ZONE_PX = 176;
 export const TOUCH_FLOAT_ZONE_LANDSCAPE_PX = 148;
 
+/** Portrait touch-control geometry (#29953645): the single source for the
+ *  stick base/travel, thumb knob and FIRE button sizes. `touchLayoutCss`
+ *  (portrait branch) and `TouchControls`' prop defaults both consume
+ *  these — they previously restated 128/52/96 privately in each place,
+ *  so a portrait retune in one silently drifted from the other (the
+ *  E2E only ever sees GameScene's `touchLayoutCss` values). Landscape
+ *  sticks shrink to fit the 390px-tall frame (same names, _LANDSCAPE).
+ *  The knob keeps its portrait proportion of the base at any size
+ *  (see the `knobPx` derivation in TouchControls). */
+export const TOUCH_STICK_BASE_PX = 128;
+export const TOUCH_STICK_TRAVEL_PX = 52;
+export const TOUCH_KNOB_PX = 54;
+export const TOUCH_FIRE_BUTTON_PX = 96;
+export const TOUCH_STICK_BASE_PX_LANDSCAPE = 96;
+export const TOUCH_STICK_TRAVEL_PX_LANDSCAPE = 38;
+
 /** Top edge (viewport y) of a floating stick base spawned at the very
  *  TOP of its zone: `viewportHeight - zonePx - basePx/2` (the zone's
  *  top touch lands at y = H-zonePx; origin clamping only insets by
@@ -1533,9 +1549,9 @@ export function touchLayoutCss(probe?: {
     // above FIRE must all fit without touching the sticks or each other.
     return {
       landscape: true,
-      stickBasePx: 96,
-      stickTravelPx: 38,
-      firePx: 96,
+      stickBasePx: TOUCH_STICK_BASE_PX_LANDSCAPE,
+      stickTravelPx: TOUCH_STICK_TRAVEL_PX_LANDSCAPE,
+      firePx: TOUCH_FIRE_BUTTON_PX,
       radarSizePx: 80,
       scoreboardMinWidthPx: 132,
       hpBottomPx: 196,
@@ -1550,9 +1566,9 @@ export function touchLayoutCss(probe?: {
   }
   return {
     landscape: false,
-    stickBasePx: 128,
-    stickTravelPx: 52,
-    firePx: 96,
+    stickBasePx: TOUCH_STICK_BASE_PX,
+    stickTravelPx: TOUCH_STICK_TRAVEL_PX,
+    firePx: TOUCH_FIRE_BUTTON_PX,
     radarSizePx: 104,
     scoreboardMinWidthPx: 118,
     hpBottomPx: 280,

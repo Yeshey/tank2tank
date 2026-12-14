@@ -95,6 +95,12 @@ import {
   touchLayoutCss,
   TOUCH_FLOAT_ZONE_PX,
   TOUCH_FLOAT_ZONE_LANDSCAPE_PX,
+  TOUCH_STICK_BASE_PX,
+  TOUCH_STICK_TRAVEL_PX,
+  TOUCH_KNOB_PX,
+  TOUCH_FIRE_BUTTON_PX,
+  TOUCH_STICK_BASE_PX_LANDSCAPE,
+  TOUCH_STICK_TRAVEL_PX_LANDSCAPE,
   floatingStickTopPx,
   touchAimDirection,
   screenRelativeDriveAxes,
@@ -2021,5 +2027,42 @@ describe('tank physics/placement single-source (#29953644 Lane 1)', () => {
     const c = read('src/constants.ts');
     expect(c).not.toMatch(/WHEEL_THICKNESS \+ 0\.04;/);
     expect(c).not.toMatch(/BARREL_LENGTH \/ 2 - 0\.12\)/);
+  });
+});
+
+describe('touch-control geometry single-source (#29953645 Lane 1)', () => {
+  it('literals are byte-identical to the former private values', () => {
+    expect(TOUCH_STICK_BASE_PX).toBe(128);
+    expect(TOUCH_STICK_TRAVEL_PX).toBe(52);
+    expect(TOUCH_KNOB_PX).toBe(54);
+    expect(TOUCH_FIRE_BUTTON_PX).toBe(96);
+    expect(TOUCH_STICK_BASE_PX_LANDSCAPE).toBe(96);
+    expect(TOUCH_STICK_TRAVEL_PX_LANDSCAPE).toBe(38);
+    // both orientations share the one >=96px FIRE thumb target
+    const p = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });
+    const l = touchLayoutCss({ viewportWidthPx: 844, viewportHeightPx: 390 });
+    expect(p.stickBasePx).toBe(TOUCH_STICK_BASE_PX);
+    expect(p.stickTravelPx).toBe(TOUCH_STICK_TRAVEL_PX);
+    expect(p.firePx).toBe(TOUCH_FIRE_BUTTON_PX);
+    expect(l.stickBasePx).toBe(TOUCH_STICK_BASE_PX_LANDSCAPE);
+    expect(l.stickTravelPx).toBe(TOUCH_STICK_TRAVEL_PX_LANDSCAPE);
+    expect(l.firePx).toBe(TOUCH_FIRE_BUTTON_PX);
+  });
+  it('touchLayoutCss + TouchControls consume the names — no restated geometry (#29953645)', () => {
+    const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    const tc = read('src/components/ui/TouchControls.tsx');
+    for (const n of ['TOUCH_STICK_BASE_PX', 'TOUCH_STICK_TRAVEL_PX', 'TOUCH_KNOB_PX', 'TOUCH_FIRE_BUTTON_PX']) {
+      expect(tc, `TouchControls must consume ${n}`).toContain(n);
+    }
+    expect(tc).not.toMatch(/const STICK_RADIUS_PX = 52;/);
+    expect(tc).not.toMatch(/const KNOB_PX = 54;/);
+    expect(tc).not.toMatch(/const BASE_PX = 128;/);
+    expect(tc).not.toMatch(/firePx = 96/);
+    const c = read('src/constants.ts');
+    // the layout branches must not restate the raw geometry any more
+    expect(c).not.toMatch(/stickBasePx: 128,/);
+    expect(c).not.toMatch(/stickTravelPx: 52,/);
+    expect(c).not.toMatch(/stickBasePx: 96,/);
+    expect(c).not.toMatch(/stickTravelPx: 38,/);
   });
 });

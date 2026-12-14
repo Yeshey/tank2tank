@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { touchInput, resetTouchInput } from '../../helpers/touchInput';
-import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_LABEL_COLOR, FIRE_BUTTON_TEXT_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BORDER_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
+import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_BASE_PX, TOUCH_STICK_TRAVEL_PX, TOUCH_KNOB_PX, TOUCH_FIRE_BUTTON_PX, TOUCH_STICK_LABEL_COLOR, FIRE_BUTTON_TEXT_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BORDER_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
 
 /**
  * Floating multi-touch twin thumbsticks + FIRE button (human playtest
@@ -31,9 +31,12 @@ import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX, TOUC
  * (tank alive) — `enabled=false` force-releases everything.
  */
 
-const STICK_RADIUS_PX = 52; // knob travel radius (from centre to rim, inset by knob r)
-const KNOB_PX = 54; // thumb knob diameter
-const BASE_PX = 128; // stick base diameter
+// Stick geometry lives in constants.ts (TOUCH_STICK_BASE_PX portrait
+// defaults; GameScene feeds touchLayoutCss values per orientation):
+// a thumb retune must move layout + defaults together, not one surface.
+const STICK_RADIUS_PX = TOUCH_STICK_TRAVEL_PX; // knob travel radius (centre -> rim, inset by knob r)
+const KNOB_PX = TOUCH_KNOB_PX; // thumb knob diameter at the portrait base
+const BASE_PX = TOUCH_STICK_BASE_PX; // stick base diameter (portrait default)
 
 interface StickProps {
   testId: string;
@@ -223,7 +226,7 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   );
 }
 
-export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = 96, floatZonePx = TOUCH_FLOAT_ZONE_PX }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number; floatZonePx?: number }) {
+export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = TOUCH_FIRE_BUTTON_PX, floatZonePx = TOUCH_FLOAT_ZONE_PX }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number; floatZonePx?: number }) {
   // Held FIRE pointerIds (not a boolean): releasing one finger must
   // never cancel another finger's hold on the button (QA LOW).
   const firePointerIdsRef = useRef<Set<number>>(new Set());

@@ -559,8 +559,16 @@ export function pruneBursts<T extends BurstLifetime>(
   lifeSeconds: number = IMPACT_BURST_LIFE_SECONDS,
 ): T[] {
   const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : IMPACT_BURST_LIFE_SECONDS;
-  if (!Number.isFinite(nowSeconds) && nowSeconds !== Infinity) return [...bursts];
-  return bursts.filter((b) => nowSeconds - b.bornAt < life);
+  if (!Number.isFinite(nowSeconds) && nowSeconds !== Infinity) return bursts as T[];
+  // Allocation-free identity path (#29953666 Lane 1): `useFrame` prunes run
+  // at 60Hz; when nothing expired, hand back the SAME array so callers can
+  // skip setState by identity instead of comparing lengths after a
+  // throwaway filtered copy was already allocated for that frame.
+  let anyExpired = false;
+  for (const b of bursts) {
+    if (!(nowSeconds - b.bornAt < life)) { anyExpired = true; break; }
+  }
+  return anyExpired ? bursts.filter((b) => nowSeconds - b.bornAt < life) : (bursts as T[]);
 }
 
 // Tread marks (Effects.TreadMark): the reference shows FAINT PAIRED tracks
@@ -598,8 +606,14 @@ export function pruneTreads<T extends TreadLifetime>(
   lifeSeconds: number = TREAD_MARK_LIFE_SECONDS,
 ): T[] {
   const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : TREAD_MARK_LIFE_SECONDS;
-  if (!Number.isFinite(nowSeconds) && nowSeconds !== Infinity) return [...treads];
-  return treads.filter((t) => nowSeconds - t.bornAt < life);
+  if (!Number.isFinite(nowSeconds) && nowSeconds !== Infinity) return treads as T[];
+  // Allocation-free identity path — see pruneBursts (#29953666 Lane 1):
+  // FrameDriver prunes treads every frame while driving.
+  let anyExpired = false;
+  for (const t of treads) {
+    if (!(nowSeconds - t.bornAt < life)) { anyExpired = true; break; }
+  }
+  return anyExpired ? treads.filter((t) => nowSeconds - t.bornAt < life) : (treads as T[]);
 }
 
 /** Opacity at `ageSeconds`: full while fresh, linear fade over the last
@@ -1401,8 +1415,14 @@ export function pruneKillFeed(
   lifeSeconds: number = KILL_FEED_LIFE_SECONDS,
 ): KillFeedEntry[] {
   const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : KILL_FEED_LIFE_SECONDS;
-  if (!Number.isFinite(nowSeconds) && nowSeconds !== Infinity) return [...feed];
-  return feed.filter((e) => nowSeconds - e.bornAt < life);
+  if (!Number.isFinite(nowSeconds) && nowSeconds !== Infinity) return feed as KillFeedEntry[];
+  // Allocation-free identity path — see pruneBursts (#29953666 Lane 1):
+  // FrameDriver prunes the kill feed every frame.
+  let anyExpired = false;
+  for (const e of feed) {
+    if (!(nowSeconds - e.bornAt < life)) { anyExpired = true; break; }
+  }
+  return anyExpired ? feed.filter((e) => nowSeconds - e.bornAt < life) : (feed as KillFeedEntry[]);
 }
 
 /** Radar backing-store size for a CSS size + scale (pure). Invalid -> CSS size. */

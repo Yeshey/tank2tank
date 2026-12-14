@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { CELL } from './lib/maze';
 import { InfiniteGridHelper } from './helpers/InfiniteGridHelper';
-import { pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledStandardMaterial, pooledBasicMaterial } from './helpers/pooledGeometry';
+import { pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledPlaneGeometry, pooledRingGeometry, pooledStandardMaterial, pooledBasicMaterial } from './helpers/pooledGeometry';
 import {
   BURST_DEFAULT_COLOR,
   BURST_TANK_COLOR,
@@ -2729,6 +2729,40 @@ describe('pooled tank/shell geometry (#29953664 Lane 1 — TOP MISSION B)', () =
     expect(tm).not.toContain('<meshStandardMaterial');
     for (const n of ['pooledSphereGeometry', 'SHELL_RADIUS', 'SHELL_SPHERE_WIDTH_SEGMENTS', 'SHELL_SPHERE_HEIGHT_SEGMENTS', 'SHELL_EMISSIVE_INTENSITY']) expect(sh, `Shells must consume ${n}`).toContain(n);
     expect(sh).not.toContain('<sphereGeometry');
+  });
+});
+
+describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSION B)', () => {
+  it('plane/ring pool factories return identical instances per key', () => {
+    expect(pooledPlaneGeometry(0.85, 0.7)).toBe(pooledPlaneGeometry(0.85, 0.7));
+    expect(pooledRingGeometry(0.3, 0.55, 24)).toBe(pooledRingGeometry(0.3, 0.55, 24));
+    // different params must NOT collide into one shared geometry
+    expect(pooledPlaneGeometry(0.85, 0.7)).not.toBe(pooledPlaneGeometry(0.7, 0.85));
+    expect(pooledRingGeometry(0.3, 0.55, 24)).not.toBe(pooledRingGeometry(0.3, 0.55, 12));
+  });
+  it('Effects consumes pooled geometries with the single-sourced params, disposes only its per-instance materials, never the shared geos', () => {
+    const fx = readFileSync(resolve(process.cwd(), 'src/components/game/Effects.tsx'), 'utf8');
+    for (const n of ['pooledSphereGeometry', 'pooledRingGeometry', 'pooledPlaneGeometry', 'IMPACT_SPHERE_RADIUS', 'IMPACT_RING_INNER_RADIUS', 'TREAD_MARK_WIDTH', 'TREAD_MARK_LENGTH']) expect(fx, `Effects must consume ${n}`).toContain(n);
+    // no per-spawn geometry minting/disposal left in the file
+    expect(fx).not.toContain('new THREE.SphereGeometry');
+    expect(fx).not.toContain('new THREE.RingGeometry');
+    expect(fx).not.toContain('new THREE.PlaneGeometry');
+    expect(fx).not.toMatch(/sphereGeo\.dispose|ringGeo\.dispose|geo\.dispose/);
+    // materials stay per-instance (each fades on its own clock) and still disposed
+    expect(fx).toContain('new THREE.MeshBasicMaterial');
+    expect(fx).toMatch(/sphereMat\.dispose\(\)/);
+    expect(fx).toMatch(/mat\.dispose\(\)/);
+  });
+  it('WallInstances serves bucket geometries/material from the pool — no rebuild+dispose sweep on bucket-set change', () => {
+    const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
+    expect(rw).toContain('pooledRoundedBoxGeometry');
+    expect(rw).toContain('pooledStandardMaterial');
+    expect(rw).not.toContain('new RoundedBoxGeometry(');
+    expect(rw).not.toContain('geometries.forEach((g) => g.dispose())');
+    expect(rw).not.toMatch(/material\.dispose/);
+    // instanced rendering + colliders contract unchanged
+    expect(rw).toContain('instancedMesh');
+    expect(rw).toContain('__tank2tankWallInstances');
   });
 });
 

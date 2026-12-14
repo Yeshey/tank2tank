@@ -51,13 +51,27 @@ export function pooledSphereGeometry(radius: number, widthSegments: number, heig
     () => new THREE.SphereGeometry(radius, widthSegments, heightSegments)) as THREE.SphereGeometry;
 }
 
+export function pooledPlaneGeometry(width: number, height: number): THREE.PlaneGeometry {
+  return pooled(geometryCache, `pl:${width},${height}`,
+    () => new THREE.PlaneGeometry(width, height)) as THREE.PlaneGeometry;
+}
+
+export function pooledRingGeometry(innerRadius: number, outerRadius: number, segments: number): THREE.RingGeometry {
+  return pooled(geometryCache, `rg:${innerRadius},${outerRadius},${segments}`,
+    () => new THREE.RingGeometry(innerRadius, outerRadius, segments)) as THREE.RingGeometry;
+}
+
 export function pooledStandardMaterial(params: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial {
   const key = `std:${params.color}|${params.metalness}|${params.roughness}|${params.emissive}|${params.emissiveIntensity}`;
   return pooled(standardMaterialCache, key, () => new THREE.MeshStandardMaterial(params));
 }
 
 export function pooledBasicMaterial(params: THREE.MeshBasicMaterialParameters): THREE.MeshBasicMaterial {
-  const key = `bas:${params.color}`;
+  // Keyed by every behaviour-bearing field the pool's consumers pass, so
+  // two materials differing only in transparency/blending never collide.
+  // (Effects deliberately does NOT pool its burst/tread materials: each
+  // instance animates its OWN opacity in useFrame.)
+  const key = `bas:${params.color}|${params.transparent}|${params.opacity}|${params.depthWrite}|${params.side}`;
   return pooled(basicMaterialCache, key, () => new THREE.MeshBasicMaterial(params));
 }
 

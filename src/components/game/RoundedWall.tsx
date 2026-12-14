@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { WallBox } from '../../lib/maze';
+import { pooledRoundedBoxGeometry, pooledStandardMaterial } from '../../helpers/pooledGeometry';
 import {
   WALL_COLOR, WALL_METALNESS, WALL_ROUGHNESS, WALL_SMOOTHNESS, WALL_PRESENTATION_HEIGHT,
   wallCornerRadius, wallPresentationSize, wallGeometryBucketKey,
@@ -23,12 +23,8 @@ export function RoundedWall({ position, size }: RoundedWallProps) {
   const presentationSize = wallPresentationSize(size);
   const radius = wallCornerRadius(presentationSize);
   const groundedY = position[1] - (size[1] - WALL_PRESENTATION_HEIGHT) / 2;
-  const geometry = useMemo(
-    () => new RoundedBoxGeometry(presentationSize[0], presentationSize[1], presentationSize[2], WALL_SMOOTHNESS, radius),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [presentationSize[0], presentationSize[1], presentationSize[2], radius],
-  );
-  useEffect(() => () => { geometry.dispose(); }, [geometry]);
+  // Pooled, process-lifetime (#29953665) — never disposed.
+  const geometry = pooledRoundedBoxGeometry(presentationSize[0], presentationSize[1], presentationSize[2], WALL_SMOOTHNESS, radius);
   return (
     <mesh geometry={geometry} position={[position[0], groundedY, position[2]]} castShadow receiveShadow>
       <meshStandardMaterial color={WALL_COLOR} metalness={WALL_METALNESS} roughness={WALL_ROUGHNESS} />
@@ -69,18 +65,14 @@ export function WallInstances({ walls }: { walls: WallBox[] }) {
     }
     return [...byKey.entries()].map(([key, b]) => ({ key, ...b }));
   }, [walls]);
-  const material = useMemo(
-    () => new THREE.MeshStandardMaterial({ color: WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS }),
-    [],
-  );
-  useEffect(() => () => { material.dispose(); }, [material]);
-  // Geometries are pooled per bucket and disposed when the bucket set changes.
-  const geometries = useMemo(
-    () => new Map(buckets.map((b) => [b.key, new RoundedBoxGeometry(b.size[0], b.size[1], b.size[2], WALL_SMOOTHNESS, b.radius)])),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [buckets.map((b) => b.key).join('|')],
-  );
-  useEffect(() => () => { geometries.forEach((g) => g.dispose()); }, [geometries]);
+  // Material + per-bucket geometries are process-lifetime pooled
+  // (#29953665): previously the memo disposed and rebuilt EVERY bucket
+  // geometry whenever the bucket-key set changed — i.e. potentially on
+  // every chunk stream-in — recreating identical RoundedBoxGeometry
+  // buffers the pool already held. InstancedMesh args recompute from the
+  // pooled instances per render; counts still come from the effect below.
+  const material = pooledStandardMaterial({ color: WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS });
+  const geometries = new Map(buckets.map((b) => [b.key, pooledRoundedBoxGeometry(b.size[0], b.size[1], b.size[2], WALL_SMOOTHNESS, b.radius)]));
   // Write instance matrices once buckets (or their counts) change.
   useEffect(() => {
     for (const b of buckets) {

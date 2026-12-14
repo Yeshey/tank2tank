@@ -17,6 +17,7 @@ import {
   IMPACT_RING_INNER_RADIUS, IMPACT_RING_OUTER_RADIUS, IMPACT_RING_SEGMENTS,
   IMPACT_SPHERE_MIN_SCALE,
 } from '../../constants';
+import { pooledPlaneGeometry, pooledRingGeometry, pooledSphereGeometry } from '../../helpers/pooledGeometry';
 
 /** Expanding ring + flash sphere at an impact point. Animates over
  *  IMPACT_BURST_LIFE_SECONDS (ring grows ease-out, sphere shrinks, both
@@ -31,13 +32,23 @@ export function ImpactBurst({ position, color = BURST_DEFAULT_COLOR, bornAt }: {
     () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: IMPACT_RING_BASE_OPACITY, depthWrite: false, side: THREE.DoubleSide }),
     [color],
   );
-  const sphereGeo = useMemo(() => new THREE.SphereGeometry(IMPACT_SPHERE_RADIUS, IMPACT_SPHERE_WIDTH_SEGMENTS, IMPACT_SPHERE_HEIGHT_SEGMENTS), []);
-  const ringGeo = useMemo(() => new THREE.RingGeometry(IMPACT_RING_INNER_RADIUS, IMPACT_RING_OUTER_RADIUS, IMPACT_RING_SEGMENTS), []);
-  // Manual materials/geometries are NOT auto-disposed by R3F (QA BUG-14 P3):
-  // every expired burst otherwise leaked GPU buffers for the session.
+  // Geometries are process-lifetime pooled (#29953665 Lane 1 — the last
+  // per-spawn minting twin of the tank/shell/wall slices): every hit burst
+  // used to build + dispose a SphereGeometry and a RingGeometry, and every
+  // tread mark (spawned continuously while driving) a PlaneGeometry.
+  // Sharing one instance per parameter set is invisible (same params) and
+  // the pool is never disposed. Materials stay PER-INSTANCE on purpose:
+  // each burst/mark animates its own opacity in useFrame, so a shared
+  // material would fade every live burst in lockstep.
+  const sphereGeo = pooledSphereGeometry(IMPACT_SPHERE_RADIUS, IMPACT_SPHERE_WIDTH_SEGMENTS, IMPACT_SPHERE_HEIGHT_SEGMENTS);
+  const ringGeo = pooledRingGeometry(IMPACT_RING_INNER_RADIUS, IMPACT_RING_OUTER_RADIUS, IMPACT_RING_SEGMENTS);
+  // Materials are manual (not R3F-managed): dispose on unmount or every
+  // expired burst leaks a GPU program instance. Geometries are POOLED and
+  // process-lifetime — disposing them would corrupt every other live
+  // burst sharing the instance (QA BUG-14 P3 class, pooled twin).
   useEffect(() => () => {
-    sphereMat.dispose(); ringMat.dispose(); sphereGeo.dispose(); ringGeo.dispose();
-  }, [sphereMat, ringMat, sphereGeo, ringGeo]);
+    sphereMat.dispose(); ringMat.dispose();
+  }, [sphereMat, ringMat]);
   const sphereRef = useRef<THREE.Mesh>(null);
   const ringRef = useRef<THREE.Mesh>(null);
   useFrame(({ clock }) => {
@@ -78,8 +89,10 @@ export function TreadMark({ position, yaw, bornAt }: { position: [number, number
       }),
     [],
   );
-  const geo = useMemo(() => new THREE.PlaneGeometry(TREAD_MARK_WIDTH, TREAD_MARK_LENGTH), []);
-  useEffect(() => () => { mat.dispose(); geo.dispose(); }, [mat, geo]);
+  const geo = pooledPlaneGeometry(TREAD_MARK_WIDTH, TREAD_MARK_LENGTH);
+  // Material is per-instance (own fade clock); geometry is pooled above —
+  // dispose only the material, never the shared plane.
+  useEffect(() => () => { mat.dispose(); }, [mat]);
   useFrame(({ clock }) => {
     mat.opacity = treadOpacity(clock.elapsedTime - bornAt);
   });

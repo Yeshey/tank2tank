@@ -539,13 +539,78 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   const phantomTravel = Math.hypot(poseB!.x - poseA!.x, poseB!.z - poseA!.z);
   expect(phantomTravel, `respawned tank drove itself on a stale latch (travel=${phantomTravel.toFixed(2)}u)`).toBeLessThan(1.5);
   // Control: fresh input still drives (the clear must not wedge controls).
+  // #29953671 Lane 1: the old fixed 1.2s W hold from the yaw-0 respawn
+  // drove nose-first into the wall ~10u north of spawn and read
+  // travel=0.00u under load (the recurring flake — clean re-runs slid
+  // along the wall face and passed). Two legs now: (1) the PRODUCT fix
+  // — respawn faces spawnClearHeading (east avenue, ≥2x the north run),
+  // read off the pose; (2) a closed-loop W hold that keeps steering
+  // toward the target heading while driving and asserts displacement
+  // along the hull forward — deterministic at any fps/load, no blind
+  // fixed-dwell. Sign of A/D is calibrated empirically first (BUG-29
+  // class: Rapier torque→yaw is convention-dependent).
+  const poseRespawn = await readPose();
+  expect(poseRespawn, 'player pose missing at respawn (heading leg)').not.toBeNull();
+  const headingErr = Math.atan2(Math.sin(poseRespawn!.hullYaw - Math.PI / 2), Math.cos(poseRespawn!.hullYaw - Math.PI / 2));
+  expect(
+    Math.abs(headingErr),
+    `respawn heading is not the clear east avenue run (hullYaw=${poseRespawn!.hullYaw.toFixed(2)}, err=${headingErr.toFixed(2)})`,
+  ).toBeLessThan(0.6);
+  const wrapYaw = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+  let posKeyR = 'a';
+  {
+    let bestDy = 0;
+    for (const probeKey of ['a', 'd']) {
+      const b = await readPose();
+      await page.keyboard.down(probeKey);
+      await page.waitForTimeout(600);
+      await page.keyboard.up(probeKey);
+      await page.waitForTimeout(300);
+      const a2 = await readPose();
+      if (b && a2) {
+        const dy = wrapYaw(a2.hullYaw - b.hullYaw);
+        if (Math.abs(dy) > Math.abs(bestDy)) { bestDy = dy; posKeyR = dy > 0 ? probeKey : probeKey === 'a' ? 'd' : 'a'; }
+      }
+    }
+  }
+  const negKeyR = posKeyR === 'a' ? 'd' : 'a';
   await page.keyboard.down('w');
-  await page.waitForTimeout(1200);
+  {
+    const driveDeadline = Date.now() + 20_000;
+    let heldTurn: string | null = null;
+    let lastPose: { x: number; z: number; hullYaw: number } | null = null;
+    let reached = false;
+    while (Date.now() < driveDeadline) {
+      const p = await readPose();
+      if (!p) break;
+      lastPose = p;
+      const travelNow = Math.hypot(p.x - poseB!.x, p.z - poseB!.z);
+      if (travelNow > 3) { reached = true; break; }
+      const err = wrapYaw(Math.PI / 2 - p.hullYaw);
+      const want = Math.abs(err) < 0.15 ? null : err > 0 ? posKeyR : negKeyR;
+      if (want !== heldTurn) {
+        if (heldTurn) await page.keyboard.up(heldTurn);
+        if (want) await page.keyboard.down(want);
+        heldTurn = want;
+      }
+      await page.waitForTimeout(200);
+    }
+    if (heldTurn) await page.keyboard.up(heldTurn);
+    expect(reached, `closed-loop control drive never travelled >3u in 20s (last=${JSON.stringify(lastPose)}, posKeyR=${posKeyR})`).toBe(true);
+  }
   await page.keyboard.up('w');
+  await page.waitForTimeout(600); // coast-out so the full displacement is on the pose
   const poseC = await readPose();
   expect(poseC, 'player pose missing after control drive').not.toBeNull();
   const controlTravel = Math.hypot(poseC!.x - poseB!.x, poseC!.z - poseB!.z);
   expect(controlTravel, `fresh W after respawn did not drive (travel=${controlTravel.toFixed(2)}u)`).toBeGreaterThan(3);
+  // Displacement must be along the (east) hull forward, proving the
+  // drive went down the open avenue — not a wall-face slide.
+  const alongControl = (poseC!.x - poseB!.x) * Math.sin(poseRespawn!.hullYaw) + (poseC!.z - poseB!.z) * Math.cos(poseRespawn!.hullYaw);
+  expect(
+    alongControl / Math.max(controlTravel, 1e-6),
+    `control drive not along respawn hull forward (along=${alongControl.toFixed(2)}, travel=${controlTravel.toFixed(2)}u)`,
+  ).toBeGreaterThan(0.7);
 
   // Remote-hit handler exactly-once (#29953602): the victim-authoritative
   // 'hit' leg used to do its kills/feed/notice side-effects INSIDE the

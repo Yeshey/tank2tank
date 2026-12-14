@@ -1,5 +1,6 @@
 // src/constants.ts
 import * as THREE from 'three';
+import { getChunkWalls, getChunksAround, type WallBox } from './lib/maze';
 
 export const SHOW_FPS_STATS = false; // drei Stats overlay — OFF in production (QA BUG-5); set true locally to profile
 export const USE_ASPECT_RATIO_FOR_PAN = true; // NEW: Set to false to ignore aspect ratio for panning reach
@@ -321,6 +322,115 @@ export const DUMMY_TURRET_SWEEP_SPEED = 0.35;
 export const DUMMY_TURRET_SWEEP_AMPLITUDE = 0.9;
 export const DEAD_TANK_PARK_Y = -100;
 export const SPAWN_POSITION: [number, number, number] = [0, TANK_GROUND_Y, 0];
+
+/** Respawn heading (#29953671 Lane 1, smoke wall-wedge flake class): the
+ *  old reset legs restored the body at spawn with yaw 0 (hull facing
+ *  −Z), and the nearest maze wall sits ~10u dead ahead (−Z at spawn:
+ *  the wall run at z=−12) while EAST is the guaranteed-open training
+ *  avenue (≥22u clear). A fresh W after respawn therefore drove
+ *  nose-first into that wall and read travel=0.00u in smoke's
+ *  death-cycle control (flaked in #29953661/#64/#66/#68/#69 — clean
+ *  re-runs pass once the tank happens to slide along the wall face).
+ *  The fix is geometric, not a test retry: on the dead→alive reset,
+ *  face the heading with the longest clear run from the reset point,
+ *  computed from the REAL generator walls around it. Pure + unit-
+ *  tested against getChunkWalls; colliders/body untouched. */
+/** Centre-to-wall-face clearance used by the heading ray: hull
+ *  half-depth (BODY_DEPTH/2 = 1.025u) + margin, so a heading only
+ *  "blocks" when the tank's nose would actually reach the wall. */
+export const SPAWN_HEADING_CLEARANCE = 1.4;
+/** Prefer the east training avenue (hullYaw π/2 ⇔ forward +X) on ties. */
+export const SPAWN_HEADING_PREFERRED_YAW = Math.PI / 2;
+const HEADING_STEPS = 360;
+
+/** Slab-method ray entry distance from (at) along hullYaw (forward =
+ *  (sin yaw, cos yaw)) to the nearest wall box expanded by
+ *  `clearance`; Infinity when the heading never meets a wall. A
+ *  heading starting INSIDE an expanded box reads 0. Pure over the
+ *  injected walls/at so unit tests drive it with the real maze. */
+export function headingBlockedDistance(
+  yaw: number,
+  walls: readonly WallBox[],
+  at: { x: number; z: number },
+  clearance: number = SPAWN_HEADING_CLEARANCE,
+): number {
+  if (!Number.isFinite(yaw) || !Number.isFinite(at.x) || !Number.isFinite(at.z) || !Number.isFinite(clearance) || clearance < 0) return Infinity;
+  const dx = Math.sin(yaw);
+  const dz = Math.cos(yaw);
+  let best = Infinity;
+  for (const w of walls) {
+    const minX = w.position[0] - w.size[0] / 2 - clearance;
+    const maxX = w.position[0] + w.size[0] / 2 + clearance;
+    const minZ = w.position[2] - w.size[2] / 2 - clearance;
+    const maxZ = w.position[2] + w.size[2] / 2 + clearance;
+    let t0 = 0;
+    let t1 = Infinity;
+    let miss = false;
+    // X slab
+    if (Math.abs(dx) < 1e-12) { if (at.x < minX || at.x > maxX) miss = true; }
+    else {
+      let ta = (minX - at.x) / dx; let tb = (maxX - at.x) / dx;
+      if (ta > tb) { const tmp = ta; ta = tb; tb = tmp; }
+      t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+      if (t0 > t1) miss = true;
+    }
+    if (miss) continue;
+    // Z slab
+    if (Math.abs(dz) < 1e-12) { if (at.z < minZ || at.z > maxZ) continue; }
+    else {
+      let ta = (minZ - at.z) / dz; let tb = (maxZ - at.z) / dz;
+      if (ta > tb) { const tmp = ta; ta = tb; tb = tmp; }
+      t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+      if (t0 > t1) continue;
+    }
+    if (t0 < best) best = t0;
+    if (best <= 0) return 0;
+  }
+  return best;
+}
+
+/** Clearest heading from `at` over the walls around it (default: the
+ *  real 3×3 deterministic chunks around `at`, so Tank/GameScene pass
+ *  only a position). 1° sweep; ties within 1e-9 prefer the east
+ *  avenue heading. Degenerate input (non-finite `at`, no walls)
+ *  falls back to the preferred heading with Infinity clearance. */
+export function spawnClearHeading(
+  at: { x: number; z: number } = { x: SPAWN_POSITION[0], z: SPAWN_POSITION[2] },
+  walls?: readonly WallBox[],
+  clearance: number = SPAWN_HEADING_CLEARANCE,
+): { yaw: number; blockedDistance: number } {
+  if (!at || !Number.isFinite(at.x) || !Number.isFinite(at.z)) {
+    return { yaw: SPAWN_HEADING_PREFERRED_YAW, blockedDistance: Infinity };
+  }
+  const ws = walls ?? getChunksAround(at.x, at.z, 1).flatMap(([cx, cz]) => getChunkWalls(cx, cz));
+  const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+  let bestYaw = SPAWN_HEADING_PREFERRED_YAW;
+  let bestDist = -Infinity;
+  let bestPref = Infinity;
+  for (let k = 0; k < HEADING_STEPS; k++) {
+    const yaw = (k * 2 * Math.PI) / HEADING_STEPS;
+    const d = headingBlockedDistance(yaw, ws, at, clearance);
+    const pref = Math.abs(wrap(yaw - SPAWN_HEADING_PREFERRED_YAW));
+    // Infinity ties (open headings) must compare by identity —
+    // Inf−Inf is NaN and would silently keep yaw 0 instead of east.
+    if (d > bestDist + 1e-9 || (d === bestDist && pref < bestPref)) {
+      bestDist = d; bestYaw = yaw; bestPref = pref;
+    }
+  }
+  return { yaw: bestYaw, blockedDistance: bestDist };
+}
+
+/** Rapier quaternion for a hullYaw (forward = (sin yaw, cos yaw)):
+ *  THREE rotation.y θ = yaw + π (rotY(θ)·(0,0,−1) = (−sinθ, −cosθ)).
+ *  Out-param mutated+returned (zero-alloc class, #29953669). */
+export function hullYawQuaternion(
+  yaw: number,
+  out: { x: number; y: number; z: number; w: number } = { x: 0, y: 0, z: 0, w: 1 },
+): { x: number; y: number; z: number; w: number } {
+  const theta = (Number.isFinite(yaw) ? yaw : 0) + Math.PI;
+  out.x = 0; out.y = Math.sin(theta / 2); out.z = 0; out.w = Math.cos(theta / 2);
+  return out;
+}
 export const TREAD_Y_DROP = 0.02; // tread slab sits this far below the wheel-centre line
 
 /** Cosmetic spring juice (#29953660 Lane 1, TOP MISSION C — 'giggly'): under-

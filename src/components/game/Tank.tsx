@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
 import { useTurretAiming } from '../../hooks/useTurretAiming';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStep, springKick, hullAccelFromVelocity, springTargets, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, type SpringState } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStep, springKick, hullAccelFromVelocity, springTargets, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, type SpringState } from '../../constants';
 
 export interface TankRef {
   rigidBody: RapierRigidBody | null;
@@ -145,6 +145,16 @@ export const Tank = forwardRef<TankRef, TankProps>(
         rb.setTranslation({ x: px ?? 0, y: py ?? TANK_GROUND_Y, z: pz ?? 0 }, true);
         rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
         rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        // Respawn heading (#29953671 Lane 1): face the clearest run from
+        // the reset point instead of the yaw-0 default whose nose sits
+        // ~10u from the north wall — a fresh W used to drive straight
+        // into that wall (smoke death-cycle control flake). Local
+        // player only: dummies keep their authored yaw (0) — their
+        // positions are test-aimed, not user-driven. GameScene.respawn
+        // applies the same heading (both writes agree, same helper).
+        if (!dummy) {
+          rb.setRotation(hullYawQuaternion(spawnClearHeading({ x: px ?? 0, z: pz ?? 0 }).yaw), true);
+        }
       }
       if (!dummy && !dead) {
         updateMovement(delta);

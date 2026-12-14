@@ -25,7 +25,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, TREAD_MARK_Y, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
-  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, type KillFeedEntry,
+  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, type KillFeedEntry,
 } from '../constants';
 
 interface GameSceneProps {
@@ -480,7 +480,16 @@ export function GameScene({ playerName }: GameSceneProps) {
       ref.rigidBody.setTranslation({ x: spawn[0], y: spawn[1], z: spawn[2] }, true);
       ref.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
       ref.rigidBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
-      ref.rigidBody.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+      // Respawn heading (#29953671 Lane 1): same clearest-run heading
+      // Tank's dead→alive leg applies — yaw 0 faces the ~10u north
+      // wall, so a fresh W wedged nose-first (smoke flake class).
+      // Dummies keep authored yaw 0 (test-aimed, not user-driven).
+      ref.rigidBody.setRotation(
+        key === localKey
+          ? hullYawQuaternion(spawnClearHeading({ x: spawn[0], z: spawn[2] }).yaw)
+          : { x: 0, y: 0, z: 0, w: 1 },
+        true,
+      );
     }
     setFighters((prev) => (prev[key] ? { ...prev, [key]: { ...prev[key], hp: MAX_HP, alive: true, respawnAt: null } } : prev));
   }, []);

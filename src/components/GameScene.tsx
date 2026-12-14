@@ -53,6 +53,7 @@ const DUMMIES: DummyDef[] = [
 
 const _mp = new THREE.Vector3();
 const _md = new THREE.Vector3();
+const _dp = new THREE.Vector3();
 
 export function GameScene({ playerName }: GameSceneProps) {
   const tankRef = useRef<TankRef>(null);
@@ -94,6 +95,39 @@ export function GameScene({ playerName }: GameSceneProps) {
     noticeRaisedAt.current = nowSec ?? nowSeconds();
     setNotice(text);
   }, []);
+  // Test/diagnostic surface (same class as __tank2tankSunRig): live
+  // world position of the east-avenue training dummy, so combat-loop
+  // E2E can aim at its real position. Dummy tanks are parked, so this
+  // is stable; null while the dummy sprite is unmounted.
+  useEffect(() => {
+    const w = window as unknown as {
+      __tank2tankDummyPos?: () => { x: number; z: number } | null;
+    };
+    w.__tank2tankDummyPos = () => {
+      const g = dummyRefs.current.get('dummy-orange')?.group;
+      if (!g) return null;
+      g.getWorldPosition(_dp);
+      return { x: _dp.x, z: _dp.z };
+    };
+    return () => { delete w.__tank2tankDummyPos; };
+  }, []);
+
+  // Same diagnostic class: live player pose (x/z/hullYaw, hullYaw as
+  // returned by TankRef.getHullYaw) so combat-loop E2E can closed-loop
+  // steer/drive toward the dummy instead of guessing key timings.
+  useEffect(() => {
+    const w = window as unknown as {
+      __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+    };
+    w.__tank2tankPlayerPose = () => {
+      const tank = tankRef.current;
+      if (!tank?.group) return null;
+      tank.group.getWorldPosition(_dp);
+      return { x: _dp.x, z: _dp.z, hullYaw: tank.getHullYaw() };
+    };
+    return () => { delete w.__tank2tankPlayerPose; };
+  }, []);
+
   const [treads, setTreads] = useState<Tread[]>([]);
   const treadsRef = useRef<Tread[]>(treads);
   treadsRef.current = treads;

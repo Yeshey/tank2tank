@@ -17,6 +17,7 @@ import {
 } from '../../constants';
 
 const tankPositionVec = new THREE.Vector3();
+const projectVec = new THREE.Vector3();
 const desiredBaseCameraPosition = new THREE.Vector3();
 const worldPanOffset = new THREE.Vector3();
 const finalDesiredCameraPosition = new THREE.Vector3();
@@ -24,6 +25,25 @@ const desiredPanLookAtTargetOnPlane = new THREE.Vector3();
 
 export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null> }) {
     const { camera, size } = useThree();
+
+    // Test/diagnostic surface (same class as SceneSetup's
+    // __tank2tankSunRig): project a world point to viewport pixels with
+    // the LIVE camera (pan included), so E2E tests can aim the mouse at
+    // a real world target instead of guessing screen coordinates.
+    useEffect(() => {
+        const w = window as unknown as {
+            __tank2tankProject?: (x: number, y: number, z: number) => { x: number; y: number; z: number };
+        };
+        w.__tank2tankProject = (x, y, z) => {
+            projectVec.set(x, y, z).project(camera);
+            return {
+                x: (projectVec.x * 0.5 + 0.5) * window.innerWidth,
+                y: (-projectVec.y * 0.5 + 0.5) * window.innerHeight,
+                z: projectVec.z,
+            };
+        };
+        return () => { delete w.__tank2tankProject; };
+    }, [camera]);
     const mousePosNormalized = useRef({ x: 0, y: 0 });
     const currentCameraPosition = useRef(new THREE.Vector3());
     const currentLookAt = useRef(new THREE.Vector3());

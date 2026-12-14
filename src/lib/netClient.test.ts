@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -311,6 +311,18 @@ describe('nextBootstrapDialTargets (BUG-26: single-flight bootstrap dials)', () 
 
   it('timeout budget gives one dial time to finish under load (was 15s)', () => {
     expect(BOOTSTRAP_DIAL_TIMEOUT_MS).toBeGreaterThan(15_000);
+  });
+
+  // QA BUG-26 (#29953648): the per-address signal is the real cap.
+  // DialQueue wraps each address in AbortSignal.timeout(
+  // addressDialTimeout) (upstream default 6s) merged with our
+  // outer 30s signal — a 6s-killed address surfaces as
+  // `signal timed out` while the outer signal is still live.
+  // Repro (load 3): both peers connecting:0, bootstrap dials
+  // timing out at 30s while a node probe dials in 152ms.
+  it('per-address dial timeout covers the outer dial budget (upstream default 6s starves the WS handshake)', () => {
+    expect(ADDRESS_DIAL_TIMEOUT_MS).toBeGreaterThan(6_000);
+    expect(ADDRESS_DIAL_TIMEOUT_MS).toBeGreaterThanOrEqual(BOOTSTRAP_DIAL_TIMEOUT_MS);
   });
 });
 

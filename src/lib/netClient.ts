@@ -377,6 +377,29 @@ export function claimUpgradeSlot(inFlight: Set<string>, peerIdStr: string): bool
  * replacement starts. Pure (set injected) + unit-tested.
  */
 export const BOOTSTRAP_DIAL_TIMEOUT_MS = 30_000;
+/**
+ * QA BUG-26 (#29953648, dial-queue source read @libp2p 3.5.6):
+ * the OUTER dial budget above is not the whole story — DialQueue
+ * wraps EACH address in `AbortSignal.timeout(addressDialTimeout)`
+ * (upstream default 6s) and anySignal-merges it with our outer
+ * signal. A 6s-killed address dial surfaces as
+ * `TimeoutError('signal timed out')` while the outer signal is
+ * still live, so the batch retries the SAME address again and
+ * again — each time the per-address budget is consumed mostly by
+ * `calculateMultiaddrs` (gater+peerstore+resolve under SwiftShader
+ * load) before the WS handshake even starts. Live repro this run
+ * (load 3, previous runs blamed load): both browsers stuck
+ * `connecting:0` with `bootstrap dial failed: signal timed out`
+ * ×3+ at 30s; a node probe with the identical transport stack
+ * dials the same relay in 152ms, so the relay/transport path is
+ * sound and only the browser's per-address budget is too small.
+ * Fix: raise the upstream `addressDialTimeout` init knob to match
+ * the outer budget (addressDialTimeout >= BOOTSTRAP_DIAL_TIMEOUT_MS
+ * is pinned by unit test) so a single slow-but-alive handshake
+ * finishes instead of being aborted mid-flight by the inner 6s
+ * signal. Pure constant + unit-tested; config wiring in start().
+ */
+export const ADDRESS_DIAL_TIMEOUT_MS = 30_000;
 export function nextBootstrapDialTargets(list: readonly string[], inFlight: Set<string>): string[] {
   const targets: string[] = [];
   for (const ma of list) {
@@ -740,7 +763,7 @@ export function createNetClient(
         // `signal timed out` (live-diag proven after the dial-storm
         // fix). 60s covers the full handshake with margin; a peer that
         // never completes simply times out here instead of aborting us.
-        connectionManager: { inboundUpgradeTimeout: 60_000 },
+        connectionManager: { inboundUpgradeTimeout: 60_000, addressDialTimeout: ADDRESS_DIAL_TIMEOUT_MS },
         // Private/Tailscale addresses are dialled deliberately (bootstrap).
         // QA BUG-19: but insecure ws:// addrs are DENIED on HTTPS origins
         // (see shouldDenyDial) — the DialQueue gater covers every dial

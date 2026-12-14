@@ -432,3 +432,90 @@ test('Safari-class browser on HTTPS origin comes online via :8453 WSS alone', as
     await new Promise<void>((r) => httpsServer.close(() => r()));
   }
 });
+
+// REAL WebKit-engine twin of the Safari-class specs above (#29953672):
+// the Chromium addInitScript deletion only proxies the missing
+// WebTransport global — it cannot prove the node starts on the engine
+// real Safari/iOS users run (different WebGL/WebRTC surface, no
+// WebTransport at all). This test launches Playwright's bundled
+// WebKit (webkit-2370 in the nix store, revision-matched to
+// @playwright/test 1.64) in a mobile-Safari-shaped context, loads
+// with ?bootstrap= = :8453 WSS ONLY, and asserts the node starts and
+// reaches `online` via wss with zero UnsupportedListenAddresses and
+// zero real console/page errors. The capability snapshot is logged
+// (not asserted): whatever this WebKit build exposes, the WSS-only
+// start must hold. Skips (never fails) only when no WebKit binary is
+// launchable in the environment (e.g. a slim CI without the nix
+// browsers) — on hyrulecastle/skyloft `nix develop` it runs for real.
+test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS alone', async () => {
+  test.setTimeout(240_000);
+  let webkit: { launch: (o?: unknown) => Promise<import('@playwright/test').Browser> };
+  try {
+    webkit = (await import('playwright-core')).webkit as typeof webkit;
+  } catch (e) {
+    test.skip(true, `playwright-core unavailable: ${e instanceof Error ? e.message.slice(0, 120) : String(e)}`);
+    return;
+  }
+  let browser: import('@playwright/test').Browser;
+  try {
+    // The hyrulecastle runner exports PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+    // (the chromium-gpu wrapper); playwright-core honours that env for
+    // ANY launch() — including webkit — so an explicit executablePath
+    // must win. Resolve the revision-matched MiniBrowser under
+    // PLAYWRIGHT_BROWSERS_PATH (nix store webkit-2370) and point there;
+    // an explicit path also overrides the env on plain `npx playwright
+    // install` layouts (webkit-<rev>/pw_run.sh).
+    const { readdirSync, existsSync } = await import('node:fs');
+    const browsersPath = process.env.PLAYWRIGHT_BROWSERS_PATH ?? '';
+    let wkExe: string | undefined;
+    if (browsersPath) {
+      for (const entry of readdirSync(browsersPath)) {
+        if (!entry.startsWith('webkit-')) continue;
+        for (const cand of [
+          `${browsersPath}/${entry}/pw_run.sh`,
+          `${browsersPath}/${entry}/minibrowser-wpe/MiniBrowser`,
+          `${browsersPath}/${entry}/minibrowser-gtk/MiniBrowser`,
+        ]) { if (existsSync(cand)) { wkExe = cand; break; } }
+        if (wkExe) break;
+      }
+    }
+    browser = await webkit.launch(wkExe ? { executablePath: wkExe } : undefined);
+  } catch (e) {
+    console.log('[webkit-safari] launch failed:', e instanceof Error ? e.message.slice(0, 400) : String(e));
+    test.skip(true, `no launchable WebKit binary in this environment: ${e instanceof Error ? e.message.slice(0, 160) : String(e)}`);
+    return;
+  }
+  const WSS_ONLY = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const errs: string[] = [];
+  try {
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+    });
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
+    await page.goto(`/?bootstrap=${encodeURIComponent(WSS_ONLY)}`);
+    const caps = await page.evaluate(() => ({
+      webTransport: typeof (globalThis as { WebTransport?: unknown }).WebTransport,
+      rtcPeerConnection: typeof (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection,
+      userAgent: navigator.userAgent.slice(0, 80),
+    }));
+    console.log(`[webkit-safari] caps=${JSON.stringify(caps)}`);
+    await page.getByPlaceholder('Tank Commander').fill('WebKitAlpha');
+    await page.getByRole('button', { name: 'Start Game' }).click();
+    await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => {
+      const t = await page.getByTestId('p2p-status').innerText();
+      return /^online:/.test(t) && t.includes('wss');
+    }, { timeout: 120_000, message: `WebKit-engine peer never came online via :8453 WSS alone (caps=${JSON.stringify(caps)})` }).toBe(true);
+    expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
+    const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+    expect(real, real.join('\n')).toEqual([]);
+    await ctx.close().catch(() => undefined);
+  } finally {
+    await browser.close().catch(() => undefined);
+  }
+});

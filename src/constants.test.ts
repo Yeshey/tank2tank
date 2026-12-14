@@ -903,6 +903,28 @@ describe('short landscape phone touch layout (844x390)', () => {
   });
 });
 
+describe('homeScreenScale (entry screen fit on short viewports)', () => {
+  it('scale 1 on tall viewports, compacted on short landscape, coarse steps', async () => {
+    const { homeScreenScale } = await import('./constants');
+    expect(homeScreenScale({ viewportWidthPx: 390, viewportHeightPx: 844 })).toBe(1);
+    expect(homeScreenScale({ viewportWidthPx: 1280, viewportHeightPx: 800 })).toBe(1);
+    expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390 })).toBeLessThan(1);
+    // shrunk box (447px natural * scale) must fit a 390px-tall screen with margin
+    expect(447 * homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390 })).toBeLessThanOrEqual(390 - 16);
+    // 440px-tall screens genuinely need compaction (447px box > 440px)
+    expect(homeScreenScale({ viewportWidthPx: 360, viewportHeightPx: 440 })).toBeLessThan(1);
+    expect(homeScreenScale({ viewportWidthPx: 360, viewportHeightPx: 440 })).toBeGreaterThan(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390 }));
+    // 480px-tall screens already fit the 447px box at scale 1
+    expect(homeScreenScale({ viewportWidthPx: 360, viewportHeightPx: 480 })).toBe(1);
+    // coarse quantization: jitter within one step never changes the scale
+    expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 392 })).toBe(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390 }));
+    // invalid probes fall back to the shipped scale-1 look, never 0/NaN
+    expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: Number.NaN })).toBe(1);
+    expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 0 })).toBe(1);
+    expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: Number.POSITIVE_INFINITY })).toBe(1);
+  });
+});
+
 describe('isTouchLayoutEnabled', () => {
   it('coarse pointer or any touch points win; narrow width counts; wide mouse-only desktop does not', () => {
     expect(isTouchLayoutEnabled({ coarsePointer: true, maxTouchPoints: 0, viewportWidthPx: 1280 })).toBe(true);

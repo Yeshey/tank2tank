@@ -4,12 +4,23 @@
     align-items: center;
     width: 100vw;
     height: 100vh;
+    /* Entry screen must never scroll/clip on short phones: the box is
+     * zoom-scaled to fit (homeScreenScale in HomeScreen.tsx); keep the
+     * container itself from overflowing instead of relying on body. */
+    overflow: hidden;
+    box-sizing: border-box;
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
     background-color: #f0f0f0; /* Light background */
     font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
   }
   
   .home-screen-box {
     background-color: white;
+    /* On narrow phones the full-row box would touch both edges; cap it
+     * to the viewport (with the container's safe-area padding) so the
+     * name input stays fully visible without horizontal scroll. */
+    max-width: calc(100vw - 20px);
+    box-sizing: border-box;
     padding: 40px 50px;
     border-radius: 10px;
     box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
@@ -21,6 +32,7 @@
   
   .home-screen-box h1 {
     margin-top: 0;
+    margin-bottom: 0.35em;
     color: #333;
     font-size: 2.5em;
   }

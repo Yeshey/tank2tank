@@ -472,3 +472,49 @@ test.describe('mobile landscape 844x390', () => {
     expect(real, real.join('\n')).toEqual([]);
   });
 });
+
+// Entry-screen fit (#29953601): the HomeScreen box's natural height
+// (~447px) overflowed a short-landscape phone (844x390) — probe showed
+// box top -9px / bottom 399px with the page locked overflow:hidden, so
+// the title and touch hint clipped off-screen with no scroll to reach
+// them. useTouchLayout must rescale it LIVE on rotate (signature is the
+// re-render trigger) so the box fits at both orientations, on-screen:
+// rotate on the entry screen only (no Start Game yet — the in-game HUD
+// phases above already cover the arena side).
+test.describe('mobile 844x390 entry screen', () => {
+  test.use({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+
+  test('home screen box fits short landscape, rescales on rotate to portrait', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+    await page.goto('/');
+    const box = page.getByTestId('home-screen-box');
+    await expect(box).toBeVisible({ timeout: 30_000 });
+    const assertFits = async (w: number, h: number) => {
+      const r = await box.boundingBox();
+      expect(r, 'home box must have a box').not.toBeNull();
+      expect(r!.x, 'home box off left edge').toBeGreaterThanOrEqual(-1);
+      expect(r!.y, 'home box off top edge (title clipped)').toBeGreaterThanOrEqual(-1);
+      expect(r!.x + r!.width, 'home box off right edge').toBeLessThanOrEqual(w + 1);
+      expect(r!.y + r!.height, 'home box off bottom edge (hint clipped)').toBeLessThanOrEqual(h + 1);
+      // title + input + Start Game all actually visible, not just in the page flow
+      await expect(page.getByRole('heading', { name: 'Tank2Tank' })).toBeVisible();
+      await expect(page.getByPlaceholder('Tank Commander')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Start Game' })).toBeVisible();
+      await expect(page.getByTestId('controls-hint')).toBeVisible();
+    };
+    await assertFits(844, 390);
+    const landH = (await box.boundingBox())!.height;
+    // Rotate on the entry screen: box must rescale back up (taller in
+    // portrait, still fully on-screen) instead of keeping the compact
+    // landscape scale.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
+    await expect.poll(async () => Math.round((await box.boundingBox())?.height ?? -1), { timeout: 15_000 }).toBeGreaterThan(Math.round(landH));
+    await assertFits(390, 844);
+    await page.screenshot({ path: 'test-results/mobile-home-390x844.png' });
+    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    expect(real, real.join('\n')).toEqual([]);
+  });
+});

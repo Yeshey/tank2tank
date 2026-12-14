@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import './HomeScreen.css'; // We'll create this CSS file
-import { isTouchLayoutEnabled } from '../constants';
+import { isTouchLayoutEnabled, homeScreenScale } from '../constants';
+import { useTouchLayout } from '../hooks/useTouchLayout';
 
 interface HomeScreenProps {
   onStart: (name: string) => void; // Callback function when starting
@@ -8,6 +9,16 @@ interface HomeScreenProps {
 
 export function HomeScreen({ onStart }: HomeScreenProps) {
   const [playerName, setPlayerName] = useState('');
+  // Entry-screen fit: the natural box (~447px tall) overflows a
+  // short-landscape phone (390px tall) and the page is overflow:hidden,
+  // so title/hint clipped off-screen with no scroll to reach them.
+  // useTouchLayout re-evaluates live on resize/orientation/pageshow, so
+  // rotating the phone while still on the entry screen rescales the
+  // box (CSS zoom via homeScreenScale) instead of staying clipped;
+  // the signature is the re-render trigger, the scale is pure geometry.
+  const { signature } = useTouchLayout();
+  void signature;
+  const scale = homeScreenScale();
 
   const handleStartClick = () => {
     if (playerName.trim()) {
@@ -30,7 +41,7 @@ export function HomeScreen({ onStart }: HomeScreenProps) {
 
   return (
     <div className="home-screen-container">
-      <div className="home-screen-box">
+      <div className="home-screen-box" data-testid="home-screen-box" style={{ zoom: scale }}>
         <h1>Tank2Tank</h1>
         <p>Enter your tank name:</p>
         <input

@@ -940,6 +940,40 @@ export interface TouchLayoutCss {
   p2pTopPx: number;
 }
 
+/** Compact HomeScreen (.home-screen-box) scale for the entry screen.
+ *  The box's natural height (~447px at scale 1: title + input + button +
+ *  hint + 40px padding + 20px gaps) overflows a short-landscape phone
+ *  (844x390): probe-verified box top -9px / bottom 399px with the page
+ *  locked `overflow:hidden`, so the title/hint were clipped with NO way
+ *  to scroll to them. The scale (CSS `zoom`, supported in Chromium/
+ *  Safari/Firefox) shrinks the whole box — padding, gaps and fonts
+ *  together — so it fits short viewports while staying fully visible;
+ *  tall viewports keep the shipped scale-1 look. Pure over the same
+ *  injected-probe style; invalid/degenerate sizes fall back to 1.
+ *  Steps are coarse (1 / 0.78 / 0.62) so a URL-bar show/hide jitter
+ *  cannot thrash the entry layout, and HomeScreen re-evaluates live on
+ *  resize/orientation (useTouchLayout's signature hook) so rotating a
+ *  phone on the entry screen rescales instead of staying clipped. */
+export function homeScreenScale(probe?: {
+  viewportWidthPx?: number;
+  viewportHeightPx?: number;
+}): number {
+  const p = probe ?? {};
+  const fallbackH = typeof window !== 'undefined' ? window.innerHeight : 0;
+  const height = p.viewportHeightPx ?? fallbackH;
+  if (!Number.isFinite(height) || height <= 0) return 1;
+  // Natural box height at scale 1 measured 447px (probe 2026-12-15,
+  // 390px-wide box); keep ~16px of margin so the shrunk box clears the
+  // top/bottom edges on short screens. Scale derives from height alone
+  // (width irrelevant: the box is width-capped in CSS), steps are
+  // coarse (0.05 quantization) so URL-bar jitter cannot thrash it, and
+  // heights >= 520 keep the shipped scale-1 look untouched.
+  if (height >= 520) return 1;
+  const fit = (height - 16) / 447;
+  const scale = Math.floor(fit / 0.05) * 0.05;
+  return Math.min(1, Math.max(0.5, Math.round(scale * 100) / 100));
+}
+
 export function touchLayoutCss(probe?: {
   viewportWidthPx?: number;
   viewportHeightPx?: number;

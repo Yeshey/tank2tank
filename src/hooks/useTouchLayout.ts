@@ -30,11 +30,18 @@ export function useTouchLayout(): { touchLayout: boolean; touchCss: ReturnType<t
     };
     window.addEventListener('resize', update);
     window.addEventListener('orientationchange', update);
+    // pageshow (bfcache restore, #29953600): visibility/size at freeze
+    // can differ at restore (rotated while frozen), and no resize /
+    // orientationchange is guaranteed to fire then — re-evaluate the
+    // signature so the restored page lays out for the CURRENT
+    // orientation, not the frozen one (a no-op when unchanged).
+    window.addEventListener('pageshow', update);
     const mql = typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
     mql?.addEventListener('change', update);
     return () => {
       window.removeEventListener('resize', update);
       window.removeEventListener('orientationchange', update);
+      window.removeEventListener('pageshow', update);
       mql?.removeEventListener('change', update);
     };
   }, []);

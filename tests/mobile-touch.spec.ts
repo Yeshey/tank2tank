@@ -255,6 +255,41 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   ).toBe(true);
   await touch([{ id: 40, x: dcx, y: dcy - 48 }, { id: 41, x: fcx, y: fcy }], 'touchEnd');
 
+  // bfcache-restore fail-safe (#29953600): pageshow is the mirror of
+  // pagehide. A shell that drops pagehide into the freezer still
+  // restores the frozen heap on pageshow, so a stick/FIRE held at
+  // freeze time must not resurrect. Hold drive+FIRE, dispatch ONLY
+  // pageshow (fresh activation, no blur/visibilitychange/pagehide),
+  // and the singleton must read released — the stick owners are
+  // dropped too, so a subsequent move of the still-down finger must
+  // not re-acquire (same posture as the rotate phase).
+  await page.waitForTimeout(3000); // drain shells/cooldown first
+  await touch([{ id: 50, x: dcx, y: dcy }, { id: 51, x: fcx, y: fcy }], 'touchStart');
+  await touch([{ id: 50, x: dcx, y: dcy - 48 }, { id: 51, x: fcx, y: fcy }], 'touchMove');
+  await expect.poll(
+    () => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
+      return t ? (t.drive.active && t.firing) : false;
+    }),
+    { timeout: 5_000 },
+  ).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+  await expect.poll(
+    () => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
+      return t ? (t.drive.active === false && t.firing === false) : false;
+    }),
+    { timeout: 5_000 },
+  ).toBe(true);
+  await touch([{ id: 50, x: dcx, y: dcy - 48 }, { id: 51, x: fcx, y: fcy }], 'touchMove');
+  await page.waitForTimeout(400);
+  const stillReleasedAfterPageshowMove = await page.evaluate(() => {
+    const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
+    return t ? (t.drive.active === false && t.firing === false) : false;
+  });
+  expect(stillReleasedAfterPageshowMove, 'still-down finger re-acquired a stick after bfcache restore (pageshow)').toBe(true);
+  await touch([{ id: 50, x: dcx, y: dcy - 48 }, { id: 51, x: fcx, y: fcy }], 'touchEnd');
+
   // Tank actually moved off spawn under the drive stick (sun rig follows).
   const moved = await page.evaluate(async () => {
     const w = window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } };

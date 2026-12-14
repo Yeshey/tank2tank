@@ -1263,6 +1263,22 @@ export function wallCornerRadius(size: readonly [number, number, number]): numbe
   return Math.min(WALL_CORNER_RADIUS, sx / 2, sy / 2, sz / 2);
 }
 
+/** Instanced-maze geometry bucket key (#29953663 Lane 1, TOP MISSION B):
+ *  walls arrive in two orientations under one presentation height, so the
+ *  rendered size is fully described by (long run length, thickness) — the
+ *  other axis carries the same WALL_PRESENTATION_HEIGHT. One pooled
+ *  RoundedBoxGeometry + one InstancedMesh per bucket replaces a fresh drei
+ *  RoundedBox (geometry+material) per wall segment on every chunk stream.
+ *  Key rounded to 3 decimals so float-noise run lengths from the merged-run
+ *  generator still share a bucket; degenerate sizes keep the sharp-box
+ *  fallback (radius 0) and never share a bucket with a valid wall. Pure. */
+export function wallGeometryBucketKey(size: readonly [number, number, number]): string {
+  const p = wallPresentationSize(size);
+  const radius = wallCornerRadius(p);
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  return `${r3(p[0])}x${r3(p[1])}x${r3(p[2])}r${r3(radius)}`;
+}
+
 // =====================================================================
 // Mini-map (NEW)
 // =====================================================================

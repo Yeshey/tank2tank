@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import { getChunkWalls, getChunksAround, type WallBox } from '../../lib/maze';
 import { MAZE_STREAM_CHECK_INTERVAL_MS } from '../../constants';
-import { RoundedWall } from './RoundedWall';
+import { WallInstances } from './RoundedWall';
 import type { TankRef } from './Tank';
 
 interface MazeFieldProps {
@@ -14,9 +14,13 @@ interface MazeFieldProps {
 const Field = memo(function Field({ walls }: { walls: WallBox[] }) {
   return (
     <>
+      {/* Visuals pooled into instanced meshes (#29953663 TOP MISSION B):
+          one geometry/material per size bucket instead of a fresh
+          RoundedBox per segment on every chunk stream. Colliders below
+          are unchanged (full generator box, honest blocking). */}
+      <WallInstances walls={walls} />
       {walls.map((w) => (
         <RigidBody key={w.id} type="fixed" colliders={false} position={w.position}>
-          <RoundedWall position={[0, 0, 0]} size={w.size} />
           {/* Rounded corners shrink the visual; full box collider keeps the
               maze honest (walls visibly block). */}
           <CuboidCollider args={[w.size[0] / 2, w.size[1] / 2, w.size[2] / 2]} />

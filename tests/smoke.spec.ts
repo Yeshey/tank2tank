@@ -42,6 +42,15 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   await expect(ipfsStatus).toBeVisible({ timeout: 30_000 });
   await expect(ipfsStatus).toHaveText('IPFS idle', { timeout: 30_000 });
 
+  // Instanced maze walls (#29953663 Lane 1, TOP MISSION B): the visible
+  // maze renders through WallInstances — one InstancedMesh per size
+  // bucket — instead of a fresh RoundedBox per segment. The diagnostic
+  // counter must be >0 at spawn (9 chunks streamed) and the canvas must
+  // still render the arena (walls visible in the screenshot below).
+  await expect.poll(async () => page.evaluate(() =>
+    (window as unknown as { __tank2tankWallInstances?: number }).__tank2tankWallInstances ?? -1,
+  ), { timeout: 30_000 }).toBeGreaterThan(0);
+
   // Decluttered desktop HUD (QA P3 @ca83ceb): the P2P pill anchors
   // top-centre in the name/scoreboard row — NOT bottom-centre stacked
   // over the hint pill (bottom:52 over bottom:14 read crowded). Live

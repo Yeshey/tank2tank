@@ -75,6 +75,7 @@ import {
   TREAD_MARK_COLOR,
   WHEEL_ZS,
   wallCornerRadius,
+  wallGeometryBucketKey,
   CAMERA_X_OFFSET,
   CAMERA_Y_OFFSET,
   CAMERA_Z_OFFSET,
@@ -2679,6 +2680,32 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
     expect(hud).toContain('cooldownNextWakeMs(cooldownEndsAtSeconds, now)');
     expect(hud).toContain('reloadFraction(cooldownEndsAtSeconds, reloadNow)');
     expect(hud).not.toContain('cooldownLeft: number');
+  });
+});
+
+describe('instanced maze walls (#29953663 Lane 1 — TOP MISSION B)', () => {
+  it('bucket key describes the rendered size + radius; same render shares a bucket', () => {
+    const horiz = wallGeometryBucketKey([7.4, 2.2, 1.4]);
+    const vert = wallGeometryBucketKey([1.4, 2.2, 7.4]);
+    expect(horiz).not.toBe(vert); // orientation in the key
+    expect(wallGeometryBucketKey([7.4, 2.2, 1.4])).toBe(horiz); // stable
+    // float-noise lengths from merged runs still bucket together
+    expect(wallGeometryBucketKey([7.40004, 2.2, 1.4])).toBe(horiz);
+    expect(horiz).toContain('2.1'); // presentation height in the key
+    // degenerate footprint never shares the canonical bucket (sharp fallback)
+    expect(wallGeometryBucketKey([0, 2.2, 1.4])).not.toBe(horiz);
+  });
+  it('MazeField pools visuals into instanced meshes and keeps every collider', () => {
+    const mf = readFileSync(resolve(process.cwd(), 'src/components/game/MazeField.tsx'), 'utf8');
+    const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
+    expect(mf).toContain('<WallInstances walls={walls} />');
+    expect(mf).not.toContain('<RoundedWall');
+    expect(mf).toContain('<CuboidCollider');
+    expect(rw).toContain('instancedMesh');
+    expect(rw).toContain('RoundedBoxGeometry');
+    expect(rw).toContain('wallGeometryBucketKey');
+    expect(rw).toContain('WALL_SMOOTHNESS');
+    expect(rw).toContain('__tank2tankWallInstances');
   });
 });
 

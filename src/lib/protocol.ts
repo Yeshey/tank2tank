@@ -71,13 +71,49 @@ export type NetMessage = StateMessage | FireMessage | HitMessage | ByeMessage;
  *    without pinning the exact tuning constant here;
  *  - `fire.dir`: finite and non-zero length (a zero dir is never a
  *    legitimate shot — the publisher sends a unit muzzle direction).
- *  Extra unknown fields are tolerated (forward-compatible). */
+ *  Extra unknown fields are tolerated (forward-compatible).
+ *
+ *  Semantic ranges (#29953660 Lane 0): finiteness alone still admitted
+ *  values every consumer renders/scores with — `hp` -5 or 1e6 (HUD pill
+ *  width `(hp/MAX_HP)*100%`, scoreboard), `speed` 1e6 (1s extrapolation
+ *  teleports the remote tank ~1e6u, float32-rendering garbage), poses at
+ *  1e300, megabyte `name`/`color` strings baked into roster keys, and a
+ *  `fire.dir` of magnitude 1e6 (Shells steps `dir * speed * delta`, so
+ *  dir magnitude IS shell speed — a spoofed magnitude tunnels a shell
+ *  across the arena in one frame). Bounds are generous multiples of
+ *  what the only legitimate publisher (GameScene) can emit — hp via
+ *  damageFighter ∈ [0, MAX_HP=100] capped at 1000 (10x headroom so a
+ *  MAX_HP retune never silently drops a peer's state), speed =
+ *  hypot(linvel) clamped to MAX_LINEAR_VELOCITY=12 capped at 50, yaws
+ *  from atan2 ∈ [-π, π] capped at ±100, pose/fire-origin |coord| ≤ 1e6
+ *  (≈23h of straight-line driving at max speed), names ≤64 (entry input
+ *  maxLength=20), ids ≤256 (real peer ids ≈52), fire dir |dir| ∈
+ *  [0.5, 2] around the publisher's normalized muzzle direction. */
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
-const isVec3Wire = (v: unknown): v is Vec3Wire => {
+const MAX_WIRE_ID_LEN = 256;
+const MAX_WIRE_TEXT_LEN = 64;
+const MAX_WIRE_COORD = 1e6;
+const MAX_WIRE_HP = 1000;
+const MAX_WIRE_SPEED = 50;
+const MAX_WIRE_YAW = 100;
+const isWireId = (v: unknown): v is string => isNonEmptyStr(v) && v.length <= MAX_WIRE_ID_LEN;
+const isWireText = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_WIRE_TEXT_LEN;
+const inRange = (v: unknown, lo: number, hi: number): v is number =>
+  isFiniteNum(v) && v >= lo && v <= hi;
+const isVec3Wire = (v: unknown, maxAbs = Number.POSITIVE_INFINITY): v is Vec3Wire => {
   if (typeof v !== 'object' || v === null) return false;
   const o = v as Record<string, unknown>;
-  return isFiniteNum(o.x) && isFiniteNum(o.y) && isFiniteNum(o.z);
+  return (
+    inRange(o.x, -maxAbs, maxAbs) && inRange(o.y, -maxAbs, maxAbs) && inRange(o.z, -maxAbs, maxAbs)
+  );
+};
+/** Fire-direction magnitude band: |dir|² ∈ [0.25, 4] (the publisher
+ *  normalizes the muzzle direction; Shells steps dir×speed so the
+ *  magnitude is load-bearing, not cosmetic). */
+const isUnitDir = (d: Vec3Wire): boolean => {
+  const len2 = d.x * d.x + d.y * d.y + d.z * d.z;
+  return len2 >= 0.25 && len2 <= 4;
 };
 
 export const isNetMessage = (v: unknown): v is NetMessage => {
@@ -86,29 +122,29 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
   switch (m.kind) {
     case 'state':
       return (
-        isNonEmptyStr(m.peerId) &&
-        typeof m.name === 'string' && typeof m.color === 'string' &&
-        isFiniteNum(m.seq) && isFiniteNum(m.t) &&
-        isFiniteNum(m.x) && isFiniteNum(m.z) &&
-        isFiniteNum(m.hullYaw) && isFiniteNum(m.turretYaw) &&
-        isFiniteNum(m.speed) && isFiniteNum(m.hp) &&
+        isWireId(m.peerId) &&
+        isWireText(m.name) && isWireText(m.color) &&
+        inRange(m.seq, 0, Number.MAX_SAFE_INTEGER) && inRange(m.t, 0, Number.MAX_SAFE_INTEGER) &&
+        inRange(m.x, -MAX_WIRE_COORD, MAX_WIRE_COORD) && inRange(m.z, -MAX_WIRE_COORD, MAX_WIRE_COORD) &&
+        inRange(m.hullYaw, -MAX_WIRE_YAW, MAX_WIRE_YAW) && inRange(m.turretYaw, -MAX_WIRE_YAW, MAX_WIRE_YAW) &&
+        inRange(m.speed, 0, MAX_WIRE_SPEED) && inRange(m.hp, 0, MAX_WIRE_HP) &&
         typeof m.alive === 'boolean'
       );
     case 'fire':
       return (
-        isNonEmptyStr(m.peerId) && typeof m.name === 'string' &&
-        isFiniteNum(m.seq) && isFiniteNum(m.t) &&
-        isVec3Wire(m.from) && isVec3Wire(m.dir) &&
-        (m.dir.x !== 0 || m.dir.y !== 0 || m.dir.z !== 0)
+        isWireId(m.peerId) && isWireText(m.name) &&
+        inRange(m.seq, 0, Number.MAX_SAFE_INTEGER) && inRange(m.t, 0, Number.MAX_SAFE_INTEGER) &&
+        isVec3Wire(m.from, MAX_WIRE_COORD) && isVec3Wire(m.dir) &&
+        isUnitDir(m.dir)
       );
     case 'hit':
       return (
-        isNonEmptyStr(m.victim) && isNonEmptyStr(m.shooter) &&
-        typeof m.shooterName === 'string' &&
+        isWireId(m.victim) && isWireId(m.shooter) &&
+        isWireText(m.shooterName) &&
         isFiniteNum(m.damage) && m.damage > 0 && m.damage <= 1000
       );
     case 'bye':
-      return isNonEmptyStr(m.peerId);
+      return isWireId(m.peerId);
     default:
       return false;
   }

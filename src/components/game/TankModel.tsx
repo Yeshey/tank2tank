@@ -20,6 +20,13 @@ import {
 interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
   turretRef: React.Ref<THREE.Group>;
   muzzleRef?: React.Ref<THREE.Object3D>;
+  /** Cosmetic recoil group (barrel pitch) — driven every frame by the
+   *  owner (Tank/RemoteTanks spring). Sits between turret and barrel so
+   *  aiming yaw math (turret quaternion, -Z forward) is untouched. */
+  barrelRef?: React.Ref<THREE.Group>;
+  /** Cosmetic wheel-spin groups (ground-speed rotation) — owners write
+   *  rotation.x on each; index = side*WHEEL_ZS.length + wheelIndex. */
+  wheelRefs?: React.Ref<THREE.Group>[];
   color?: string;
 }
 
@@ -27,7 +34,7 @@ interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
  *  rounded hull, charcoal treads with 5 road wheels/side, rounded turret,
  *  cylindrical barrel with hollow muzzle. */
 export const TankModel = forwardRef<THREE.Group, TankModelProps>(
-  ({ turretRef, muzzleRef, color = TANK_HULL_COLOR, ...props }, ref) => (
+  ({ turretRef, muzzleRef, barrelRef, wheelRefs, color = TANK_HULL_COLOR, ...props }, ref) => (
     <group ref={ref} {...props}>
       <RoundedBox
         args={[BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH]}
@@ -49,11 +56,15 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
           >
             <meshStandardMaterial color={TREAD_COLOR} metalness={TREAD_METALNESS} roughness={TREAD_ROUGHNESS} />
           </RoundedBox>
-          {WHEEL_ZS.map((z) => (
+          {WHEEL_ZS.map((z, wheelIndex) => (
             // Ref: pale disc + dark hub cap on the charcoal tread. Both
             // cylinders share the wheel centre (hub thicker, so its cap
             // protrudes past the disc face and reads at overview zoom).
-            <group key={`${side}-${z}`} position={[side * (WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET), WHEEL_Y_OFFSET, z]} rotation={[0, 0, Math.PI / 2]}>
+            // The outer spin group carries the cosmetic ground-speed
+            // rotation (rotation.x); the inner group keeps the static
+            // cylinder-axis alignment (rotation.z = 90deg).
+            <group key={`${side}-${z}`} ref={wheelRefs?.[((side + 1) / 2) * WHEEL_ZS.length + wheelIndex]} position={[side * (WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET), WHEEL_Y_OFFSET, z]}>
+             <group rotation={[0, 0, Math.PI / 2]}>
               <mesh castShadow>
                 <cylinderGeometry args={[WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_SEGMENTS]} />
                 <meshStandardMaterial color={WHEEL_COLOR} metalness={WHEEL_METALNESS} roughness={WHEEL_ROUGHNESS} />
@@ -62,6 +73,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
                 <cylinderGeometry args={[WHEEL_HUB_RADIUS, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS]} />
                 <meshStandardMaterial color={WHEEL_HUB_COLOR} metalness={WHEEL_HUB_METALNESS} roughness={WHEEL_HUB_ROUGHNESS} />
               </mesh>
+             </group>
             </group>
           ))}
         </group>
@@ -73,6 +85,10 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
           transform, so muzzle/aim math is untouched. */}
       <group ref={turretRef} position={[0, TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET]}>
        <group scale={[1, TURRET_VISUAL_SCALE_Y, 1]}>
+        {/* Recoil pitch group: rotation.x tips the barrel up (droop kick
+            on fire springs back with overshoot). Origin at the turret
+            centre so the barrel pivots where it leaves the turret. */}
+       <group ref={barrelRef}>
         <RoundedBox
           args={[TURRET_RADIUS * TURRET_WIDTH_FACTOR, TURRET_HEIGHT, TURRET_RADIUS * TURRET_DEPTH_FACTOR]}
           radius={TURRET_EDGE_RADIUS} smoothness={TURRET_SMOOTHNESS}
@@ -93,6 +109,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
           <meshBasicMaterial color={MUZZLE_BORE_COLOR} />
         </mesh>
         <group ref={muzzleRef ?? undefined} position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET - BARREL_LENGTH / 2]} />
+       </group>
        </group>
       </group>
       {props.children}

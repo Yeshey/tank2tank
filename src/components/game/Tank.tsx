@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useImperativeHandle, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
 import { useTurretAiming } from '../../hooks/useTurretAiming';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStep, springKick, hullAccelFromVelocity, springTargets, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, type SpringState } from '../../constants';
 
 export interface TankRef {
   rigidBody: RapierRigidBody | null;
@@ -18,6 +18,12 @@ export interface TankRef {
   getMuzzleWorld: (outPos: THREE.Vector3, outDir: THREE.Vector3) => boolean;
   /** world yaw of hull (0 = -Z forward) */
   getHullYaw: () => number;
+  /** Cosmetic spring impulse (#29953660): 'recoil' kicks the barrel droop
+   *  spring (fire), 'impact' kicks the hull squash spring (being hit).
+   *  Visual only — physics/wire untouched. */
+  kickVisual: (kind: 'recoil' | 'impact') => void;
+  /** Live cosmetic state for the E2E juice proof (idle-vs-accel pair). */
+  getJuice: () => { pitch: number; roll: number; bob: number; recoil: number; squash: number; wheelAngle: number };
 }
 
 interface TankProps {
@@ -46,9 +52,31 @@ export const Tank = forwardRef<TankRef, TankProps>(
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);
     const muzzleRef = useRef<THREE.Object3D>(null);
+    const barrelRef = useRef<THREE.Group>(null);
+    const juiceGroupRef = useRef<THREE.Group>(null);
+    const wheelRefs = useRef<(THREE.Group | null)[]>([]);
+    // Stable per-wheel callback refs (index: side*5+wheel) — TankModel
+    // reads wheelRefs[index] for its spin groups; identity-stable so
+    // React never re-fires them per render (#29953660).
+    const wheelRefCbs = useMemo(
+      () => Array.from({ length: WHEEL_ZS.length * 2 }, (_, i) => (g: THREE.Group | null) => { wheelRefs.current[i] = g; }),
+      [],
+    );
+    const juiceRef = useRef({
+      pitch: { x: 0, v: 0 } as SpringState,
+      roll: { x: 0, v: 0 } as SpringState,
+      bob: { x: 0, v: 0 } as SpringState,
+      recoil: { x: 0, v: 0 } as SpringState,
+      squash: { x: 0, v: 0 } as SpringState,
+      prevVx: 0, prevVz: 0, wheelAngle: 0, seeded: false,
+    });
     const controlsEnabled = !dummy && !dead;
     const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled);
-    const { updateAiming } = useTurretAiming(turretRef, visualGroupRef, groundPlaneRef);
+    // Aim inversion must use the JUICE-FREE wrapper (the juice group sits
+    // between the Rapier body and the turret): inverting a pitched/rolled
+    // visual quat would leak up to ~0.14 rad of tilt into turret yaw under
+    // hard accel (#29953660). The wrapper's world quat is the body's.
+    const { updateAiming } = useTurretAiming(turretRef, juiceGroupRef, groundPlaneRef);
     // Alive-flip stamp (performance clock, same as PlayerNameTag): the
     // model eases to/from scale 0 over DESTROYED_FADE_SECONDS instead
     // of popping — or, before this slice, never reacting to death.
@@ -77,10 +105,20 @@ export const Tank = forwardRef<TankRef, TankProps>(
         return true;
       },
       getHullYaw: () => {
-        if (!visualGroupRef.current) return 0;
-        visualGroupRef.current.getWorldQuaternion(_q);
+        // Juice-free wrapper: physics yaw, not the tilted visual yaw.
+        if (!juiceGroupRef.current) return 0;
+        juiceGroupRef.current.getWorldQuaternion(_q);
         _v.set(0, 0, -1).applyQuaternion(_q);
         return Math.atan2(_v.x, _v.z);
+      },
+      kickVisual: (kind) => {
+        const j = juiceRef.current;
+        if (kind === 'recoil') j.recoil = springKick(j.recoil, RECOIL_KICK_VELOCITY);
+        else j.squash = springKick(j.squash, IMPACT_SQUASH_KICK_VELOCITY);
+      },
+      getJuice: () => {
+        const j = juiceRef.current;
+        return { pitch: j.pitch.x, roll: j.roll.x, bob: j.bob.x, recoil: j.recoil.x, squash: j.squash.x, wheelAngle: j.wheelAngle };
       },
     }));
 
@@ -114,10 +152,40 @@ export const Tank = forwardRef<TankRef, TankProps>(
       } else if (!dead && turretRef.current) {
         turretRef.current.rotation.y = Math.sin(state.clock.elapsedTime * turretSpeed) * DUMMY_TURRET_SWEEP_AMPLITUDE;
       }
+      // Cosmetic spring juice (#29953660): step the under-damped springs
+      // toward accel-derived targets from the Rapier velocity (body stays
+      // authoritative — these write ONLY the inner juice group + barrel
+      // recoil group + wheel spins). Parked/dead tanks ease to rest.
+      const j = juiceRef.current;
+      const vel = rb.linvel();
+      const dt = Math.min(Math.max(delta, 0), 0.05);
+      if (!j.seeded) { j.prevVx = vel.x; j.prevVz = vel.z; j.seeded = true; }
+      let fwdAcc = 0; let latAcc = 0; let speed = 0;
+      if (!dead && dt > 0) {
+        _q.copy(rb.rotation());
+        _v.set(0, 0, -1).applyQuaternion(_q);
+        const yaw = Math.atan2(_v.x, _v.z);
+        const acc = hullAccelFromVelocity(j.prevVx, j.prevVz, vel.x, vel.z, yaw, dt);
+        fwdAcc = acc.fwdAcc; latAcc = acc.latAcc;
+        speed = Math.hypot(vel.x, vel.z);
+      }
+      j.prevVx = vel.x; j.prevVz = vel.z;
+      const t = springTargets(fwdAcc, latAcc, speed);
+      j.pitch = springStep(j.pitch, t.pitch, dt);
+      j.roll = springStep(j.roll, t.roll, dt);
+      j.bob = springStep(j.bob, t.bob, dt);
+      j.recoil = springStep(j.recoil, 0, dt, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
+      j.squash = springStep(j.squash, 0, dt, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA);
+      j.wheelAngle += speed * WHEEL_SPIN_PER_SPEED * dt;
+      const jg = juiceGroupRef.current;
+      if (jg) { jg.rotation.set(j.pitch.x, 0, j.roll.x); jg.position.set(0, j.bob.x, 0); }
+      if (barrelRef.current) barrelRef.current.rotation.set(j.recoil.x, 0, 0);
+      for (const w of wheelRefs.current) if (w) w.rotation.x = -j.wheelAngle;
       const g = visualGroupRef.current;
       if (g) {
         const scale = aliveChangedAtRef.current === null ? (dead ? 0 : 1) : destroyedScaleAt(aliveChangedAtRef.current, nowSeconds(), !dead);
-        g.scale.setScalar(Math.max(0, scale));
+        const sq = 1 - Math.min(IMPACT_SQUASH_MAX, Math.max(0, j.squash.x));
+        g.scale.setScalar(Math.max(0, scale) * sq);
         g.visible = scale > 0;
       }
     });
@@ -134,9 +202,11 @@ export const Tank = forwardRef<TankRef, TankProps>(
         ccd={true}
         userData={{ type: 'tank', name }}
       >
-        <TankModel ref={visualGroupRef} turretRef={turretRef} muzzleRef={muzzleRef} color={color}>
-          <PlayerNameTag name={name} visible={!isMoving && !dead} />
-        </TankModel>
+        <group ref={juiceGroupRef}>
+          <TankModel ref={visualGroupRef} turretRef={turretRef} muzzleRef={muzzleRef} barrelRef={barrelRef} wheelRefs={wheelRefCbs} color={color}>
+            <PlayerNameTag name={name} visible={!isMoving && !dead} />
+          </TankModel>
+        </group>
         <CuboidCollider
           args={[BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD, BODY_HEIGHT / 2, BODY_DEPTH / 2]}
           position={[0, COLLIDER_Y_OFFSET, 0]}

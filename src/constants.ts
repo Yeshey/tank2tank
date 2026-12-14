@@ -257,6 +257,107 @@ export const DEAD_TANK_PARK_Y = -100;
 export const SPAWN_POSITION: [number, number, number] = [0, TANK_GROUND_Y, 0];
 export const TREAD_Y_DROP = 0.02; // tread slab sits this far below the wheel-centre line
 
+/** Cosmetic spring juice (#29953660 Lane 1, TOP MISSION C — 'giggly'): under-
+ *  damped springs on the VISUAL group only. The Rapier body stays authoritative
+ *  (yaw-locked, unmodified) and nothing here touches the wire — remote tanks
+ *  derive the same targets from already-interpolated velocities. `springStep`
+ *  is semi-implicit Euler at the frame step: with zeta<1 the response
+ *  overshoots its target (the jiggle); clamping delta keeps a hitch frame
+ *  from exploding the spring. Invalid numeric input falls back to the
+ *  defaults so a poisoned velocity can never NaN the visual group. */
+export const SPRING_STIFFNESS = 90; // rad^2/s^2 (omega ~9.5) — snappy body jiggle
+export const SPRING_DAMPING_ZETA = 0.35; // under-damped: overshoot + settle wobble
+export const SPRING_MAX_DELTA_SECONDS = 1 / 20; // longer hitches step at this cap
+/** Hull targets from signed forward/lateral accel (u/s^2): pitch nose-down
+ *  under accel, roll into turns (lateral accel), bob compresses under drive. */
+export const SPRING_PITCH_PER_ACCEL = 0.004; // rad per u/s^2, clamped below
+export const SPRING_ROLL_PER_ACCEL = 0.006;
+export const SPRING_BOB_PER_SPEED = 0.006; // y units at <= SPRING_BOB_FULL_SPEED_UPS
+/** Barrel droop spring (recoil): fire kicks velocity, droop springs back with
+ *  overshoot. Angle in rad about the barrel's lateral axis. */
+export const RECOIL_STIFFNESS = 140;
+export const RECOIL_DAMPING_ZETA = 0.3;
+export const RECOIL_KICK_VELOCITY = 6; // rad/s imparted on fire (own + remote shells)
+/** Visual-group squash on impact: an impulse that springs back to 0 — the
+ *  group scales by (1 - squash) briefly, never below the floor. */
+export const IMPACT_SQUASH_STIFFNESS = 120;
+export const IMPACT_SQUASH_DAMPING_ZETA = 0.4;
+export const IMPACT_SQUASH_KICK_VELOCITY = 4;
+export const IMPACT_SQUASH_MAX = 0.18;
+/** Clamps keep the overshoot readable-but-sane at overview zoom. */
+export const SPRING_PITCH_MAX = 0.12;
+export const SPRING_ROLL_MAX = 0.14;
+export const SPRING_BOB_MAX = 0.06;
+export const SPRING_BOB_FULL_SPEED_UPS = 10;
+export const SPRING_ACCEL_CLAMP_UPS2 = 40;
+/** Road wheels spin by ground speed / radius (rad). */
+export const WHEEL_SPIN_PER_SPEED = 1 / 0.24;
+
+export interface SpringState { x: number; v: number }
+
+/** One semi-implicit-Euler step of an under-damped 1-DOF spring toward
+ *  `target`: a = omega^2*(target-x) - 2*zeta*omega*v. Returns a NEW state
+ *  (the caller keeps it in a ref). Invalid state/target/params fall back
+ *  to the defaults; invalid delta holds (no motion). Pure; unit-tested. */
+export function springStep(
+  state: SpringState,
+  target: number,
+  deltaSeconds: number,
+  stiffness: number = SPRING_STIFFNESS,
+  zeta: number = SPRING_DAMPING_ZETA,
+): SpringState {
+  const omega = Math.sqrt(Number.isFinite(stiffness) && stiffness > 0 ? stiffness : SPRING_STIFFNESS);
+  const z = Number.isFinite(zeta) && zeta > 0 ? zeta : SPRING_DAMPING_ZETA;
+  const x = Number.isFinite(state?.x) ? state.x : 0;
+  const v = Number.isFinite(state?.v) ? state.v : 0;
+  const t = Number.isFinite(target) ? target : 0;
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds <= 0) return { x, v };
+  const dt = Math.min(deltaSeconds, SPRING_MAX_DELTA_SECONDS);
+  const a = omega * omega * (t - x) - 2 * z * omega * v;
+  const nv = v + a * dt;
+  return { x: x + nv * dt, v: nv };
+}
+
+/** Impulse-kick a spring state (fire recoil / impact): adds velocity in the
+ *  given direction. Invalid state/kick -> unchanged-ish (finite defaults). */
+export function springKick(state: SpringState, kickVelocity: number): SpringState {
+  const x = Number.isFinite(state?.x) ? state.x : 0;
+  const v = Number.isFinite(state?.v) ? state.v : 0;
+  const k = Number.isFinite(kickVelocity) ? kickVelocity : 0;
+  return { x, v: v + k };
+}
+
+/** Signed forward/lateral acceleration (u/s^2) of a tank from velocity
+ *  samples: fwdAcc along hull heading (sin yaw, cos yaw), latAcc along the
+ *  hull's right. Zero/invalid samples yield 0 (jiggle rests). Pure. */
+export function hullAccelFromVelocity(
+  prevVx: number, prevVz: number, vx: number, vz: number, yaw: number, deltaSeconds: number,
+): { fwdAcc: number; latAcc: number } {
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds <= 0) return { fwdAcc: 0, latAcc: 0 };
+  const ax = (Number.isFinite(vx) ? vx : 0) - (Number.isFinite(prevVx) ? prevVx : 0);
+  const az = (Number.isFinite(vz) ? vz : 0) - (Number.isFinite(prevVz) ? prevVz : 0);
+  const fx = Number.isFinite(yaw) ? Math.sin(yaw) : 0;
+  const fz = Number.isFinite(yaw) ? Math.cos(yaw) : 0;
+  const clamp = (n: number) => Math.max(-SPRING_ACCEL_CLAMP_UPS2, Math.min(SPRING_ACCEL_CLAMP_UPS2, n));
+  // right = forward rotated -90deg about Y: (fz, -fx) in XZ for heading (sin,cos).
+  return { fwdAcc: clamp((ax * fx + az * fz) / deltaSeconds), latAcc: clamp((ax * fz - az * fx) / deltaSeconds) };
+}
+
+/** Spring TARGETS for the visual hull from accel + speed: pitch (nose-down
+ *  positive under forward accel), roll (into a turn: latAcc>0 leans right),
+ *  bob (negative = compressed, at speed). All clamped to readable maxima.
+ *  Pure; unit-tested. */
+export function springTargets(fwdAcc: number, latAcc: number, speed: number): { pitch: number; roll: number; bob: number } {
+  const clamp = (n: number, max: number) => Math.max(-max, Math.min(max, Number.isFinite(n) ? n : 0));
+  const sp = Number.isFinite(speed) && speed > 0 ? speed : 0;
+  const bobMag = Math.min(SPRING_BOB_MAX, sp * SPRING_BOB_PER_SPEED * (SPRING_BOB_FULL_SPEED_UPS > 0 ? Math.min(1, sp / SPRING_BOB_FULL_SPEED_UPS) : 1));
+  return {
+    pitch: clamp((Number.isFinite(fwdAcc) ? fwdAcc : 0) * SPRING_PITCH_PER_ACCEL, SPRING_PITCH_MAX),
+    roll: clamp((Number.isFinite(latAcc) ? latAcc : 0) * SPRING_ROLL_PER_ACCEL, SPRING_ROLL_MAX),
+    bob: bobMag === 0 ? 0 : -bobMag, // normalize -0 (strict-equality consumers)
+  };
+}
+
 interface BurstLifetime { bornAt: number }
 
 // Centre hit-notice pill (Hud): a non-fatal hit flashes for a couple of

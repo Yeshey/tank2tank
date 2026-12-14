@@ -137,6 +137,21 @@ export function GameScene({ playerName }: GameSceneProps) {
   // atan2(x,z) of the turret quaternion's -Z, 0 pointing -Z) so the
   // mobile E2E can time a 180 deg touch-aim flick against
   // TOUCH_TURRET_ROTATE_SPEED (~300 deg/s) instead of eyeballing frames.
+  // Same diagnostic class (#29953658): cumulative REMOTE-shell receipt
+  // count -- shells accepted from `fire` messages. The hidden
+  // shell-count DOM text cannot prove receipt: React batches a
+  // same-tick add+impact-expire into one commit (0->0, zero mutation),
+  // which is exactly how a landed remote hit read as 'never observed'
+  // in tests/p2p.spec.ts. Read-only counter, no behaviour change.
+  const remoteFireCount = useRef(0);
+  useEffect(() => {
+    const w = window as unknown as {
+      __tank2tankRemoteFireCount?: () => number;
+    };
+    w.__tank2tankRemoteFireCount = () => remoteFireCount.current;
+    return () => { delete w.__tank2tankRemoteFireCount; };
+  }, []);
+
   useEffect(() => {
     const w = window as unknown as {
       __tank2tankTurretYaw?: () => number | null;
@@ -205,6 +220,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           life: SHELL_LIFE,
           owner: msg.peerId,
         };
+        remoteFireCount.current++;
         setShells((s) => [...s, shell]);
       } else if (msg.kind === 'hit') {
         // Victim-authoritative: only the victim applies damage to itself.

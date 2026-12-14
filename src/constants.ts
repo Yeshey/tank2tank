@@ -138,6 +138,26 @@ export const FIRE_BUTTON_BORDER_COLOR = 'rgba(255,255,255,0.75)';
 export const FIRE_BUTTON_BOX_SHADOW = '0 4px 16px rgba(160,40,30,0.35)';
 export const MINIMAP_BLIP_STROKE_COLOR = 'rgba(255,255,255,0.9)';
 export const MINIMAP_BOX_SHADOW = '0 4px 14px rgba(60,70,90,0.25)';
+/** CSS-file colours single-sourced (#29953639 Lane 1 — the last surface
+ *  every hex/rgba audit missed: the three stylesheets. The Vite-template
+ *  accent #646cff/#535bf2 was restated in HomeScreen.css (focus ring +
+ *  Start button) AND index.css (links + generic button hover) — a
+ *  restyle in one file silently drifted the rest. CSS cannot import TS,
+ *  so these are published byte-identical as `:root` vars in index.css
+ *  (loaded before every component stylesheet) and the unit test pins
+ *  var↔constant equality + zero remaining literals in any .css file.
+ *  Entry-screen greys/shadows + the generic-button ink follow the same
+ *  pattern. Zero visual change. */
+export const ACCENT_COLOR = '#646cff';
+export const ACCENT_HOVER_COLOR = '#535bf2';
+export const ACCENT_FOCUS_RING_COLOR = 'rgba(100, 108, 255, 0.3)';
+export const ENTRY_BACKGROUND_COLOR = '#f0f0f0';
+export const ENTRY_BOX_SHADOW = '0 4px 15px rgba(0, 0, 0, 0.1)';
+export const ENTRY_TITLE_COLOR = '#333';
+export const ENTRY_TEXT_COLOR = '#555';
+export const ENTRY_INPUT_BORDER_COLOR = '#ccc';
+export const GENERIC_BUTTON_BACKGROUND_COLOR = '#1a1a1a';
+export const GENERIC_BUTTON_TEXT_COLOR = 'rgba(255, 255, 255, 0.87)';
 export const SHELL_DAMAGE = 34;
 export const SHELL_SPEED = 32;
 export const SHELL_LIFE = 2.2;

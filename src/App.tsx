@@ -3,8 +3,9 @@ import { Suspense, useState /* remove lazy */ } from 'react';
 import { HomeScreen } from './components/HomeScreen';
 // Import GameScene directly again
 import { GameScene } from './components/GameScene';
-import './App.css';
 import './index.css';
+// (src/App.css deleted #29953639 — Vite-template leftovers (.logo/.card/
+// .read-the-docs) with zero consumers; #root sizing lives in index.css.)
 
 // Remove lazy import: const LazyGameScene = lazy(() => import('./components/GameScene'));
 

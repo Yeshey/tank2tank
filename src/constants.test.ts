@@ -38,6 +38,16 @@ import {
   HUD_HINT_TEXT_COLOR,
   TOUCH_STICK_LABEL_COLOR,
   FIRE_BUTTON_TEXT_COLOR,
+  ACCENT_COLOR,
+  ACCENT_HOVER_COLOR,
+  ACCENT_FOCUS_RING_COLOR,
+  ENTRY_BACKGROUND_COLOR,
+  ENTRY_BOX_SHADOW,
+  ENTRY_TITLE_COLOR,
+  ENTRY_TEXT_COLOR,
+  ENTRY_INPUT_BORDER_COLOR,
+  GENERIC_BUTTON_BACKGROUND_COLOR,
+  GENERIC_BUTTON_TEXT_COLOR,
   SHELL_COLOR,
   SHELL_EMISSIVE_COLOR,
   BARREL_COLOR,
@@ -1654,10 +1664,57 @@ describe('scene-clear/Hud-ink/touch-label colours single-source (#29953636 Lane 
       ['src/components/ui/Hud.tsx', ['HUD_PILL_TEXT_COLOR', 'HUD_HP_TRACK_COLOR', 'HUD_RELOAD_TRACK_COLOR', 'HUD_HINT_TEXT_COLOR'], ["'#2b3440'", "'#e4e8ee'", "'#eef1f5'", "'#7a8494'"]],
       ['src/components/ui/TouchControls.tsx', ['TOUCH_STICK_LABEL_COLOR', 'FIRE_BUTTON_TEXT_COLOR'], ["'#5a6575'", "'#fff'"]],
     ];
+    // (anchor unique to the final describe block; new CSS guard below appended at EOF)
     for (const [rel, imports, literals] of guards) {
       const src = read(rel);
       for (const name of imports) expect(src, `${rel} must consume ${name}`).toContain(name);
       for (const lit of literals) expect(src, `${rel} must not hardcode ${lit}`).not.toContain(lit);
     }
+  });
+});
+
+describe('stylesheet colours single-source via :root vars (#29953639 Lane 1)', () => {
+  it('published literals are byte-identical to the retired CSS literals (zero visual change)', () => {
+    expect(ACCENT_COLOR).toBe('#646cff');
+    expect(ACCENT_HOVER_COLOR).toBe('#535bf2');
+    expect(ACCENT_FOCUS_RING_COLOR).toBe('rgba(100, 108, 255, 0.3)');
+    expect(ENTRY_BACKGROUND_COLOR).toBe('#f0f0f0');
+    expect(ENTRY_BOX_SHADOW).toBe('0 4px 15px rgba(0, 0, 0, 0.1)');
+    expect(ENTRY_TITLE_COLOR).toBe('#333');
+    expect(ENTRY_TEXT_COLOR).toBe('#555');
+    expect(ENTRY_INPUT_BORDER_COLOR).toBe('#ccc');
+    expect(GENERIC_BUTTON_BACKGROUND_COLOR).toBe('#1a1a1a');
+    expect(GENERIC_BUTTON_TEXT_COLOR).toBe('rgba(255, 255, 255, 0.87)');
+  });
+  it(':root vars in index.css equal the constants; no stylesheet restates a colour literal (drift guard)', () => {
+    const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    const indexCss = read('src/index.css');
+    const cssVars: [string, string][] = [
+      ['--accent', ACCENT_COLOR],
+      ['--accent-hover', ACCENT_HOVER_COLOR],
+      ['--accent-focus-ring', ACCENT_FOCUS_RING_COLOR],
+      ['--entry-background', ENTRY_BACKGROUND_COLOR],
+      ['--entry-box-shadow', ENTRY_BOX_SHADOW],
+      ['--entry-title', ENTRY_TITLE_COLOR],
+      ['--entry-text', ENTRY_TEXT_COLOR],
+      ['--entry-input-border', ENTRY_INPUT_BORDER_COLOR],
+      ['--generic-button-background', GENERIC_BUTTON_BACKGROUND_COLOR],
+      ['--generic-button-text', GENERIC_BUTTON_TEXT_COLOR],
+    ];
+    for (const [name, value] of cssVars) {
+      expect(indexCss, `index.css must publish ${name}: ${value}`).toContain(`${name}: ${value}`);
+    }
+    // Outside the :root publication block, no .css file may carry a raw
+    // colour literal — consumers use var(--*) only. src/App.css was the
+    // dead Vite-template leftover and must stay deleted.
+    const afterRoot = indexCss.slice(indexCss.indexOf('font-family:'));
+    expect(afterRoot).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(/);
+    const home = read('src/components/HomeScreen.css');
+    expect(home).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(/);
+    for (const name of ['--accent', '--entry-background']) {
+      expect(home, `HomeScreen.css must consume ${name}`).toContain(`var(${name})`);
+    }
+    expect(() => readFileSync(resolve(process.cwd(), 'src/App.css'), 'utf8')).toThrow();
+    expect(read('src/App.tsx')).not.toContain("import './App.css'");
   });
 });

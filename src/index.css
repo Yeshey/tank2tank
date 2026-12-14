@@ -1,5 +1,19 @@
 /* src/index.css */
 :root {
+  /* Single source for every stylesheet colour literal (#29953639 Lane 1):
+     byte-identical to the ACCENT / ENTRY / GENERIC_BUTTON constants in
+     src/constants.ts — the unit test pins var-to-constant equality so a
+     restyle cannot drift between the TS chrome and the CSS files. */
+  --accent: #646cff;
+  --accent-hover: #535bf2;
+  --accent-focus-ring: rgba(100, 108, 255, 0.3);
+  --entry-background: #f0f0f0;
+  --entry-box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+  --entry-title: #333;
+  --entry-text: #555;
+  --entry-input-border: #ccc;
+  --generic-button-background: #1a1a1a;
+  --generic-button-text: rgba(255, 255, 255, 0.87);
   font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
   line-height: 1.5;
   font-weight: 400;
@@ -43,11 +57,11 @@ body,
 
 a {
   font-weight: 500;
-  color: #646cff;
+  color: var(--accent);
   text-decoration: inherit;
 }
 a:hover {
-  color: #535bf2;
+  color: var(--accent-hover);
 }
 
 /* Remove body display flex if you added it previously */
@@ -71,13 +85,13 @@ button {
   font-size: 1em;
   font-weight: 500;
   font-family: inherit;
-  background-color: #1a1a1a;
+  background-color: var(--generic-button-background);
   cursor: pointer;
   transition: border-color 0.25s;
-  color: rgba(255, 255, 255, 0.87); /* Ensure button text is visible */
+  color: var(--generic-button-text); /* Ensure button text is visible */
 }
 button:hover {
-  border-color: #646cff;
+  border-color: var(--accent);
 }
 button:focus,
 button:focus-visible {

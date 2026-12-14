@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import * as THREE from 'three';
 import { InfiniteGridHelper } from '../../helpers/InfiniteGridHelper'; // ADJUST PATH AS NEEDED
-import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect, cameraOffsetForAspect, GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE } from '../../constants';
+import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect, cameraOffsetForAspect, GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE, SUN_INITIAL_POSITION, SUN_LIGHT_INTENSITY, AMBIENT_LIGHT_INTENSITY, SUN_SHADOW_MAP_SIZE, SUN_SHADOW_BIAS, ENVIRONMENT_BLUR, PHYSICS_GROUND_HALF_THICKNESS, PHYSICS_GROUND_Y, RAYCAST_PLANE_Y, GRID_HELPER_Y } from '../../constants';
 import type { TankRef } from '../game/Tank';
 
 // --- tankRef is optional: when wired, the studio sun follows the tank ---
@@ -38,7 +38,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
         const shadowHalfExtent = sunShadowHalfExtentForAspect(aspectNow, cameraOffsetForAspect(aspectNow));
         const envMap = useMemo(() => {
             const pmrem = new THREE.PMREMGenerator(gl);
-            const tex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+            const tex = pmrem.fromScene(new RoomEnvironment(), ENVIRONMENT_BLUR).texture;
             pmrem.dispose();
             return tex;
             // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -65,7 +65,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
             const material = helper.material as THREE.ShaderMaterial;
             material.transparent = true;
             material.depthWrite = false;
-            helper.position.y = -0.01;
+            helper.position.y = GRID_HELPER_Y;
             return helper;
         }, []);
 
@@ -133,20 +133,20 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
         return (
             <>
                 {/* ... Lights, Environment ... */}
-                 <ambientLight intensity={1} />
+                 <ambientLight intensity={AMBIENT_LIGHT_INTENSITY} />
                  <directionalLight
                     ref={sunRef}
-                    position={[10, 18, 6]}
-                    intensity={2.2}
+                    position={SUN_INITIAL_POSITION}
+                    intensity={SUN_LIGHT_INTENSITY}
                     castShadow
-                    shadow-mapSize-width={2048}
-                    shadow-mapSize-height={2048}
+                    shadow-mapSize-width={SUN_SHADOW_MAP_SIZE}
+                    shadow-mapSize-height={SUN_SHADOW_MAP_SIZE}
                     shadow-camera-far={SUN_SHADOW_FAR}
                     shadow-camera-left={-shadowHalfExtent}
                     shadow-camera-right={shadowHalfExtent}
                     shadow-camera-top={shadowHalfExtent}
                     shadow-camera-bottom={-shadowHalfExtent}
-                    shadow-bias={-0.0004}
+                    shadow-bias={SUN_SHADOW_BIAS}
                 />
                 {/* sun target object, moved with the light by the rig above */}
                 <object3D ref={sunTargetRef} position={[0, 0, 0]} />
@@ -163,11 +163,11 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
                     {/* Use the constant for CuboidCollider args (half-extents) */}
                     <CuboidCollider 
                         args={[
-                            PHYSICS_GROUND_SIDE_LENGTH / 2, 
-                            0.1, // Keep thickness small for a ground plane
+                            PHYSICS_GROUND_SIDE_LENGTH / 2,
+                            PHYSICS_GROUND_HALF_THICKNESS,
                             PHYSICS_GROUND_SIDE_LENGTH / 2
-                        ]} 
-                        position={[0, -0.1, 0]} 
+                        ]}
+                        position={[0, PHYSICS_GROUND_Y, 0]}
                     />
                 </RigidBody>
 
@@ -176,7 +176,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
                     ref={ref} // Assign the forwarded ref for raycasting
                     args={[RAYCAST_PLANE_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH]}
                     rotation={[-Math.PI / 2, 0, 0]}
-                    position={[0, -0.05, 0]}
+                    position={[0, RAYCAST_PLANE_Y, 0]}
                     name="raycastPlane"
                     visible={false}
                 >

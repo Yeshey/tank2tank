@@ -97,6 +97,16 @@ import {
   GRID_COLOR,
   GRID_FADE_DISTANCE,
   SUN_OFFSET,
+  SUN_INITIAL_POSITION,
+  SUN_LIGHT_INTENSITY,
+  AMBIENT_LIGHT_INTENSITY,
+  SUN_SHADOW_MAP_SIZE,
+  SUN_SHADOW_BIAS,
+  ENVIRONMENT_BLUR,
+  PHYSICS_GROUND_HALF_THICKNESS,
+  PHYSICS_GROUND_Y,
+  RAYCAST_PLANE_Y,
+  GRID_HELPER_Y,
   SUN_SHADOW_HALF_EXTENT,
   SUN_SHADOW_MAX_ASPECT,
   sunShadowHalfExtentForAspect,
@@ -1894,5 +1904,41 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(rw).toContain('WALL_METALNESS');
     expect(rw).not.toMatch(/metalness=\{0\.05\}/);
     expect(rw).not.toMatch(/smoothness=\{3\}/);
+  });
+});
+
+describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () => {
+  it('literals are byte-identical to the former private values', () => {
+    expect(SUN_INITIAL_POSITION).toEqual([10, 18, 6]);
+    expect(SUN_INITIAL_POSITION).toEqual(SUN_OFFSET);
+    expect(SUN_LIGHT_INTENSITY).toBe(2.2);
+    expect(AMBIENT_LIGHT_INTENSITY).toBe(1);
+    expect(SUN_SHADOW_MAP_SIZE).toBe(2048);
+    expect(SUN_SHADOW_BIAS).toBe(-0.0004);
+    expect(ENVIRONMENT_BLUR).toBe(0.04);
+    expect(PHYSICS_GROUND_HALF_THICKNESS).toBe(0.1);
+    expect(PHYSICS_GROUND_Y).toBe(-0.1);
+    expect(RAYCAST_PLANE_Y).toBe(-0.05);
+    expect(GRID_HELPER_Y).toBe(-0.01);
+    // The initial placement must match the rig at spawn so the first
+    // snap inside SceneSetup is a no-op (no first-frame shadow jump).
+    expect(SUN_INITIAL_POSITION).toEqual(sunRigForTarget(0, 0).lightPosition);
+  });
+  it('SceneSetup consumes the names — no raw literals left (#29953643)', () => {
+    const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    const ss = read('src/components/scene/SceneSetup.tsx');
+    for (const n of ['SUN_INITIAL_POSITION', 'SUN_LIGHT_INTENSITY', 'AMBIENT_LIGHT_INTENSITY', 'SUN_SHADOW_MAP_SIZE', 'SUN_SHADOW_BIAS', 'ENVIRONMENT_BLUR', 'PHYSICS_GROUND_HALF_THICKNESS', 'PHYSICS_GROUND_Y', 'RAYCAST_PLANE_Y', 'GRID_HELPER_Y']) {
+      expect(ss, `SceneSetup must consume ${n}`).toContain(n);
+    }
+    expect(ss).not.toMatch(/position=\{\[10, 18, 6\]\}/);
+    expect(ss).not.toMatch(/intensity=\{2\.2\}/);
+    expect(ss).not.toMatch(/intensity=\{1\}/);
+    expect(ss).not.toMatch(/shadow-mapSize-(?:width|height)=\{2048\}/);
+    expect(ss).not.toMatch(/shadow-bias=\{-0\.0004\}/);
+    expect(ss).not.toMatch(/RoomEnvironment\(\), 0\.04\)/);
+    expect(ss).not.toMatch(/position\.y = -0\.01/);
+    expect(ss).not.toMatch(/\[0, -0\.1, 0\]/);
+    expect(ss).not.toMatch(/\[0, -0\.05, 0\]/);
+    expect(ss).not.toMatch(/^ *0\.1, \/\/ Keep thickness/m);
   });
 });

@@ -803,10 +803,13 @@ export function canAttemptUpgrade(ownAddrs: readonly string[]): boolean {
  * `UnsupportedListenAddressesError` (default `FATAL_ALL`) and the
  * node never starts. Fix: only emit circuit listens for relay
  * addrs whose UNDERLAY is dialable in this browser — ws/wss always
- * (incl. plain ws on http origins); webtransport / webrtc-direct
- * ONLY when their capability global exists (`WebTransport` /
- * `RTCPeerConnection`). Pure: capability passed in, unit-tested
- * for https × {WT present, WT absent} × bootstrap mixes.
+ * (incl. plain ws on http origins). webtransport / webrtc-direct
+ * underlays are NEVER emitted (#29953673: browser dialFilter
+ * claims 0 addrs + listenFilter=[] by design, capability or not —
+ * see `isCircuitListenUnderlayDialable`, which owns this decision;
+ * `_caps` is kept only for the shared call-site signature). Pure:
+ * capability passed in, unit-tested for https × {WT present, WT
+ * absent} × bootstrap mixes.
  */
 export function circuitListenAddrs(
   bootstrapList: readonly string[],

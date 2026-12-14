@@ -342,8 +342,9 @@ test('Safari-class browser (no WebTransport global) comes online via :8453 WSS a
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
+  const startLines: string[] = [];
   page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
-  page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
+  page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); });
   await page.goto(`/?bootstrap=${bootstrap}`);
   // Sanity: the capability deletion actually landed before app code.
   expect(await page.evaluate(() => typeof (globalThis as { WebTransport?: unknown }).WebTransport)).toBe('undefined');
@@ -354,6 +355,10 @@ test('Safari-class browser (no WebTransport global) comes online via :8453 WSS a
     const t = await page.getByTestId('p2p-status').innerText();
     return /^online:/.test(t) && t.includes('wss');
   }, { timeout: 90_000, message: 'Safari-class peer (no WebTransport) never came online via :8453 WSS' }).toBe(true);
+  // #29953676: pin the resolved listen set — a dial-only rebuild (the
+  // UnsupportedListenAddressesError fallback) would come online via wss
+  // yet drop every circuit listen; `online` alone cannot see that.
+  expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('wssCircuit=yes'))).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
   const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
   expect(real, real.join('\n')).toEqual([]);
@@ -413,8 +418,9 @@ test('Safari-class browser on HTTPS origin comes online via :8453 WSS alone', as
     });
     const page = await ctx.newPage();
     const errs: string[] = [];
+    const startLines: string[] = [];
     page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
-    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
+    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); });
     // NO ?bootstrap= override: the real https user path (defaults +
     // in-CID ./bootstrap.json dynamic merge, both WT-first).
     await page.goto(`${base}/`);
@@ -427,6 +433,8 @@ test('Safari-class browser on HTTPS origin comes online via :8453 WSS alone', as
       const t = await page.getByTestId('p2p-status').innerText();
       return /^online:/.test(t) && t.includes('wss');
     }, { timeout: 90_000, message: 'HTTPS Safari-class peer (no WebTransport) never came online via :8453 WSS' }).toBe(true);
+    // #29953676: pin the resolved listen set (see http twin above).
+    expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('wssCircuit=yes'))).toBe(true);
     expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
     expect(errs.filter((e) => /Mixed Content|insecure.*[Ww]ebSocket|ws:\/\//i.test(e)), errs.join('\n')).toEqual([]);
     const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
@@ -499,8 +507,9 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
       userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
     });
     const page = await ctx.newPage();
+    const startLines: string[] = [];
     page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
-    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
+    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); });
     await page.goto(`/?bootstrap=${encodeURIComponent(WSS_ONLY)}`);
     const caps = await page.evaluate(() => ({
       webTransport: typeof (globalThis as { WebTransport?: unknown }).WebTransport,
@@ -515,6 +524,8 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
       const t = await page.getByTestId('p2p-status').innerText();
       return /^online:/.test(t) && t.includes('wss');
     }, { timeout: 120_000, message: `WebKit-engine peer never came online via :8453 WSS alone (caps=${JSON.stringify(caps)})` }).toBe(true);
+    // #29953676: pin the resolved listen set (see http twin above).
+    expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('wssCircuit=yes'))).toBe(true);
     expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
     const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
     expect(real, real.join('\n')).toEqual([]);

@@ -19,7 +19,7 @@ export interface TouchStickState {
 export interface TouchInputState {
   drive: TouchStickState;
   aim: TouchStickState;
-  /** FIRE button / aim-stick held past the fire threshold */
+  /** FIRE button held (aim-stick rim push never fires — 2026-12-14) */
   firing: boolean;
 }
 

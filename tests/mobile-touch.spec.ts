@@ -990,6 +990,69 @@ test.describe('mobile landscape 844x390', () => {
   });
 });
 
+// LANDSCAPE screen-relative drive proofs (#29953633): the 8-point
+// compass matrix is portrait-only — the 844x390 twin-sticks test
+// above asserts only that the tank MOVES off spawn (sun-rig target),
+// so a landscape-only screen-flip (e.g. a pan-basis regression keyed
+// to the landscape camera aspect) would pass it while driving the
+// wrong way on the orientation phones game in. Fresh page per
+// direction (CDP touchEnd ends ALL points; spawn heading re-verified
+// per page). Same bounds as portrait: up >0.5*travel (135deg turn
+// transient; tank-relative +Z reads -0.707), right >0.3*travel
+// (tank-relative +Z reads ~0). Camera offset diag gives the live
+// pan basis exactly as in the portrait proofs.
+for (const dir of [
+  { name: 'up', dx: 0, dy: -48, bound: 0.5 },
+  { name: 'right', dx: 48, dy: 0, bound: 0.3 },
+]) {
+  test(`mobile 844x390 stick-${dir.name} drives ${dir.name}-screen from +Z spawn`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+    await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+    await page.getByPlaceholder('Tank Commander').fill(`Land${dir.name}`);
+    await page.getByRole('button', { name: 'Start Game' }).tap();
+    await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+    const drive = await boxWhenReady(page, 'drive-stick');
+    const dcx = drive!.x + drive!.width / 2, dcy = drive!.y + drive!.height / 2;
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+    const poseOf = () => page.evaluate(() => {
+      const w = window as unknown as {
+        __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+        __tank2tankCamera?: { offset: number[] };
+      };
+      return { p: w.__tank2tankPlayerPose?.() ?? null, off: w.__tank2tankCamera?.offset ?? null };
+    });
+    await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+    const before = await poseOf();
+    const yawDeg = Math.abs(((before.p!.hullYaw * 180) / Math.PI) % 360);
+    expect(Math.abs(yawDeg - 180), `landscape stick-${dir.name} assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
+    await touch([{ id: 71, x: dcx, y: dcy }], 'touchStart');
+    await touch([{ id: 71, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchMove');
+    await page.waitForTimeout(1500);
+    const after = await poseOf();
+    expect(after.p && after.off, `landscape stick-${dir.name} pose/camera missing`).toBeTruthy();
+    const dx = after.p!.x - before.p!.x;
+    const dz = after.p!.z - before.p!.z;
+    const travel = Math.hypot(dx, dz);
+    const gl = Math.hypot(after.off![0], after.off![2]) || 1;
+    const alongRight = dx * (after.off![2] / gl) + dz * (-after.off![0] / gl);
+    const alongUp = dx * (-after.off![0] / gl) + dz * (-after.off![2] / gl);
+    const along = dir.name === 'up' ? alongUp : alongRight;
+    expect(travel, `tank barely moved landscape stick-${dir.name} (travel=${travel.toFixed(2)}u)`).toBeGreaterThan(2);
+    expect(along, `landscape stick-${dir.name} did not drive ${dir.name}-screen (along=${along.toFixed(2)} travel=${travel.toFixed(2)}; tank-relative +Z reads ${dir.name === 'up' ? 'alongUp ~-0.707*travel' : 'alongRight ~0'})`)
+      .toBeGreaterThan(dir.bound * travel);
+    await page.screenshot({ path: `test-results/mobile-land-stick-${dir.name}-844x390.png` });
+    await touch([{ id: 71, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchEnd');
+    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    expect(real, real.join('\n')).toEqual([]);
+  });
+}
+
 // Entry-screen fit (#29953601): the HomeScreen box's natural height
 // (~447px) overflowed a short-landscape phone (844x390) — probe showed
 // box top -9px / bottom 399px with the page locked overflow:hidden, so

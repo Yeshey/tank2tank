@@ -297,6 +297,55 @@ export async function announceToBitswapPeers(
   } catch { /* announce is best-effort */ }
 }
 
+/** Broker names that fetch over HTTP (gateway) rather than the
+ *  mesh. @helia/http's broker is `name: 'http'` (trustless-gateway
+ *  block broker); matched by name so this stays a no-op the day
+ *  upstream renames it. */
+const HTTP_BROKER_NAMES = new Set(['http', 'trustless-gateway']);
+
+/** BUG-2 live-half root cause #7 (node-probe proven 2026-12-15,
+ *  @helia/bitswap 4.0.22 + helia 7.2.1): Helia's `NetworkedStorage`
+ *  races EVERY retrieving broker (`Promise.any` in
+ *  `raceBlockRetrievers`, helia storage.js) — on a gateway page
+ *  that means a peer fetching a block races our same-origin HTTP
+ *  gateway against Bitswap peers, and the gateway (ms away) almost
+ *  always wins. Result: `fetched` climbs on every peer, `served`
+ *  stays 0 forever, and no browser ever adopts blocks from another
+ *  browser — Browser-to-Browser seeding is dead even though the
+ *  walk, announce and Bitswap serve path all work (node probe:
+ *  B fetched A's block over Bitswap in 36-55ms with AND without
+ *  announce — announce is notify-only-to-wanters upstream, so it
+ *  was never the gating factor).
+ *
+ *  Fix: once the page DAG walk has landed (the ONLY gateway fetch
+ *  this client needs — everything after is adoption/serving), drop
+ *  the HTTP broker(s) from `helia.blockBrokers`. That array is held
+ *  BY REFERENCE by NetworkedStorage (`this.blockBrokers =
+ *  components.blockBrokers`, the same array instance as
+ *  `helia.blockBrokers`), so splicing in place is visible to every
+ *  subsequent retrieval: post-walk block fetches MUST come over
+ *  Bitswap from connected peers — which is the zero-overload
+ *  design. Bitswap is never removed; if no HTTP broker is present
+ *  (or the shape changed upstream) this is a no-op. Feature-
+ *  detected + never throws: a shape change degrades to today's
+ *  race (honest served=0), never to a broken client. Returns the
+ *  number of brokers removed (0 = no-op). */
+export function dropHttpBlockBrokers(helia: unknown): number {
+  try {
+    const brokers = (helia as { blockBrokers?: unknown })?.blockBrokers;
+    if (!Array.isArray(brokers)) return 0;
+    let removed = 0;
+    for (let i = brokers.length - 1; i >= 0; i--) {
+      const name = (brokers[i] as { name?: unknown })?.name;
+      if (typeof name === 'string' && HTTP_BROKER_NAMES.has(name)) {
+        brokers.splice(i, 1);
+        removed += 1;
+      }
+    }
+    return removed;
+  } catch { return 0; }
+}
+
 /** CIDs the last walk has PROVEN stored so far, kept so netClient
  *  can re-announce them on later peer connects. Grows incrementally
  *  during the walk (BUG-2 live half): a peer connecting mid-walk is
@@ -477,6 +526,15 @@ export async function seedCurrentPage(
     // re-announce of lastSeededCids() (netClient) — which mid-walk
     // now contains every block landed so far.
     if (walked.length > 0) await announceToBitswapPeers(h, walked);
+    // BUG-2 root cause #7: after the walk, stop racing the gateway
+    // against the mesh — post-walk fetches must adopt blocks from
+    // Bitswap peers (see dropHttpBlockBrokers). Only when the walk
+    // actually landed something: an empty walk keeps the gateway
+    // broker so a later retry/seed can still use it.
+    if (walked.length > 0) {
+      const dropped = dropHttpBlockBrokers(h);
+      if (dropped > 0) console.info('[ipfsSeed] dropped HTTP block broker(s) post-walk:', dropped);
+    }
   } catch (e) {
     // Seeding is best-effort (dev origin/offline): log at info level so
     // the diagnostics stay visible WITHOUT tripping the zero-console-

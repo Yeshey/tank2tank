@@ -1746,6 +1746,56 @@ export function scoreboardVisibleRows<T extends ScoreboardRowLike>(
  *  “seeding” — the root landed (seeded) but part of the DAG is missing,
  *  so it reads “partial seed” with the proven-stored block count when
  *  known. Absent fields (older status shapes) keep the legacy wording. */
+/** Max rendered length of the P2P-pill transport error (#29953664
+ *  Lane 1): netClient truncates dial errors to 140-160 chars, but that
+ *  string rides a nowrap flex pill anchored top-centre (touch) / in the
+ *  name-scoreboard row (desktop) with `overflow:hidden` — an unbounded
+ *  error grew the pill sideways over the scoreboard (landscape 844x390:
+ *  the centred pill had ~540px total for BOTH neighbours). The error is
+ *  diagnostic text, not a control: cap the RENDER at 80 chars (head +
+ *  ellipsis) and keep the full string in the pill `title` for hover/
+ *  long-press inspection. Invalid input -> '' (never renders 'undefined').
+ *  Genuinely distinct from the producer's 140/160 slice caps: those bound
+ *  the stored message; this bounds the phone-width HUD it lands in. */
+export const NET_ERROR_DISPLAY_MAX_CHARS = 80;
+export function netErrorDisplayText(error: string | null | undefined): string {
+  if (typeof error !== 'string') return '';
+  const trimmed = error.trim();
+  if (trimmed.length === 0) return '';
+  if (trimmed.length <= NET_ERROR_DISPLAY_MAX_CHARS) return trimmed;
+  // Reserve 1 char for the ellipsis so the result never exceeds the cap.
+  return `${trimmed.slice(0, NET_ERROR_DISPLAY_MAX_CHARS - 1)}…`;
+}
+
+/** Touch-layout error cap for the P2P pill (#29953664 follow-through,
+ *  measured live on hyrulecastle at 844x390): the full 80-char cap is
+ *  still too wide — `P2P ERROR 0 players IPFS idle` + 80 chars of error
+ *  centres to ~700px and overlaps the scoreboard (left edge ~696).
+ *  On touch the pill's job is 'something failed, tap/hold for detail':
+ *  cap the rendered error at 18 chars (head + ellipsis, full text in
+ *  `title`). Desktop keeps the 80-char cap (1280px row has room; the
+ *  smoke spec's pill geometry was verified against it). Pure: invalid
+ *  input -> '' (never renders 'undefined'). */
+export const NET_ERROR_TOUCH_MAX_CHARS = 18;
+/** Max width of the touch P2P pill as a fraction of viewport width
+ *  (#29953664, measured at 390x844: the error pill's content still
+ *  exceeded the row — right edge 389 vs scoreboard left 208 — even at
+ *  the 32-char touch cap, because the pill is centred at top:118 UNDER
+ *  the scoreboard row only when short; wide content grows sideways
+ *  into it. `maxWidth: 92vw` was already set but flex-nowrap content
+ *  forces the box past it. Cap the box at 42vw on touch so the centred
+ *  pill (195±82px at 390) always clears the scoreboard (left 208) and
+ *  the name pill; the error span truncates inside (title keeps full).
+ *  Desktop keeps the uncapped row (1280px verified). */
+export const TOUCH_P2P_PILL_MAX_WIDTH_VW = 42;
+export function netErrorTouchText(error: string | null | undefined): string {
+  if (typeof error !== 'string') return '';
+  const trimmed = error.trim();
+  if (trimmed.length === 0) return '';
+  if (trimmed.length <= NET_ERROR_TOUCH_MAX_CHARS) return trimmed;
+  return `${trimmed.slice(0, NET_ERROR_TOUCH_MAX_CHARS - 1)}…`;
+}
+
 interface IpfsHudSummary {
   /** full desktop wording, e.g. `IPFS seeding · served 12 · fetched 3 · bafybeig5t…9f3a` */
   text: string;

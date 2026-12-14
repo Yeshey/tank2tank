@@ -353,6 +353,26 @@ export function GameScene({ playerName }: GameSceneProps) {
     return () => { delete w.__tank2tankInjectKillFeed; };
   }, []);
 
+  // P2P-error-pill diagnostic (same class as __tank2tankInjectHit):
+  // force the REAL Hud via setNetStatus so E2E can prove a long
+  // transport error renders capped (netErrorDisplayText) without the
+  // centred nowrap pill growing over the scoreboard/radar on phones
+  // (#29953664). Passing no string clears back to connecting/idle.
+  useEffect(() => {
+    const w = window as unknown as {
+      __tank2tankInjectNetError?: (message: string | null) => boolean;
+    };
+    w.__tank2tankInjectNetError = (message: string | null): boolean => {
+      if (typeof message !== 'string' || message.trim().length === 0) {
+        setNetStatus((prev) => (prev.state === 'error' ? { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 } : prev));
+        return true;
+      }
+      setNetStatus({ state: 'error', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0, error: message });
+      return true;
+    };
+    return () => { delete w.__tank2tankInjectNetError; };
+  }, []);
+
   // start/stop the libp2p node for the lifetime of the scene
   useEffect(() => {
     const client = createNetClient(handleRemoteMessage, {});

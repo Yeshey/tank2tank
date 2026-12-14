@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -211,7 +211,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
           below the name/scoreboard row. */}
       {netStatus && (
         <div style={{ ...pill, position: 'absolute', ...(touchLayout
-          ? { top: `max(${css.p2pTopPx}px, calc(env(safe-area-inset-top) + ${css.p2pTopPx - 8}px))`, left: '50%', transform: 'translateX(-50%)', maxWidth: '92vw' }
+          ? { top: `max(${css.p2pTopPx}px, calc(env(safe-area-inset-top) + ${css.p2pTopPx - 8}px))`, left: '50%', transform: 'translateX(-50%)', maxWidth: `${TOUCH_P2P_PILL_MAX_WIDTH_VW}vw`, boxSizing: 'border-box' }
           : { top: `max(${DESKTOP_P2P_TOP_PX}px, env(safe-area-inset-top))`, left: '50%', transform: 'translateX(-50%)' }), fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }} data-testid="p2p-pill">
           <span style={{ width: 8, height: 8, borderRadius: 999, background: netStatus.state === 'online' ? STATUS_OK_COLOR : netStatus.state === 'error' ? STATUS_ERROR_COLOR : AMBER_COLOR, display: 'inline-block' }} />
           <span style={{ fontWeight: 700 }}>
@@ -234,10 +234,25 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
               Desktop: full short-CID wording. Touch: compact ↑/↓ counts
               (the centred pill is width-constrained). Honest idle when
               the page is not an /ipfs/ origin (local relay / dev). */}
-          <span data-testid="ipfs-status" style={{ opacity: 0.65 }} title={ipfsHudSummary(netStatus).text}>
-            {touchLayout ? ipfsHudSummary(netStatus).compactText : ipfsHudSummary(netStatus).text}
-          </span>
-          {netStatus.state === 'error' && <span style={{ color: STATUS_ERROR_TEXT_COLOR }}>{netStatus.error}</span>}
+          {/* Touch+error: the IPFS segment yields to the error text
+              (#29953664 measured: centred pill still reached x=292 vs
+              scoreboard left 208 at 390px even with the 18-char touch
+              cap + 42vw max-width — flex-nowrap content forces width).
+              Desktop keeps full diagnostics; touch recovers them the
+              moment the state leaves error (title still carries them). */}
+          {!(touchLayout && netStatus.state === 'error') && (
+            <span data-testid="ipfs-status" style={{ opacity: 0.65 }} title={ipfsHudSummary(netStatus).text}>
+              {touchLayout ? ipfsHudSummary(netStatus).compactText : ipfsHudSummary(netStatus).text}
+            </span>
+          )}
+          {/* Render-capped error text (#29953664): the raw message can be
+              160 chars of multiaddrs — on a 390-844px phone that grew this
+              centred nowrap pill over the scoreboard/radar. Touch caps
+              tighter (32 chars, measured overlap at 80 on 844x390);
+              full text stays hover-accessible via the pill title. */}
+          {netStatus.state === 'error' && (touchLayout ? netErrorTouchText(netStatus.error) : netErrorDisplayText(netStatus.error)) && (
+            <span data-testid="p2p-error" title={netStatus.error} style={{ color: STATUS_ERROR_TEXT_COLOR, overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flex: '0 1 auto' }}>{touchLayout ? netErrorTouchText(netStatus.error) : netErrorDisplayText(netStatus.error)}</span>
+          )}
         </div>
       )}
 

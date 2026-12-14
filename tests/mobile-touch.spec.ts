@@ -1767,3 +1767,149 @@ test('mobile 390x844 stick-up drives up-screen from arbitrary heading (yaw~pi/2)
   const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
   expect(real, real.join('\n')).toEqual([]);
 });
+
+// P2P-error pill growth (same aria as scoreboard/kill-feed caps
+// #29953650/#52, on the error axis #29953664): the pill rendered the
+// RAW transport error (netClient truncates dial errors to 140-160
+// chars) in a centred `whiteSpace:nowrap` flex pill. On an 844x390
+// landscape phone that pill sits between the name pill (left) and the
+// scoreboard (right) with ~540px total for neighbours — a 160-char
+// multiaddr error grew it sideways over BOTH. Inject a realistically
+// long error through the __tank2tankInjectNetError diagnostic (REAL
+// setNetStatus -> Hud path): capped text must render (<=80 chars,
+// ellipsis), the pill must fit the viewport, and the full HUD must
+// stay non-overlapping. Negative control: Hud rendering the raw
+// `{netStatus.error}` fails the length + fit asserts.
+for (const cfg of [
+  { name: '390x844', width: 390, height: 844, shot: 'test-results/mobile-neterr-390x844.png' },
+  { name: '844x390', width: 844, height: 390, shot: 'test-results/mobile-neterr-844x390.png' },
+]) {
+  test.describe(`mobile net-error pill ${cfg.name}`, () => {
+    test.use({ viewport: { width: cfg.width, height: cfg.height }, hasTouch: true, isMobile: true });
+
+    test(`mobile ${cfg.name}: long transport error renders capped, HUD clear`, async ({ page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+      page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+
+      await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+      await page.getByPlaceholder('Tank Commander').fill('ErrTank');
+      await page.getByRole('button', { name: 'Start Game' }).tap();
+      await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+
+      const longErr = `bootstrap dial failed: ${'/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ '.repeat(3)}${'connection refused'.repeat(2)}`;
+      // Wait for the diagnostic surface (GameScene effect) before the
+      // first inject: a bare evaluate racing mount returns false and
+      // the poll below then fights the live status clearer alone.
+      await expect.poll(async () => page.evaluate(() =>
+        typeof (window as unknown as { __tank2tankInjectNetError?: unknown }).__tank2tankInjectNetError === 'function'),
+        { timeout: 30_000 }).toBe(true);
+      const injected = await page.evaluate((msg) => {
+        const w = window as unknown as { __tank2tankInjectNetError?: (m: string | null) => boolean };
+        return w.__tank2tankInjectNetError ? w.__tank2tankInjectNetError(msg) : false;
+      }, longErr);
+      expect(injected, '__tank2tankInjectNetError surface missing (diagnostic wiring reverted?)').toBe(true);
+
+      const errText = page.getByTestId('p2p-error');
+      // Poll-extraction, never a one-shot textContent() read: the live
+      // status poll clears `state:'error'` within ~1s (emit merges,
+      // `...(!connected && state==='online')` is the only guard), so
+      // a DOM read landing after the clear times out even though the
+      // capped render PROVED itself via toBeVisible. Re-inject per
+      // poll (idempotent setNetStatus) until a read lands; the
+      // screenshot below still captures the live capped pill.
+      // Poll-extraction, never a one-shot textContent() read: the live
+      // status poll clears `state:'error'` within ~1s, so a DOM read
+      // landing after the clear times out even though the capped
+      // render PROVED itself. The whole read+inject happens INSIDE
+      // one page evaluate (atomic vs the clearer): inject, then read
+      // the pill's error span text synchronously before React's next
+      // status emit can clear it.
+      let rendered = '';
+      const pollDiag: string[] = [];
+      await expect.poll(async () => {
+        const read = await page.evaluate((msg) => {
+          const w = window as unknown as { __tank2tankInjectNetError?: (m: string | null) => boolean };
+          const ok = typeof w.__tank2tankInjectNetError === 'function' ? w.__tank2tankInjectNetError(msg) : false;
+          const el = document.querySelector('[data-testid="p2p-error"]');
+          const pill = document.querySelector('[data-testid="p2p-pill"]')?.textContent ?? '';
+          return { ok, text: el?.textContent ?? '', pillSnippet: pill.slice(0, 60) };
+        }, longErr);
+        pollDiag.push(`ok=${read.ok} len=${read.text.length} pill=${JSON.stringify(read.pillSnippet)}`);
+        if (pollDiag.length > 6) pollDiag.shift();
+        rendered = read.text;
+        return rendered.length;
+      }, { timeout: 30_000, message: () => `p2p-error never rendered; last polls: ${pollDiag.join(' | ')}` }).toBeGreaterThan(0);
+      // Both cfgs are touch layouts: the tight 32-char touch cap
+      // applies (80-char desktop cap was measured live to overlap the
+      // scoreboard at 844x390 AND 390x844 — see Hud/constants #29953664).
+      expect(rendered.length, `error render not capped (${rendered.length} chars)`).toBeLessThanOrEqual(18);
+      expect(rendered.endsWith('…'), `capped error must end with ellipsis: ${rendered}`).toBe(true);
+      expect(rendered.startsWith('bootstrap'), `capped error must keep its head: ${rendered}`).toBe(true);
+      await expect.poll(async () => errText.getAttribute('title'), { timeout: 10_000 }).toBe(longErr);
+
+      // Geometry under the capped pill (measured in the SAME evaluate
+      // as the boxes, right after a re-inject — a later read post-clear
+      // would pass vacuously). The generic pairwise checker runs
+      // elsewhere; here the specific failure was p2p-pill x scoreboard
+      // on landscape: an 80-char error + 'P2P ERROR 0 players IPFS idle'
+      // still centres wide enough to touch the scoreboard at 844px.
+      // That overlap is the bug this slice must fix in Hud, not paper
+      // over in the spec — see the product fix (touch error spans
+      // shrink the transports/IPFS segment, error text truncates).
+      // Scene may still be under Suspense mount here (scoreboard is
+      // inside Hud, which mounts with the scene) — wait for it, then
+      // measure in one evaluate. NOTE: boardLeft can be 0 legitimately
+      // only off-screen; assert the box exists, not truthiness of 0.
+      await expect(page.getByTestId('scoreboard')).toBeVisible({ timeout: 30_000 });
+      await page.evaluate((msg) => {
+        const w = window as unknown as { __tank2tankInjectNetError?: (m: string | null) => boolean };
+        w.__tank2tankInjectNetError?.(msg);
+      }, longErr);
+      const geo = await page.evaluate(() => {
+        const r = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect() ?? null;
+        const pill = r('p2p-pill'), board = r('scoreboard');
+        return {
+          pill: pill ? { left: pill.left, right: pill.right, top: pill.top, bottom: pill.bottom, width: pill.width } : null,
+          boardLeft: board ? board.left : null,
+          boardTop: board ? board.top : null,
+          boardBottom: board ? board.bottom : null,
+        };
+      });
+      expect(geo.pill, 'p2p pill missing').not.toBeNull();
+      expect(geo.boardLeft, 'scoreboard missing').not.toBeNull();
+      if (cfg.height < cfg.width) {
+        // Landscape: pill shares the scoreboard row (p2pTopPx 66 beside
+        // it) — horizontal clearance is the contract.
+        expect(geo.pill!.right, `landscape p2p pill (right=${geo.pill!.right.toFixed(0)} w=${geo.pill!.width.toFixed(0)}) must clear scoreboard (left=${geo.boardLeft!.toFixed(0)})`).toBeLessThanOrEqual(geo.boardLeft! + 1);
+      } else {
+        // Portrait: pill sits BELOW the scoreboard row (p2pTopPx 118 vs
+        // box bottom ~111) — vertical clearance is the contract; x
+        // overlap with the scoreboard column is by design.
+        expect(geo.pill!.top, `portrait p2p pill top (${geo.pill!.top.toFixed(0)}) must clear scoreboard bottom (${geo.boardBottom!.toFixed(0)})`).toBeGreaterThanOrEqual(geo.boardBottom! - 1);
+      }
+
+      // Let the 3D scene actually render BEFORE the final re-inject
+      // (the Suspense 'Loading 3D Scene...' fallback passes DOM
+      // asserts while showing a white page — #29953652 lesson).
+      await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+      await page.waitForTimeout(1200);
+      // Re-inject right before the geometry/screenshot reads: the
+      // live poll clears the error state within ~1s, so a geometry
+      // read after the clear would pass vacuously on the cleared pill.
+      await page.evaluate((msg) => {
+        const w = window as unknown as { __tank2tankInjectNetError?: (m: string | null) => boolean };
+        w.__tank2tankInjectNetError?.(msg);
+      }, longErr);
+      await expectNonOverlappingHud(page, cfg.width, cfg.height);
+      // Shoot IMMEDIATELY (no settle wait): the live status poll
+      // re-emits `connecting` within ~a second and clears the error
+      // pill — the capped render is the moment under test, and a
+      // later capture shows the cleared pill (eyeballed here).
+      await page.screenshot({ path: cfg.shot });
+      const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+      expect(real, real.join('\n')).toEqual([]);
+    });
+  });
+}

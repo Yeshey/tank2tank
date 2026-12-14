@@ -17,11 +17,15 @@ test.afterAll(async () => {
   await relay?.stop();
 });
 
-async function join(page: import('@playwright/test').Page, name: string) {
+async function join(page: import('@playwright/test').Page, name: string, trace?: string[]) {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+    // #29953644: keep upgrade-dial breadcrumbs for the trace loops
+    // (same lesson as prod-kubo-bitswap.spec: filter at the listener
+    // or the tail window is evicted by unrelated console spam).
+    if (trace && m.text().includes('[netClient] upgrade')) trace.push(m.text().slice(0, 200));
   });
   await page.goto(`/${bootstrapQuery(relay!.addr)}`);
   await page.getByPlaceholder('Tank Commander').fill(name);
@@ -35,13 +39,40 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   // the global per-test timeout was also 120s — the poll was capped
   // by the test timeout before expiring, masking a slow-but-alive
   // handshake. Give the whole test 300s; the poll stays 120s.
-  test.setTimeout(300_000);
+  // #29953644: mesh poll is also 120s (load-starved graft) +
+  // drive/fire phases — global budget covers mesh+upgrade+slack.
+  test.setTimeout(420_000);
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const pageA = await ctxA.newPage();
   const pageB = await ctxB.newPage();
-  const errorsA = await join(pageA, 'Alpha');
-  const errorsB = await join(pageB, 'Bravo');
+  const traceA: string[] = [];
+  const traceB: string[] = [];
+  const errorsA = await join(pageA, 'Alpha', traceA);
+  const errorsB = await join(pageB, 'Bravo', traceB);
+  // Manual trace poll (#29953644, pattern from prod-kubo-bitswap.spec):
+  // expect.poll's `message` must be static in this Playwright version
+  // and its failure shows only the locator — useless for classifying
+  // mesh-vs-upgrade stalls. Snapshot both peers' p2p-status +
+  // remote-count + upgrade logs every 10s; embed in the thrown error.
+  const snapshot = async () => {
+    const grab = async (p: import('@playwright/test').Page) => ({
+      status: await p.getByTestId('p2p-status').innerText().catch(() => '?'),
+      remote: await p.getByTestId('remote-count').innerText().catch(() => '?'),
+    });
+    const [a, b] = await Promise.all([grab(pageA), grab(pageB)]);
+    return `A[${a.status} remote=${a.remote}] B[${b.status} remote=${b.remote}] upgradeA=${traceA.slice(-3).join(' | ')} upgradeB=${traceB.slice(-3).join(' | ')}`;
+  };
+  const pollUntil = async (label: string, timeoutMs: number, ok: () => Promise<boolean>) => {
+    const deadline = Date.now() + timeoutMs;
+    let last = '';
+    while (Date.now() < deadline) {
+      try { if (await ok()) return; } catch { /* page mid-nav; keep polling */ }
+      last = await snapshot().catch(() => '(snapshot failed)');
+      await new Promise((r) => setTimeout(r, 10_000));
+    }
+    throw new Error(`${label} — timed out after ${timeoutMs}ms. Last trace: ${last}`);
+  };
 
   // both peers should reach ONLINE with at least the relay connected
   await expect(pageA.getByTestId('p2p-status')).toContainText('online', { timeout: 60_000 });
@@ -50,8 +81,17 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   await expect(pageB.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
 
   // each should see the other as a remote tank within a generous window
-  await expect(pageA.getByTestId('remote-count')).toHaveText('1', { timeout: 60_000 });
-  await expect(pageB.getByTestId('remote-count')).toHaveText('1', { timeout: 60_000 });
+  // #29953644 widened 60s→120s: trace run at host load 12+ showed
+  // both peers relay-connected (A even pinging its upgrade dial at
+  // B) with remote-count stuck 0 — mesh/state starved past 60s.
+  // Timeout stays strict; the trace classifies mesh vs upgrade.
+  await pollUntil('remote-count=1 both ways', 120_000, async () => {
+    const [ra, rb] = await Promise.all([
+      pageA.getByTestId('remote-count').innerText(),
+      pageB.getByTestId('remote-count').innerText(),
+    ]);
+    return ra === '1' && rb === '1';
+  });
 
   // drive A forward a little; B must keep receiving state (still 1 remote)
   await pageA.keyboard.down('w');
@@ -96,13 +136,13 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   // p2p-status format: state:peers:transports:peerId:relay:players:topic
   // (assert at-least-one-page: the dialer's outbound conn is labelled
   // /webrtc; the listener side may keep its circuit-relay conn label.)
-  await expect.poll(async () => {
+  await pollUntil('neither peer upgraded to direct webrtc transport', 120_000, async () => {
     const [ta, tb] = await Promise.all([
       pageA.getByTestId('p2p-status').innerText(),
       pageB.getByTestId('p2p-status').innerText(),
     ]);
     return ta.split(':')[2]?.includes('webrtc') || tb.split(':')[2]?.includes('webrtc');
-  }, { timeout: 120_000, message: 'neither peer upgraded to direct webrtc transport' }).toBe(true);
+  });
 
   mkdirSync('docs/screenshots', { recursive: true });
   await pageA.screenshot({ path: 'docs/screenshots/p2p-a.png' });

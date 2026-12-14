@@ -339,6 +339,24 @@ export function claimUpgradeAttempt(attempts: Map<string, number>, peerIdStr: st
 }
 
 /**
+ * BUG-12 (#29953644, live trace): single-flight guard for upgrade
+ * dial batches. A batch can run up to 3 addrs × 45s = 135s while
+ * the cooldown is only 8s — so `claimUpgradeAttempt` happily
+ * starts a SECOND batch while the first still dials, and two
+ * parallel DCUtR handshakes to the same peer reset each other's
+ * streams (`The stream has been reset`, both peers in the live
+ * trace). Whoever holds the slot dials; the slot frees when the
+ * batch ends (success / exhausted / stopped). Pure (set injected)
+ * + unit-tested. Deliberately NOT cleared on success path here —
+ * the caller clears in `finally` and on direct-conn detection.
+ */
+export function claimUpgradeSlot(inFlight: Set<string>, peerIdStr: string): boolean {
+  if (inFlight.has(peerIdStr)) return false;
+  inFlight.add(peerIdStr);
+  return true;
+}
+
+/**
  * BUG-12: is the remote DCUtR-upgradeable right now? @libp2p/webrtc
  * `splitAddr` dials the circuit portion via transportManager — with
  * NO live relay connection that becomes a fresh relay dial whose
@@ -523,6 +541,10 @@ export function createNetClient(
   // over a WebRTC DataChannel (directive P0-3).
   const upgradeAttempts = new Map<string, number>();
   const upgradeFirstSeen = new Map<string, number>();
+  // BUG-12 (#29953644): peers with an upgrade dial batch currently
+  // in flight (see claimUpgradeSlot) — a 135s batch must not be
+  // overlapped by a fresh 8s-cooldown batch.
+  const upgradeInFlight = new Set<string>();
   const tryUpgradeToWebRTC = (rawPeerIdStr: string) => {
     if (!node || stopped || !rawPeerIdStr) return;
     // QA BUG-11: canonicalise FIRST. The old code fed the raw gossipsub
@@ -533,7 +555,7 @@ export function createNetClient(
     if (bootstrapPeerIds.has(peerIdStr) || peerIdStr === canonicalPeerId(node.peerId.toString())) return;
     const conns = node.getConnections();
     const direct = conns.some((c) => canonicalPeerId(c.remotePeer.toString()) === peerIdStr && c.remoteAddr.toString().includes('/webrtc') && !c.remoteAddr.toString().includes('/p2p-circuit'));
-    if (direct) { upgradeAttempts.delete(peerIdStr); return; }
+    if (direct) { upgradeAttempts.delete(peerIdStr); upgradeInFlight.delete(peerIdStr); return; }
     // BUG-12: require our own circuit reservation first (see
     // canAttemptUpgrade). Without it splitAddr re-dials the relay
     // inside the dial signal and the handshake starves. NOT stamped
@@ -545,11 +567,28 @@ export function createNetClient(
     // within 30s of first sight, this side takes over initiating.
     const firstSeenAt = upgradeFirstSeen.get(peerIdStr) ?? Date.now();
     if (!upgradeFirstSeen.has(peerIdStr)) upgradeFirstSeen.set(peerIdStr, firstSeenAt);
-    if (!shouldInitiateUpgrade(node.peerId.toString(), peerIdStr, Date.now() - firstSeenAt > 30_000)) return;
+    // <30s): the designated initiator's first dial batch can run
+    // 45-75s+ under load (3 addrs sequential) — a 30s takeover
+    // fires mid-batch and reintroduces cross-peer parallel DCUtR
+    // (the exact glare the tie-break exists to prevent; live
+    // trace #29953644 showed B dialling into A's in-flight batch).
+    // 120s > one full batch (≤3×45s) so takeover only fires when
+    // the initiator truly never produced a conn (crashed/left).
+    if (!shouldInitiateUpgrade(node.peerId.toString(), peerIdStr, Date.now() - firstSeenAt > 120_000)) return;
     // BUG-12: claim the cooldown slot SYNCHRONOUSLY (see
     // claimUpgradeAttempt) — `state` arrives at 12Hz and the old
     // async-stamp let every message queue a parallel dial batch.
     if (!claimUpgradeAttempt(upgradeAttempts, peerIdStr, Date.now())) return;
+    // BUG-12 single-flight (#29953644): cooldown passed but a batch
+    // may still be dialling (batches outlive the 8s cooldown) —
+    // overlapping batches reset each other's DCUtR streams. The
+    // slot is claimed here and released in doDial's finally /
+    // direct-conn path; a lost claim skips this trigger (the
+    // running batch + 5s retry timer cover the next attempt).
+    // NOTE: cooldown was already stamped by the claim above — a
+    // skipped trigger still rate-limits, which is fine (the
+    // in-flight batch is the attempt that counts).
+    if (!claimUpgradeSlot(upgradeInFlight, peerIdStr)) return;
     // Ordered, deduped targets (preference order, sequential dial):
     // 1) constructed <bootstrap-relay>/p2p-circuit/webrtc/p2p/<peer>
     //    (circuitUpgradeAddr — always the complete signaling form);
@@ -570,8 +609,8 @@ export function createNetClient(
     }
     const parsedPeerId = peerIdFromAny(peerIdStr);
     const doDial = () => {
-      if (stopped || !node) return;
-      if (addrs.length === 0) return; // no targets yet; retry later
+      if (stopped || !node) { upgradeInFlight.delete(peerIdStr); return; }
+      if (addrs.length === 0) { upgradeInFlight.delete(peerIdStr); return; } // no targets yet; retry later
       // Sequential in preference order: parallel dials opened
       // concurrent signaling streams to the same peer (the receiver
       // handles one at a time; extras abort `Remote sent GoAway`
@@ -580,13 +619,20 @@ export function createNetClient(
       // handshake budget (relay dial reuse + SDP + ICE + channel
       // open under load), stop at first success or a direct conn.
       void (async () => {
+      try {
         for (const a of addrs) {
           if (stopped || !node) return;
           const nowDirect = node.getConnections().some((c) => canonicalPeerId(c.remotePeer.toString()) === peerIdStr && c.remoteAddr.toString().includes('/webrtc') && !c.remoteAddr.toString().includes('/p2p-circuit'));
-          if (nowDirect) { upgradeAttempts.delete(peerIdStr); return; }
+          if (nowDirect) { upgradeAttempts.delete(peerIdStr); upgradeInFlight.delete(peerIdStr); return; }
           console.info('[netClient] upgrade dial ->', a.slice(0, 160));
           try {
-            await node.dial(multiaddr(a), { signal: AbortSignal.timeout(45_000) });
+            // 75s > the receiver's 60s inboundUpgradeTimeout below:
+            // with a 45s dial signal, any handshake needing 45-60s
+            // (load-slowed SDP/ICE/channel-open) was aborted by the
+            // DIALER while the receiver still waited — a guaranteed
+            // fail band. The receiver must get to finish or time
+            // out first; only then does the dialer move on.
+            await node.dial(multiaddr(a), { signal: AbortSignal.timeout(75_000) });
             refreshPeers();
             return;
           } catch (e) {
@@ -595,7 +641,10 @@ export function createNetClient(
             emit({ error: `webrtc upgrade dial failed: ${msg.slice(0, 140)}` });
           }
         }
-      })();
+      } finally {
+        upgradeInFlight.delete(peerIdStr);
+      }
+    })();
     };
     // peerStore.get THROWS for unknown peers (v3) — catch per-branch so a
     // peerstore miss never aborts the constructed-addr dials above.

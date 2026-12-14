@@ -137,6 +137,62 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   expect(blurTravel, `tank kept driving after lost-focus keyup (travel=${blurTravel.toFixed(1)}u)`).toBeLessThan(6);
   await page.keyboard.up('w'); // in case the blur never cleared it, don't leak into later phases
 
+  // Death-cycle latch (#29953594): keys latched while alive must not
+  // survive the destroyed->respawn gate. Hold W, kill the local tank
+  // through the REAL victim-authoritative hit handler
+  // (__tank2tankInjectHit -> handleRemoteMessage -> damageFighter;
+  // shells skip their owner, so no other path can kill the player),
+  // release W DURING the dead window (keyup unheard: listeners are
+  // removed while disabled), wait for respawn at spawn — the stale
+  // latch must NOT resurrect as phantom throttle. Travel is measured
+  // between two polls 1.2s apart AFTER respawn (not from spawn, so a
+  // teleport never counts as travel). Control: a fresh W press must
+  // drive again, proving the cleared latch is not a dead control.
+  const localRow = page.locator('[data-player="QA Tank"]');
+  await page.keyboard.down('w');
+  await expect.poll(async () => localRow.getAttribute('data-alive'), { timeout: 15_000 }).toBe('1');
+  // The local peer id only lands in p2p-status once the libp2p node
+  // emits it (post Helia startup, slow under load) — poll for it
+  // instead of assuming the earlier boot assertions imply it.
+  await expect.poll(async () => page.evaluate(() => {
+    const el = document.querySelector('[data-testid="p2p-status"]');
+    return el?.textContent?.split(':')[3] ?? '';
+  }), { timeout: 30_000 }).not.toBe('');
+  await page.evaluate(() => {
+    const w = window as unknown as { __tank2tankInjectHit?: (d: number) => boolean };
+    if (!w.__tank2tankInjectHit?.(100)) throw new Error('inject surface missing / no peer id');
+  });
+  await expect.poll(async () => localRow.getAttribute('data-alive'), { timeout: 15_000 }).toBe('0');
+  await page.keyboard.up('w'); // during the dead window: unheard on purpose
+  await expect.poll(async () => localRow.getAttribute('data-alive'), { timeout: 15_000 }).toBe('1');
+  // Deterministic latch assert (lesson of #29953592: never infer input
+  // state from travel — a wall-wedged tank reads ~0 either way and the
+  // motion-only check passed vacuously on unfixed code). The latch
+  // itself must be cleared by the time the tank is alive again.
+  await expect.poll(async () => page.evaluate(() => {
+    const w = window as unknown as { __tank2tankKeys?: Record<string, boolean> };
+    return w.__tank2tankKeys?.['w'] === true;
+  }), { timeout: 10_000 }).toBe(false);
+  const readPose = () => page.evaluate(() => {
+    const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null };
+    return w.__tank2tankPlayerPose?.() ?? null;
+  });
+  const poseA = await readPose();
+  expect(poseA, 'player pose missing after respawn').not.toBeNull();
+  await page.waitForTimeout(1200);
+  const poseB = await readPose();
+  expect(poseB, 'player pose missing after respawn window').not.toBeNull();
+  const phantomTravel = Math.hypot(poseB!.x - poseA!.x, poseB!.z - poseA!.z);
+  expect(phantomTravel, `respawned tank drove itself on a stale latch (travel=${phantomTravel.toFixed(2)}u)`).toBeLessThan(1.5);
+  // Control: fresh input still drives (the clear must not wedge controls).
+  await page.keyboard.down('w');
+  await page.waitForTimeout(1200);
+  await page.keyboard.up('w');
+  const poseC = await readPose();
+  expect(poseC, 'player pose missing after control drive').not.toBeNull();
+  const controlTravel = Math.hypot(poseC!.x - poseB!.x, poseC!.z - poseB!.z);
+  expect(controlTravel, `fresh W after respawn did not drive (travel=${controlTravel.toFixed(2)}u)`).toBeGreaterThan(3);
+
   mkdirSync('docs/screenshots', { recursive: true });
   await page.screenshot({ path: 'docs/screenshots/latest.png' });
 

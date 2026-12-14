@@ -202,6 +202,28 @@ export function GameScene({ playerName }: GameSceneProps) {
     },
     [remoteWorld, refreshRoster, showNotice],
   );
+  const handleRemoteMessageRef = useRef(handleRemoteMessage);
+  handleRemoteMessageRef.current = handleRemoteMessage;
+
+  // Test-only injection surface (same class as __tank2tankDummyPos):
+  // hand a victim-authoritative hit claim to the REAL message handler
+  // so E2E can kill the local tank through the production
+  // damage/respawn path — no other test can reach the local
+  // death/respawn cycle (shells skip their owner). Victim id is read
+  // live from the hidden p2p-status span so no peer id is faked.
+  useEffect(() => {
+    const w = window as unknown as {
+      __tank2tankInjectHit?: (damage: number) => boolean;
+    };
+    w.__tank2tankInjectHit = (damage: number) => {
+      const statusEl = document.querySelector('[data-testid="p2p-status"]');
+      const victim = statusEl?.textContent?.split(':')[3] ?? '';
+      if (!victim) return false;
+      handleRemoteMessageRef.current({ kind: 'hit', victim, shooter: 'e2e-inject', shooterName: 'E2E', damage }, victim);
+      return true;
+    };
+    return () => { delete w.__tank2tankInjectHit; };
+  }, []);
 
   // start/stop the libp2p node for the lifetime of the scene
   useEffect(() => {

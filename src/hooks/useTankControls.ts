@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import {
   MOVE_FORCE, BRAKE_FORCE_MULTIPLIER, MAX_LINEAR_VELOCITY,
   TURN_TORQUE, BRAKE_TORQUE_MULTIPLIER, MAX_ANGULAR_VELOCITY,
-  touchDriveAxes,
+  touchDriveAxes, keysAreStuck,
 } from '../constants';
 import { touchInput } from '../helpers/touchInput';
 
@@ -23,6 +23,23 @@ export function useTankControls(
   const [isMoving, setIsMoving] = useState(false);
   const movingRef = useRef(false);
 
+  // Test-only diagnostic surface (same class as __tank2tankTouchInput):
+  // live latched-key record so E2E can assert the latch itself cleared
+  // across the death gate, not just that the tank stopped moving (a
+  // wall-wedged tank reads ~0 travel either way — vacuous).
+  const syncKeysSurface = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __tank2tankKeys?: Record<string, boolean> }).__tank2tankKeys = keysPressed.current;
+    }
+  }, []);
+  useEffect(() => {
+    syncKeysSurface();
+    return () => {
+      const w = window as unknown as { __tank2tankKeys?: Record<string, boolean> };
+      if (w.__tank2tankKeys === keysPressed.current) delete w.__tank2tankKeys;
+    };
+  }, [syncKeysSurface]);
+
   useEffect(() => {
     if (!enabled) return;
     const down = (e: KeyboardEvent) => { keysPressed.current[e.key.toLowerCase()] = true; };
@@ -32,7 +49,7 @@ export function useTankControls(
     // drive key would pin the tank at full throttle forever. Clear
     // every latched key on blur / tab-hidden — it is a no-op in normal
     // focused play and the correct fail-safe: no input seen, no drive.
-    const clearAll = () => { keysPressed.current = {}; };
+    const clearAll = () => { keysPressed.current = {}; syncKeysSurface(); };
     const onVisibility = () => { if (document.visibilityState === 'hidden') clearAll(); };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
@@ -44,16 +61,32 @@ export function useTankControls(
       window.removeEventListener('blur', clearAll);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [enabled]);
+  }, [enabled, syncKeysSurface]);
 
-  // Unmount (or the alive gate drops): never leave latched keys behind
-  // for a remount to resurrect as phantom throttle.
+  // Alive gate drops (tank destroyed -> respawn): keys latched while
+  // alive must not survive the death window. The listener effect above
+  // removes its handlers when `enabled` goes false, so a keyup during
+  // those 2.5s is never heard — and on respawn the stale latch would
+  // resurrect as phantom full throttle with no key held (the keyboard
+  // twin of the touch reset in TouchControls, which clears on
+  // `enabled=false`). Clearing is a no-op in normal play (no keys
+  // latched across the gate) — the correct fail-safe: no input seen,
+  // no drive. Re-pressing after respawn re-latches via keydown.
+  useEffect(() => {
+    if (!enabled) { keysPressed.current = {}; syncKeysSurface(); }
+  }, [enabled, syncKeysSurface]);
+
+  // Unmount: never leave latched keys behind for a remount to
+  // resurrect as phantom throttle.
   useEffect(() => () => { keysPressed.current = {}; }, []);
 
   const updateMovement = useCallback((delta: number) => {
     const rb = rigidBodyRef.current;
     if (!rb || !enabled) return;
-    const keys = keysPressed.current;
+    // Fail-safe net (see keysAreStuck): a latch that somehow outlived
+    // the clearing effect above (e.g. the gate flipped within one
+    // frame) must not drive — treat it as no keys at all.
+    const keys = keysAreStuck(keysPressed.current, enabled) ? {} : keysPressed.current;
     _velocity.copy(rb.linvel());
     _angVel.copy(rb.angvel());
     _worldQuat.copy(rb.rotation());

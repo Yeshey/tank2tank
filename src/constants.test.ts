@@ -22,6 +22,7 @@ import {
   touchStickVector,
   touchFireHeld,
   touchFiring,
+  keysAreStuck,
   SUN_OFFSET,
   SUN_SHADOW_HALF_EXTENT,
   SUN_SHADOW_MAX_ASPECT,
@@ -979,5 +980,20 @@ describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () 
     expect(touchFiring(true, false)).toBe(true);
     expect(touchFiring(false, true)).toBe(true);
     expect(touchFiring(true, true)).toBe(true);
+  });
+});
+
+describe('keysAreStuck (latched drive keys must not survive the alive gate)', () => {
+  it('a latched key with the gate down is stuck; releasing it clears the verdict', () => {
+    const keys: Record<string, boolean> = { w: true };
+    expect(keysAreStuck(keys, false)).toBe(true); // death window: latch held
+    expect(keysAreStuck({ w: false }, false)).toBe(false); // keyup heard -> clean
+    expect(keysAreStuck({}, false)).toBe(false);
+    expect(keysAreStuck(null, false)).toBe(false);
+    expect(keysAreStuck(undefined, false)).toBe(false);
+  });
+  it('while the gate is up a latch is legitimate input, never stuck', () => {
+    expect(keysAreStuck({ w: true }, true)).toBe(false);
+    expect(keysAreStuck({ w: true, a: true }, true)).toBe(false);
   });
 });

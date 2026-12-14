@@ -5,6 +5,10 @@
 //
 // Usage: node scripts/test-relay.mjs [port]
 // Prints one line: RELAY_READY /ip4/127.0.0.1/tcp/<port>/ws/p2p/<peerId>
+// BUG-16: pass port 0 (or omit) to bind an OS-assigned free port — fixed
+// ports collided across concurrent worktree agents on the shared host.
+// The bound address is read back from getMultiaddrs() below, so callers
+// always dial the port that actually bound, never the requested one.
 import { createLibp2p } from 'libp2p';
 import { webSockets } from '@libp2p/websockets';
 import { noise } from '@libp2p/noise';
@@ -13,7 +17,7 @@ import { identify } from '@libp2p/identify';
 import { gossipsub } from '@libp2p/gossipsub';
 import { circuitRelayServer } from '@libp2p/circuit-relay-v2';
 
-const port = Number(process.argv[2] ?? 14001);
+const port = Number(process.argv[2] ?? 0);
 
 const node = await createLibp2p({
   addresses: { listen: [`/ip4/127.0.0.1/tcp/${port}/ws`] },

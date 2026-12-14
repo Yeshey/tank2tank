@@ -9,7 +9,7 @@ import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
 let relay: TestRelay | null = null;
 
 test.beforeAll(async () => {
-  relay = await startTestRelay(14002);
+  relay = await startTestRelay();
 });
 
 test.afterAll(async () => {

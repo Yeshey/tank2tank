@@ -635,3 +635,4 @@ $RECYCLE.BIN/
 # Iteration artifacts
 docs/screenshots/latest.png
 test-results/
+.e2e-preview-port

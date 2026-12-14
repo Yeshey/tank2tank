@@ -5,8 +5,14 @@ export interface TestRelay {
   stop: () => Promise<void>;
 }
 
-/** Start the local js-libp2p circuit-relay used by the P2P/smoke E2E tests. */
-export async function startTestRelay(port = 14001): Promise<TestRelay> {
+/**
+ * Start the local js-libp2p circuit-relay used by the P2P/smoke E2E tests.
+ * BUG-16: defaults to port 0 — the OS assigns a free port and the relay
+ * prints its bound multiaddr, so concurrent worktree agents on one host
+ * never collide on the old fixed 14001/14002/14003. An explicit port is
+ * still accepted (the printed addr always reflects the bound port).
+ */
+export async function startTestRelay(port = 0): Promise<TestRelay> {
   const proc: ChildProcess = spawn('node', ['scripts/test-relay.mjs', String(port)], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });

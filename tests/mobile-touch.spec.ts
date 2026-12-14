@@ -8,7 +8,7 @@ import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
 // keep the HUD/radar non-overlapping, and boot with zero page errors.
 
 let relay: TestRelay | null = null;
-test.beforeAll(async () => { relay = await startTestRelay(14003); });
+test.beforeAll(async () => { relay = await startTestRelay(); });
 test.afterAll(async () => { await relay?.stop(); });
 
 test.use({

@@ -94,6 +94,27 @@ export function noticeOpacity(
   return Math.max(0, 1 - (ageSeconds - fadeStart) / fade);
 }
 
+/** Age of a notice raised at `raisedAtSeconds` measured on the SAME
+ *  clock. Callers MUST use one clock for both stamp sites: `showNotice`
+ *  stamped `performance.now()/1000` (seconds since navigation) while the
+ *  expiry frame driver subtracted THREE's `clock.elapsedTime` (seconds
+ *  since Canvas mount) — the offset (home-screen idle + load time) made
+ *  every age negative, so `isNoticeExpired`'s invalid-age guard kept the
+ *  pill up indefinitely (regression in the expiry slice itself). Both
+ *  sites now convert via `nowSeconds()` below. Negative/invalid ages (a
+ *  transient clock switch mid-notice) clamp to 0 instead of NaN. */
+export function noticeAgeSeconds(raisedAtSeconds: number, nowSecondsValue: number): number {
+  if (!Number.isFinite(raisedAtSeconds) || !Number.isFinite(nowSecondsValue)) return 0;
+  return Math.max(0, nowSecondsValue - raisedAtSeconds);
+}
+
+/** THE one clock for notice stamps/ages (performance timeline, seconds
+ *  since navigation). Stamping and ageing must never mix this with
+ *  THREE's clock.elapsedTime — see noticeAgeSeconds. */
+export function nowSeconds(): number {
+  return typeof performance !== 'undefined' ? performance.now() / 1000 : Date.now() / 1000;
+}
+
 /** True once a notice of this kind has lived out its life and should be
  *  unmounted. Invalid age -> false (keep showing; never blank the pill
  *  on a clock glitch); invalid life falls back to the default. */

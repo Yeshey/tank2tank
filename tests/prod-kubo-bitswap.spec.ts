@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
+import type { Page } from '@playwright/test';
 
 // BUG-2 live proof (QA @b425b33 P0 #2: `served>0` still unproven): two
 // browsers join via a LOCAL circuit relay (hermetic mesh), both loaded
@@ -18,6 +19,15 @@ import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
 //
 // Assert: B reaches seeded=1 (its walk completed from A alone) AND
 // A's honest wire counter (p2p-status field 8) shows blocksServed>0.
+//
+// Diagnostics: expect.poll's `message` option is a STATIC string in
+// this Playwright version (a function message is echoed back verbatim
+// as the error — proven #29953643 run 2). So the waits below are
+// manual trace loops: every 10s they snapshot BOTH peers' p2p-status
+// + the tail of both console logs into a trace array, and the final
+// failure (if any) embeds the last snapshots. That distinguishes
+// relay-dial failure / mesh delay / walk stall / CPU starvation
+// without burning a run per hypothesis.
 
 const GATEWAY = 'http://127.0.0.1:8181';
 let relay: TestRelay | null = null;
@@ -38,14 +48,39 @@ test.beforeAll(async () => {
     } catch { gatewayUp = false; }
   }
   relay = await startTestRelay(0);
+  // Fail fast with a clear message if the bound addr is unusable — a
+  // bogus relay addr otherwise surfaces 5 minutes later as a bare
+  // remote-count timeout (#29953643 run 1: B stuck CONNECTING·0 relay).
+  if (!/^\/ip4\/127\.0\.0\.1\/tcp\/\d+\/ws\/p2p\/[^/]+$/.test(relay.addr)) {
+    throw new Error(`test relay addr malformed: '${relay.addr}'`);
+  }
 });
 
 test.afterAll(async () => { await relay?.stop(); });
 
-const statusFields = async (p: import('@playwright/test').Page) =>
-  (await p.getByTestId('p2p-status').innerText()).split(':');
+const fields = (s: string) => s.split(':');
+const statusOf = async (p: Page) => p.getByTestId('p2p-status').innerText().catch(() => '?');
 
-async function join(p: import('@playwright/test').Page, name: string): Promise<string[]> {
+/** Manual poll with a diagnostic trace. Returns true when predicate
+ *  holds; on timeout throws with the last trace snapshots embedded. */
+async function waitFor(
+  label: string,
+  predicate: () => Promise<boolean>,
+  trace: () => Promise<string>,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let last = '(no snapshot yet)';
+  while (Date.now() < deadline) {
+    if (await predicate().catch(() => false)) return;
+    last = await trace().catch(() => '(trace failed)');
+    await new Promise((r) => setTimeout(r, 10_000));
+  }
+  if (await predicate().catch(() => false)) return;
+  throw new Error(`${label} — timed out after ${timeoutMs}ms. Last trace: ${last}`);
+}
+
+async function join(p: Page, name: string): Promise<string[]> {
   const pageErrors: string[] = [];
   p.on('pageerror', (e) => pageErrors.push(e.message));
   await p.goto(`${GATEWAY}/ipfs/${cid}/${bootstrapQuery(relay!.addr)}`);
@@ -56,16 +91,28 @@ async function join(p: import('@playwright/test').Page, name: string): Promise<s
 }
 
 test('peer B adopts game blocks from peer A over Bitswap (A blocksServed>0, B seeded)', async ({ browser }) => {
-  test.setTimeout(600_000);
+  test.setTimeout(900_000);
   test.skip(!cid || !gatewayUp, `Kubo gateway/CID unavailable (cid=${cid || 'none'}, gatewayUp=${gatewayUp})`);
+
+  // Live log capture for BOTH peers (all console, capped in trace).
+  const logsA: string[] = [];
+  const logsB: string[] = [];
+  const tail = (arr: string[], n = 6) => arr.slice(-n).join(' ; ') || '(none)';
 
   // --- Peer A: normal gateway load, walk seeds from Kubo -------------
   const ctxA = await browser.newContext();
   const pageA = await ctxA.newPage();
+  pageA.on('console', (m) => { const t = m.text(); if (t.includes('[ipfsSeed]') || m.type() === 'error') logsA.push(`[${m.type()}] ${t.slice(0, 180)}`); });
   const errsA = await join(pageA, 'SeedAlpha');
-  await expect.poll(async () => (await statusFields(pageA))[7] === '1',
-    { timeout: 180_000, message: 'A never seeded (p2p-status seeded flag stayed 0)' }).toBe(true);
-  const aFetched = Number((await statusFields(pageA))[9]);
+  await waitFor('A never seeded (p2p-status seeded flag stayed 0)',
+    async () => fields(await statusOf(pageA))[7] === '1',
+    async () => `A=${await statusOf(pageA)} logsA: ${tail(logsA)}`, 180_000);
+  // A must hold a live relay connection before B joins — otherwise B
+  // has nobody to adopt blocks from. fields: state:peers:transports:peerId:relay:players:topic:seeded:served:fetched…
+  await waitFor('A never connected to the test relay',
+    async () => Number(fields(await statusOf(pageA))[4]) >= 1,
+    async () => `A=${await statusOf(pageA)} logsA: ${tail(logsA)}`, 60_000);
+  const aFetched = Number(fields(await statusOf(pageA))[9]);
   expect(aFetched, 'A should have fetched the DAG from the gateway').toBeGreaterThan(0);
 
   // --- Peer B: gateway block fetches aborted, Bitswap is the only way -
@@ -76,28 +123,36 @@ test('peer B adopts game blocks from peer A over Bitswap (A blocksServed>0, B se
   await ctxB.route(`${GATEWAY}/ipfs/**`, async (route) => {
     const u = new URL(route.request().url());
     seenIpfs += 1;
-    if (sampleUrls.length < 6) sampleUrls.push(u.pathname);
+    if (sampleUrls.length < 8) sampleUrls.push(u.pathname);
     if (/^\/ipfs\/[^/]+$/.test(u.pathname)) { abortedBlocks += 1; await route.abort('failed'); return; }
     await route.continue();
   });
   const pageB = await ctxB.newPage();
-  const walkLogsB: string[] = [];
-  pageB.on('console', (m) => { if (m.text().includes('[ipfsSeed]')) walkLogsB.push(m.text().slice(0, 160)); });
+  pageB.on('console', (m) => { const t = m.text(); if (t.includes('[ipfsSeed]') || m.type() === 'error') logsB.push(`[${m.type()}] ${t.slice(0, 180)}`); });
   const errsB = await join(pageB, 'SeedBravo');
+  const bothTrace = async () =>
+    `B=${await statusOf(pageB)} | A=${await statusOf(pageA)} | Bremote=${await pageB.getByTestId('remote-count').innerText().catch(() => '?')} | aborted=${abortedBlocks} seen=${seenIpfs} sample=${sampleUrls.join(',')} | logsB(${logsB.length}): ${tail(logsB, 10)} | logsA(${logsA.length}): ${tail(logsA, 6)}`;
 
   // B must mesh with A (Bitswap runs over the relayed connection)...
-  await expect(pageB.getByTestId('remote-count')).toHaveText('1', { timeout: 120_000 });
+  await waitFor('B never saw A (remote-count stayed 0)',
+    async () => (await pageB.getByTestId('remote-count').innerText()) === '1',
+    bothTrace, 180_000);
   // ...and complete its DAG walk to seeded=1 with the gateway cut off.
-  await expect.poll(async () => (await statusFields(pageB))[7] === '1',
-    { timeout: 300_000, message: `B never seeded from A alone (aborted: ${abortedBlocks}, seenIpfs: ${seenIpfs}, sample: ${sampleUrls.join(' | ')}, walk logs B: ${walkLogsB.slice(-6).join(' ; ')})` }).toBe(true);
+  await waitFor('B never seeded from A alone',
+    async () => fields(await statusOf(pageB))[7] === '1',
+    bothTrace, 300_000);
   expect(abortedBlocks, 'B must actually have been cut off from gateway block fetches').toBeGreaterThan(0);
 
   // THE proof: A served blocks on the wire (honest _updateSentStats tap).
-  await expect.poll(async () => Number((await statusFields(pageA))[8]) > 0,
-    { timeout: 120_000, message: 'A blocksServed stayed 0 — no Bitswap serves observed' }).toBe(true);
+  await waitFor('A blocksServed stayed 0 — no Bitswap serves observed',
+    async () => Number(fields(await statusOf(pageA))[8]) > 0,
+    bothTrace, 120_000);
 
-  expect(errsA, errsA.join('\n')).toEqual([]);
-  expect(errsB, errsB.join('\n')).toEqual([]);
-  await ctxA.close().catch(() => undefined);
-  await ctxB.close().catch(() => undefined);
+  try {
+    expect(errsA, errsA.join('\n')).toEqual([]);
+    expect(errsB, errsB.join('\n')).toEqual([]);
+  } finally {
+    await ctxA.close().catch(() => undefined);
+    await ctxB.close().catch(() => undefined);
+  }
 });

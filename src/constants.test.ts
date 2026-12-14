@@ -1158,3 +1158,21 @@ describe('road wheels legible at overview zoom (QA P3 @0c27431)', () => {
     expect(WHEEL_HUB_THICKNESS).toBeGreaterThan(WHEEL_THICKNESS);
   });
 });
+
+describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
+  const luminance = (hex: string): number => {
+    const c = new THREE.Color(hex);
+    return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  };
+  it('wall grey is clearly darker than the white floor and the grid lines', () => {
+    // QA: walls were "very pale vs ref gray" — old #d9dde2 (~0.72) was even
+    // LIGHTER than the #d3d8de grid (~0.80) and only ~0.28 below white, so
+    // chunky rounded walls washed into the floor at overview zoom. Pin the
+    // reference ordering floor(white) > grid > walls with a wide gap.
+    const wall = luminance(WALL_COLOR);
+    const grid = luminance('#d3d8de');
+    expect(1 - wall).toBeGreaterThan(0.4); // vs white clear colour
+    expect(grid - wall).toBeGreaterThan(0.2); // walls darker than grid lines
+    expect(WALL_COLOR).toBe('#adb4be');
+  });
+});

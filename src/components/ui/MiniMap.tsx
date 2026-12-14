@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import type { WallBox } from '../../lib/maze';
 import type { TankRef } from '../game/Tank';
-import { MINIMAP_CANVAS_SCALE, MINIMAP_SIZE_PX, MINIMAP_VIEW_RANGE_RADIUS, minimapBackingSizePx } from '../../constants';
+import { MINIMAP_CANVAS_SCALE, MINIMAP_SIZE_PX, MINIMAP_VIEW_RANGE_RADIUS, minimapBackingSizePx, minimapPoint } from '../../constants';
 
 export interface RadarBlip {
   x: number;
@@ -79,13 +79,15 @@ export function MiniMap({ tankRef, walls, blipsRef }: MiniMapProps) {
         const mh = (w.size[2] / R) * c;
         ctx.fillRect(mx - mw / 2, mz - mh / 2, Math.max(2, mw), Math.max(2, mh));
       }
-      // remote blips
+      // remote blips: placed via the tested minimapPoint helper — in-range
+      // blips map linearly; beyond-range blips clamp onto the rim keeping
+      // their direction instead of vanishing ("that way, far"). The old
+      // hand-rolled `> R*R continue` culled them silently, so a distant
+      // opponent gave no bearing at all. Dead blips stay grey.
       for (const b of blipsRef.current ?? []) {
         const rx = b.x - px;
         const rz = b.z - pz;
-        if (rx * rx + rz * rz > R * R) continue;
-        const mx = c + (rx / R) * c;
-        const mz = c + (rz / R) * c;
+        const { x: mx, y: mz } = minimapPoint(rx, rz, S, R);
         const s = b.sizePx ?? 7;
         ctx.fillStyle = b.dead ? '#9aa0a6' : b.color;
         ctx.beginPath();

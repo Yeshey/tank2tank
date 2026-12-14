@@ -178,6 +178,57 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   expect(blurTravel, `tank kept driving after lost-focus touch (travel=${blurTravel.toFixed(1)}u)`).toBeLessThan(6);
   await touch([{ id: 20, x: dcx, y: dcy - 48 }], 'touchEnd'); // physical lift after the fact; stick already released
 
+  // Lost-pointer-capture fail-safe: capture dropped with NO pointerup
+  // (browser gesture interrupt / element disabled mid-hold) must
+  // release too — the same latch shape as blur, via the one event
+  // that always follows a capture drop. Hold drive+FIRE, fire
+  // lostpointercapture at both controls (no touchEnd first), and
+  // assert the singleton reads released while fingers are still down.
+  await page.waitForTimeout(3000); // drain shells/cooldown first
+  // Probe: record each control's real browser pointerId at pointerdown
+  // (CDP touch ids do not map predictably; the handlers captured the
+  // browser ids via setPointerCapture, so read them off the events).
+  await page.evaluate(() => {
+    const w = window as unknown as { __tank2tankProbePointerIds?: { testId: string; pointerId: number }[] };
+    w.__tank2tankProbePointerIds = [];
+    document.addEventListener('pointerdown', (e) => {
+      const el = (e.target as Element | null)?.closest?.('[data-testid]');
+      const testId = el?.getAttribute('data-testid');
+      if (testId === 'drive-stick' || testId === 'fire-button')
+        w.__tank2tankProbePointerIds!.push({ testId, pointerId: (e as PointerEvent).pointerId });
+    }, true);
+  });
+  await touch([{ id: 30, x: dcx, y: dcy }, { id: 31, x: fcx, y: fcy }], 'touchStart');
+  await touch([{ id: 30, x: dcx, y: dcy - 48 }, { id: 31, x: fcx, y: fcy }], 'touchMove');
+  await page.waitForTimeout(400);
+  await expect.poll(
+    () => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
+      return t ? (t.drive.active && t.firing) : false;
+    }),
+    { timeout: 5_000 },
+  ).toBe(true);
+  const probeIds = await page.evaluate(() =>
+    (window as unknown as { __tank2tankProbePointerIds?: { testId: string; pointerId: number }[] }).__tank2tankProbePointerIds ?? []);
+  const driveId = probeIds.find((p) => p.testId === 'drive-stick')?.pointerId;
+  const fireId = probeIds.find((p) => p.testId === 'fire-button')?.pointerId;
+  expect(typeof driveId, 'probe must record the drive-stick pointerdown').toBe('number');
+  expect(typeof fireId, 'probe must record the FIRE pointerdown').toBe('number');
+  await page.evaluate((pairs) => {
+    for (const [testId, pointerId] of pairs) {
+      const el = document.querySelector(`[data-testid="${testId}"]`);
+      if (el) el.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId, bubbles: true, cancelable: true }));
+    }
+  }, [['drive-stick', driveId!], ['fire-button', fireId!]] as [string, number][]);
+  await expect.poll(
+    () => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
+      return t ? (t.drive.active === false && t.firing === false) : false;
+    }),
+    { timeout: 5_000 },
+  ).toBe(true);
+  await touch([{ id: 30, x: dcx, y: dcy - 48 }, { id: 31, x: fcx, y: fcy }], 'touchEnd');
+
   // Tank actually moved off spawn under the drive stick (sun rig follows).
   const moved = await page.evaluate(async () => {
     const w = window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } };

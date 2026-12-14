@@ -82,6 +82,16 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
     if (e.pointerId !== pointerIdRef.current) return;
     release();
   };
+  // Capture lost without pointerup (browser drops capture for a
+  // gesture/scroll interrupt, the element is disabled mid-hold, …):
+  // pointerup/cancel never fire, so without this the stick stays
+  // latched forever. lostpointercapture IS the release signal then;
+  // routing it through handleUp is a no-op after a normal up because
+  // release() already dropped the owner id.
+  const handleLostCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerId !== pointerIdRef.current) return;
+    release();
+  };
 
   // Lost-focus: a blur/tab-hide mid-hold may swallow the pointerup.
   // Release unconditionally (release() with no owner is a no-op
@@ -107,6 +117,7 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
       onPointerMove={handleMove}
       onPointerUp={handleUp}
       onPointerCancel={handleUp}
+      onLostPointerCapture={handleLostCapture}
       onContextMenu={(e) => e.preventDefault()}
       style={{
         position: 'absolute',
@@ -201,6 +212,15 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
     firePointerIdsRef.current.delete(e.pointerId);
     syncFiring();
   };
+  // Same capture-drop gap as the sticks: losing pointer capture
+  // without pointerup (gesture interrupt, button disabled mid-hold)
+  // must drop that id or FIRE latches on. Idempotent per id, so the
+  // lostpointercapture that follows every normal pointerup is a no-op.
+  const fireLostCapture = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!firePointerIdsRef.current.has(e.pointerId)) return;
+    firePointerIdsRef.current.delete(e.pointerId);
+    syncFiring();
+  };
 
   // Tank died / component unmounts: never leave a stick stuck on.
   // Clearing only the singleton is not enough: a held FIRE button's
@@ -270,6 +290,7 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
         onPointerUp={fireUp}
         onPointerCancel={fireUp}
         onPointerLeave={fireUp}
+        onLostPointerCapture={fireLostCapture}
         onContextMenu={(e) => e.preventDefault()}
         style={{
           position: 'absolute',

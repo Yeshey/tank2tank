@@ -438,6 +438,44 @@ export const REFERENCE_ASPECT_RATIO = 16 / 9;        // e.g., 1920x1080
 // Visual Offsets (Relative Positioning)
 // =====================================================================
 export const NAME_TAG_Y_OFFSET = BODY_HEIGHT + TURRET_HEIGHT + 0.5; // May need slight adjustment if body rounding affects perceived height
+
+/** Opacity for a floating name tag: full when its owner is parked
+ *  (`visible`), 0 when driving — but reached over `fadeSeconds` by
+ *  LINEAR EXTRAPOLATION from the last update (see
+ *  `nameTagOpacityAt`), not a binary toggle. The old `visible={!isMoving}`
+ *  prop snapped the sprite on/off in one frame the instant the tank
+ *  started/stopped (visible pop above the hull, same snap class as the
+ *  notice/kill-feed snap-offs #29953569/#29953571 — only now in 3D).
+ *  Unified invalid-input policy (matches noticeOpacity/treadOpacity):
+ *  NaN/negative age is a transient glitch -> the START opacity (a fresh
+ *  show never renders invisible, a fresh hide never pops to full);
+ *  +Infinity age -> the END opacity (time has fully elapsed). */
+export const NAME_TAG_FADE_SECONDS = 0.25;
+
+/** Name-tag opacity `ageSeconds` after the last visibility flip.
+ *  `fadeSeconds` invalid (<=0 — except a deliberate 0 == hard cut —
+ *  NaN/±Infinity) falls back to `NAME_TAG_FADE_SECONDS`, never to
+ *  never-fade. `fadeSeconds=0` keeps the old binary behaviour. */
+export function nameTagOpacity(ageSeconds: number, visible: boolean, fadeSeconds: number = NAME_TAG_FADE_SECONDS): number {
+  const start = visible ? 1 : 0;
+  if (fadeSeconds === 0) return start; // deliberate hard cut (legacy)
+  const fade = Number.isFinite(fadeSeconds) && fadeSeconds > 0 ? fadeSeconds : NAME_TAG_FADE_SECONDS;
+  const end = visible ? 0 : 1;
+  if (Number.isNaN(ageSeconds) || ageSeconds < 0) return start;
+  if (ageSeconds === Infinity) return end;
+  if (ageSeconds >= fade) return end;
+  return start + (end - start) * (ageSeconds / fade);
+}
+
+/** Name-tag opacity from timestamps: `changedAtSeconds` is the
+ *  performance-clock stamp of the last flip (see nowSeconds), `nowSecondsValue`
+ *  is the current time on the SAME clock. Ages clamp via
+ *  noticeAgeSeconds (mixed-clock/negative -> 0 -> start opacity), so a
+ *  poisoned stamp holds the start value for that frame instead of
+ *  popping to the end value. */
+export function nameTagOpacityAt(changedAtSeconds: number, nowSecondsValue: number, visible: boolean, fadeSeconds: number = NAME_TAG_FADE_SECONDS): number {
+  return nameTagOpacity(noticeAgeSeconds(changedAtSeconds, nowSecondsValue), visible, fadeSeconds);
+}
 export const TURRET_GROUP_Y_OFFSET = BODY_HEIGHT / 2 + 0.01; // Position relative to center now body origin is center
 export const TURRET_GROUP_Z_OFFSET = -0.2;
 // BARREL_Z_OFFSET already defined above

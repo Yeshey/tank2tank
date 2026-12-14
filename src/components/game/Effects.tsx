@@ -1,1 +1,82 @@
-import { useMemo, useRef } from 'react';import * as THREE from 'three';import { useFrame } from '@react-three/fiber';import { burstVisual } from '../../constants';/** Expanding ring + flash sphere at an impact point. Animates over *  IMPACT_BURST_LIFE_SECONDS (ring grows ease-out, sphere shrinks, both *  fade) and is REMOVED by the parent once its lifetime elapses — bursts *  used to be permanent litter (see Shells.pruneBursts usage). */export function ImpactBurst({ position, color = '#ffb347', bornAt }: { position: [number, number, number]; color?: string; bornAt: number }) {  const sphereMat = useMemo(    () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false }),    [color],  );  const ringMat = useMemo(    () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.65, depthWrite: false, side: THREE.DoubleSide }),    [color],  );  const sphereRef = useRef<THREE.Mesh>(null);  const ringRef = useRef<THREE.Mesh>(null);  useFrame(({ clock }) => {    const v = burstVisual(clock.elapsedTime - bornAt);    if (sphereRef.current) {      sphereRef.current.scale.setScalar(Math.max(0.001, v.sphereScale));    }    if (ringRef.current) {      ringRef.current.scale.setScalar(v.ringScale);    }    sphereMat.opacity = 0.85 * v.opacity;    ringMat.opacity = 0.65 * v.opacity;  });  return (    <group position={position}>      <mesh ref={sphereRef} material={sphereMat}>        <sphereGeometry args={[0.28, 16, 12]} />      </mesh>      <mesh ref={ringRef} material={ringMat} rotation={[-Math.PI / 2, 0, 0]}>        <ringGeometry args={[0.3, 0.55, 24]} />      </mesh>    </group>  );}/** Faint tread mark decal left behind by a moving tank. */export function TreadMark({ position, yaw }: { position: [number, number, number]; yaw: number }) {  return (    <mesh position={position} rotation={[-Math.PI / 2, 0, -yaw]} renderOrder={1}>      <planeGeometry args={[0.34, 0.9]} />      <meshBasicMaterial color="#9aa0a6" transparent opacity={0.35} depthWrite={false} />    </mesh>  );}
+import { useMemo, useRef } from 'react';
+import * as THREE from 'three';
+import { useFrame } from '@react-three/fiber';
+import {
+  burstVisual,
+  treadOpacity,
+  treadPairPositions,
+  treadStripQuaternion,
+  TREAD_MARK_LENGTH,
+  TREAD_MARK_OPACITY,
+  TREAD_MARK_WIDTH,
+  TREAD_MARK_Y,
+} from '../../constants';
+
+/** Expanding ring + flash sphere at an impact point. Animates over
+ *  IMPACT_BURST_LIFE_SECONDS (ring grows ease-out, sphere shrinks, both
+ *  fade) and is REMOVED by the parent once its lifetime elapses — bursts
+ *  used to be permanent litter (see Shells.pruneBursts usage). */
+export function ImpactBurst({ position, color = '#ffb347', bornAt }: { position: [number, number, number]; color?: string; bornAt: number }) {
+  const sphereMat = useMemo(
+    () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false }),
+    [color],
+  );
+  const ringMat = useMemo(
+    () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.65, depthWrite: false, side: THREE.DoubleSide }),
+    [color],
+  );
+  const sphereRef = useRef<THREE.Mesh>(null);
+  const ringRef = useRef<THREE.Mesh>(null);
+  useFrame(({ clock }) => {
+    const v = burstVisual(clock.elapsedTime - bornAt);
+    if (sphereRef.current) {
+      sphereRef.current.scale.setScalar(Math.max(0.001, v.sphereScale));
+    }
+    if (ringRef.current) {
+      ringRef.current.scale.setScalar(v.ringScale);
+    }
+    sphereMat.opacity = 0.85 * v.opacity;
+    ringMat.opacity = 0.65 * v.opacity;
+  });
+  return (
+    <group position={position}>
+      <mesh ref={sphereRef} material={sphereMat}>
+        <sphereGeometry args={[0.28, 16, 12]} />
+      </mesh>
+      <mesh ref={ringRef} material={ringMat} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.3, 0.55, 24]} />
+      </mesh>
+    </group>
+  );
+}
+
+/** Faint tread-mark trail per docs/reference/arena-view.jpg: a PAIRED strip
+ *  of decals, one under each tread (tank-relative lateral offsets), aligned
+ *  along the hull heading at any yaw (treadStripQuaternion), fading out
+ *  over TREAD_MARK_LIFE_SECONDS (treadOpacity) and pruned by the parent via
+ *  pruneTreads. The old single centre dash used Euler [-π/2, 0, -yaw],
+ *  which mirrored diagonal headings, spawned on a timer, and never faded. */
+export function TreadMark({ position, yaw, bornAt }: { position: [number, number, number]; yaw: number; bornAt: number }) {
+  const quat = useMemo(() => treadStripQuaternion(yaw), [yaw]);
+  const [[lx, lz], [rx, rz]] = treadPairPositions(position[0], position[2], yaw);
+  const mat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        color: '#9aa0a6',
+        transparent: true,
+        opacity: TREAD_MARK_OPACITY,
+        depthWrite: false,
+      }),
+    [],
+  );
+  const geo = useMemo(() => new THREE.PlaneGeometry(TREAD_MARK_WIDTH, TREAD_MARK_LENGTH), []);
+  useFrame(({ clock }) => {
+    mat.opacity = treadOpacity(clock.elapsedTime - bornAt);
+  });
+  return (
+    <>
+      <mesh position={[lx, TREAD_MARK_Y, lz]} quaternion={quat} material={mat} geometry={geo} renderOrder={1} />
+      <mesh position={[rx, TREAD_MARK_Y, rz]} quaternion={quat} material={mat} geometry={geo} renderOrder={1} />
+    </>
+  );
+}

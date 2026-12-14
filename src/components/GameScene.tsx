@@ -183,21 +183,29 @@ export function GameScene({ playerName }: GameSceneProps) {
         setShells((s) => [...s, shell]);
       } else if (msg.kind === 'hit') {
         // Victim-authoritative: only the victim applies damage to itself.
+        // Compute SYNCHRONOUSLY from fightersRef (mirrors applyHit below,
+        // #29953597): side-effects inside a setFighters updater (killsRef
+        // increment, feed push, notice) may run twice when React
+        // double-invokes updaters in dev StrictMode/concurrent retries,
+        // double-counting the kill and duplicating the feed line; and a
+        // second hit arriving before the commit would read the stale
+        // pre-hit hp/alive. Ref-first makes both hits land exactly once
+        // and in order; damageFighter already no-ops on a dead fighter.
         if (msg.victim !== localPeerIdRef.current) return;
+        const cur = fightersRef.current[localKey];
+        if (!cur) return;
         const now = nowSeconds();
-        setFighters((prev) => {
-          const cur = prev[localKey];
-          if (!cur) return prev;
-          const r = damageFighter(cur, msg.damage, now, RESPAWN_DELAY);
-          if (r.died) {
-            killsRef.current[msg.shooter] = (killsRef.current[msg.shooter] ?? 0) + 1;
-            pushFeedRef.current(`🎯 ${msg.shooterName} destroyed ${cur.name}`);
-            showNotice('💀 Destroyed — respawning…', true, now);
-          } else if (r.state.hp < cur.hp) {
-            showNotice(`💥 Hit by ${msg.shooterName}!`, false, now);
-          }
-          return { ...prev, [localKey]: r.state };
-        });
+        const r = damageFighter(cur, msg.damage, now, RESPAWN_DELAY);
+        if (r.state === cur) return; // already dead: duplicate hit claim
+        fightersRef.current = { ...fightersRef.current, [localKey]: r.state };
+        setFighters((prev) => (prev[localKey] === cur ? { ...prev, [localKey]: r.state } : prev));
+        if (r.died) {
+          killsRef.current[msg.shooter] = (killsRef.current[msg.shooter] ?? 0) + 1;
+          pushFeedRef.current(`🎯 ${msg.shooterName} destroyed ${cur.name}`);
+          showNotice('💀 Destroyed — respawning…', true, now);
+        } else if (r.state.hp < cur.hp) {
+          showNotice(`💥 Hit by ${msg.shooterName}!`, false, now);
+        }
       }
     },
     [remoteWorld, refreshRoster, showNotice],

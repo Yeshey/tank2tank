@@ -231,6 +231,31 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   const controlTravel = Math.hypot(poseC!.x - poseB!.x, poseC!.z - poseB!.z);
   expect(controlTravel, `fresh W after respawn did not drive (travel=${controlTravel.toFixed(2)}u)`).toBeGreaterThan(3);
 
+  // Remote-hit handler exactly-once (#29953602): the victim-authoritative
+  // 'hit' leg used to do its kills/feed/notice side-effects INSIDE the
+  // setFighters updater, which React may double-invoke (dev StrictMode /
+  // concurrent retries) — one lethal hit could count twice and duplicate
+  // the feed line. It now computes synchronously from fightersRef (same
+  // pattern as applyHit, #29953597) and a hit on an already-dead fighter
+  // is a no-op. Fire TWO lethal hits back-to-back through the real
+  // handler: exactly one new feed line, one Destroyed notice, one death.
+  // (Regression guard validated green with-fix; the production build does
+  // not double-invoke updaters, so no negative control is claimed.)
+  const killLine = '🎯 E2E destroyed QA Tank';
+  const feedBaseline = await page.locator('[data-testid="kill-feed-line"]', { hasText: killLine }).count();
+  await page.evaluate(() => {
+    const w = window as unknown as { __tank2tankInjectHit?: (d: number) => boolean };
+    w.__tank2tankInjectHit?.(100);
+    w.__tank2tankInjectHit?.(100); // duplicate claim on the corpse: no-op
+  });
+  await expect.poll(async () => localRow.getAttribute('data-alive'), { timeout: 15_000 }).toBe('0');
+  await expect.poll(
+    async () => page.locator('[data-testid="kill-feed-line"]', { hasText: killLine }).count(),
+    { timeout: 10_000 },
+  ).toBe(feedBaseline + 1);
+  await expect(page.getByTestId('centre-notice')).toContainText('Destroyed', { timeout: 10_000 });
+  await expect.poll(async () => localRow.getAttribute('data-alive'), { timeout: 15_000 }).toBe('1');
+
   mkdirSync('docs/screenshots', { recursive: true });
   await page.screenshot({ path: 'docs/screenshots/latest.png' });
 

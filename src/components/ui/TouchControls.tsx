@@ -105,10 +105,16 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
     // (pointer owner + singleton) survives the freeze, so a held stick
     // would resurrect on restore (#29953595).
     window.addEventListener('pagehide', release);
+    // pageshow (bfcache restore, #29953600): mirror of pagehide — if
+    // the freeze dropped pagehide but kept the heap, the still-frozen
+    // owner/knob would resurrect on restore; clearing at the
+    // activation boundary is a no-op in normal play.
+    window.addEventListener('pageshow', release);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('blur', release);
       window.removeEventListener('pagehide', release);
+      window.removeEventListener('pageshow', release);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [release]);
@@ -267,10 +273,14 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
     // FIRE ids + the singleton would survive frozen and re-fire on
     // restore with no finger down (#29953595).
     window.addEventListener('pagehide', clearHeld);
+    // pageshow (bfcache restore, #29953600): same mirror as the sticks
+    // above — a freeze that dropped pagehide must not resurrect FIRE.
+    window.addEventListener('pageshow', clearHeld);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('blur', clearHeld);
       window.removeEventListener('pagehide', clearHeld);
+      window.removeEventListener('pageshow', clearHeld);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);

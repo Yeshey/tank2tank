@@ -61,12 +61,21 @@ export function useTankControls(
     window.addEventListener('keyup', up);
     window.addEventListener('blur', clearAll);
     window.addEventListener('pagehide', clearAll);
+    // pageshow (bfcache restore, #29953600): the mirror of pagehide.
+    // Some shells drop pagehide on the way into the freezer (iOS tab
+    // discard / app-switcher paths) while the JS heap survives frozen,
+    // so a latch frozen mid-hold would resurrect on restore with no
+    // key down. Clearing on pageshow is a no-op in normal play (it
+    // only fires at an activation boundary, never mid-hold) — the
+    // correct fail-safe: input seen after restore must be re-pressed.
+    window.addEventListener('pageshow', clearAll);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', clearAll);
       window.removeEventListener('pagehide', clearAll);
+      window.removeEventListener('pageshow', clearAll);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [enabled, syncKeysSurface]);

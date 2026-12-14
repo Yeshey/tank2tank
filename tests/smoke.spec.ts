@@ -155,6 +155,26 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   }), { timeout: 10_000 }).toBe(false);
   await page.keyboard.up('w');
 
+  // bfcache-restore fail-safe (#29953600): pageshow is the mirror of
+  // pagehide. Some shells drop pagehide on the way into the freezer
+  // (iOS tab discard / app-switcher paths) while the JS heap survives
+  // frozen, so a latch frozen mid-hold would resurrect on restore
+  // with no key down. Hold W, dispatch ONLY pageshow (as a fresh
+  // activation after a dropped-pagehide freeze), and assert the
+  // latch itself cleared — the same no-travel-inference rule as the
+  // pagehide phase above.
+  await page.keyboard.down('w');
+  await expect.poll(() => page.evaluate(() => {
+    const w = window as unknown as { __tank2tankKeys?: Record<string, boolean> };
+    return w.__tank2tankKeys?.['w'] === true;
+  }), { timeout: 10_000 }).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+  await expect.poll(() => page.evaluate(() => {
+    const w = window as unknown as { __tank2tankKeys?: Record<string, boolean> };
+    return w.__tank2tankKeys?.['w'] === true;
+  }), { timeout: 10_000 }).toBe(false);
+  await page.keyboard.up('w');
+
   // Death-cycle latch (#29953594): keys latched while alive must not
   // survive the destroyed->respawn gate. Hold W, kill the local tank
   // through the REAL victim-authoritative hit handler

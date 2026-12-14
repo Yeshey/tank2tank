@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, startDiagnosticsLine, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, startDiagnosticsLine, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -603,6 +603,29 @@ describe('isUnsupportedListenError (#29953669 start-failure fallback predicate)'
     expect(startDiagnosticsLine([], false)).toContain('listens=0 bareCircuit=0 specificCircuit=0 wssCircuit=no dialOnly=no');
     const wt = startDiagnosticsLine(['/webrtc', '/p2p-circuit', '/ip4/1.2.3.4/udp/4001/quic-v1/webtransport/certhash/x/p2p/QmRelay/p2p-circuit'], false);
     expect(wt).toContain('specificCircuit=1 wssCircuit=no');
+  });
+  // BUG-35 (#29953675): the upgrade-wait bail must CLASSIFY hop=no
+  // (host: prod Kubo AutoNAT-Private, no /hop — a retry can only
+  // poison the relay in circuit-relay-v2's cuckoo filter) vs
+  // hop=yes/unknown (retry live). Pure predicates + source guard
+  // (negative control: stashing the product fails exactly these).
+  it('relayAdvertisesHop/upgradeWaitLine pin the BUG-35 classification', () => {
+    expect(RELAY_HOP_PROTOCOL).toBe('/libp2p/circuit/relay/0.2.0/hop');
+    expect(relayAdvertisesHop(['/libp2p/circuit/relay/0.2.0/stop', RELAY_HOP_PROTOCOL])).toBe(true);
+    expect(relayAdvertisesHop(['/libp2p/circuit/relay/0.2.0/stop'])).toBe(false);
+    expect(relayAdvertisesHop(undefined)).toBe(false);
+    expect(relayAdvertisesHop([])).toBe(false);
+    expect(upgradeWaitLine(true, false)).toContain('hop=no');
+    expect(upgradeWaitLine(true, true)).toContain('hop=yes');
+    expect(upgradeWaitLine(true, true)).not.toContain('hop=no');
+    expect(upgradeWaitLine(false, false)).toContain('hop=unknown');
+    expect(upgradeWaitLine(false, false)).toContain('upgrade waiting for relay reservation');
+  });
+  it('source guard: upgrade-wait bail reads relay identify protocols (hop classify, fail-open)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('relayAdvertisesHop([...(peer.protocols');
+    expect(src).toContain('peerStore.get(parsedRelay)');
+    expect(src).toContain('.catch(() => logWait(false, false))');
   });
   it('source guard: BUG-35 start line fires on BOTH start paths (normal + dial-only)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');

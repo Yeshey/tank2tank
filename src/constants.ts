@@ -237,6 +237,18 @@ export function nowSeconds(): number {
   return typeof performance !== 'undefined' ? performance.now() / 1000 : Date.now() / 1000;
 }
 
+/** THE one millisecond clock (performance timeline, ms since navigation)
+ *  — the ms twin of nowSeconds(). Wire stamps (protocol `t` on state/fire
+ *  messages) and SnapshotBuffer sampling share this domain: receivers
+ *  sample remote poses against their OWN performance clock, so stamping
+ *  with Date.now() or a THREE clock would skew every remote tank by the
+ *  epoch delta. GameScene used to call performance.now() raw at 3 sites
+ *  while every seconds-domain site went through nowSeconds(); route all
+ *  of them here so the clock choice lives in exactly one place. */
+export function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
 /** DOM pill opacity for a notice raised at `raisedAtSeconds` (same clock
  *  as `nowSecondsValue` - see noticeAgeSeconds) measured NOW. This is the
  *  value the centre pill actually renders between React renders: the pill

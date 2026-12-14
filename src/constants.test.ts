@@ -154,6 +154,7 @@ import {
   isNoticeExpired,
   noticeAgeSeconds,
   nowSeconds,
+  nowMs,
   NAME_TAG_FADE_SECONDS,
   NAME_TAG_WIDTH,
   NAME_TAG_HEIGHT,
@@ -1716,5 +1717,33 @@ describe('stylesheet colours single-source via :root vars (#29953639 Lane 1)', (
     }
     expect(() => readFileSync(resolve(process.cwd(), 'src/App.css'), 'utf8')).toThrow();
     expect(read('src/App.tsx')).not.toContain("import './App.css'");
+  });
+});
+
+describe('ms clock single-source (#29953640 Lane 1)', () => {
+  it('nowMs() is the performance-timeline twin of nowSeconds() (same domain, 1000x)', () => {
+    const ms = nowMs();
+    const sec = nowSeconds();
+    expect(Number.isFinite(ms)).toBe(true);
+    expect(ms).toBeGreaterThan(0);
+    // Sampled back-to-back on the same performance timeline: the ms
+    // reading must sit within 1s of 1000x the seconds reading (the
+    // two calls are microseconds apart; 1000ms is generous headroom
+    // for a loaded host without weakening the domain pin).
+    expect(Math.abs(ms - sec * 1000)).toBeLessThan(1000);
+  });
+  it('GameScene wires every ms site through nowMs() — no raw performance.now() left (#29953640)', () => {
+    // Wire stamps (protocol `t` on state/fire) + SnapshotBuffer sampling
+    // share the receiver's performance clock; the three raw call sites
+    // were the last of the clock sweep (#29953634/35 swept seconds).
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('nowMs()');
+    expect(gs).not.toContain('performance.now()');
+    // Pin each of the three former sites by its surrounding shape.
+    expect(gs).toContain('seq: seqRef.current++,\n        t: nowMs(),');
+    expect(gs).toContain('seq: shell.id,\n        t: nowMs(),');
+    expect(gs).toContain('t.buffer.sample(nowMs())');
+    // Seconds-domain sites still route through nowSeconds().
+    expect(gs).toContain('nowSeconds()');
   });
 });

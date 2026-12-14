@@ -24,7 +24,7 @@ import {
   USE_ORTHOGRAPHIC_CAMERA, ORTHO_CAMERA_ZOOM, BASE_CAMERA_OFFSET, CAMERA_FOV, ORTHO_NEAR_CLIP, ORTHO_FAR_CLIP,
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, pruneTreads, shouldDropTread,
-  noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds,
+  noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
   pruneKillFeed, pushKillFeedEntry, type KillFeedEntry,
 } from '../constants';
 
@@ -326,7 +326,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         kind: 'state',
         peerId: localPeerIdRef.current,
         seq: seqRef.current++,
-        t: performance.now(),
+        t: nowMs(),
         name: playerName || 'Player',
         color: PLAYER_COLORS[0],
         x: _mp.x,
@@ -419,7 +419,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         peerId: localPeerIdRef.current,
         name: playerName || 'Player',
         seq: shell.id,
-        t: performance.now(),
+        t: nowMs(),
         from: { x: shell.from.x, y: shell.from.y, z: shell.from.z },
         dir: { x: shell.dir.x, y: shell.dir.y, z: shell.dir.z },
       });
@@ -573,7 +573,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       name: t.name,
       getPos: () => {
         if (!t.alive) return null;
-        const pose = t.buffer.sample(performance.now());
+        const pose = t.buffer.sample(nowMs());
         return pose ? new THREE.Vector3(pose.x, TANK_GROUND_Y, pose.z) : null;
       },
       getHp: () => remoteWorld.get(t.peerId)?.hp ?? 0,

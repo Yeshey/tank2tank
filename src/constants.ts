@@ -484,6 +484,44 @@ export function nameTagOpacity(ageSeconds: number, visible: boolean, fadeSeconds
 export function nameTagOpacityAt(changedAtSeconds: number, nowSecondsValue: number, visible: boolean, fadeSeconds: number = NAME_TAG_FADE_SECONDS): number {
   return nameTagOpacity(noticeAgeSeconds(changedAtSeconds, nowSecondsValue), visible, fadeSeconds);
 }
+
+/** How long a destroyed tank shrinks away (1 -> 0) and, on respawn, grows
+ *  back (0 -> 1). The old renders were binary: `RemoteTanks` set
+ *  `group.visible = pose.alive` (pop out/in) while local/dummy tanks
+ *  never hid at all — a dead dummy stayed fully solid and collidable
+ *  until it teleported back on respawn. Ease from the alive-flip stamp
+ *  (same performance clock as the name tag) instead — see
+ *  `destroyedScaleAt` (#29953574). */
+export const DESTROYED_FADE_SECONDS = 0.35;
+
+/** Uniform scale for a tank `ageSeconds` after its last alive flip TO
+ *  `alive` (post-flip TARGET — same contract as `nameTagOpacity`):
+ *  flipping to dead eases 1 -> 0, flipping alive eases 0 -> 1, pinned
+ *  at the target once the window elapses (steady states render exactly
+ *  as before). Wiring rule: at scale 0 the group is hidden AND must be
+ *  excluded from collisions/hit tests by callers (a 0-scale group with
+ *  a live Rapier collider still blocks shells — `Tank` handles that via
+ *  its `dead` prop). Unified invalid-input policy: NaN/negative age
+ *  holds the PRE-FLIP scale; +Infinity lands on the target; invalid
+ *  fade (<=0 except a DELIBERATE 0 = hard cut, NaN/±Infinity) falls back
+ *  to `DESTROYED_FADE_SECONDS`. */
+export function destroyedScale(ageSeconds: number, alive: boolean, fadeSeconds: number = DESTROYED_FADE_SECONDS): number {
+  const end = alive ? 1 : 0;
+  if (fadeSeconds === 0) return end; // deliberate hard cut (legacy)
+  const fade = Number.isFinite(fadeSeconds) && fadeSeconds > 0 ? fadeSeconds : DESTROYED_FADE_SECONDS;
+  const start = alive ? 0 : 1; // pre-flip value: the opposite end
+  if (Number.isNaN(ageSeconds) || ageSeconds < 0) return start;
+  if (ageSeconds === Infinity) return end;
+  if (ageSeconds >= fade) return end;
+  return start + (end - start) * (ageSeconds / fade);
+}
+
+/** `destroyedScale` from timestamps on the performance clock (see
+ *  nowSeconds): ages clamp via `noticeAgeSeconds`, so a poisoned/mixed
+ *  clock holds the pre-flip scale for that frame instead of popping. */
+export function destroyedScaleAt(changedAtSeconds: number, nowSecondsValue: number, alive: boolean, fadeSeconds: number = DESTROYED_FADE_SECONDS): number {
+  return destroyedScale(noticeAgeSeconds(changedAtSeconds, nowSecondsValue), alive, fadeSeconds);
+}
 export const TURRET_GROUP_Y_OFFSET = BODY_HEIGHT / 2 + 0.01; // Position relative to center now body origin is center
 export const TURRET_GROUP_Z_OFFSET = -0.2;
 // BARREL_Z_OFFSET already defined above

@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
 import { useTurretAiming } from '../../hooks/useTurretAiming';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, destroyedScaleAt, nowSeconds } from '../../constants';
 
 export interface TankRef {
   rigidBody: RapierRigidBody | null;
@@ -28,6 +28,12 @@ interface TankProps {
   /** training dummy: parked, slowly sweeping turret, no input */
   dummy?: boolean;
   turretSpeed?: number;
+  /** destroyed: ease the model to scale 0 + park the physics body.
+   *  Without this, local/dummy tanks stayed fully solid on death (shells
+   *  passed through, `getHp()<=0` skipped hits) and teleported back on
+   *  respawn — while RemoteTanks popped `visible` hard. Matches the
+   *  remote render via destroyedScaleAt (#29953574). */
+  dead?: boolean;
 }
 
 const _v = new THREE.Vector3();
@@ -35,13 +41,24 @@ const _q = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export const Tank = forwardRef<TankRef, TankProps>(
-  ({ name = 'Tank', color = '#5dade2', position = [0, 0.5, 0], groundPlaneRef, dummy = false, turretSpeed = 0.35 }, ref) => {
+  ({ name = 'Tank', color = '#5dade2', position = [0, 0.5, 0], groundPlaneRef, dummy = false, turretSpeed = 0.35, dead = false }, ref) => {
     const rigidBodyRef = useRef<RapierRigidBody>(null);
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);
     const muzzleRef = useRef<THREE.Object3D>(null);
-    const { isMoving, updateMovement } = useTankControls(rigidBodyRef, !dummy);
+    const controlsEnabled = !dummy && !dead;
+    const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled);
     const { updateAiming } = useTurretAiming(turretRef, visualGroupRef, groundPlaneRef);
+    // Alive-flip stamp (performance clock, same as PlayerNameTag): the
+    // model eases to/from scale 0 over DESTROYED_FADE_SECONDS instead
+    // of popping — or, before this slice, never reacting to death.
+    const deadRef = useRef(dead);
+    const aliveChangedAtRef = useRef<number | null>(null);
+    if (deadRef.current !== dead) {
+      deadRef.current = dead;
+      aliveChangedAtRef.current = nowSeconds();
+    }
+    const parkedRef = useRef(false);
 
     useImperativeHandle(ref, () => ({
       rigidBody: rigidBodyRef.current,
@@ -68,12 +85,40 @@ export const Tank = forwardRef<TankRef, TankProps>(
     }));
 
     useFrame((state, delta) => {
-      if (!rigidBodyRef.current) return;
-      if (!dummy) {
+      const rb = rigidBodyRef.current;
+      if (!rb) return;
+      // Physics body for the dead window: a scale-0 visual with a live
+      // Rapier body is an invisible wall. Park it far below the arena
+      // (and stop its velocity) while dead; restore the spawn translation
+      // exactly once when alive returns (GameScene.respawn ALSO teleports
+      // the body to the spawn point — the two writes agree on respawn,
+      // and while dead respawn's teleport is then overridden next frame
+      // until the fighters-state flip lands the same tick).
+      if (dead && !parkedRef.current) {
+        parkedRef.current = true;
+        rb.setTranslation({ x: 0, y: -100, z: 0 }, true);
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      } else if (!dead && parkedRef.current) {
+        parkedRef.current = false;
+        // Restore to the spawn `position` prop — the same point
+        // GameScene.respawn teleports the body to, so the two writes agree.
+        const [px, py, pz] = Array.isArray(position) ? position : [position.x, position.y, position.z];
+        rb.setTranslation({ x: px ?? 0, y: py ?? 0.5, z: pz ?? 0 }, true);
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      }
+      if (!dummy && !dead) {
         updateMovement(delta);
         updateAiming(delta);
-      } else if (turretRef.current) {
+      } else if (!dead && turretRef.current) {
         turretRef.current.rotation.y = Math.sin(state.clock.elapsedTime * turretSpeed) * 0.9;
+      }
+      const g = visualGroupRef.current;
+      if (g) {
+        const scale = aliveChangedAtRef.current === null ? (dead ? 0 : 1) : destroyedScaleAt(aliveChangedAtRef.current, nowSeconds(), !dead);
+        g.scale.setScalar(Math.max(0, scale));
+        g.visible = scale > 0;
       }
     });
 
@@ -90,7 +135,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         userData={{ type: 'tank', name }}
       >
         <TankModel ref={visualGroupRef} turretRef={turretRef} muzzleRef={muzzleRef} color={color}>
-          <PlayerNameTag name={name} visible={!isMoving} />
+          <PlayerNameTag name={name} visible={!isMoving && !dead} />
         </TankModel>
         <CuboidCollider
           args={[BODY_WIDTH / 2 + 0.12, BODY_HEIGHT / 2, BODY_DEPTH / 2]}

@@ -57,6 +57,9 @@ import {
   NAME_TAG_FADE_SECONDS,
   nameTagOpacity,
   nameTagOpacityAt,
+  DESTROYED_FADE_SECONDS,
+  destroyedScale,
+  destroyedScaleAt,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -653,5 +656,72 @@ describe('name tag fade (visible flip eases instead of snapping)', () => {
     // +Infinity=elapsed rule applies to the AGE input of nameTagOpacity
     // itself, covered above
     expect(nameTagOpacityAt(100, Infinity, false)).toBe(1);
+  });
+});
+
+describe('destroyed tank scale (death/respawn ease instead of pop/stay-solid)', () => {
+  it('eases 1->0 on death and 0->1 on respawn, pinned at the target after the window', () => {
+    // Regression: RemoteTanks popped `group.visible = pose.alive` in one
+    // frame, and local/dummy Tank components never hid at all on death
+    // (a dead dummy stayed solid while shells passed through it).
+    // `alive` is the POST-flip target (same contract as nameTagOpacity):
+    // age 0 must equal the PRE-flip scale, pinned at the target once
+    // the window elapses — test the flip SEQUENCE, not each curve alone
+    // (#29953573 lesson, where the inverted helper passed green).
+    const fade = DESTROYED_FADE_SECONDS;
+    expect(fade).toBeGreaterThan(0);
+    // flip to dead (alive=false): was alive at scale 1
+    expect(destroyedScale(0, false)).toBe(1);
+    expect(destroyedScale(fade / 2, false)).toBeCloseTo(0.5);
+    expect(destroyedScale(fade, false)).toBe(0);
+    expect(destroyedScale(fade * 3, false)).toBe(0);
+    // flip to alive (respawn): was dead at scale 0
+    expect(destroyedScale(0, true)).toBe(0);
+    expect(destroyedScale(fade / 2, true)).toBeCloseTo(0.5);
+    expect(destroyedScale(fade, true)).toBe(1);
+    expect(destroyedScale(fade * 3, true)).toBe(1);
+    // monotone in both directions
+    let prevDown = Infinity;
+    let prevUp = -Infinity;
+    for (let a = 0; a <= fade * 2; a += fade / 4) {
+      const down = destroyedScale(a, false);
+      const up = destroyedScale(a, true);
+      expect(down).toBeLessThanOrEqual(prevDown);
+      expect(up).toBeGreaterThanOrEqual(prevUp);
+      prevDown = down;
+      prevUp = up;
+    }
+  });
+
+  it('invalid-input policy matches nameTagOpacity: glitch age holds pre-flip, +Infinity lands on target', () => {
+    expect(destroyedScale(Number.NaN, false)).toBe(1);
+    expect(destroyedScale(-5, false)).toBe(1);
+    expect(destroyedScale(-Infinity, false)).toBe(1);
+    expect(destroyedScale(Number.NaN, true)).toBe(0);
+    expect(destroyedScale(-5, true)).toBe(0);
+    expect(destroyedScale(Infinity, false)).toBe(0);
+    expect(destroyedScale(Infinity, true)).toBe(1);
+    // invalid fade -> default window; deliberate 0 keeps the hard cut
+    expect(destroyedScale(DESTROYED_FADE_SECONDS / 2, false, Number.NaN)).toBeCloseTo(0.5);
+    expect(destroyedScale(DESTROYED_FADE_SECONDS / 2, false, Infinity)).toBeCloseTo(0.5);
+    expect(destroyedScale(DESTROYED_FADE_SECONDS / 2, false, -1)).toBeCloseTo(0.5);
+    expect(destroyedScale(0, false, 0)).toBe(0);
+    expect(destroyedScale(0, true, 0)).toBe(1);
+  });
+
+  it('destroyedScaleAt ages on the performance clock and clamps mixed-clock stamps to fresh', () => {
+    // Component wiring: stamp the flip, sample later on the same clock.
+    expect(destroyedScaleAt(100, 100, false)).toBe(1);
+    expect(destroyedScaleAt(100, 100 + DESTROYED_FADE_SECONDS / 2, false)).toBeCloseTo(0.5);
+    // exact end-of-life via timestamp subtraction carries fp residue
+    // (0.34999…/0.35): assert ~0; components hide at scale<=0 via the
+    // >= fade pin one frame later (destroyedScale(age>=fade) is exact 0)
+    expect(destroyedScaleAt(100, 100 + DESTROYED_FADE_SECONDS, false)).toBeCloseTo(0, 6);
+    expect(destroyedScaleAt(100, 200, true)).toBe(1);
+    // mixed-clock / poisoned stamps clamp to age 0 (pre-flip)
+    expect(destroyedScaleAt(100, 3, false)).toBe(1);
+    expect(destroyedScaleAt(Number.NaN, 100, false)).toBe(1);
+    expect(destroyedScaleAt(100, Number.NaN, false)).toBe(1);
+    expect(destroyedScaleAt(100, Infinity, false)).toBe(1);
   });
 });

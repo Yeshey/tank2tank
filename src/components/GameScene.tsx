@@ -373,6 +373,10 @@ export function GameScene({ playerName }: GameSceneProps) {
       key,
       name: fightersRef.current[key]?.name ?? key,
       getPos: () => {
+        // Dead fighters are neither hittable nor shadowing a shell —
+        // the Tank component parks their physics body + eases the
+        // model to scale 0 (#29953574), and shells skip them here.
+        if (!fightersRef.current[key]?.alive) return null;
         const g = key === localKey ? tankRef.current?.group : dummyRefs.current.get(key)?.group;
         if (!g) return null;
         const v = new THREE.Vector3();
@@ -399,6 +403,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       key: t.peerId,
       name: t.name,
       getPos: () => {
+        if (!t.alive) return null;
         const pose = t.buffer.sample(performance.now());
         return pose ? new THREE.Vector3(pose.x, TANK_GROUND_Y, pose.z) : null;
       },
@@ -525,7 +530,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         <Physics gravity={[0, -9.81, 0]}>
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
-            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={[0, 0.5, 0]} groundPlaneRef={groundPlaneRef} />
+            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={[0, 0.5, 0]} groundPlaneRef={groundPlaneRef} dead={!alive} />
             {DUMMIES.map((d) => (
               <Tank
                 key={d.key}
@@ -538,6 +543,7 @@ export function GameScene({ playerName }: GameSceneProps) {
                 position={d.position}
                 groundPlaneRef={groundPlaneRef}
                 dummy
+                dead={!fighters[d.key]?.alive}
               />
             ))}
             <MazeField tankRef={tankRef} onWallsChange={setWalls} />

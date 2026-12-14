@@ -844,6 +844,23 @@ export function touchFiring(fireHeld: boolean, aimPushingToFire: boolean): boole
   return fireHeld || aimPushingToFire;
 }
 
+/** Stuck-latched-key verdict for the drive hook: keys latched while
+ *  `enabled` (tank alive) must never drive while the gate is down.
+ *  The listener effect clears the latch when the gate drops (a keyup
+ *  during the death window is never heard because the handlers are
+ *  removed), and this pure guard is the belt-and-braces net if a
+ *  latch somehow outlives that clear. `enabled` while driving is the
+ *  only state where a latch is legitimate. Pure so the membership
+ *  transitions are unit-tested (the DOM wiring is in useTankControls). */
+export function keysAreStuck(
+  keys: Record<string, boolean> | null | undefined,
+  enabled: boolean,
+): boolean {
+  if (enabled) return false;
+  if (!keys) return false;
+  return Object.values(keys).some((v) => v === true);
+}
+
 /** Touch-capable / coarse-pointer detection for showing the sticks.
  *  Pure over an injected probe so tests can pass fake matchMedia/navigator;
  *  the no-arg call reads the real environment. Narrow viewports count too

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { announceToBitswapPeers, installBitswapServedCounter, lastSeededCids, pageCidFromLocation, seedCurrentPage, type IpfsSeedStats } from './ipfsSeed';
+import { announceToBitswapPeers, dropHttpBlockBrokers, installBitswapServedCounter, lastSeededCids, pageCidFromLocation, seedCurrentPage, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -331,6 +331,56 @@ describe('installBitswapServedCounter (BUG-2 honest wire counter)', () => {
     expect(installBitswapServedCounter(null, stats)).toBe(false);
     expect(installBitswapServedCounter({ blockBrokers: [{ announce: async () => undefined }] }, stats)).toBe(false);
     expect(stats.blocksServed).toBe(0);
+  });
+});
+
+describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswap serves)', () => {
+  it('removes HTTP/trustless-gateway brokers in place, keeps Bitswap', () => {
+    // Same array instance NetworkedStorage holds by reference —
+    // splicing must be visible to later retrievals (no rebinding).
+    const brokers = [
+      { name: 'bitswap', announce: async () => undefined },
+      { name: 'http', retrieve: async () => undefined },
+      { name: 'trustless-gateway', retrieve: async () => undefined },
+    ];
+    const helia = { blockBrokers: brokers };
+    const storageView = brokers; // alias standing in for NetworkedStorage
+    expect(dropHttpBlockBrokers(helia)).toBe(2);
+    expect(storageView.map((b) => b.name)).toEqual(['bitswap']);
+    expect(helia.blockBrokers).toBe(brokers); // same instance, mutated
+    // idempotent: a second call removes nothing
+    expect(dropHttpBlockBrokers(helia)).toBe(0);
+    expect(brokers.map((b) => b.name)).toEqual(['bitswap']);
+  });
+
+  it('is a no-op (0) on absent/odd shapes and never removes Bitswap-only lists', () => {
+    expect(dropHttpBlockBrokers({})).toBe(0);
+    expect(dropHttpBlockBrokers(null)).toBe(0);
+    expect(dropHttpBlockBrokers({ blockBrokers: 'nope' })).toBe(0);
+    const only = { blockBrokers: [{ name: 'bitswap' }, { announce: async () => undefined }] };
+    expect(dropHttpBlockBrokers(only)).toBe(0);
+    expect(only.blockBrokers).toHaveLength(2);
+  });
+
+  it('seedCurrentPage drops the HTTP broker only after a landed walk, never on an empty walk', async () => {
+    const root = cid(41); const file = cid(42);
+    const http = { name: 'http', retrieve: vi.fn(async () => undefined) };
+    const { helia } = fakeHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: file }]]]),
+      catCids: new Set([file.toString()]),
+    });
+    (helia as { blockBrokers: unknown[] }).blockBrokers.push(http);
+    await seedCurrentPage(helia, freshStats(), root.toString());
+    const names = (helia as { blockBrokers: Array<{ name?: string }> }).blockBrokers.map((b) => b.name);
+    expect(names).toEqual(['bitswap']); // HTTP gone post-walk
+
+    // empty walk (root never lands) keeps the gateway broker for a retry
+    const http2 = { name: 'http', retrieve: vi.fn(async () => undefined) };
+    const empty = fakeHelia({ tree: new Map(), catCids: new Set<string>() });
+    (empty.helia as { blockBrokers: unknown[] }).blockBrokers.push(http2);
+    await seedCurrentPage(empty.helia, freshStats(), root.toString());
+    const names2 = (empty.helia as { blockBrokers: Array<{ name?: string }> }).blockBrokers.map((b) => b.name);
+    expect(names2).toContain('http');
   });
 });
 

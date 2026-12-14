@@ -45,7 +45,15 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   // handshake. Give the whole test 300s; the poll stays 120s.
   // #29953644: mesh poll is also 120s (load-starved graft) +
   // drive/fire phases — global budget covers mesh+upgrade+slack.
-  test.setTimeout(600_000);
+  // #29953667 (BUG-33 live repro @ef660c9): 600s still burned —
+  // shot #1 aligned, B notice 'Hit by Alpha', yet `latch base=-1
+  // now=-1` and timeout with NO phase timing to classify where the
+  // budget went. Budget 900s + per-phase timing logs below + 2s
+  // poll cadence (was 10s: up to 5 polls x 10s of pure sleep per
+  // phase under load). The hit-leg asserts stay strict.
+  test.setTimeout(900_000);
+  const phaseT0 = Date.now();
+  const phase = (name: string) => console.log(`[p2p phase] ${name} +${((Date.now() - phaseT0) / 1000).toFixed(1)}s`);
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const pageA = await ctxA.newPage();
@@ -73,7 +81,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     while (Date.now() < deadline) {
       try { if (await ok()) return; } catch { /* page mid-nav; keep polling */ }
       last = await snapshot().catch(() => '(snapshot failed)');
-      await new Promise((r) => setTimeout(r, 10_000));
+      await new Promise((r) => setTimeout(r, 2_000));
     }
     throw new Error(`${label} — timed out after ${timeoutMs}ms. Last trace: ${last}`);
   };
@@ -91,6 +99,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     ]);
     return ta.startsWith('online') && tb.startsWith('online');
   });
+  phase('both-peers-online');
   await expect(pageA.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
   await expect(pageB.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
 
@@ -127,6 +136,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     const pb = Number(tb.split(':')[5]);
     return Number.isFinite(pa) && Number.isFinite(pb) && pa >= Number(ra) && pb >= Number(rb);
   });
+  phase('mesh+roster+BUG-28 agreement');
 
   // drive A forward a little; B must keep receiving state (still 1 remote)
   await pageA.keyboard.down('w');
@@ -165,6 +175,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     if (!fired) await pageA.waitForTimeout(600); // let cooldown elapse
   }
   expect(fired, 'expected a shell to be in flight after firing').toBe(true);
+  phase('generic-fire proved');
 
   // QA @7138a09 "Remote-shell receipt/damage still not asserted by any
   // spec": A asserts its OWN shell only. Close the gap: B (stationary
@@ -194,7 +205,40 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     const poseA = poseOf(pageA); const poseB = poseOf(pageB);
     const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
     const angleDeg = (a: number) => Math.round(((a * 180 / Math.PI) % 360 + 360) % 360);
-    const hpB = () => pageB.getByTestId('hp-value').innerText().then((t) => Number(t)).catch(() => NaN);
+    const hpB = () => pageB.getByTestId('hp-value').textContent().then((t) => Number(t)).catch(() => NaN);
+    // #29953667: SINGLE-EVALUATE evidence harvest on B — counter +
+    // latch + minHp + live textContent hp + notice in ONE round
+    // trip, invoked at BOTH the in-loop drop sighting and post-loop.
+    // The old post-loop chain (readRemoteFireB + latch evaluate +
+    // notice innerText + scoreboard evaluate + ...) was ~8 sequential
+    // round trips; under load each timed out and the whole harvest
+    // ate the 600s cap (latch base=-1 now=-1 while diag proved the
+    // hit). One evaluate cannot race itself.
+    const evidenceB = () => pageB.evaluate(() => {
+      const w = window as unknown as {
+        __tank2tankRemoteFireCount?: () => number;
+        __remoteFireLatchedBase?: number;
+        __remoteFireSeenLatched?: boolean;
+        __remoteVictimMinHp?: number;
+        __remoteShellSeen?: boolean;
+        __victimMinHpSince?: { base: number; min: number };
+      };
+      const hpEl = document.querySelector('[data-testid="hp-value"]');
+      const noticeEl = document.querySelector('[data-testid="centre-notice"]');
+      let liveCount = -1;
+      try { liveCount = w.__tank2tankRemoteFireCount?.() ?? -1; } catch { liveCount = -1; }
+      return {
+        liveCount,
+        latchedBase: w.__remoteFireLatchedBase ?? -1,
+        latchedSeen: w.__remoteFireSeenLatched === true,
+        minHp: w.__remoteVictimMinHp ?? NaN,
+        domSeen: w.__remoteShellSeen === true,
+        liveHp: hpEl ? Number(hpEl.textContent) : NaN,
+        sinceBase: w.__victimMinHpSince?.base ?? NaN,
+        sinceMin: w.__victimMinHpSince?.min ?? NaN,
+        notice: noticeEl?.textContent ?? '',
+      };
+    }).catch(() => null);
     // Empirical steer calibration (same probe as combat-loop.spec):
     // keep the key POS = a is the pos key if its |dyaw| wins.
     let posKey = 'a';
@@ -274,6 +318,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     await pageA.waitForTimeout(800);
     const paS = await poseA(); const pbS = await poseB();
     const sep = (paS && pbS) ? Math.hypot(paS.x - pbS.x, paS.z - pbS.z) : NaN;
+    phase('avenue drive');
     expect(Number.isFinite(sep) && sep > 4, `separation after avenue drive = ${sep.toFixed(2)}u (need >4 for a clean shell corridor)`).toBe(true);
     expect(paS && inAvenue(paS), `A must sit inside the spawn avenue for a clear lane to B (pa=${JSON.stringify(paS)})`).toBe(true);
 
@@ -331,6 +376,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
         __remoteFireLatchedBase?: number;
         __remoteFireSeenLatched?: boolean;
         __remoteVictimMinHp?: number;
+        __victimMinHpSince?: { base: number; min: number };
       };
       w.__remoteFireLatchedBase = -1;
       w.__remoteFireSeenLatched = false;
@@ -344,6 +390,12 @@ test('two browsers discover each other over libp2p and exchange state', async ({
         const hpEl = document.querySelector('[data-testid="hp-value"]');
         const hp = hpEl ? Number(hpEl.textContent) : NaN;
         if (Number.isFinite(hp) && (w.__remoteVictimMinHp === undefined || hp < w.__remoteVictimMinHp)) w.__remoteVictimMinHp = hp;
+        // #29953667 windowed min since last per-shot re-base (set by
+        // the test before each shot): captures a within-shot drop
+        // even when the cumulative min was already lower, so the
+        // exact-34 delta is measured per shot in-page.
+        const since = w.__victimMinHpSince;
+        if (since && Number.isFinite(hp) && hp < since.min) since.min = hp;
       };
       tick();
       window.setInterval(tick, 100);
@@ -477,6 +529,14 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       // trigger pull, so the post-shot delta attributes damage to
       // THIS shot alone.
       const hpBeforeShot = await hpB().catch(() => NaN);
+      // #29953667: re-base the in-page windowed min BEFORE the
+      // click so this shot's drop is measured in-page (immune to
+      // Node-side read stalls); the evidence read after the wait
+      // reports sinceBase/sinceMin for the exact-34 delta.
+      await pageB.evaluate((base) => {
+        const w = window as unknown as { __victimMinHpSince?: { base: number; min: number } };
+        w.__victimMinHpSince = { base, min: base };
+      }, Number.isFinite(hpBeforeShot) ? hpBeforeShot : 100).catch(() => undefined);
       await pageA.mouse.down(); await pageA.waitForTimeout(450); await pageA.mouse.up();
       shots++;
       const aimedNow = await pageA.evaluate(() => {
@@ -486,15 +546,23 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       console.log(`[p2p remote-hit] shot=${shots} alignErr=${alignErr.toFixed(3)} aimedShells=${aimedNow.n} seen=${aimedNow.seen} px=${px.x.toFixed(0)},${px.y.toFixed(0)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
       await pageA.waitForTimeout(900);
       victimHp = await hpB();
-      // #29953665: fold in the in-page min-hp latch (see install
-      // above) -- a 66 that respawned back to 100 between Node-side
-      // polls is still observed here, at the moment the page is
-      // provably alive. The latch only ever lowers victimHp.
-      const latchedMinHp = await pageB.evaluate(() => {
-        const w = window as unknown as { __remoteVictimMinHp?: number };
-        return w.__remoteVictimMinHp ?? NaN;
-      }).catch(() => NaN);
-      if (Number.isFinite(latchedMinHp) && latchedMinHp < victimHp) victimHp = latchedMinHp;
+      // #29953667: ONE evidence evaluate replaces the old chain
+      // (hpB + latch-min evaluate + latch-flag evaluate). Live hp
+      // + cumulative min + windowed min + fire latch + count all
+      // arrive together; a slow round trip cannot split them.
+      {
+        const ev = await evidenceB();
+        if (ev) {
+          if (Number.isFinite(ev.liveHp)) victimHp = Math.min(victimHp, ev.liveHp);
+          if (Number.isFinite(ev.minHp)) victimHp = Math.min(victimHp, ev.minHp);
+          if (ev.latchedSeen) remoteFireSeenInLoop = true;
+          // Windowed per-shot delta: this shot's own drop, read
+          // in-page. Only the FIRST damaging shot sets the guard.
+          if (!Number.isFinite(firstHitDelta) && Number.isFinite(ev.sinceBase) && Number.isFinite(ev.sinceMin) && ev.sinceMin < ev.sinceBase) {
+            firstHitDelta = ev.sinceBase - ev.sinceMin;
+          }
+        }
+      }
       // Per-shot delta (#29953665): first damaging shot only. If the
       // pre-shot baseline was unreadable, fall back to the cumulative
       // reading (victimHp itself) — the pre-loop `victimHp` before
@@ -504,49 +572,40 @@ test('two browsers discover each other over libp2p and exchange state', async ({
         const base = Number.isFinite(hpBeforeShot) ? hpBeforeShot : 100;
         firstHitDelta = base - victimHp;
       }
-      // #29953663 receipt harvest INSIDE the loop window: capture
-      // the latch proof the moment hp drops (while the page is
-      // provably alive — hpB just read it) instead of racing the
-      // 600s test timeout at assert time. The latch flag is read
-      // here AND after the loop; either sighting counts.
-      if (victimHp < 100) {
-        const latched = await pageB.evaluate(() => {
-          const w = window as unknown as { __remoteFireSeenLatched?: boolean };
-          return w.__remoteFireSeenLatched === true;
-        }).catch(() => false);
-        if (latched) remoteFireSeenInLoop = true;
-      }
     }
-    // Diagnostics (classified before any product fix): B's centre
-    // notice proves/denies B's local-sim hit registration (hit leg),
-    // A's scoreboard row for Bravo (data-kills / data-hp) mirrors the
-    // hp B publishes in `state`, and the live poses show geometry.
-    const aimedShell = await pageA.evaluate(() => {
-      const w = window as unknown as { __aimedShellSeen?: boolean; __aimedShellCount?: number };
-      return { seen: w.__aimedShellSeen === true, count: w.__aimedShellCount ?? 0 };
-    }).catch(() => ({ seen: false, count: -1 }));
-    const diag = {
-      noticeB: await pageB.getByTestId('centre-notice').innerText().catch(() => '(none)'),
-      poseA: await poseA(), poseB: await poseB(),
-      shellB: await pageB.getByTestId('shell-count').innerText().catch(() => '?'),
-      aimedShellOnA: aimedShell,
-      bravoOnA: await pageA.locator('[data-testid="scoreboard"] [data-player="Bravo"]').evaluate((el) => ({ hp: el.getAttribute('data-hp'), alive: el.getAttribute('data-alive'), kills: el.getAttribute('data-kills') })).catch(() => null),
-      noticeA: await pageA.getByTestId('centre-notice').innerText().catch(() => '(none)'),
-    };
-    console.log('[p2p remote-hit diag]', JSON.stringify(diag));
-    // Counter read BEFORE any further long poll (#29953658: a prior
-    // run read -1 -- the 600s test timeout had already restarted
-    // pageB, so the fresh page had no counter; base=1 proved the
-    // probe works, the read order was the only defect). #29953663:
-    // the post-loop read alone still races the test timeout (now=-1
-    // on a restarted page while the hit is proven) — the in-loop
-    // latch above removes that race entirely: read the latch first,
-    // fall back to the live counter, then the DOM observer.
-    const remoteFireNowB = await readRemoteFireB().catch(() => -1);
-    const remoteFireLatchedB = await pageB.evaluate(() => {
-      const w = window as unknown as { __remoteFireSeenLatched?: boolean; __remoteFireLatchedBase?: number; __remoteVictimMinHp?: number };
-      return { seen: w.__remoteFireSeenLatched === true, base: w.__remoteFireLatchedBase ?? -1, minHp: w.__remoteVictimMinHp ?? NaN };
-    }).catch(() => ({ seen: false, base: -1, minHp: NaN }));
+    // loop exited (victimHp<100) or deadline — harvest NOW.
+    // #29953667: evidence FIRST (one bounded evaluate, 10s cap),
+    // diag second — the old order ran ~8 unbounded evaluates and
+    // under CDP stall the 600s/900s cap fired inside the diag
+    // block before the counter read (`latch base=-1 now=-1` while
+    // noticeB proved the hit). evidenceB carries notice text too.
+    phase('remote-hit loop exited');
+    const evB = await Promise.race([
+      evidenceB(),
+      new Promise<null>((r) => setTimeout(() => r(null), 10_000)),
+    ]);
+    // #29953667: bounded post-loop diag (10s caps; page may be
+    // stalled — a hung diag must never eat the budget again).
+    {
+      const withCap = async <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
+        Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
+      const aimedShell = await withCap(pageA.evaluate(() => {
+        const w = window as unknown as { __aimedShellSeen?: boolean; __aimedShellCount?: number };
+        return { seen: w.__aimedShellSeen === true, count: w.__aimedShellCount ?? 0 };
+      }).catch(() => null), 10_000);
+      const diag = {
+        noticeB: evB?.notice ?? '(evidence timed out)',
+        poseA: await withCap(poseA().catch(() => null), 10_000),
+        poseB: await withCap(poseB().catch(() => null), 10_000),
+        shellB: await withCap(pageB.getByTestId('shell-count').textContent().catch(() => '?'), 10_000),
+        aimedShellOnA: aimedShell,
+        bravoOnA: await withCap(pageA.locator('[data-testid="scoreboard"] [data-player="Bravo"]').evaluate((el) => ({ hp: el.getAttribute('data-hp'), alive: el.getAttribute('data-alive'), kills: el.getAttribute('data-kills') })).catch(() => null), 10_000),
+        noticeA: await withCap(pageA.getByTestId('centre-notice').textContent().catch(() => '(none)'), 10_000),
+      };
+      console.log('[p2p remote-hit diag]', JSON.stringify(diag));
+    }
+    const remoteFireNowB = evB?.liveCount ?? -1;
+    const remoteFireLatchedB = { seen: evB?.latchedSeen === true, base: evB?.latchedBase ?? -1, minHp: evB?.minHp ?? NaN };
     // #29953665: last-chance fold of the in-page min-hp latch into
     // the authoritative victimHp before the asserts (covers a hit
     // that landed and respawned entirely inside the final shot's
@@ -555,9 +614,15 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     // in-loop shot observed the drop: minHp vs the untouched 100
     // baseline is still exactly one SHELL_DAMAGE for a single hit.
     if (Number.isFinite(remoteFireLatchedB.minHp) && remoteFireLatchedB.minHp < victimHp) victimHp = remoteFireLatchedB.minHp;
+    // #29953667: windowed delta may be the ONLY per-shot proof if
+    // the in-loop sighting raced (drop landed after the last 900ms
+    // wait but before loop exit) — fold it before the fallback.
+    if (!Number.isFinite(firstHitDelta) && evB && Number.isFinite(evB.sinceBase) && Number.isFinite(evB.sinceMin) && evB.sinceMin < evB.sinceBase) {
+      firstHitDelta = evB.sinceBase - evB.sinceMin;
+    }
     if (!Number.isFinite(firstHitDelta) && victimHp < 100) firstHitDelta = 100 - victimHp;
     console.log(`[p2p remote-fire] B count base=${remoteFireBaseB} (latch base=${remoteFireLatchedB.base} seen=${remoteFireLatchedB.seen}) now=${remoteFireNowB}`);
-    const remoteShellDomB = await pageB.evaluate(() => (window as unknown as { __remoteShellSeen?: boolean }).__remoteShellSeen === true).catch(() => false);
+    const remoteShellDomB = evB?.domSeen === true;
     const remoteShellSeen = remoteFireSeenInLoop || remoteFireLatchedB.seen || (remoteFireBaseB >= 0 && remoteFireNowB > remoteFireBaseB) || remoteShellDomB;
     expect(remoteShellSeen, 'B never observed a shell from A in its own sim (fire-leg receipt)').toBe(true);
     expect(victimHp, `B hp never dropped after ${shots} aimed shots (hit-leg receipt; victimHp=${victimHp})`).toBeLessThan(100);
@@ -585,9 +650,10 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     return ta.split(':')[2]?.includes('webrtc') || tb.split(':')[2]?.includes('webrtc');
   });
 
+  phase('remote-hit asserts passed, webrtc direct');
   mkdirSync('docs/screenshots', { recursive: true });
-  await pageA.screenshot({ path: 'docs/screenshots/p2p-a.png' });
-  await pageB.screenshot({ path: 'docs/screenshots/p2p-b.png' });
+  await pageA.screenshot({ path: 'docs/screenshots/p2p-a.png', timeout: 15_000 }).catch(() => undefined);
+  await pageB.screenshot({ path: 'docs/screenshots/p2p-b.png', timeout: 15_000 }).catch(() => undefined);
 
   const realA = errorsA.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
   const realB = errorsB.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));

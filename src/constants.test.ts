@@ -951,6 +951,33 @@ describe('ipfsHudSummary (visible IPFS diagnostics in the P2P pill)', () => {
       expect(s.shortCid).toBe('');
     }
   });
+  it('BUG-20 deadline-cut walk reads partial, never plain seeding', () => {
+    const s = ipfsHudSummary({ ipfsCid: CID, ipfsSeeded: true, ipfsWalkIncomplete: true, ipfsBlocksSeeded: 7, blocksServed: 12, blocksFetched: 3 });
+    expect(s).toMatchObject({ hasCid: true, seeded: true, partial: true, blocksSeeded: 7, served: 12, fetched: 3 });
+    expect(s.text).toBe(`IPFS partial seed (7 blocks) · served 12 · fetched 3 · ${CID.slice(0, 10)}…${CID.slice(-4)}`);
+    expect(s.text).not.toContain('IPFS seeding');
+    expect(s.compactText).toBe('IPFS partial 12↑/3↓');
+    // completed walk (incomplete === false) keeps the plain seeding wording
+    const done = ipfsHudSummary({ ipfsCid: CID, ipfsSeeded: true, ipfsWalkIncomplete: false, ipfsBlocksSeeded: 32, blocksServed: 1, blocksFetched: 2 });
+    expect(done.partial).toBe(false);
+    expect(done.text).toContain('IPFS seeding');
+    expect(done.compactText).toBe('IPFS 1↑/2↓');
+  });
+  it('partial without a known block count omits the parenthetical; invalid count sanitizes to 0', () => {
+    const s = ipfsHudSummary({ ipfsCid: CID, ipfsSeeded: true, ipfsWalkIncomplete: true, ipfsBlocksSeeded: Number.NaN, blocksServed: 0, blocksFetched: 2 });
+    expect(s.partial).toBe(true);
+    expect(s.blocksSeeded).toBe(0);
+    expect(s.text).toContain('IPFS partial seed · served 0 · fetched 2 ·');
+    expect(s.text).not.toContain('NaN');
+  });
+  it('incomplete flag alone never upgrades a fetching/idle peer to partial', () => {
+    const fetching = ipfsHudSummary({ ipfsCid: CID, ipfsSeeded: false, ipfsWalkIncomplete: true, blocksFetched: 2 });
+    expect(fetching.partial).toBe(false);
+    expect(fetching.text).toContain('IPFS fetching');
+    const idle = ipfsHudSummary({ ipfsWalkIncomplete: true, ipfsSeeded: true });
+    expect(idle.partial).toBe(false);
+    expect(idle.text).toBe('IPFS idle');
+  });
   it('short CID is shown whole; invalid counts sanitize to non-negative integers', () => {
     const s = ipfsHudSummary({ ipfsCid: 'bafyabc', ipfsSeeded: true, blocksServed: Number.NaN, blocksFetched: -4 });
     expect(s.shortCid).toBe('bafyabc');

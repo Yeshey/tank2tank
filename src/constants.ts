@@ -1000,14 +1000,22 @@ export function touchLayoutCss(probe?: {
  *  says served/fetched blocks, never a network-bytes claim. Invalid counts (NaN/∞/negative/fractional)
  *  sanitize to a non-negative integer; a blank/whitespace CID counts as
  *  no CID (the local-relay/dev origin is not an /ipfs/ page, so the pill
- *  honestly reads idle there instead of inventing a CID). */
+ *  honestly reads idle there instead of inventing a CID). BUG-20: a walk
+ *  the deadline cut short (`ipfsWalkIncomplete`) must not pill plain
+ *  “seeding” — the root landed (seeded) but part of the DAG is missing,
+ *  so it reads “partial seed” with the proven-stored block count when
+ *  known. Absent fields (older status shapes) keep the legacy wording. */
 export interface IpfsHudSummary {
   /** full desktop wording, e.g. `IPFS seeding · served 12 · fetched 3 · bafybeig5t…9f3a` */
   text: string;
-  /** short touch wording, e.g. `IPFS 12↑/3↓` or `IPFS idle` */
+  /** short touch wording, e.g. `IPFS 12↑/3↓`, `IPFS partial 12↑/3↓`, or `IPFS idle` */
   compactText: string;
   hasCid: boolean;
   seeded: boolean;
+  /** BUG-20: the deadline cut the walk short (root landed, DAG partial). */
+  partial: boolean;
+  /** blocks proven stored, sanitized; 0 when unknown/absent */
+  blocksSeeded: number;
   served: number;
   fetched: number;
   /** `first10…last4` of a long CID, the CID itself when short, '' when none */
@@ -1017,6 +1025,8 @@ export interface IpfsHudSummary {
 export function ipfsHudSummary(input?: {
   ipfsCid?: string | null;
   ipfsSeeded?: boolean;
+  ipfsBlocksSeeded?: number;
+  ipfsWalkIncomplete?: boolean;
   blocksServed?: number;
   blocksFetched?: number;
 } | null): IpfsHudSummary {
@@ -1027,12 +1037,16 @@ export function ipfsHudSummary(input?: {
   const cid = typeof input?.ipfsCid === 'string' ? input.ipfsCid.trim() : '';
   const hasCid = cid.length > 0;
   const seeded = input?.ipfsSeeded === true;
+  const partial = hasCid && seeded && input?.ipfsWalkIncomplete === true;
+  const blocksSeeded = clean(input?.ipfsBlocksSeeded);
   const shortCid = !hasCid ? '' : cid.length > 18 ? `${cid.slice(0, 10)}…${cid.slice(-4)}` : cid;
   const text = !hasCid
     ? 'IPFS idle'
-    : seeded
-      ? `IPFS seeding · served ${served} · fetched ${fetched} · ${shortCid}`
-      : `IPFS fetching · fetched ${fetched} · ${shortCid}`;
-  const compactText = !hasCid ? 'IPFS idle' : `IPFS ${served}↑/${fetched}↓`;
-  return { text, compactText, hasCid, seeded, served, fetched, shortCid };
+    : partial
+      ? `IPFS partial seed${blocksSeeded > 0 ? ` (${blocksSeeded} blocks)` : ''} · served ${served} · fetched ${fetched} · ${shortCid}`
+      : seeded
+        ? `IPFS seeding · served ${served} · fetched ${fetched} · ${shortCid}`
+        : `IPFS fetching · fetched ${fetched} · ${shortCid}`;
+  const compactText = !hasCid ? 'IPFS idle' : partial ? `IPFS partial ${served}↑/${fetched}↓` : `IPFS ${served}↑/${fetched}↓`;
+  return { text, compactText, hasCid, seeded, partial, blocksSeeded, served, fetched, shortCid };
 }

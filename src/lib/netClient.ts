@@ -415,6 +415,20 @@ export const MAX_REMEMBERED_FIRE_SEQS_PER_PEER = 2048;
  *  composite key costs nothing and keeps the dedup exact). */
 export type HitSeqTracker = Map<string, Set<string>>;
 
+/** Minimum gap between two DISTINCT shots from one publisher:
+ *  FIRE_COOLDOWN (0.38s, constants.ts) — the publisher physically
+ *  cannot fire twice inside it. Used only to window legacy
+ *  unstamped hit claims (see claimLegacyHitSeq): 1000ms is >2.6x the
+ *  cooldown yet far below the shell's 2.2s life, so a re-delivered
+ *  duplicate (direct + relay leg, seconds apart at worst) still
+ *  drops while the next legitimate shot's claim lands. */
+export const LEGACY_HIT_CLAIM_MIN_GAP_MS = 1000;
+
+/** Unstamped-claim admission timestamps per (shooter, victim) —
+ *  pairs with claimHitSeq's tracker at the boundary (see
+ *  claimLegacyHitSeq). Session-scoped like the seq tracker. */
+export type LegacyHitTracker = Map<string, number>;
+
 /**
  * Duplicate-`hit`-claim admission (#29953665): the claim leg had NO
  * dedup while the `fire` leg did (#29953663) — a claim is published
@@ -426,13 +440,16 @@ export type HitSeqTracker = Map<string, Set<string>>;
  *  the local-sim leg). Claims now carry the shot's `seq` (the
  *  publisher's shellId, stamped at the impact site in GameScene);
  *  first delivery of (`shooter`, `victim`, `seq`) wins, exact
- *  repeats drop. Legacy claims without a seq stay admitted (wire
- *  back-compat; only current publishers stamp it). Pure +
- *  unit-tested; tracker lives in the message-handler closure,
+ *  repeats drop. Legacy claims without a seq have NO identity to
+ *  dedup on and are handled by claimLegacyHitSeq instead (windowed
+ *  minimum-gap admission) — this function admits them unconditionally
+ *  for signature compatibility, and the boundary routes undefined
+ *  seq to the windowed claim. Pure + unit-tested; tracker lives in
+ *  the message-handler closure,
  *  bounded like claimFireSeq (oldest evicted past the cap).
  */
 export function claimHitSeq(tracker: HitSeqTracker, shooter: string, victim: string, seq: number | undefined): boolean {
-  if (seq === undefined) return true; // legacy unstamped claim: admitted as before
+  if (seq === undefined) return true; // legacy: see claimLegacyHitSeq (boundary-routed)
   if (!Number.isFinite(seq)) return false;
   const s = canonicalPeerId(shooter);
   const v = canonicalPeerId(victim);
@@ -450,6 +467,46 @@ export function claimHitSeq(tracker: HitSeqTracker, shooter: string, victim: str
     if (oldest === undefined) break;
     seen.delete(oldest);
   }
+  return true;
+}
+
+/**
+ * Legacy unstamped `hit`-claim admission (#29953666): publishers
+ * that predate the seq stamp (every current GameScene build — the
+ * impact-site stamp is a Lane-1 change that has not landed) emit
+ * claims with NO shot identity, so claimHitSeq cannot dedup them
+ * and a claim delivered over BOTH legs dealt 2xSHELL_DAMAGE
+ * (100 -> 32) — live-reproduced at HEAD (firstHitDelta=68) by
+ * tests/p2p.spec.ts. Without an identity the only sound boundary
+ * signal is TIME: one publisher cannot land two distinct shots on
+ * the same victim faster than its own 0.38s fire cooldown (a
+ * second shell needs >=0.38s of cooldown plus >=0s of flight,
+ * and impacts from one publisher are cooldown-spaced in firing
+ * order), while duplicate deliveries of one claim arrive within
+ * mesh latency. Admit the first claim per (shooter, victim) and
+ * any repeat at least LEGACY_HIT_CLAIM_MIN_GAP_MS after the last
+ * ADMITTED one; drop repeats inside the window (they cannot be a
+ * distinct shot). Once Lane 1 stamps `seq`, claims take the exact
+ * claimHitSeq path and this window retires. Pure (clock in) +
+ * unit-tested; fails closed on garbage ids/clock. The tracker
+ * holds one entry per (shooter, victim) pair — bounded by the
+ * live roster.
+ */
+export function claimLegacyHitSeq(
+  tracker: LegacyHitTracker,
+  shooter: string,
+  victim: string,
+  nowMs: number,
+  minGapMs: number = LEGACY_HIT_CLAIM_MIN_GAP_MS,
+): boolean {
+  if (!Number.isFinite(nowMs) || !Number.isFinite(minGapMs) || minGapMs < 0) return false;
+  const s = canonicalPeerId(shooter);
+  const v = canonicalPeerId(victim);
+  if (!s || !v) return false;
+  const key = `${s}\u0000${v}`;
+  const last = tracker.get(key);
+  if (last !== undefined && nowMs < last + minGapMs) return false; // inside window: cannot be a distinct shot
+  tracker.set(key, nowMs);
   return true;
 }
 
@@ -857,6 +914,10 @@ export function createNetClient(
   // Duplicate-`hit`-claim dedup (#29953665): (shooter, victim, seq)
   // pairs already delivered — see claimHitSeq.
   const admittedHitSeqs: HitSeqTracker = new Map();
+  // Unstamped-claim window (#29953666): last admitted claim time per
+  // (shooter, victim) — current publishers emit no seq, so the exact
+  // tracker above cannot see their duplicates (live 100 -> 32).
+  const admittedLegacyHits: LegacyHitTracker = new Map();
   const canonSet = (ids: Iterable<string>) => new Set(canonicalPeerIdSet(ids));
   const canonicalPeerIdSet = (ids: Iterable<string>) => {
     const out = new Set<string>();
@@ -1321,7 +1382,12 @@ export function createNetClient(
         // applies damage per delivery, so one shot dealt 2x damage
         // (100 -> 32, live-proven). Claim-at-boundary, before the
         // app's damage handler ever sees it.
-        if (bound.msg.kind === 'hit' && !claimHitSeq(admittedHitSeqs, bound.msg.shooter, bound.msg.victim, bound.msg.seq)) return;
+        if (bound.msg.kind === 'hit') {
+          const admitted = bound.msg.seq === undefined
+            ? claimLegacyHitSeq(admittedLegacyHits, bound.msg.shooter, bound.msg.victim, Date.now())
+            : claimHitSeq(admittedHitSeqs, bound.msg.shooter, bound.msg.victim, bound.msg.seq);
+          if (!admitted) return;
+        }
         // Research P0-3: `state` proves the sender is a live player
         // (signed peerId) — a race-free trigger for the direct WebRTC
         // upgrade, unlike the one-shot peer:discovery event. Only an

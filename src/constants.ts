@@ -581,6 +581,43 @@ export const REFERENCE_ASPECT_RATIO = 16 / 9;        // e.g., 1920x1080
 // =====================================================================
 export const NAME_TAG_Y_OFFSET = BODY_HEIGHT + TURRET_HEIGHT + 0.5; // May need slight adjustment if body rounding affects perceived height
 
+// Quieter nameplates (QA P3 @ca83ceb: "bold floating nameplates less
+// minimal"). The old tag was a 2.4u-wide (1.6x the 1.5u hull) near-black
+// #10151d slab with a heavy 0.85-alpha halo at full opacity — at the
+// pulled-back 45° overview it shouted louder than the tank itself and
+// the reference tanks carry NO floating labels at all. Keep names
+// legible for multiplayer identification, but shrink the sprite to
+// just over hull width, soften the ink to slate, thin the halo, cap
+// peak opacity, and shrink-to-fit long names inside the canvas so a
+// long peer name never overflows its pill. Pinned by unit test.
+export const NAME_TAG_CANVAS_WIDTH = 512;
+export const NAME_TAG_CANVAS_HEIGHT = 128;
+export const NAME_TAG_WIDTH = 1.7; // world units (was 2.4)
+export const NAME_TAG_HEIGHT = NAME_TAG_WIDTH * (NAME_TAG_CANVAS_HEIGHT / NAME_TAG_CANVAS_WIDTH); // 0.425u, canvas aspect
+export const NAME_TAG_FONT_PX = 44; // canvas font size (was 56)
+export const NAME_TAG_FONT_WEIGHT = 600; // (was 700)
+export const NAME_TAG_TEXT_COLOR = '#3d4654'; // soft slate ink (was near-black #10151d)
+export const NAME_TAG_HALO_COLOR = 'rgba(255,255,255,0.5)'; // (was 0.85 alpha)
+export const NAME_TAG_HALO_LINE_WIDTH_PX = 6; // (was 10)
+export const NAME_TAG_MAX_OPACITY = 0.85; // peak sprite opacity (was 1)
+export const NAME_TAG_MAX_TEXT_WIDTH_FRACTION = 0.88; // text may use at most this share of canvas width
+
+/** Shrink-to-fit font size for a name tag: `baseFontPx` when the
+ *  measured text fits within `maxFraction` of the canvas, else scaled
+ *  down proportionally (floored, never below 12px so even a very long
+ *  name stays just legible instead of vanishing). Invalid/empty
+ *  measurements (0/NaN/negative text or canvas width) read as "fits"
+ *  and return the base size — a transient measure glitch must never
+ *  blow the tag up or blank it. */
+export function fitNameTagFontPx(textWidthPx: number, canvasWidthPx: number = NAME_TAG_CANVAS_WIDTH, baseFontPx: number = NAME_TAG_FONT_PX, maxFraction: number = NAME_TAG_MAX_TEXT_WIDTH_FRACTION): number {
+  const base = Number.isFinite(baseFontPx) && baseFontPx > 0 ? baseFontPx : NAME_TAG_FONT_PX;
+  const frac = Number.isFinite(maxFraction) && maxFraction > 0 && maxFraction <= 1 ? maxFraction : NAME_TAG_MAX_TEXT_WIDTH_FRACTION;
+  if (!Number.isFinite(textWidthPx) || !Number.isFinite(canvasWidthPx) || textWidthPx <= 0 || canvasWidthPx <= 0) return base;
+  const avail = canvasWidthPx * frac;
+  if (textWidthPx <= avail) return base;
+  return Math.max(12, Math.floor(base * (avail / textWidthPx)));
+}
+
 /** Opacity for a floating name tag: full when its owner is parked
  *  (`visible`), 0 when driving — but reached over `fadeSeconds` from
  *  the OTHER end (see `nameTagOpacityAt`), not a binary toggle. The

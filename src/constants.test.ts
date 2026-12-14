@@ -93,6 +93,17 @@ import {
   noticeAgeSeconds,
   nowSeconds,
   NAME_TAG_FADE_SECONDS,
+  NAME_TAG_WIDTH,
+  NAME_TAG_HEIGHT,
+  NAME_TAG_CANVAS_WIDTH,
+  NAME_TAG_CANVAS_HEIGHT,
+  NAME_TAG_FONT_PX,
+  NAME_TAG_FONT_WEIGHT,
+  NAME_TAG_TEXT_COLOR,
+  NAME_TAG_HALO_LINE_WIDTH_PX,
+  NAME_TAG_MAX_OPACITY,
+  NAME_TAG_MAX_TEXT_WIDTH_FRACTION,
+  fitNameTagFontPx,
   nameTagOpacity,
   nameTagOpacityAt,
   DESTROYED_FADE_SECONDS,
@@ -1174,5 +1185,49 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
     expect(1 - wall).toBeGreaterThan(0.4); // vs white clear colour
     expect(grid - wall).toBeGreaterThan(0.2); // walls darker than grid lines
     expect(WALL_COLOR).toBe('#adb4be');
+  });
+});
+
+describe('quieter nameplates (QA P3 @ca83ceb)', () => {
+  const luminance = (hex: string): number => {
+    const c = new THREE.Color(hex);
+    return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  };
+  it('tag sprite is barely wider than the hull, not the old 2.4u slab', () => {
+    // Reference tanks carry no floating labels; the old 2.4u tag was
+    // 1.6x the 1.5u hull and dominated the pulled-back overview.
+    expect(NAME_TAG_WIDTH).toBeLessThan(2.4);
+    expect(NAME_TAG_WIDTH).toBeLessThanOrEqual(1.2 * 1.5); // <=120% of hull width
+    expect(NAME_TAG_HEIGHT).toBeCloseTo(NAME_TAG_WIDTH * (NAME_TAG_CANVAS_HEIGHT / NAME_TAG_CANVAS_WIDTH), 6);
+    expect(NAME_TAG_WIDTH).toBe(1.7);
+  });
+  it('ink is soft slate (not near-black) yet still darker than the white floor', () => {
+    expect(luminance(NAME_TAG_TEXT_COLOR)).toBeGreaterThan(luminance('#10151d')); // softened
+    expect(1 - luminance(NAME_TAG_TEXT_COLOR)).toBeGreaterThan(0.5); // still clearly legible on white
+    expect(NAME_TAG_TEXT_COLOR).toBe('#3d4654');
+    expect(NAME_TAG_FONT_WEIGHT).toBeLessThan(700); // was 700 bold
+    expect(NAME_TAG_FONT_PX).toBeLessThan(56); // was 56px
+    expect(NAME_TAG_HALO_LINE_WIDTH_PX).toBeLessThan(10); // was 10px halo
+    expect(NAME_TAG_MAX_OPACITY).toBeLessThan(1);
+    expect(NAME_TAG_MAX_OPACITY).toBeGreaterThan(0.5); // quiet, not invisible
+  });
+  it('fitNameTagFontPx shrinks long names to fit, never below 12px', () => {
+    expect(fitNameTagFontPx(100)).toBe(NAME_TAG_FONT_PX); // short name: base size
+    expect(fitNameTagFontPx(NAME_TAG_CANVAS_WIDTH * NAME_TAG_MAX_TEXT_WIDTH_FRACTION)).toBe(NAME_TAG_FONT_PX); // exactly at limit fits
+    const longPx = NAME_TAG_CANVAS_WIDTH * 2; // twice canvas width at base size
+    const shrunk = fitNameTagFontPx(longPx);
+    expect(shrunk).toBeLessThan(NAME_TAG_FONT_PX);
+    expect(shrunk).toBeGreaterThanOrEqual(12);
+    // shrunk size must actually fit the available width (proportional)
+    expect(longPx * (shrunk / NAME_TAG_FONT_PX)).toBeLessThanOrEqual(NAME_TAG_CANVAS_WIDTH * NAME_TAG_MAX_TEXT_WIDTH_FRACTION + NAME_TAG_FONT_PX);
+    expect(fitNameTagFontPx(NAME_TAG_CANVAS_WIDTH * 100)).toBe(12); // absurd name: floored
+  });
+  it('fitNameTagFontPx returns the base size on invalid measurements', () => {
+    expect(fitNameTagFontPx(0)).toBe(NAME_TAG_FONT_PX);
+    expect(fitNameTagFontPx(-50)).toBe(NAME_TAG_FONT_PX);
+    expect(fitNameTagFontPx(Number.NaN)).toBe(NAME_TAG_FONT_PX);
+    expect(fitNameTagFontPx(Infinity)).toBe(NAME_TAG_FONT_PX);
+    expect(fitNameTagFontPx(9999, 0)).toBe(NAME_TAG_FONT_PX);
+    expect(fitNameTagFontPx(9999, Number.NaN)).toBe(NAME_TAG_FONT_PX);
   });
 });

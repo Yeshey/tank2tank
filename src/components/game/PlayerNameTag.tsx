@@ -1,7 +1,21 @@
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
-import { NAME_TAG_Y_OFFSET, nameTagOpacityAt } from '../../constants';
+import {
+  NAME_TAG_CANVAS_HEIGHT,
+  NAME_TAG_CANVAS_WIDTH,
+  NAME_TAG_FONT_PX,
+  NAME_TAG_FONT_WEIGHT,
+  NAME_TAG_HALO_COLOR,
+  NAME_TAG_HALO_LINE_WIDTH_PX,
+  NAME_TAG_HEIGHT,
+  NAME_TAG_MAX_OPACITY,
+  NAME_TAG_TEXT_COLOR,
+  NAME_TAG_WIDTH,
+  NAME_TAG_Y_OFFSET,
+  fitNameTagFontPx,
+  nameTagOpacityAt,
+} from '../../constants';
 
 // Canvas-sprite name tag — replaces drei <Text>/troika, which fetched
 // unicode-font-resolver data from jsdelivr at runtime (external fetch,
@@ -30,25 +44,32 @@ export function PlayerNameTag({ name, visible }: { name: string; visible: boolea
     if (!mat || !sprite) return;
     const changedAt = changedAtRef.current;
     const opacity = changedAt === null ? (visible ? 1 : 0) : nameTagOpacityAt(changedAt, performance.now() / 1000, visible);
-    mat.opacity = opacity;
+    mat.opacity = opacity * NAME_TAG_MAX_OPACITY;
     // Fully faded OUT tags must not render (or sort alpha) at all; a
     // freshly-hidden tag stays rendered for its fade-out window.
     sprite.visible = opacity > 0;
   });
   const texture = useMemo(() => {
     const c = document.createElement('canvas');
-    c.width = 512;
-    c.height = 128;
+    c.width = NAME_TAG_CANVAS_WIDTH;
+    c.height = NAME_TAG_CANVAS_HEIGHT;
     const ctx = c.getContext('2d')!;
     ctx.clearRect(0, 0, c.width, c.height);
-    ctx.font = '700 56px system-ui, sans-serif';
+    // Shrink-to-fit: measure at the base size, then re-set the font
+    // smaller when a long peer name would overflow the canvas (the old
+    // fixed 56px let long names spill past the 2.4u sprite edges).
+    ctx.font = `${NAME_TAG_FONT_WEIGHT} ${NAME_TAG_FONT_PX}px system-ui, sans-serif`;
+    const measured = ctx.measureText(name).width;
+    const fontPx = fitNameTagFontPx(measured, c.width);
+    if (fontPx !== NAME_TAG_FONT_PX) ctx.font = `${NAME_TAG_FONT_WEIGHT} ${fontPx}px system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    // soft white halo so dark text reads on the bright arena floor
-    ctx.lineWidth = 10;
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    // soft white halo so slate text reads on the bright arena floor
+    // (thinner + fainter than the old 10px/0.85 halo — QA P3 quieter tags)
+    ctx.lineWidth = NAME_TAG_HALO_LINE_WIDTH_PX;
+    ctx.strokeStyle = NAME_TAG_HALO_COLOR;
     ctx.strokeText(name, c.width / 2, c.height / 2);
-    ctx.fillStyle = '#10151d';
+    ctx.fillStyle = NAME_TAG_TEXT_COLOR;
     ctx.fillText(name, c.width / 2, c.height / 2);
     const tex = new THREE.CanvasTexture(c);
     tex.anisotropy = 4;
@@ -65,7 +86,7 @@ export function PlayerNameTag({ name, visible }: { name: string; visible: boolea
   // re-apply them on the flipping render and kill the fade-out window
   // for a frame. The useFrame loop above owns both.
   return (
-    <sprite ref={spriteRef} position={[0, NAME_TAG_Y_OFFSET, 0]} scale={[2.4, 0.6, 1]}>
+    <sprite ref={spriteRef} position={[0, NAME_TAG_Y_OFFSET, 0]} scale={[NAME_TAG_WIDTH, NAME_TAG_HEIGHT, 1]}>
       <spriteMaterial ref={matRef} map={texture} transparent depthWrite={false} />
     </sprite>
   );

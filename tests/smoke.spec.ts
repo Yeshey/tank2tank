@@ -46,9 +46,21 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   // top-centre in the name/scoreboard row — NOT bottom-centre stacked
   // over the hint pill (bottom:52 over bottom:14 read crowded). Live
   // boxes must not overlap: p2p vs hint, and p2p vs scoreboard.
-  const p2pBox = await page.getByTestId('p2p-pill').boundingBox();
-  const hintBox = await page.getByTestId('controls-hint-pill').boundingBox();
-  const scoreBox = await page.getByTestId('scoreboard').boundingBox();
+  // Poll for all three boxes: boundingBox() is a one-shot read that
+  // returns null if the pill has not laid out yet (ipfs-status visible
+  // passed while p2p-pill still had no box under remote-runner load —
+  // the boxes, not the asserts, were the flake). Polling keeps the
+  // non-overlap/centre-line asserts strict; only the wait is bounded.
+  const readPillBoxes = async () => ({
+    p2p: await page.getByTestId('p2p-pill').boundingBox(),
+    hint: await page.getByTestId('controls-hint-pill').boundingBox(),
+    score: await page.getByTestId('scoreboard').boundingBox(),
+  });
+  await expect.poll(async () => {
+    const b = await readPillBoxes();
+    return b.p2p !== null && b.hint !== null && b.score !== null;
+  }, { timeout: 30_000, message: 'HUD pills never laid out (p2p/hint/scoreboard boundingBox)' }).toBe(true);
+  const { p2p: p2pBox, hint: hintBox, score: scoreBox } = await readPillBoxes();
   expect(p2pBox, 'p2p pill has no box').not.toBeNull();
   expect(hintBox, 'hint pill has no box').not.toBeNull();
   expect(scoreBox, 'scoreboard has no box').not.toBeNull();

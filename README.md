@@ -51,6 +51,18 @@ npm ci --prefer-offline --no-audit --no-fund
 npm run dev            # vite dev server (P2P falls back to skyloft bootstrap / local relay)
 ```
 
+Notes:
+
+- **No `.env` is needed** (there is no Firebase/config secret to supply):
+  `nix develop` alone provides Node 24, Kubo, git, curl, jq and the
+  Playwright Chromium (`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` is exported
+  from the nixpkgs browser store — never `npx playwright install`). Node
+  outside the shell is not supported (`.nvmrc` is stale; ignore it).
+  `direnv` users: `.envrc` is just `use flake`.
+- **Heavy/E2E runs can go to `hyrulecastle`** (more cores + GPU):
+  `/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh npm run test:e2e`
+  (auto-falls back to local `flock` if the castle is offline).
+
 Production build + checks (the gate every commit must pass):
 
 ```bash
@@ -74,8 +86,16 @@ scripts/pin.sh         # ipfs add -r --cid-version=1 dist/ + recursive pin; prin
 
 Then update the CID in `docs/deploy/bootstrap.json` (and the served
 `:8451/bootstrap.json`) and open the gateway URL above to verify the build
-loads from `/ipfs/<CID>/` with zero external requests. Browsers then fetch
-and re-share blocks P2P (Helia/bitswap on the shared libp2p node).
+loads from `/ipfs/<CID>/` with zero external requests. Verify the pin
+honestly before announcing it:
+
+```bash
+ipfs pin ls --type=recursive | grep <CID>          # recursive pin present
+curl -s https://skyloft.tailb6874b.ts.net:8451/bootstrap.json | grep <CID>  # dashboard names it
+```
+
+Browsers then fetch and re-share blocks P2P (Helia/bitswap on the shared
+libp2p node).
 
 ## Test machines
 

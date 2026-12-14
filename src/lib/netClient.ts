@@ -913,6 +913,28 @@ export function isUnsupportedListenError(e: unknown): boolean {
 }
 
 /**
+ * QA BUG-35 probe-first (#29953674): one startup diagnostics line so a
+ * dead GAP-1 reservation classifies in a single run instead of a 120s
+ * silent bail. Pure (listen list + dialOnly flag in, string out): counts
+ * bare vs specific (relay) circuit listens, preserves the dial-only
+ * fallback marker, and names the WSS-circuit presence. Host root cause
+ * for the current prod-Kubo GAP-1 failure is upstream (Kubo advertises
+ * no `hop` protocol — AutoNAT Private, see MEMORY #29953673); this line
+ * distinguishes that (specific WSS listen present, dialOnly=no,
+ * reservation never lands) from a client-side dial-only rebuild
+ * (dialOnly=yes) or a missing WSS circuit in one trace. A failed
+ * reservation also POISONS the relay in circuit-relay-v2's cuckoo
+ * filter for the node's life, so the FIRST/only attempt is the
+ * specific listen at start — never re-emit it after dial-only.
+ */
+export function startDiagnosticsLine(listenAddrs: readonly string[], dialOnly: boolean): string {
+  const bare = listenAddrs.filter((a) => a === '/p2p-circuit').length;
+  const specific = listenAddrs.filter((a) => a !== '/p2p-circuit' && a.endsWith('/p2p-circuit')).length;
+  const wss = listenAddrs.some((a) => /\/wss\//.test(a) && a.endsWith('/p2p-circuit'));
+  return `[netClient] start listens=${listenAddrs.length} bareCircuit=${bare} specificCircuit=${specific} wssCircuit=${wss ? 'yes' : 'no'} dialOnly=${dialOnly ? 'yes' : 'no'} addrs=${listenAddrs.join(' ')}`;
+}
+
+/**
  * Transports to register for THIS browser (human mobile report
  * 2026-12-14: Safari has no `WebTransport` global). `@libp2p/
  * webtransport`'s `dialFilter` already returns [] without the
@@ -1401,10 +1423,12 @@ export function createNetClient(
       // to a dial-only node (no listens) instead of stranding the
       // player in the permanent error state (GameScene's catch).
       // One retry, only on that error class, only while not stopped.
+      let dialOnlyStart = false;
       try {
         node = await createLibp2p(libp2pOptions);
       } catch (e) {
         if (stopped || !isUnsupportedListenError(e)) throw e;
+        dialOnlyStart = true;
         console.info('[netClient] node start hit UnsupportedListenAddressesError — retrying dial-only (bare /webrtc listen):', e instanceof Error ? e.message.slice(0, 180) : String(e).slice(0, 180));
         node = await createLibp2p({
           ...libp2pOptions,
@@ -1412,6 +1436,11 @@ export function createNetClient(
           transportManager: { faultTolerance: FaultTolerance.NO_FATAL },
         });
       }
+      // BUG-35 probe (#29953674): resolved listen set at node start —
+      // dialOnly=yes (specific circuits dropped by the rebuild, so no
+      // reservation can ever land) vs specificCircuit=1/wssCircuit=yes/
+      // dialOnly=no (host-side no-hop) classifies in one GAP-1 trace.
+      console.info(startDiagnosticsLine(dialOnlyStart ? ['/webrtc'] : nodeListenAddrs(bootstrapList, pageProtocol, browserCaps), dialOnlyStart));
 
       node.addEventListener('peer:connect', () => {
         refreshPeers();

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, startDiagnosticsLine, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -589,6 +589,26 @@ describe('isUnsupportedListenError (#29953669 start-failure fallback predicate)'
     expect(isUnsupportedListenError('UnsupportedListenAddressesError')).toBe(false);
     expect(isUnsupportedListenError(null)).toBe(false);
     expect(isUnsupportedListenError(undefined)).toBe(false);
+  });
+  // QA BUG-35 probe (#29953674): one startup line classifies a dead
+  // GAP-1 reservation in a single run — specific WSS circuit present +
+  // dialOnly=no ⇒ host-no-hop; dialOnly=yes ⇒ client rebuild dropped
+  // the specific listens; wssCircuit=no ⇒ listen builder regressed.
+  it('startDiagnosticsLine pins the BUG-35 classification (specific/wss/bare/dialOnly)', () => {
+    const httpsWss = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ/p2p-circuit';
+    const line = startDiagnosticsLine(nodeListenAddrs([httpsWss.replace('/p2p-circuit', '')], 'https:', { webTransport: false, rtcPeerConnection: true }), false);
+    expect(line).toContain('[netClient] start listens=3 bareCircuit=1 specificCircuit=1 wssCircuit=yes dialOnly=no');
+    expect(line).toContain(httpsWss);
+    expect(startDiagnosticsLine(['/webrtc'], true)).toContain('listens=1 bareCircuit=0 specificCircuit=0 wssCircuit=no dialOnly=yes');
+    expect(startDiagnosticsLine([], false)).toContain('listens=0 bareCircuit=0 specificCircuit=0 wssCircuit=no dialOnly=no');
+    const wt = startDiagnosticsLine(['/webrtc', '/p2p-circuit', '/ip4/1.2.3.4/udp/4001/quic-v1/webtransport/certhash/x/p2p/QmRelay/p2p-circuit'], false);
+    expect(wt).toContain('specificCircuit=1 wssCircuit=no');
+  });
+  it('source guard: BUG-35 start line fires on BOTH start paths (normal + dial-only)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src.match(/startDiagnosticsLine\(/g)?.length).toBeGreaterThanOrEqual(2); // def + 1 call site covering both paths via dialOnlyStart
+    expect(src).toContain('dialOnlyStart ? ');
+    expect(src).toContain('nodeListenAddrs(bootstrapList, pageProtocol, browserCaps), dialOnlyStart');
   });
   it('source guard: start() retries exactly once, dial-only, on that error only', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');

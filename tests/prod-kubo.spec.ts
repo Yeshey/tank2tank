@@ -23,7 +23,11 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
     // GAP-1: keep upgrade-dial breadcrumbs for trace loops (filter at
     // the listener or the tail window is evicted by console spam —
     // same lesson as p2p.spec #29953644).
-    p.on('console', (m) => { if (m.type() === 'error') errs.push(`${n} console: ${m.text()}`); if (m.text().includes('[netClient] upgrade')) (n === 'A' ? traceA : traceB).push(m.text().slice(0, 200)); });
+    // BUG-35 probe (#29953674): also harvest the `[netClient] start` line
+    // (resolved listens + dialOnly flag) so a dead GAP-1 reservation
+    // classifies in the same trace: dialOnly=yes=wss? client rebuild,
+    // specificCircuit=1 wssCircuit=yes dialOnly=no = host-no-hop.
+    p.on('console', (m) => { if (m.type() === 'error') errs.push(`${n} console: ${m.text()}`); if (m.text().includes('[netClient] upgrade') || m.text().includes('[netClient] start')) (n === 'A' ? traceA : traceB).push(m.text().slice(0, 320)); });
     p.on('requestfailed', (r) => errs.push(`${n} reqfail: ${r.url()} ${r.failure()?.errorText}`));
   }
   const ext: string[] = [];

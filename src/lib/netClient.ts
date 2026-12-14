@@ -364,6 +364,68 @@ export function bindMessageToSender<M extends NetMessage>(
   }
 }
 
+/** Admitted `fire.seq` values per canonical peerId, kept for the
+ *  session (a peerId is a fresh ephemeral identity per session —
+ *  the publisher's `shellId` restarts at 1 on remount, but a new
+ *  PeerID comes with it, so `(peerId, seq)` never collides across
+ *  sessions). The set is bounded by claimFireSeq's pruning and by
+ *  the shot cadence (cooldown-gated publishers fire at most a few
+ *  shots per second per peer). */
+export type FireSeqTracker = Map<string, Set<number>>;
+
+/** Max remembered seqs per peer — a peer firing at the 0.38s weapon
+ *  cooldown reaches this in ~13 minutes; pruning the oldest entries
+ *  beyond it only risks re-admitting a >13-minute-late duplicate
+ *  (its shell would impact-expire in 2.2s anyway). */
+export const MAX_REMEMBERED_FIRE_SEQS_PER_PEER = 2048;
+
+/**
+ * Duplicate-`fire` admission (#29953663 Lane 0): gossipsub is a
+ * flood/mesh broadcast with NO exactly-once guarantee — the same
+ * `fire` can legitimately arrive twice (direct WebRTC leg + Kubo
+ * relay leg, or a mesh re-delivery), and GameScene spawns one
+ * shell per admitted message with no seq check. A duplicate is a
+ * second visual shell AND a second chance to hit: the victim's
+ * local sim publishes a `hit` claim per connecting shell, so one
+ * trigger pull on a noisy mesh can deal double damage — the BUG-32
+ * symptom class through the network leg instead of the local-sim
+ * leg. The publisher already stamps each shot with a unique `seq`
+ * (its `shellId`); identity is the CLAIMED peerId (canonicalised),
+ * which `bindMessageToSender` has already bound to the signed
+ * sender (direct) or admitted via the relay exemption — so a
+ * `(peerId, seq)` pair can only be claimed by its owner.
+ * Claim-before-deliver: the first delivery of a `(peerId, seq)`
+ * wins; an exact repeat is dropped. Distinct seqs are admitted in
+ * ANY arrival order — the publisher's counter is shared with
+ * received remote shells, so it is monotonic but gappy, and a
+ * reordered mesh can deliver shot N+1 before shot N; a monotonic
+ * high-water mark would drop the genuine late shot N (live-proven:
+ * `tests/p2p.spec.ts` remote-fire receipt went 1 -> -1 when the
+ * pre-loop shots consumed high seqs and the aimed shot arrived
+ * with a lower one). `fire` has no ordering consumer, unlike
+ * `state`. Pure + unit-tested; the tracker lives in the message
+ * handler closure.
+ */
+export function claimFireSeq(tracker: FireSeqTracker, peerId: string, seq: number): boolean {
+  const id = canonicalPeerId(peerId);
+  if (!id || !Number.isFinite(seq)) return false;
+  let seen = tracker.get(id);
+  if (!seen) {
+    seen = new Set();
+    tracker.set(id, seen);
+  }
+  if (seen.has(seq)) return false;
+  seen.add(seq);
+  // Bound memory: evict oldest-inserted seqs (Set preserves
+  // insertion order) once a peer exceeds the cap.
+  while (seen.size > MAX_REMEMBERED_FIRE_SEQS_PER_PEER) {
+    const oldest = seen.values().next().value;
+    if (oldest === undefined) break;
+    seen.delete(oldest);
+  }
+  return true;
+}
+
 
 const transportLabel = (remoteAddrs: readonly { toString(): string }[]): string[] => {
   const labels = new Set<string>();
@@ -657,6 +719,10 @@ export function createNetClient(
   // may report bare-base58 while gossipsub/peerstore ids arrive in CID
   // base32 form; canonical keys keep one peer = one count entry.
   let reportedPlayers = new Set<string>();
+  // Duplicate-fire dedup (#29953663): claimed (peerId, seq) pairs
+  // already delivered to the app — see claimFireSeq. Lives for the
+  // client session; entries are tiny (one number per peer).
+  const admittedFireSeqs: FireSeqTracker = new Map();
   const canonSet = (ids: Iterable<string>) => new Set(canonicalPeerIdSet(ids));
   const canonicalPeerIdSet = (ids: Iterable<string>) => {
     const out = new Set<string>();
@@ -1084,6 +1150,12 @@ export function createNetClient(
         // damage consumers ever see it.
         const bound = bindMessageToSender(msg, from, bootstrapPeerIds);
         if (!bound.admitted) return;
+        // Duplicate-`fire` drop (#29953663): floodPublish + mesh
+        // re-delivery (direct leg + Kubo leg) can hand the same shot
+        // to GameScene twice — one extra shell + one extra hit claim
+        // per duplicate. Claim the publisher's monotonic seq here,
+        // at the boundary, before the app spawns anything.
+        if (bound.msg.kind === 'fire' && !claimFireSeq(admittedFireSeqs, bound.msg.peerId, bound.msg.seq)) return;
         // Research P0-3: `state` proves the sender is a live player
         // (signed peerId) — a race-free trigger for the direct WebRTC
         // upgrade, unlike the one-shot peer:discovery event. Only an

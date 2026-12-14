@@ -288,10 +288,41 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     // in the fire handler, before setShells), baseline-captured
     // before the loop; the DOM observer is kept only as a
     // best-effort secondary signal.
-    const remoteFireBaseB = await pageB.evaluate(() => {
+    const readRemoteFireB = () => pageB.evaluate(() => {
       const w = window as unknown as { __tank2tankRemoteFireCount?: () => number };
       return w.__tank2tankRemoteFireCount?.() ?? -1;
-    }).catch(() => -1);
+    });
+    const remoteFireBaseB = await readRemoteFireB().catch(() => -1);
+    // Receipt DURABILITY (#29953663): the counter read after the loop
+    // used to be the LAST evaluate before the asserts — under host
+    // load the 600s test timeout can fire first (the direct-webrtc
+    // poll below never runs), Playwright restarts the page, and the
+    // fresh page has no counter: `base=1 now=-1` while diag proves
+    // the hit landed ('Hit by Alpha!', hp drop). Mirror __remote-
+    // ShellSeen's ROLE with a latching observe inside the page: a
+    // MutationObserver on the same app counter is impossible (not
+    // DOM), so poll the counter into a page-local latch at coarse
+    // intervals DURING the loop window, then read the latch (a plain
+    // window flag survives until the assert reads it; a restarted
+    // page loses both equally, which is the timeout case the latch
+    // exists to win). Poll cadence 250ms is far below the loop's
+    // per-shot waits, so receipt is latched in-loop, not post-hoc.
+    await pageB.evaluate(() => {
+      const w = window as unknown as {
+        __tank2tankRemoteFireCount?: () => number;
+        __remoteFireLatchedBase?: number;
+        __remoteFireSeenLatched?: boolean;
+      };
+      w.__remoteFireLatchedBase = w.__tank2tankRemoteFireCount?.() ?? -1;
+      w.__remoteFireSeenLatched = false;
+      const timer = window.setInterval(() => {
+        const n = w.__tank2tankRemoteFireCount?.() ?? -1;
+        if (w.__remoteFireLatchedBase !== undefined && w.__remoteFireLatchedBase >= 0 && n > w.__remoteFireLatchedBase) {
+          w.__remoteFireSeenLatched = true;
+          window.clearInterval(timer);
+        }
+      }, 250);
+    });
     await pageB.evaluate(() => {
       const w = window as unknown as { __remoteShellSeen: boolean };
       w.__remoteShellSeen = false;
@@ -363,6 +394,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     };
     let victimHp = await hpB();
     expect(Number.isFinite(victimHp), 'B hp-value unreadable before firing').toBe(true);
+    let remoteFireSeenInLoop = false;
     const hitDeadline = Date.now() + 25_000;
     let shots = 0;
     while (Date.now() < hitDeadline && victimHp >= 100) {
@@ -413,6 +445,18 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       console.log(`[p2p remote-hit] shot=${shots} alignErr=${alignErr.toFixed(3)} aimedShells=${aimedNow.n} seen=${aimedNow.seen} px=${px.x.toFixed(0)},${px.y.toFixed(0)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
       await pageA.waitForTimeout(900);
       victimHp = await hpB();
+      // #29953663 receipt harvest INSIDE the loop window: capture
+      // the latch proof the moment hp drops (while the page is
+      // provably alive — hpB just read it) instead of racing the
+      // 600s test timeout at assert time. The latch flag is read
+      // here AND after the loop; either sighting counts.
+      if (victimHp < 100) {
+        const latched = await pageB.evaluate(() => {
+          const w = window as unknown as { __remoteFireSeenLatched?: boolean };
+          return w.__remoteFireSeenLatched === true;
+        }).catch(() => false);
+        if (latched) remoteFireSeenInLoop = true;
+      }
     }
     // Diagnostics (classified before any product fix): B's centre
     // notice proves/denies B's local-sim hit registration (hit leg),
@@ -434,14 +478,19 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     // Counter read BEFORE any further long poll (#29953658: a prior
     // run read -1 -- the 600s test timeout had already restarted
     // pageB, so the fresh page had no counter; base=1 proved the
-    // probe works, the read order was the only defect).
-    const remoteFireNowB = await pageB.evaluate(() => {
-      const w = window as unknown as { __tank2tankRemoteFireCount?: () => number };
-      return w.__tank2tankRemoteFireCount?.() ?? -1;
-    }).catch(() => -1);
-    console.log(`[p2p remote-fire] B count base=${remoteFireBaseB} now=${remoteFireNowB}`);
+    // probe works, the read order was the only defect). #29953663:
+    // the post-loop read alone still races the test timeout (now=-1
+    // on a restarted page while the hit is proven) — the in-loop
+    // latch above removes that race entirely: read the latch first,
+    // fall back to the live counter, then the DOM observer.
+    const remoteFireNowB = await readRemoteFireB().catch(() => -1);
+    const remoteFireLatchedB = await pageB.evaluate(() => {
+      const w = window as unknown as { __remoteFireSeenLatched?: boolean; __remoteFireLatchedBase?: number };
+      return { seen: w.__remoteFireSeenLatched === true, base: w.__remoteFireLatchedBase ?? -1 };
+    }).catch(() => ({ seen: false, base: -1 }));
+    console.log(`[p2p remote-fire] B count base=${remoteFireBaseB} (latch base=${remoteFireLatchedB.base} seen=${remoteFireLatchedB.seen}) now=${remoteFireNowB}`);
     const remoteShellDomB = await pageB.evaluate(() => (window as unknown as { __remoteShellSeen?: boolean }).__remoteShellSeen === true).catch(() => false);
-    const remoteShellSeen = (remoteFireBaseB >= 0 && remoteFireNowB > remoteFireBaseB) || remoteShellDomB;
+    const remoteShellSeen = remoteFireSeenInLoop || remoteFireLatchedB.seen || (remoteFireBaseB >= 0 && remoteFireNowB > remoteFireBaseB) || remoteShellDomB;
     expect(remoteShellSeen, 'B never observed a shell from A in its own sim (fire-leg receipt)').toBe(true);
     expect(victimHp, `B hp never dropped after ${shots} aimed shots (hit-leg receipt; victimHp=${victimHp})`).toBeLessThan(100);
     expect(victimHp, 'B hp drop must be exactly one SHELL_DAMAGE (100-34=66)').toBe(66);

@@ -1,62 +1,83 @@
 # tank2tank
 
-Tank2tank with libp2p
+Minimalist 3D P2P multiplayer browser tank arena: one shared, infinite,
+deterministic procedural maze on a bright white grid floor
+(`docs/reference/arena-view.jpg` is the sole visual reference). Players
+drive, aim with the mouse and shoot each other in real time,
+browser-to-browser over libp2p/WebRTC. The game bundle is distributed
+over IPFS from `skyloft` (Kubo pin + tiny bootstrap only — browsers fetch
+the bundle and seed blocks to each other, so `skyloft` stays lightly
+loaded). See `AGENTS.md`, `ROADMAP.md`, `MEMORY.md`, `WORKFLOW.md`.
 
-Access the site here: https://yeshey.github.io/tank2tank/
+## Play (live, via IPFS)
 
-# React + TypeScript + Vite
+- **Live preview / bootstrap:** https://skyloft.tailb6874b.ts.net:8451/
+  (`/bootstrap.json` lists Kubo multiaddrs, latest game CID and IPNS name)
+- **Game from the pinned IPFS CID (HTTPS gateway):**
+  https://skyloft.tailb6874b.ts.net:8452/ipfs/<CID>/
+  (latest CID is in `docs/deploy/bootstrap.json` / served `bootstrap.json`)
+- Enter a callsign, click **Start Game**. `WASD`/arrows drive, mouse aims
+  the turret (view pans slightly toward the cursor), click or `Space`
+  fires. The pill HUD shows P2P status (relay/player/topic peers, transport)
+  and the radar (bottom-right) shows walls, your heading and nearby tanks.
+  No account, no external requests: the build is fully self-contained
+  (relative `base: './'`, bundled studio environment — zero CDN fetches).
 
-Project created with `npm create vite@latest tank2tank --template react-ts`
+> GitHub Pages (`yeshey.github.io/tank2tank`) is **deprecated**: IPFS-first
+> distribution replaced it (relative asset base does not resolve under a
+> `/tank2tank/` subpath). Play/dev via the links above or locally below.
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+## Local development (Nix, clean-clone reproducible)
 
-Currently, two official plugins are available:
+Everything (Node 24, Kubo, Playwright Chromium) is declared in `flake.nix` —
+no ad-hoc global installs:
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default tseslint.config({
-  extends: [
-    // Remove ...tseslint.configs.recommended and replace with this
-    ...tseslint.configs.recommendedTypeChecked,
-    // Alternatively, use this for stricter rules
-    ...tseslint.configs.strictTypeChecked,
-    // Optionally, add this for stylistic rules
-    ...tseslint.configs.stylisticTypeChecked,
-  ],
-  languageOptions: {
-    // other options...
-    parserOptions: {
-      project: ['./tsconfig.node.json', './tsconfig.app.json'],
-      tsconfigRootDir: import.meta.dirname,
-    },
-  },
-})
+```bash
+git clone git@github.com:Yeshey/tank2tank.git
+cd tank2tank
+nix develop            # dev shell; exports PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+npm ci --prefer-offline --no-audit --no-fund
+npm run dev            # vite dev server (P2P falls back to skyloft bootstrap / local relay)
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Production build + checks (the gate every commit must pass):
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default tseslint.config({
-  plugins: {
-    // Add the react-x and react-dom plugins
-    'react-x': reactX,
-    'react-dom': reactDom,
-  },
-  rules: {
-    // other rules...
-    // Enable its recommended typescript rules
-    ...reactX.configs['recommended-typescript'].rules,
-    ...reactDom.configs.recommended.rules,
-  },
-})
+```bash
+npm run build          # tsc -b && vite build  -> dist/ (relative ./assets/... refs)
+npm run lint           # eslint ., zero errors
+npm run test           # vitest unit tests (maze, combat, protocol, remoteWorld, netClient)
+npm run test:e2e       # playwright: smoke + p2p + prod-kubo specs (hermetic local relay)
 ```
+
+`nix flake update` bumps the whole toolchain (nixpkgs, Node, Kubo,
+Playwright browser); bump `@playwright/test` to match the shipped Chromium
+revision if Playwright complains (see `MEMORY.md` ADR-005 — the shell hook
+already points Playwright at nixpkgs' Chromium).
+
+## Publish to IPFS (`skyloft`)
+
+```bash
+npm run build
+scripts/pin.sh         # ipfs add -r --cid-version=1 dist/ + recursive pin; prints CID
+```
+
+Then update the CID in `docs/deploy/bootstrap.json` (and the served
+`:8451/bootstrap.json`) and open the gateway URL above to verify the build
+loads from `/ipfs/<CID>/` with zero external requests. Browsers then fetch
+and re-share blocks P2P (Helia/bitswap on the shared libp2p node).
+
+## Test machines
+
+- **`skyloft`** (aarch64, this hosting target): Kubo online, Tailscale
+  Serve `:8451` (live/bootstrap), `:8452` (IPFS gateway), `:8453` (WSS swarm).
+- **`hyrulecastle`** (`ssh yeshey@hyrulecastle`, x86_64, may be off overnight):
+  real cross-NAT second browser peer for skyloft ↔ castle P2P tests —
+  skip gracefully if unreachable.
+
+## Layout
+
+- `src/components/` — React Three Fiber scene, HUD, radar, tanks, shells
+- `src/lib/` — deterministic maze, combat, protocol, net client (libp2p), IPFS seeding
+- `src/constants.ts` — camera/tank/combat tuning (single source; camera at 18/14 ≈ 52° elevated-iso per reference)
+- `tests/` — Playwright specs (`smoke`, `p2p`, `prod-kubo`) + hermetic relay helper
+- `scripts/` — `pin.sh` (IPFS publish), `kubo-pubsub-forward.sh`, `test-relay.mjs`

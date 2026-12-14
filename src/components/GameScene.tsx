@@ -18,7 +18,7 @@ import { RemoteWorld } from '../lib/remoteWorld';
 import type { NetMessage } from '../lib/protocol';
 import type { WallBox } from '../lib/maze';
 import {
-  USE_ORTHOGRAPHIC_CAMERA, ORTHO_CAMERA_ZOOM, BASE_CAMERA_OFFSET, ORTHO_NEAR_CLIP, ORTHO_FAR_CLIP,
+  USE_ORTHOGRAPHIC_CAMERA, ORTHO_CAMERA_ZOOM, BASE_CAMERA_OFFSET, CAMERA_FOV, ORTHO_NEAR_CLIP, ORTHO_FAR_CLIP,
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, TANK_GROUND_Y,
 } from '../constants';
 
@@ -441,7 +441,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   );
 
   const perspectiveCameraProps = useMemo(
-    () => ({ position: BASE_CAMERA_OFFSET.toArray() as [number, number, number], fov: 50 }),
+    () => ({ position: BASE_CAMERA_OFFSET.toArray() as [number, number, number], fov: CAMERA_FOV }),
     [],
   );
   const orthographicCameraProps = useMemo(

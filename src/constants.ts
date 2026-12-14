@@ -82,8 +82,10 @@ export const TURRET_ROTATE_SPEED = Math.PI * 0.5;
 // =====================================================================
 // Camera Settings
 // =====================================================================
-export const CAMERA_Y_OFFSET = 25; // Your new value
-export const CAMERA_Z_OFFSET = 7;  // Your new value
+export const CAMERA_Y_OFFSET = 18; // elevated-isometric (QA BUG-7): ~52° elevation, cf. docs/reference/arena-view.jpg
+// (was 25/7 ≈ 74° near-top-down: tank, treads & tread marks were illegible)
+export const CAMERA_Z_OFFSET = 14;
+export const CAMERA_FOV = 42; // narrower than the old 50° — closer, less perspective stretch
 export const BASE_CAMERA_OFFSET = new THREE.Vector3(0, CAMERA_Y_OFFSET, CAMERA_Z_OFFSET);
 export const LOOK_AT_OFFSET = new THREE.Vector3(0, 0.2, 0); // Vertical offset for look-at target from tank base
 
@@ -97,7 +99,7 @@ export const POSITION_LERP_FACTOR = 0.05; // Smoothing for camera position
 export const LOOK_AT_LERP_FACTOR = 0.07;  // Smoothing for look-at target
 
 export const USE_ORTHOGRAPHIC_CAMERA = false;
-export const ORTHO_CAMERA_ZOOM = 50;
+export const ORTHO_CAMERA_ZOOM = 38; // tighter iso framing, matching the perspective path's closer view
 export const ORTHO_NEAR_CLIP = 0.1;
 export const ORTHO_FAR_CLIP = 1000;
 

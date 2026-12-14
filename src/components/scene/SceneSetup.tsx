@@ -45,8 +45,10 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
 
         const gridHelper = useMemo(() => {
             // ... Grid helper creation ...
+            // QA BUG-7: reference grid is faint light-gray — lighter colour
+            // (#d3d8de vs bluer/heavier #c4c9d1) so lines recede under walls/tank.
             const helper = new InfiniteGridHelper(
-                2, 12, 0xc4c9d1, 140
+                2, 12, 0xd3d8de, 140
             );
             const material = helper.material as THREE.ShaderMaterial;
             material.transparent = true;

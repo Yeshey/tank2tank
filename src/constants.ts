@@ -769,6 +769,38 @@ export const WALL_COLOR = '#9aa3ae';
  *  Single-sourced here like WALL_COLOR so the look is unit-pinnable. */
 export const WALL_CORNER_RADIUS = 0.55;
 
+/** PRESENTATION height of rendered maze walls (world units). QA P3
+ *  @002970d (screenshot vs docs/reference/arena-view.jpg): the walls
+ *  read as low pale kerbs around the tank instead of the reference's
+ *  chunky waist-high studio blocks — the reference wall faces stand
+ *  ~0.40 of a 6u maze cell tall (~2.4u face + ~0.35u soft shadow throw
+ *  ≈ 50px of a 1125px frame) while ours rendered at maze.WALL_HEIGHT
+ *  2.2u (≈28px of 800px incl. shadow), PLUS the RoundedBox corner
+ *  radius eats the top of that short face. 3.2u restores the reference
+ *  proportion (face ≈0.53 of a cell; measured tank silhouette stays
+ *  ≈8–10% of frame height because walls never overlap the tank proxy
+ *  — see the framing test). PRESENTATION ONLY: the physics collider
+ *  and radar keep using the generator's WallBox size (maze.ts is
+ *  Lane-0/net-ipfs owned) — RoundedWall sits the taller visual on the
+ *  SAME ground footprint (y centre = presentationHeight/2), so shells
+ *  still stop exactly at the visible wall footprint and the maze
+ *  stays honest. Taller than the 2.2u generator box is safe: nothing
+ *  flies over walls, and the extra height only reads as mass. */
+export const WALL_PRESENTATION_HEIGHT = 3.2;
+
+/** Rendered size for a generator wall `size` [sx, sy, sz]: footprint
+ *  unchanged, height replaced by WALL_PRESENTATION_HEIGHT. Pure — any
+ *  non-finite altitude input is irrelevant (only sx/sz pass through,
+ *  and only when finite/positive; degenerate footprints fall back to a
+ *  presentation-height box on the same footprint rather than
+ *  propagating NaN into the geometry). */
+export function wallPresentationSize(size: readonly [number, number, number]): [number, number, number] {
+  const [sx, , sz] = size;
+  const safeSx = Number.isFinite(sx) && sx > 0 ? sx : 0;
+  const safeSz = Number.isFinite(sz) && sz > 0 ? sz : 0;
+  return [safeSx, WALL_PRESENTATION_HEIGHT, safeSz];
+}
+
 /** Effective RoundedBox radius for a wall of `size` [sx, sy, sz]: the cap
  *  clamped to half the smallest side (a RoundedBox radius above that is
  *  invalid geometry). Any non-finite / non-positive dimension yields 0

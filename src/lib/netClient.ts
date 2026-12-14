@@ -265,6 +265,85 @@ export function circuitUpgradeAddr(base: string, peerIdStr: string): string | nu
   return `${base}/p2p/${any[1]}/p2p-circuit/webrtc/p2p/${peerIdStr}`;
 }
 
+/**
+ * BUG-12 (#29953638, live-diag proven): upgrade dial targets must be
+ * DIRECT-dialable webrtc addrs for THIS peer. Peerstore addrs come
+ * back in two shapes: (a) the peer's own listen addrs ending
+ * `…/p2p-circuit/p2p/<peer>` or bare `…/p2p-circuit/webrtc` (relay
+ * reservation advertisement, NO destination suffix) — dialling those
+ * targets the RELAY itself, never opens a signaling stream to the
+ * peer, and burns the whole dial timeout trying to identify the
+ * relay (live diag of the unmodified client: 3 parallel dials per
+ * attempt, every one `signal timed out` at 20s, zero `/webrtc`
+ * conns); (b) complete `…/p2p-circuit/webrtc/p2p/<peer>` (or plain
+ * `/webrtc/p2p/<peer>`) addrs, which splitAddr in @libp2p/webrtc
+ * accepts. Only (b) may be dialled. Conversely the constructed
+ * <bootstrap>/p2p-circuit/webrtc/p2p/<peer> addrs from
+ * circuitUpgradeAddr are always shape (b). Pure + unit-tested.
+ */
+export function isDirectUpgradeAddr(addr: string, peerIdStr: string): boolean {
+  const canon = canonicalPeerId(peerIdStr);
+  if (!canon) return false;
+  const m = /\/p2p\/([^/]+)\s*$/.exec(addr);
+  if (!m) return false;
+  if (canonicalPeerId(m[1]) !== canon) return false;
+  return addr.includes('/webrtc');
+}
+
+/**
+ * BUG-12 cooldown claim: returns true (and stamps now) only when the
+ * caller wins the rate-limit slot. The stamp MUST happen
+ * synchronously at the claim site — the old code checked the
+ * cooldown on entry but stamped it inside an async peerstore
+ * `.finally()`, so every `state` message (12Hz per peer) passed the
+ * check and queued its own parallel dial batch (live diag: repeated
+ * identical `upgrade dial ->` lines within the same second).
+ * Pure (clock injected) + unit-tested.
+ */
+export function claimUpgradeAttempt(attempts: Map<string, number>, peerIdStr: string, nowMs: number, cooldownMs = 8_000): boolean {
+  const last = attempts.get(peerIdStr) ?? 0;
+  if (nowMs - last < cooldownMs) return false;
+  attempts.set(peerIdStr, nowMs);
+  return true;
+}
+
+/**
+ * BUG-12: is the remote DCUtR-upgradeable right now? @libp2p/webrtc
+ * `splitAddr` dials the circuit portion via transportManager — with
+ * NO live relay connection that becomes a fresh relay dial whose
+ * upgrade+identify eats the dial signal (live diag: `Remote sent
+ * GoAway` + 20s timeouts). Gate: only attempt while WE hold a
+ * circuit (reservation) multiaddr. The retry timer re-claims the
+ * slot once the reservation lands. Pure (addrs passed in) +
+ * unit-tested.
+ */
+export function canAttemptUpgrade(ownAddrs: readonly string[]): boolean {
+  return ownAddrs.some((a) => a.includes('/p2p-circuit'));
+}
+
+/**
+ * BUG-12 glare tie-break (#29953638): when BOTH peers run
+ * tryUpgradeToWebRTC on each other's `state`, both initiate
+ * simultaneous DCUtR handshakes (glare) — each receiver must then
+ * handle its own <outgoing> dial plus the other's incoming one,
+ * and the loser's abort surfaces as `Remote sent GoAway` (live
+ * diag). Deterministic rule: only the lexicographically SMALLER
+ * canonical PeerId initiates; the larger side still accepts
+ * inbound signaling (the webrtc listener is always on) and its
+ * retry timer keeps re-checking — if the designated initiator
+ * never dials (left/crashed), the direct-conn check in
+ * tryUpgradeToWebRTC stays false forever... so the waiter must
+ * eventually take over: `waiterTakeover` (the caller passes
+ * whether the initiator has had its chance — peer-connect recency
+ * or a claim timestamp) flips the role. Pure + unit-tested.
+ */
+export function shouldInitiateUpgrade(selfId: string, peerIdStr: string, waiterTakeover = false): boolean {
+  const self = canonicalPeerId(selfId);
+  const peer = canonicalPeerId(peerIdStr);
+  if (!self || !peer || self === peer) return false;
+  return self < peer || waiterTakeover;
+}
+
 export function readBootstrapFromQuery(): string[] {
   if (typeof window === 'undefined') return [];
   const raw = new URLSearchParams(window.location.search).get('bootstrap');
@@ -412,6 +491,7 @@ export function createNetClient(
   // only signals the SDP handshake and gameplay flows browser<->browser
   // over a WebRTC DataChannel (directive P0-3).
   const upgradeAttempts = new Map<string, number>();
+  const upgradeFirstSeen = new Map<string, number>();
   const tryUpgradeToWebRTC = (rawPeerIdStr: string) => {
     if (!node || stopped || !rawPeerIdStr) return;
     // QA BUG-11: canonicalise FIRST. The old code fed the raw gossipsub
@@ -423,72 +503,86 @@ export function createNetClient(
     const conns = node.getConnections();
     const direct = conns.some((c) => canonicalPeerId(c.remotePeer.toString()) === peerIdStr && c.remoteAddr.toString().includes('/webrtc') && !c.remoteAddr.toString().includes('/p2p-circuit'));
     if (direct) { upgradeAttempts.delete(peerIdStr); return; }
-    const now = Date.now();
-    const last = upgradeAttempts.get(peerIdStr) ?? 0;
-    if (now - last < 8_000) return;
-    const addrs = new Set<string>();
-    // Target addrs in preference order (upstream js-libp2p webrtc flow):
-    // 1) the remote peer's own advertised addrs from the peerstore
-    //    (identify/gossip populated — includes its
-    //    <relay>/p2p-circuit/webrtc/p2p/<self> reservation addr);
-    // 2) constructed <bootstrap-relay>/p2p-circuit/webrtc/p2p/<remote>;
-    // 3) constructed from our own reservation addrs.
+    // BUG-12: require our own circuit reservation first (see
+    // canAttemptUpgrade). Without it splitAddr re-dials the relay
+    // inside the dial signal and the handshake starves. NOT stamped
+    // — the retry timer / self:peer:update re-fires once reserved.
+    if (!canAttemptUpgrade(node.getMultiaddrs().map((ma) => ma.toString()))) return;
+    // BUG-12 glare: only the smaller canonical PeerId initiates
+    // (see shouldInitiateUpgrade). The larger side accepts inbound
+    // signaling; if the initiator never produces a direct conn
+    // within 30s of first sight, this side takes over initiating.
+    const firstSeenAt = upgradeFirstSeen.get(peerIdStr) ?? Date.now();
+    if (!upgradeFirstSeen.has(peerIdStr)) upgradeFirstSeen.set(peerIdStr, firstSeenAt);
+    if (!shouldInitiateUpgrade(node.peerId.toString(), peerIdStr, Date.now() - firstSeenAt > 30_000)) return;
+    // BUG-12: claim the cooldown slot SYNCHRONOUSLY (see
+    // claimUpgradeAttempt) — `state` arrives at 12Hz and the old
+    // async-stamp let every message queue a parallel dial batch.
+    if (!claimUpgradeAttempt(upgradeAttempts, peerIdStr, Date.now())) return;
+    // Ordered, deduped targets (preference order, sequential dial):
+    // 1) constructed <bootstrap-relay>/p2p-circuit/webrtc/p2p/<peer>
+    //    (circuitUpgradeAddr — always the complete signaling form);
+    // 2) our own reservation addr with /webrtc inserted before the
+    //    trailing /p2p/<us>;
+    // 3) the peer's OWN complete webrtc addrs from the peerstore
+    //    (isDirectUpgradeAddr filter — reservation advertisements
+    //    without the destination suffix are dropped, see above).
+    const addrs: string[] = [];
+    const seenAddr = new Set<string>();
+    const pushAddr = (a: string | null) => { if (a && !seenAddr.has(a)) { seenAddr.add(a); addrs.push(a); } };
+    for (const ma of bootstrapList) pushAddr(circuitUpgradeAddr(ma, peerIdStr));
+    for (const ma of node.getMultiaddrs()) {
+      const s = ma.toString();
+      if (s.includes('/p2p-circuit') && !s.includes('/p2p-circuit/webrtc')) {
+        pushAddr(s.replace(/\/p2p\/[^/]+$/, `/webrtc/p2p/${peerIdStr}`));
+      }
+    }
     const parsedPeerId = peerIdFromAny(peerIdStr);
     const doDial = () => {
       if (stopped || !node) return;
-      if (addrs.size === 0) return; // no targets yet; retry later
-      upgradeAttempts.set(peerIdStr, Date.now());
-      for (const a of addrs) {
-        console.info('[netClient] upgrade dial ->', a.slice(0, 160));
-        void node.dial(multiaddr(a), { signal: AbortSignal.timeout(20_000) })
-          .then(() => refreshPeers())
-          .catch((e) => {
+      if (addrs.length === 0) return; // no targets yet; retry later
+      // Sequential in preference order: parallel dials opened
+      // concurrent signaling streams to the same peer (the receiver
+      // handles one at a time; extras abort `Remote sent GoAway`
+      // in the live diag) and every parallel dial consumed a
+      // separate 20s signal budget. One dial at a time, full 45s
+      // handshake budget (relay dial reuse + SDP + ICE + channel
+      // open under load), stop at first success or a direct conn.
+      void (async () => {
+        for (const a of addrs) {
+          if (stopped || !node) return;
+          const nowDirect = node.getConnections().some((c) => canonicalPeerId(c.remotePeer.toString()) === peerIdStr && c.remoteAddr.toString().includes('/webrtc') && !c.remoteAddr.toString().includes('/p2p-circuit'));
+          if (nowDirect) { upgradeAttempts.delete(peerIdStr); return; }
+          console.info('[netClient] upgrade dial ->', a.slice(0, 160));
+          try {
+            await node.dial(multiaddr(a), { signal: AbortSignal.timeout(45_000) });
+            refreshPeers();
+            return;
+          } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
             console.info('[netClient] upgrade dial failed:', a.slice(0, 80), msg.slice(0, 180));
             emit({ error: `webrtc upgrade dial failed: ${msg.slice(0, 140)}` });
-          });
-      }
+          }
+        }
+      })();
     };
     // peerStore.get THROWS for unknown peers (v3) — catch per-branch so a
-    // peerstore miss never aborts the constructed-addr dials below.
+    // peerstore miss never aborts the constructed-addr dials above.
     void (parsedPeerId
       ? node.peerStore.get(parsedPeerId)
       : Promise.resolve(undefined))
       .then((peer) => {
         for (const a of peer?.addresses ?? []) {
           const s = a.multiaddr.toString();
-          if (s.includes('/webrtc') || s.includes('/p2p-circuit')) addrs.add(s);
+          // BUG-12: only complete destination addrs (see
+          // isDirectUpgradeAddr) — the peer's reservation
+          // advertisement (`…/p2p-circuit/p2p/<peer>`, `…/p2p-circuit/webrtc`)
+          // targets the relay, not the peer.
+          if (isDirectUpgradeAddr(s, peerIdStr)) pushAddr(s);
         }
       })
       .catch(() => undefined)
-      .finally(() => {
-        // BUG-12 root cause (live-proven 2026-12-15, #29953635): the
-        // old `${bootstrapMa}/p2p-circuit/webrtc/p2p/<peer>` append
-        // put /p2p-circuit AFTER the relay PeerID segment, dropping
-        // the relay id circuitRelayTransport requires before it —
-        // every upgrade dial failed instantly ("did not have both
-        // relay and destination PeerIDs") while a node-level probe
-        // with the correct shape dials a direct /webrtc
-        // DataChannel in seconds. Pure helper `circuitUpgradeAddr`
-        // (unit-tested) owns the surgery.
-        for (const ma of bootstrapList) {
-          const u = circuitUpgradeAddr(ma, peerIdStr);
-          if (u) addrs.add(u);
-        }
-        for (const ma of node!.getMultiaddrs()) {
-          const s = ma.toString();
-          // Our own reservation addr already ends
-          // `…/p2p-circuit/p2p/<us>` — the destination form wants
-          // `…/p2p-circuit/webrtc/p2p/<peer>`: insert /webrtc before
-          // the trailing /p2p/<us> (the old `${s}/webrtc/…` appended
-          // AFTER our own peerId, equally malformed).
-          if (s.includes('/p2p-circuit') && !s.includes('/p2p-circuit/webrtc')) {
-            const fixed = s.replace(/\/p2p\/[^/]+$/, `/webrtc/p2p/${peerIdStr}`);
-            if (fixed !== s) addrs.add(fixed);
-          }
-        }
-        doDial();
-      });
+      .finally(doDial);
   };
 
   return {
@@ -515,6 +609,17 @@ export function createNetClient(
         transports: [webSockets(), webRTC({ rtcConfiguration: { iceServers: RTC_ICE_SERVERS } }), webRTCDirect(), webTransport(), circuitRelayTransport()],
         connectionEncrypters: [noise()],
         streamMuxers: [yamux()],
+        // BUG-12 (#29953638, code-verified in installed libp2p@3.5.6
+        // upgrader.js): the receiver side of a DCUtR handshake runs
+        // under createInboundAbortSignal = ANY(signal, timeout(
+        // inboundUpgradeTimeout)) with a 10s DEFAULT. Under headless
+        // load the SDP answer + ICE candidate exchange + channel open
+        // routinely exceeds 10s, so the receiver aborted mid-handshake
+        // while our 45s dial signal still waited — every upgrade died
+        // `signal timed out` (live-diag proven after the dial-storm
+        // fix). 60s covers the full handshake with margin; a peer that
+        // never completes simply times out here instead of aborting us.
+        connectionManager: { inboundUpgradeTimeout: 60_000 },
         // Private/Tailscale addresses are dialled deliberately (bootstrap).
         connectionGater: {
           denyDialMultiaddr: () => false,
@@ -583,15 +688,14 @@ export function createNetClient(
         const info = (evt as CustomEvent<{ id?: { toString(): string }; multiaddrs?: readonly { toString(): string }[] }>).detail;
         const discId = info?.id?.toString();
         if (discId) tryUpgradeToWebRTC(canonicalPeerId(discId));
-        const addrs = (info?.multiaddrs ?? []).filter((ma) => {
-          const s = ma.toString();
-          return s.includes('/webrtc') || s.includes('/p2p-circuit') || s.includes('/ip4/127.0.0.1');
-        });
-        if (addrs.length === 0) return;
-        void node!
-          .dial(addrs as never, { signal: AbortSignal.timeout(15_000) })
-          .then(() => refreshPeers())
-          .catch(() => undefined);
+        // BUG-12: do NOT dial advertised addrs here. The old blanket
+        // dial fired at EVERY discovery broadcast (2s interval):
+        // reservations advertisements dial the relay itself, and
+        // complete /webrtc forms opened a SECOND concurrent dial to
+        // the same peer alongside tryUpgradeToWebRTC — classic glare
+        // (both peers initiating at once; receiver aborts extras with
+        // `Remote sent GoAway`, seen in the live diag). The discovery
+        // event's only job now is the state-triggered upgrade above.
       });
       // Dial bootstrap/relay peers immediately, then retry on a timer —
       // a one-shot dial that fails/drops never recovered (QA BUG-6).

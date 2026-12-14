@@ -10,11 +10,13 @@ import {
   NAME_TAG_HALO_LINE_WIDTH_PX,
   NAME_TAG_HEIGHT,
   NAME_TAG_MAX_OPACITY,
+  NAME_TAG_MOVING_OPACITY,
   NAME_TAG_TEXT_COLOR,
   NAME_TAG_WIDTH,
   NAME_TAG_Y_OFFSET,
   fitNameTagFontPx,
   nameTagOpacityAt,
+  nameTagSpriteOpacity,
 } from '../../constants';
 
 // Canvas-sprite name tag — replaces drei <Text>/troika, which fetched
@@ -44,10 +46,13 @@ export function PlayerNameTag({ name, visible }: { name: string; visible: boolea
     if (!mat || !sprite) return;
     const changedAt = changedAtRef.current;
     const opacity = changedAt === null ? (visible ? 1 : 0) : nameTagOpacityAt(changedAt, performance.now() / 1000, visible);
-    mat.opacity = opacity * NAME_TAG_MAX_OPACITY;
-    // Fully faded OUT tags must not render (or sort alpha) at all; a
-    // freshly-hidden tag stays rendered for its fade-out window.
-    sprite.visible = opacity > 0;
+    // Moving (visible=false) settles at NAME_TAG_MOVING_OPACITY rather
+    // than vanishing (#29953614): the reference tanks carry no labels,
+    // but in multiplayer a dim ghost keeps a moving peer identifiable
+    // without shouting. `sprite.visible` stays opacity>0 — a tag mid
+    // fade-out still renders through its window, now ending dim.
+    mat.opacity = nameTagSpriteOpacity(opacity, NAME_TAG_MOVING_OPACITY) * NAME_TAG_MAX_OPACITY;
+    sprite.visible = opacity > 0 || !visible;
   });
   const texture = useMemo(() => {
     const c = document.createElement('canvas');
@@ -65,7 +70,8 @@ export function PlayerNameTag({ name, visible }: { name: string; visible: boolea
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     // soft white halo so slate text reads on the bright arena floor
-    // (thinner + fainter than the old 10px/0.85 halo — QA P3 quieter tags)
+    // (thinner + fainter than the old 10px/0.85 halo — QA P3 quieter tags;
+    // #29953614 softened further: 5px / 0.45 alpha)
     ctx.lineWidth = NAME_TAG_HALO_LINE_WIDTH_PX;
     ctx.strokeStyle = NAME_TAG_HALO_COLOR;
     ctx.strokeText(name, c.width / 2, c.height / 2);

@@ -118,6 +118,8 @@ import {
   DESKTOP_P2P_TOP_PX,
   nameTagOpacity,
   nameTagOpacityAt,
+  NAME_TAG_MOVING_OPACITY,
+  nameTagSpriteOpacity,
   DESTROYED_FADE_SECONDS,
   destroyedScale,
   destroyedScaleAt,
@@ -1239,16 +1241,26 @@ describe('quieter nameplates (QA P3 @ca83ceb)', () => {
     expect(NAME_TAG_WIDTH).toBeLessThan(2.4);
     expect(NAME_TAG_WIDTH).toBeLessThanOrEqual(1.2 * 1.5); // <=120% of hull width
     expect(NAME_TAG_HEIGHT).toBeCloseTo(NAME_TAG_WIDTH * (NAME_TAG_CANVAS_HEIGHT / NAME_TAG_CANVAS_WIDTH), 6);
-    expect(NAME_TAG_WIDTH).toBe(1.7);
+    // #29953614 (QA P3 @002970d "nameplates clutter"): narrower than
+    // the 1.5u hull now — the reference tanks carry no labels at all.
+    expect(NAME_TAG_WIDTH).toBe(1.3);
+    expect(NAME_TAG_WIDTH).toBeLessThan(1.5); // BODY_WIDTH: tag no wider than hull
   });
   it('ink is soft slate (not near-black) yet still darker than the white floor', () => {
     expect(luminance(NAME_TAG_TEXT_COLOR)).toBeGreaterThan(luminance('#10151d')); // softened
     expect(1 - luminance(NAME_TAG_TEXT_COLOR)).toBeGreaterThan(0.5); // still clearly legible on white
-    expect(NAME_TAG_TEXT_COLOR).toBe('#3d4654');
+    // #29953614: one quieter step again (medium weight, softer slate)
+    // but NEVER so pale it vanishes on the white floor.
+    expect(NAME_TAG_TEXT_COLOR).toBe('#5a6575');
+    expect(luminance(NAME_TAG_TEXT_COLOR)).toBeGreaterThan(luminance('#3d4654')); // softer than prior slate
+    expect(NAME_TAG_FONT_WEIGHT).toBe(500); // medium (was 700 bold, 600)
     expect(NAME_TAG_FONT_WEIGHT).toBeLessThan(700); // was 700 bold
     expect(NAME_TAG_FONT_PX).toBeLessThan(56); // was 56px
+    expect(NAME_TAG_FONT_PX).toBe(40); // #29953614 (was 44)
     expect(NAME_TAG_HALO_LINE_WIDTH_PX).toBeLessThan(10); // was 10px halo
+    expect(NAME_TAG_HALO_LINE_WIDTH_PX).toBe(5); // #29953614 (was 6)
     expect(NAME_TAG_MAX_OPACITY).toBeLessThan(1);
+    expect(NAME_TAG_MAX_OPACITY).toBe(0.7); // #29953614 (was 0.85)
     expect(NAME_TAG_MAX_OPACITY).toBeGreaterThan(0.5); // quiet, not invisible
   });
   it('fitNameTagFontPx shrinks long names to fit, never below 12px', () => {
@@ -1261,6 +1273,25 @@ describe('quieter nameplates (QA P3 @ca83ceb)', () => {
     // shrunk size must actually fit the available width (proportional)
     expect(longPx * (shrunk / NAME_TAG_FONT_PX)).toBeLessThanOrEqual(NAME_TAG_CANVAS_WIDTH * NAME_TAG_MAX_TEXT_WIDTH_FRACTION + NAME_TAG_FONT_PX);
     expect(fitNameTagFontPx(NAME_TAG_CANVAS_WIDTH * 100)).toBe(12); // absurd name: floored
+  });
+  it('moving tags settle at a dim ghost (NAME_TAG_MOVING_OPACITY), parked stays full (#29953614)', () => {
+    // QA P3 @002970d "nameplates clutter": the local tag used to vanish
+    // while driving and the remote tag never faded at all (hardcoded
+    // visible in RemoteTanks). Now both settle at this fraction of
+    // peak while moving — identifiable, no longer the loudest thing
+    // above the hull; the fade window still eases between the ends.
+    expect(NAME_TAG_MOVING_OPACITY).toBeGreaterThan(0); // not vanished
+    expect(NAME_TAG_MOVING_OPACITY).toBeLessThan(0.5); // clearly dimmer than parked
+    expect(nameTagSpriteOpacity(1)).toBe(1); // parked: full
+    expect(nameTagSpriteOpacity(0)).toBe(NAME_TAG_MOVING_OPACITY); // driving: dim ghost
+    expect(nameTagSpriteOpacity(0.5)).toBeCloseTo(NAME_TAG_MOVING_OPACITY + (1 - NAME_TAG_MOVING_OPACITY) * 0.5);
+    expect(nameTagSpriteOpacity(0.75)).toBeGreaterThan(nameTagSpriteOpacity(0.25));
+    expect(nameTagSpriteOpacity(-3)).toBe(NAME_TAG_MOVING_OPACITY); // clamped to 0
+    expect(nameTagSpriteOpacity(9)).toBe(1); // clamped to 1
+    expect(nameTagSpriteOpacity(Number.NaN)).toBe(1); // invalid base reads parked
+    expect(nameTagSpriteOpacity(Infinity)).toBe(1);
+    expect(nameTagSpriteOpacity(0, Number.NaN)).toBe(NAME_TAG_MOVING_OPACITY);
+    expect(nameTagSpriteOpacity(0, -1)).toBe(0); // explicit 0 dim allowed (hard vanish)
   });
   it('fitNameTagFontPx returns the base size on invalid measurements', () => {
     expect(fitNameTagFontPx(0)).toBe(NAME_TAG_FONT_PX);

@@ -594,14 +594,23 @@ export const NAME_TAG_Y_OFFSET = BODY_HEIGHT + TURRET_HEIGHT + 0.5; // May need 
 // long peer name never overflows its pill. Pinned by unit test.
 export const NAME_TAG_CANVAS_WIDTH = 512;
 export const NAME_TAG_CANVAS_HEIGHT = 128;
-export const NAME_TAG_WIDTH = 1.7; // world units (was 2.4)
-export const NAME_TAG_HEIGHT = NAME_TAG_WIDTH * (NAME_TAG_CANVAS_HEIGHT / NAME_TAG_CANVAS_WIDTH); // 0.425u, canvas aspect
-export const NAME_TAG_FONT_PX = 44; // canvas font size (was 56)
-export const NAME_TAG_FONT_WEIGHT = 600; // (was 700)
-export const NAME_TAG_TEXT_COLOR = '#3d4654'; // soft slate ink (was near-black #10151d)
-export const NAME_TAG_HALO_COLOR = 'rgba(255,255,255,0.5)'; // (was 0.85 alpha)
-export const NAME_TAG_HALO_LINE_WIDTH_PX = 6; // (was 10)
-export const NAME_TAG_MAX_OPACITY = 0.85; // peak sprite opacity (was 1)
+export const NAME_TAG_WIDTH = 1.3; // world units (was 2.4, then 1.7 — #29953614: QA @002970d lists nameplates as a P3 visual nit and the reference tanks carry NO labels; narrower than the hull now)
+export const NAME_TAG_HEIGHT = NAME_TAG_WIDTH * (NAME_TAG_CANVAS_HEIGHT / NAME_TAG_CANVAS_WIDTH); // 0.325u, canvas aspect
+export const NAME_TAG_FONT_PX = 40; // canvas font size (was 56, then 44)
+export const NAME_TAG_FONT_WEIGHT = 500; // medium (was 700 bold, then 600)
+export const NAME_TAG_TEXT_COLOR = '#5a6575'; // softer slate ink (was near-black #10151d, then #3d4654)
+export const NAME_TAG_HALO_COLOR = 'rgba(255,255,255,0.45)'; // (was 0.85 alpha, then 0.5)
+export const NAME_TAG_HALO_LINE_WIDTH_PX = 5; // (was 10, then 6)
+export const NAME_TAG_MAX_OPACITY = 0.7; // peak sprite opacity parked (was 1, then 0.85)
+// Tag while the tank is MOVING (QA P3 @002970d "nameplates clutter"): the
+// old local tag vanished outright while driving and the remote tag never
+// faded at all (hardcoded `visible` in RemoteTanks) — so moving remote
+// tanks shouted a full-opacity label forever. Now local + remote share
+// one moving state: dim to this fraction of peak instead of vanishing
+// (multiplayer ID still readable, no longer the loudest thing above the
+// hull). Pinned by unit test; PlayerNameTag also floors the dimmed
+// opacity so a tag mid-fade never pops.
+export const NAME_TAG_MOVING_OPACITY = 0.35; // fraction of NAME_TAG_MAX_OPACITY while moving
 export const NAME_TAG_MAX_TEXT_WIDTH_FRACTION = 0.88; // text may use at most this share of canvas width
 
 // Decluttered desktop HUD anchor (QA P3 @ca83ceb, last visual nit:
@@ -679,6 +688,21 @@ export function nameTagOpacity(ageSeconds: number, visible: boolean, fadeSeconds
  *  popping to the end value. */
 export function nameTagOpacityAt(changedAtSeconds: number, nowSecondsValue: number, visible: boolean, fadeSeconds: number = NAME_TAG_FADE_SECONDS): number {
   return nameTagOpacity(noticeAgeSeconds(changedAtSeconds, nowSecondsValue), visible, fadeSeconds);
+}
+
+/** Sprite opacity for a name tag frame: `baseOpacity` (0..1, from
+ *  nameTagOpacityAt — 1 parked / 0 driving) scaled so the settled
+ *  DRIVING state is NAME_TAG_MOVING_OPACITY (a dim ghost of the label,
+ *  not 0 = vanished) while the settled PARKED state stays full:
+ *  `moving + (parked-moving) * base`. The fade between the two still
+ *  rides NAME_TAG_FADE_SECONDS via baseOpacity, so start/stop eases
+ *  in place instead of popping. Invalid inputs clamp: non-finite
+ *  base -> 1 (parked, the safe legible end); out-of-range base clamps
+ *  to [0,1]; a poisoned moving fraction falls back to the default. */
+export function nameTagSpriteOpacity(baseOpacity: number, movingOpacity: number = NAME_TAG_MOVING_OPACITY): number {
+  const base = Number.isFinite(baseOpacity) ? Math.min(1, Math.max(0, baseOpacity)) : 1;
+  const dim = Number.isFinite(movingOpacity) ? Math.min(1, Math.max(0, movingOpacity)) : NAME_TAG_MOVING_OPACITY;
+  return dim + (1 - dim) * base;
 }
 
 /** How long a destroyed tank shrinks away (1 -> 0) and, on respawn, grows

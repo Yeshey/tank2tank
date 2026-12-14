@@ -935,6 +935,43 @@ export function startDiagnosticsLine(listenAddrs: readonly string[], dialOnly: b
 }
 
 /**
+ * BUG-35 classification (#29953675): does the relay peer's identify
+ * data advertise the circuit-relay HOP protocol? `@libp2p/circuit-
+ * relay-v2@4.2.20`'s `#createReservation` opens a stream on
+ * `/libp2p/circuit/relay/0.2.0/hop` (RELAY_V2_HOP_CODEC); when the
+ * relay does not speak it, `newStream` fails
+ * `UnsupportedProtocolError` and the reservation store POISONS the
+ * relay in its cuckoo filter for the node's life. DCUtR (`@libp2p/
+ * webrtc` private-to-private `initiateConnection`) ALWAYS needs hop
+ * too: it dials the circuit address via the circuit transport to
+ * open the signaling stream — a live relayed conn to the target
+ * only lets it SKIP that dial when both peers already hold
+ * reservations via the SAME relay path, which the no-hop prod Kubo
+ * never grants. So "no reservation + relay has no hop" = host:
+ * Kubo AutoNAT-Private (go-libp2p registers hop only on Public:
+ * `p2p/host/relaysvc/relay.go`); "no reservation + relay has hop" =
+ * client/reservation-timing. Pure (protocol list in, boolean out)
+ * + unit-tested; the caller reads protocols from the peerstore
+ * identify data (feature-detected — missing data reads 'unknown').
+ */
+export const RELAY_HOP_PROTOCOL = '/libp2p/circuit/relay/0.2.0/hop';
+export function relayAdvertisesHop(protocols: readonly string[] | undefined): boolean {
+  return protocols?.includes(RELAY_HOP_PROTOCOL) ?? false;
+}
+/**
+ * BUG-35 (#29953675): one-line classification for the upgrade-wait
+ * bail. `hop=no` ⇒ the relay cannot take reservations/DCUtR
+ * signaling at all (host no-hop — prod Kubo behind Oracle VCN NAT,
+ * AutoNAT Private; see MEMORY #29953673) and re-dialling can only
+ * poison the relay further; `hop=yes`/`unknown` ⇒ retry path is
+ * live (reservation pending / identify not yet landed). Pure.
+ */
+export function upgradeWaitLine(hopKnown: boolean, hop: boolean): string {
+  const cls = hop ? 'hop=yes' : hopKnown ? 'hop=no' : 'hop=unknown';
+  return `[netClient] upgrade waiting for relay reservation (no /p2p-circuit listen addr yet) ${cls}`;
+}
+
+/**
  * Transports to register for THIS browser (human mobile report
  * 2026-12-14: Safari has no `WebTransport` global). `@libp2p/
  * webtransport`'s `dialFilter` already returns [] without the
@@ -1183,8 +1220,22 @@ export function createNetClient(
       // cooldown so prod traces show WHY no upgrade dial fires
       // instead of an empty upgrade trace (QA BUG-31). Rate-limited
       // via the same claim map; NOT stamped by the gate itself.
+      // BUG-35 (#29953675): classify hop=no (host) vs hop=yes/
+      // unknown (retry live) from the relay's identify protocols so
+      // a GAP-1 trace self-classifies in one run. peerStore.get
+      // THROWS for unknown peers — the per-id catch keeps the log
+      // firing (as hop=unknown) instead of swallowing the classify.
       if (claimUpgradeAttempt(upgradeAttempts, peerIdStr, Date.now())) {
-        console.info('[netClient] upgrade waiting for relay reservation (no /p2p-circuit listen addr yet)');
+        const logWait = (hopKnown: boolean, hop: boolean) => console.info(upgradeWaitLine(hopKnown, hop));
+        const relayId = [...bootstrapPeerIds][0];
+        const parsedRelay = relayId ? peerIdFromAny(relayId) : undefined;
+        if (parsedRelay) {
+          void node.peerStore.get(parsedRelay)
+            .then((peer) => logWait(true, relayAdvertisesHop([...(peer.protocols ?? [])])))
+            .catch(() => logWait(false, false));
+        } else {
+          logWait(false, false);
+        }
       }
       return;
     }

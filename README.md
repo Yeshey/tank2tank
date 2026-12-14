@@ -75,7 +75,10 @@ and re-share blocks P2P (Helia/bitswap on the shared libp2p node).
 ## Test machines
 
 - **`skyloft`** (aarch64, this hosting target): Kubo online, Tailscale
-  Serve `:8451` (live/bootstrap), `:8452` (IPFS gateway), `:8453` (WSS swarm).
+  Serve `:8451` (live/bootstrap), `:8452` (IPFS gateway). (:8453 WSS is
+  reserved host-side but NOT served/advertised — removed from all three
+  bootstrap sources per QA BUG-21; re-add together if/when the host
+  serves it.)
 - **`hyrulecastle`** (`ssh yeshey@hyrulecastle`, x86_64, may be off overnight):
   real cross-NAT second browser peer for skyloft ↔ castle P2P tests —
   skip gracefully if unreachable.

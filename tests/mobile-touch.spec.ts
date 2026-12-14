@@ -77,6 +77,48 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
 
   await expectNonOverlappingHud(page, 390, 844);
 
+  // Portrait camera pull-back (#29953605): at 390x844 the fixed landscape
+  // offset's horizontal span collapses to ~10u (<2 maze cells) — probe
+  // showed ±6u lateral world points landed OFF-SCREEN. The rig must pull
+  // back along the same 45° ray until the live offset's horizontal span
+  // covers ≥24u, and world points 10u either side of the player along the
+  // camera-right ground axis must project INSIDE the viewport (with the
+  // mouse parked at centre so pan=0). Negative control: reverting the
+  // pull-back keeps scale 1 and these points land off-screen → FAIL.
+  await page.evaluate(() => { const w = window as unknown as { __tank2tankCamera?: unknown }; delete w.__tank2tankCamera; });
+  await page.mouse.move(195, 422); // centre: pan ~0
+  await expect.poll(async () => page.evaluate(() => {
+    const w = window as unknown as { __tank2tankCamera?: { pullback?: number } };
+    return w.__tank2tankCamera?.pullback ?? 0;
+  }), { timeout: 30_000 }).toBeGreaterThan(2);
+  const framing = await page.evaluate(() => {
+    const w = window as unknown as {
+      __tank2tankCamera?: { aspect: number; pullback: number; offset: number[]; pan: number[] };
+      __tank2tankProject?: (x: number, y: number, z: number) => { x: number; y: number; z: number };
+      __tank2tankPlayerPose?: () => { x: number; z: number } | null;
+    };
+    const pose = w.__tank2tankPlayerPose?.() ?? { x: 0, z: 0 };
+    const cam = w.__tank2tankCamera!;
+    // camera-right ground axis from the live offset (same derivation as
+    // cameraPanBasis.right): (oz, -ox)/|(ox,oz)|.
+    const gx = cam.offset[0], gz = cam.offset[2];
+    const gl = Math.hypot(gx, gz) || 1;
+    const rx = gz / gl, rz = -gx / gl;
+    const pts = [-10, 10].map((s) => {
+      const p = w.__tank2tankProject!(pose.x + rx * s, 0, pose.z + rz * s);
+      return { s, x: p.x, y: p.y };
+    });
+    return { aspect: cam.aspect, pts };
+  });
+  expect(framing.aspect, 'camera aspect diag mismatched viewport').toBeCloseTo(390 / 844, 2);
+  for (const p of framing.pts) {
+    expect(p.x, `world point ${p.s}u lateral projected off-screen (x=${p.x.toFixed(0)})`).toBeGreaterThan(0);
+    expect(p.x, `world point ${p.s}u lateral projected off-screen (x=${p.x.toFixed(0)})`).toBeLessThan(390);
+    expect(p.y, `world point ${p.s}u lateral projected off-screen (y=${p.y.toFixed(0)})`).toBeGreaterThan(0);
+    expect(p.y, `world point ${p.s}u lateral projected off-screen (y=${p.y.toFixed(0)})`).toBeLessThan(844);
+  }
+  expect(Math.abs(framing.pts[1].x - framing.pts[0].x)).toBeGreaterThan(200); // ≥24u span covers ≥half the viewport width
+
   const drive = await boxWhenReady(page, 'drive-stick'); const aim = await boxWhenReady(page, 'aim-stick'); const fireBtn = await boxWhenReady(page, 'fire-button');
 
   // Shell spy (same MutationObserver pattern as smoke.spec).

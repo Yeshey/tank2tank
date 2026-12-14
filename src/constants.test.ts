@@ -9,6 +9,13 @@ import {
   CAMERA_Y_OFFSET,
   CAMERA_Z_OFFSET,
   BASE_CAMERA_OFFSET,
+  CAMERA_DESIGN_ASPECT,
+  CAMERA_MIN_HORIZONTAL_SPAN,
+  CAMERA_PORTRAIT_MAX_PULLBACK,
+  cameraPullbackForAspect,
+  cameraOffsetForAspect,
+  TANK_FRAMING_HEIGHT,
+  tankFrameFraction,
   cameraViewMetrics,
   cameraViewHalfExtents,
   cameraPanBasis,
@@ -154,6 +161,50 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     expect(tankFraction).toBeGreaterThan(0.06);
     expect(tankFraction).toBeLessThan(0.18);
     expect(BASE_CAMERA_OFFSET.toArray()).toEqual([16, 22, 16]);
+  });
+
+  it('portrait pull-back restores a readable horizontal span without touching landscape (#29953605)', () => {
+    // Design framing at/above 16:9 is pixel-identical to the shipped rig:
+    // pullback floors at 1, offset is BASE_CAMERA_OFFSET itself.
+    expect(CAMERA_DESIGN_ASPECT).toBeCloseTo(16 / 9);
+    for (const aspect of [16 / 9, 21 / 9, 32 / 9, 4 / 3]) {
+      expect(cameraPullbackForAspect(aspect)).toBe(1);
+      expect(cameraOffsetForAspect(aspect).toArray()).toEqual(BASE_CAMERA_OFFSET.toArray());
+    }
+    // 390x844 portrait: the fixed offset's horizontal span collapses to
+    // ~10u (<2 cells); pull-back (~2.39x along the same 45° ray) restores
+    // >= CAMERA_MIN_HORIZONTAL_SPAN (~4 cells) while the tank proxy stays
+    // in the reference readability band's reachable range (>=5% of frame).
+    const portrait = 390 / 844;
+    const fixedSpan = cameraViewHalfExtents(portrait).horizontal * 2;
+    expect(fixedSpan).toBeGreaterThan(8);
+    expect(fixedSpan).toBeLessThan(14);
+    const scale = cameraPullbackForAspect(portrait);
+    expect(scale).toBeGreaterThan(2);
+    expect(scale).toBeLessThan(CAMERA_PORTRAIT_MAX_PULLBACK);
+    const off = cameraOffsetForAspect(portrait);
+    // Same ray: azimuth/elevation unchanged, distance scaled.
+    expect(cameraViewMetrics(off).azimuthDegrees).toBeCloseTo(45, 5);
+    expect(cameraViewMetrics(off).elevationDegrees).toBeCloseTo(cameraViewMetrics().elevationDegrees, 5);
+    expect(cameraViewMetrics(off).distance).toBeCloseTo(cameraViewMetrics().distance * scale, 3);
+    const wideSpan = cameraViewHalfExtents(portrait, off).horizontal * 2;
+    expect(wideSpan).toBeGreaterThanOrEqual(CAMERA_MIN_HORIZONTAL_SPAN - 1e-6);
+    expect(tankFrameFraction(off)).toBeGreaterThan(0.05);
+    expect(tankFrameFraction(off)).toBeLessThan(tankFrameFraction());
+    // Square-ish viewports pull back only as far as the span rule needs.
+    expect(cameraPullbackForAspect(1)).toBeGreaterThan(1);
+    expect(cameraPullbackForAspect(1)).toBeLessThan(scale);
+    // Invalid aspects never poison the rig.
+    for (const bad of [0, -1, NaN, Infinity, -Infinity]) {
+      expect(cameraPullbackForAspect(bad)).toBe(1);
+    }
+    expect(TANK_FRAMING_HEIGHT).toBeCloseTo(3.3, 5);
+    // Sun box follows the pulled offset so portrait shadows cover the
+    // widened footprint (half-extents from the pulled offset, +5 margin).
+    const { horizontal: ph, groundVertical: pv } = cameraViewHalfExtents(portrait, off);
+    const ext = sunShadowHalfExtentForAspect(portrait, off);
+    expect(ext).toBeGreaterThanOrEqual(Math.max(ph, pv) + 5);
+    expect(ext).toBeGreaterThan(sunShadowHalfExtentForAspect(portrait));
   });
 
   it('mouse-pan basis is azimuth-aware (45° diagonal) and preserves the legacy 0° basis', () => {

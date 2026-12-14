@@ -413,6 +413,49 @@ export function cameraPanBasis(offset: THREE.Vector3 = BASE_CAMERA_OFFSET): { ri
 }
 export const LOOK_AT_OFFSET = new THREE.Vector3(0, 0.2, 0); // Vertical offset for look-at target from tank base
 
+// Portrait/narrow (phone) viewports: the landscape-tuned 21.8u vertical
+// span is FOV-anchored, so at 390x844 (aspect ~0.46) the horizontal span
+// collapses to ~10u (<2 maze cells) — only a sliver of corridor ahead
+// is readable, whatever the 45° azimuth (probe #29953605: worldPoints
+// for ±6u lateral at portrait landed OFF-SCREEN at the fixed offset).
+// Reference framing is a *ground-area* promise, so narrow viewports
+// pull the camera back along the SAME 45° ray just enough to restore
+// a minimum horizontal span (CAMERA_MIN_HORIZONTAL_SPAN = 24u ≈ 4 maze
+// cells) — landscape at/above the design aspect (horizontal ≥38.8u)
+// needs scale ≤1 and stays pixel-identical to the shipped framing.
+// The 3x3 streamed blocks span ±72u and the sun box already grows
+// per-aspect, so no maze/shadow change covers the wider footprint
+// (ground half-extents at scale 2.4 ≈ 47u horiz / 38u vert in the
+// shadow camera's rotated frame — sunShadowHalfExtentForAspect keys
+// off cameraViewHalfExtents(off) so it follows the pulled offset).
+// Invalid aspect -> scale 1 (design framing).
+export const CAMERA_DESIGN_ASPECT = 16 / 9;
+export const CAMERA_MIN_HORIZONTAL_SPAN = 24;
+export const CAMERA_PORTRAIT_MAX_PULLBACK = 3.2;
+export function cameraPullbackForAspect(aspectRatio: number): number {
+  if (!Number.isFinite(aspectRatio) || !(aspectRatio > 0)) return 1;
+  // Horizontal span = verticalSpan × aspect × scale; solve for the
+  // scale that reaches CAMERA_MIN_HORIZONTAL_SPAN, floored at 1 (this
+  // depends only on the vertical span, so it stays FOV-consistent).
+  const scale = CAMERA_MIN_HORIZONTAL_SPAN / (aspectRatio * cameraViewMetrics().verticalSpanAtTank);
+  return Math.min(Math.max(scale, 1), CAMERA_PORTRAIT_MAX_PULLBACK);
+}
+/** BASE_CAMERA_OFFSET scaled along its own ray for `aspectRatio`
+ *  (fresh vector; azimuth/elevation unchanged, distance × pullback). */
+export function cameraOffsetForAspect(aspectRatio: number): THREE.Vector3 {
+  return BASE_CAMERA_OFFSET.clone().multiplyScalar(cameraPullbackForAspect(aspectRatio));
+}
+// Tank readability proxy for framing math (the convention the shipped
+// framing test already used): hull length + turret-to-muzzle stack.
+export const TANK_FRAMING_HEIGHT = BODY_DEPTH + BODY_HEIGHT + TURRET_HEIGHT; // 2.2 + 0.6 + 0.5 = 3.3u
+/** Tank height as a fraction of the visible vertical span at the tank
+ *  for a camera `offset` at `fovDegrees` — the reference's ~8-10%
+ *  readability band, usable at any aspect via cameraOffsetForAspect. */
+export function tankFrameFraction(offset: THREE.Vector3 = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV): number {
+  const { verticalSpanAtTank } = cameraViewMetrics(offset, fovDegrees);
+  return verticalSpanAtTank > 0 ? TANK_FRAMING_HEIGHT / verticalSpanAtTank : 0;
+}
+
 export const MIN_CAMERA_Z_OFFSET_FOR_FULL_PAN = 8.0; // Below this CZO, Z-pan will be scaled down.
 export const Z_PAN_SCALING_AT_MIN_CZO = 0.5;     // At CZO=0 (or very small), Z-pan is scaled by this (e.g., 50%)
 
@@ -458,18 +501,23 @@ export const SUN_SHADOW_FAR = 80;
  *  extreme frame edge are an accepted clip, not a reason to keep
  *  diluting shadow-map resolution for every aspect. */
 export const SUN_SHADOW_MAX_ASPECT = 32 / 9;
-/** Shadow half-extent the visible frame needs at `aspectRatio`:
+/** Shadow half-extent the visible frame needs at `aspectRatio` for
+ *  camera `offset` (default: the design offset):
  *  `SUN_SHADOW_HALF_EXTENT` at ordinary aspects, grown for wider
  *  viewports so wall/tank shadows still cover the frame corners
  *  (the horizontal ground half-extent at 32:9 is ~38.7u — past the
- *  static ±30u box, which silently clipped shadows there). Capped
- *  at SUN_SHADOW_MAX_ASPECT; an invalid aspect (≤0 / NaN / ±∞) falls
- *  back to the 16:9 design aspect. Always ≥ SUN_SHADOW_HALF_EXTENT. */
-export function sunShadowHalfExtentForAspect(aspectRatio: number): number {
+ *  static ±30u box, which silently clipped shadows there), and for
+ *  the portrait pull-back offset (SceneSetup passes
+ *  cameraOffsetForAspect(aspect) so a phone's wider footprint —
+ *  ground half-extents ≈47u/38u in the shadow camera's rotated frame
+ *  at 390x844 — stays covered). Capped at SUN_SHADOW_MAX_ASPECT;
+ *  an invalid aspect (≤0 / NaN / ±∞) falls back to the 16:9 design
+ *  aspect. Always ≥ SUN_SHADOW_HALF_EXTENT. */
+export function sunShadowHalfExtentForAspect(aspectRatio: number, offset: THREE.Vector3 = BASE_CAMERA_OFFSET): number {
   const designAspect = 16 / 9;
   const safeAspect = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : designAspect;
   const capped = Math.min(safeAspect, SUN_SHADOW_MAX_ASPECT);
-  const { horizontal, groundVertical } = cameraViewHalfExtents(capped);
+  const { horizontal, groundVertical } = cameraViewHalfExtents(capped, offset);
   return Math.max(SUN_SHADOW_HALF_EXTENT, Math.ceil(Math.max(horizontal, groundVertical) + 5));
 }
 export const SUN_SNAP = 1; // world-unit grid the sun rig snaps to

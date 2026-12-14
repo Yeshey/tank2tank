@@ -108,9 +108,12 @@ export interface NetClientOptions {
  * simultaneous HTTPS peers saw each other (remote=1). The `ws://` addr
  * stays as a fallback for HTTP/loopback origins (filtered out on secure
  * origins by `usableBootstrap`, below, so HTTPS pages never attempt a
- * blocked ws dial). The Tailscale :8453 WSS addr remains DROPPED (Serve
- * proxy 502s WSS upgrades to Kubo :4002, QA BUG-3).
- * Mirror: docs/deploy/bootstrap.json.
+ * blocked ws dial). The Tailscale :8453 WSS addr is the ZERO-EXPIRY
+ * fallback (no rotating certhash can expire it) — probed dead host-side
+ * 2026-12-14 (Serve 404s / on :8453; humanRequests records the fix)
+ * but kept listed so it works the moment the host serves it. Kept in
+ * sync with public/bootstrap.json (shipped inside the CID) —
+ * netClient.test.ts fails if the two drift (QA BUG-13).
  */
 export const DEFAULT_BOOTSTRAP: string[] = [
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
@@ -141,22 +144,44 @@ export function parseBootstrapJson(data: unknown): string[] {
   return [...new Set(out)];
 }
 
-/** Fetch live bootstrap.json (relative to this page, then one level up) so
- *  rotating Kubo WebTransport certhashes (14-day certs) are picked up
- *  dynamically instead of expiring hardcoded defaults. Short timeout;
- *  returns [] on any failure (caller falls back to DEFAULT_BOOTSTRAP). */
+/**
+ * QA BUG-13 (gate-blocking P2): every gateway peer used to probe TWO
+ * urls — `./bootstrap.json` (404, absent from the CID) then
+ * `../bootstrap.json` (400 from Kubo's gateway) — and a failed fetch()
+ * is logged by the browser as a console error, failing the strict
+ * zero-console-error E2E gate two runs running. Fix, all client-side:
+ *   1. `public/bootstrap.json` now ships INSIDE the pinned CID (vite
+ *      copies public/ -> dist/), so the one same-origin probe succeeds
+ *      from any /ipfs/<CID>/ or preview origin.
+ *   2. The `../` probe is gone (it can only 400 — nothing serves a
+ *      bootstrap at the parent of a CID root).
+ *   3. The result promise is cached for the session: a miss probes
+ *      once per page load, never repeatedly.
+ * The live :8451 dashboard bootstrap.json is NOT probed cross-port:
+ * it sends no Access-Control-Allow-Origin (probed 2026-12-14), so
+ * that fetch would CORS-error into the console — worse than no probe.
+ * Rotating certhashes refresh by re-pinning a build whose public/
+ * bootstrap.json carries current addrs (scripts/pin.sh) alongside the
+ * DEFAULT_BOOTSTRAP fallback. Short timeout; [] falls back.
+ */
+let dynamicBootstrapCache: Promise<string[]> | null = null;
+
 export async function fetchDynamicBootstrap(timeoutMs = 2500): Promise<string[]> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return [];
-  for (const rel of ['./bootstrap.json', '../bootstrap.json']) {
+  dynamicBootstrapCache ??= (async () => {
     try {
-      const url = new URL(rel, window.location.href).toString();
+      const url = new URL('./bootstrap.json', window.location.href).toString();
       const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-      if (!res.ok) continue;
-      const parsed = parseBootstrapJson(await res.json());
-      if (parsed.length > 0) return parsed;
-    } catch { /* try next / fall back */ }
-  }
-  return [];
+      if (!res.ok) return [];
+      return parseBootstrapJson(await res.json());
+    } catch { return []; }
+  })();
+  return dynamicBootstrapCache;
+}
+
+/** Test-only: drop the session cache so a fresh probe can be simulated. */
+export function __resetDynamicBootstrapCacheForTests(): void {
+  dynamicBootstrapCache = null;
 }
 
 /**

@@ -1,0 +1,10 @@
+{
+  "game": "tank2tank",
+  "topic": "tank2tank/v1",
+  "bootstrap": [
+    "/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ",
+    "/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ",
+    "/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ"
+  ],
+  "notes": "Shipped inside the pinned CID (vite copies public/ -> dist/). Single source of truth with DEFAULT_BOOTSTRAP in src/lib/netClient.ts — a unit test (netClient.test.ts) fails if the two drift. The :8453 WSS addr is the zero-expiry fallback (no rotating WebTransport certhash) but is currently dead host-side (Tailscale Serve returns 404 for it, probed 2026-12-14) — keep it listed so it works the moment the host serves it, usableBootstrap() drops plain ws:// on https origins meanwhile. Refresh this file whenever Kubo's addrs/certhashes change; every pin then carries fresh addrs."
+}

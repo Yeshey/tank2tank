@@ -870,9 +870,30 @@ export function defaultBrowserCapabilities(): BrowserCapabilities {
  * so it must never be emitted (see `circuitListenAddrs`). Pure +
  * unit-tested.
  */
-export function isCircuitListenUnderlayDialable(addr: string, caps: BrowserCapabilities): boolean {
-  if (/\/webtransport(\/|$)/.test(addr)) return caps.webTransport;
-  if (/\/webrtc-direct(\/|$)/.test(addr)) return caps.rtcPeerConnection;
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- caps kept for call-site signature (see body)
+export function isCircuitListenUnderlayDialable(addr: string, _caps: BrowserCapabilities): boolean {
+  // #29953673: capability ≠ dialability. Live probe (#29953673,
+  // scripts/listen-probe.mjs on hyrulecastle) proved `@libp2p/
+  // webtransport@6.0.50`'s browser `dialFilter` claims ZERO addrs
+  // even with the global present (live transport-manager check:
+  // `@libp2p/webtransport:0` for Kubo's WT bootstrap), and its
+  // `listenFilter()=[]` by design — so a WT-underlay circuit listen
+  // (`…/webtransport/…/p2p-circuit`) can NEVER complete its
+  // reservation from a browser, WT present or not. Failing trace at
+  // HEAD (prod-kubo.spec): both peers meshed via gossipsub yet
+  // `upgrade waiting for relay reservation (no /p2p-circuit listen
+  // addr yet)` forever — the WT circuit listen consumed the listen
+  // slot and never landed. Exclude WT-underlay circuit listens
+  // entirely (bare `/p2p-circuit` + `/webrtc` already cover relay
+  // discovery); ws/wss-underlay circuit listens (the :8453 WSS
+  // reservation, live-proven against Kubo) are the only specifics.
+  // webrtc-direct is the same class: browser `listenFilter()=[]` by
+  // design (dial-only), so a circuit listen over it can never reserve
+  // from a browser either. `_caps` kept for the call-site signature
+  // (all five capability legs pass it); the WT/RTCDIRECT legs are now
+  // unconditionally undialable-in-browser regardless of the global.
+  if (/\/webtransport(\/|$)/.test(addr)) return false;
+  if (/\/webrtc-direct(\/|$)/.test(addr)) return false;
   if (/\/(wss|ws)(\/|$)/.test(addr)) return true;
   return false;
 }

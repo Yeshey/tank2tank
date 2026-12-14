@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -176,10 +176,14 @@ describe('claimHitSeq (#29953665 duplicate-hit-claim dedup)', () => {
     expect(claimHitSeq(seen, VICTIM, SHOOTER, 10)).toBe(true); // reversed roles: distinct claim
   });
 
-  it('legacy unstamped claims (seq undefined) stay admitted, stamped dups still drop', () => {
+  it('legacy unstamped claims (seq undefined) stay admitted here, stamped dups still drop', () => {
+    // claimHitSeq itself has no identity for an unstamped claim, so it
+    // admits unconditionally; the BOUNDARY routes undefined seq to
+    // claimLegacyHitSeq (windowed) — pinned in the block below. This
+    // pin keeps the stamped path honest when the two are mixed.
     const seen: HitSeqTracker = new Map();
     expect(claimHitSeq(seen, SHOOTER, VICTIM, undefined)).toBe(true);
-    expect(claimHitSeq(seen, SHOOTER, VICTIM, undefined)).toBe(true); // no identity to dedup on
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, undefined)).toBe(true); // no identity to dedup on (see claimLegacyHitSeq)
     expect(claimHitSeq(seen, SHOOTER, VICTIM, 3)).toBe(true);
     expect(claimHitSeq(seen, SHOOTER, VICTIM, 3)).toBe(false);
   });
@@ -204,6 +208,56 @@ describe('claimHitSeq (#29953665 duplicate-hit-claim dedup)', () => {
     const key = `${canonicalPeerId(SHOOTER)}\u0000${canonicalPeerId(VICTIM)}`;
     expect(seen.get(key)?.size).toBe(MAX_REMEMBERED_FIRE_SEQS_PER_PEER);
     expect(claimHitSeq(seen, SHOOTER, VICTIM, MAX_REMEMBERED_FIRE_SEQS_PER_PEER + 3)).toBe(false);
+  });
+});
+
+// Current GameScene publishers emit NO seq on hit claims (the impact-
+// site stamp is a Lane-1 change that never landed), so the exact seq
+// dedup above was a dead letter live: one shot delivered over both
+// legs dealt 2xSHELL_DAMAGE (100 -> 32, firstHitDelta=68 reproduced at
+// HEAD by tests/p2p.spec.ts). claimLegacyHitSeq windows unstamped
+// claims by time: a publisher cannot land a second distinct shot
+// inside its 0.38s cooldown, so a repeat inside the window cannot be
+// a distinct shot. Default gap 1000ms (>2.6x cooldown, < 2.2s shell life).
+describe('claimLegacyHitSeq (#29953666 unstamped-claim window dedup)', () => {
+  const SHOOTER = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const VICTIM = '12D3KooWQ9fGcS3xV5mN7pR2tY8wZ4aB6cD1eF3gH5jK7mN9pQ2rS4tU';
+  const OTHER_VICTIM = '12D3KooWOtherVictimForTestsOnly000000000000000000000002';
+
+  it('pins the window: >2.6x the 0.38s fire cooldown, below the 2.2s shell life', () => {
+    expect(LEGACY_HIT_CLAIM_MIN_GAP_MS).toBeGreaterThan(380 * 2.6);
+    expect(LEGACY_HIT_CLAIM_MIN_GAP_MS).toBeLessThan(2200);
+  });
+
+  it('first claim admitted; immediate re-delivery dropped; next legitimate shot admitted', () => {
+    const seen: LegacyHitTracker = new Map();
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, 10_000)).toBe(true);
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, 10_300)).toBe(false); // relay-leg duplicate of the same claim
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, 10_999)).toBe(false); // still inside the window
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, 11_000)).toBe(true); // next distinct shot (>cooldown + flight)
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, 11_050)).toBe(false); // its duplicate drops too
+  });
+
+  it('window is per (shooter, victim) and anchored to ADMITTED claims only', () => {
+    const seen: LegacyHitTracker = new Map();
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, 0)).toBe(true);
+    expect(claimLegacyHitSeq(seen, SHOOTER, OTHER_VICTIM, 100)).toBe(true); // different victim: distinct claim
+    expect(claimLegacyHitSeq(seen, VICTIM, SHOOTER, 100)).toBe(true); // reversed roles: distinct claim
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, 500)).toBe(false); // dropped: does NOT re-anchor the window
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, 1000)).toBe(true); // 1000ms after the ADMITTED claim at t=0
+  });
+
+  it('canonicalises ids and fails closed on garbage clock/ids/gap', () => {
+    const seen: LegacyHitTracker = new Map();
+    const cidForm = CID.createV1(0x72, peerIdFromString(SHOOTER).toMultihash()).toString();
+    expect(claimLegacyHitSeq(seen, cidForm, VICTIM, 5_000)).toBe(true);
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, 5_100)).toBe(false); // CID duplicate still dedupes
+    expect(claimLegacyHitSeq(seen, '', VICTIM, 9_000)).toBe(false);
+    expect(claimLegacyHitSeq(seen, SHOOTER, '', 9_000)).toBe(false);
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, NaN)).toBe(false);
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, Infinity)).toBe(false);
+    expect(claimLegacyHitSeq(seen, SHOOTER, VICTIM, 9_000, -1)).toBe(false);
+    expect(claimLegacyHitSeq(seen, SHOOTER, OTHER_VICTIM, 9_000)).toBe(true); // garbage never claimed a slot
   });
 });
 

@@ -23,7 +23,7 @@ import type { WallBox } from '../lib/maze';
 import {
   USE_ORTHOGRAPHIC_CAMERA, ORTHO_CAMERA_ZOOM, BASE_CAMERA_OFFSET, CAMERA_FOV, ORTHO_NEAR_CLIP, ORTHO_FAR_CLIP,
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
-  TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, pruneTreads, shouldDropTread,
+  TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, TREAD_MARK_Y, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
   pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, type KillFeedEntry,
 } from '../constants';
@@ -47,8 +47,8 @@ interface DummyDef {
 }
 
 const DUMMIES: DummyDef[] = [
-  { key: 'dummy-orange', name: 'Range Orange', color: PLAYER_COLORS[1], position: [18, 0.5, 3] },
-  { key: 'dummy-green', name: 'Range Green', color: PLAYER_COLORS[2], position: [9, 0.5, -10] },
+  { key: 'dummy-orange', name: 'Range Orange', color: PLAYER_COLORS[1], position: [18, TANK_GROUND_Y, 3] },
+  { key: 'dummy-green', name: 'Range Green', color: PLAYER_COLORS[2], position: [9, TANK_GROUND_Y, -10] },
 ];
 
 // Keys whose shells are simulated LOCALLY on this peer (BUG-32 guard):
@@ -372,7 +372,7 @@ export function GameScene({ playerName }: GameSceneProps) {
     const ref = key === localKey ? tankRef.current : dummyRefs.current.get(key);
     if (ref?.rigidBody) {
       const spawn: [number, number, number] =
-        key === localKey ? [0, 0.5, 0] : (DUMMIES.find((d) => d.key === key)?.position ?? [0, 0.5, 0]);
+        key === localKey ? SPAWN_POSITION : (DUMMIES.find((d) => d.key === key)?.position ?? SPAWN_POSITION);
       ref.rigidBody.setTranslation({ x: spawn[0], y: spawn[1], z: spawn[2] }, true);
       ref.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
       ref.rigidBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -647,7 +647,7 @@ export function GameScene({ playerName }: GameSceneProps) {
             const yaw = tank.getHullYaw();
             const id = treadId.current++;
             const bornAt = state.clock.elapsedTime;
-            setTreads((t) => [...t.slice(-(TREAD_MARK_MAX - 1)), { id, position: [p.x, 0.02, p.z], yaw, bornAt }]);
+            setTreads((t) => [...t.slice(-(TREAD_MARK_MAX - 1)), { id, position: [p.x, TREAD_MARK_Y, p.z], yaw, bornAt }]);
           }
         } else if (speed <= TREAD_MARK_MIN_SPEED) {
           // Parked: reset the anchor so resuming motion drops a fresh mark
@@ -715,7 +715,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         <Physics gravity={[0, -9.81, 0]}>
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
-            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={[0, 0.5, 0]} groundPlaneRef={groundPlaneRef} dead={!alive} />
+            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} />
             {DUMMIES.map((d) => (
               <Tank
                 key={d.key}

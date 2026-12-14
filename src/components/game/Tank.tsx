@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
 import { useTurretAiming } from '../../hooks/useTurretAiming';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, destroyedScaleAt, nowSeconds } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds } from '../../constants';
 
 export interface TankRef {
   rigidBody: RapierRigidBody | null;
@@ -41,7 +41,7 @@ const _q = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export const Tank = forwardRef<TankRef, TankProps>(
-  ({ name = 'Tank', color = TANK_HULL_COLOR, position = [0, 0.5, 0], groundPlaneRef, dummy = false, turretSpeed = 0.35, dead = false }, ref) => {
+  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false }, ref) => {
     const rigidBodyRef = useRef<RapierRigidBody>(null);
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);
@@ -96,7 +96,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
       // until the fighters-state flip lands the same tick).
       if (dead && !parkedRef.current) {
         parkedRef.current = true;
-        rb.setTranslation({ x: 0, y: -100, z: 0 }, true);
+        rb.setTranslation({ x: 0, y: DEAD_TANK_PARK_Y, z: 0 }, true);
         rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
         rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
       } else if (!dead && parkedRef.current) {
@@ -104,7 +104,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         // Restore to the spawn `position` prop — the same point
         // GameScene.respawn teleports the body to, so the two writes agree.
         const [px, py, pz] = Array.isArray(position) ? position : [position.x, position.y, position.z];
-        rb.setTranslation({ x: px ?? 0, y: py ?? 0.5, z: pz ?? 0 }, true);
+        rb.setTranslation({ x: px ?? 0, y: py ?? TANK_GROUND_Y, z: pz ?? 0 }, true);
         rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
         rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
       }
@@ -112,7 +112,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         updateMovement(delta);
         updateAiming(delta);
       } else if (!dead && turretRef.current) {
-        turretRef.current.rotation.y = Math.sin(state.clock.elapsedTime * turretSpeed) * 0.9;
+        turretRef.current.rotation.y = Math.sin(state.clock.elapsedTime * turretSpeed) * DUMMY_TURRET_SWEEP_AMPLITUDE;
       }
       const g = visualGroupRef.current;
       if (g) {
@@ -127,9 +127,9 @@ export const Tank = forwardRef<TankRef, TankProps>(
         ref={rigidBodyRef}
         colliders={false}
         position={position}
-        mass={50}
-        linearDamping={0.5}
-        angularDamping={0.8}
+        mass={TANK_BODY_MASS}
+        linearDamping={TANK_LINEAR_DAMPING}
+        angularDamping={TANK_ANGULAR_DAMPING}
         enabledRotations={[false, true, false]}
         ccd={true}
         userData={{ type: 'tank', name }}
@@ -138,7 +138,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
           <PlayerNameTag name={name} visible={!isMoving && !dead} />
         </TankModel>
         <CuboidCollider
-          args={[BODY_WIDTH / 2 + 0.12, BODY_HEIGHT / 2, BODY_DEPTH / 2]}
+          args={[BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD, BODY_HEIGHT / 2, BODY_DEPTH / 2]}
           position={[0, COLLIDER_Y_OFFSET, 0]}
         />
       </RigidBody>

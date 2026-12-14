@@ -49,7 +49,8 @@ export const BARREL_COLOR = '#3c434c';
 export const MUZZLE_BORE_COLOR = '#0b0d10';
 export const BARREL_RADIUS = 0.11;
 export const BARREL_LENGTH = 0.95;
-export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - 0.12);
+export const BARREL_EMBED_DEPTH = 0.12; // barrel rear sinks this far into the turret box
+export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH);
 
 // --- Wheel Dimensions (New) ---
 export const WHEEL_RADIUS = 0.25;
@@ -63,6 +64,7 @@ export const WHEEL_X_OFFSET = BODY_WIDTH / 2; // Position wheels at the edge of 
 export const TREAD_LENGTH = 1.95;
 export const TREAD_HEIGHT = 0.42;
 export const TREAD_THICKNESS = 0.3;
+export const TREAD_CENTER_INSET = 0.04; // tread/wheel centre sits this far in from the hull-half edge
 // Road-wheel legibility (QA P3 @0c27431: "charcoal treads read as solid
 // slab — 5 wheels not discernible at gameplay zoom"). In the reference
 // the wheels are PALE discs with a dark hub on the charcoal tread slab;
@@ -75,7 +77,8 @@ export const TREAD_COLOR = '#2b2f36';
 export const WHEEL_COLOR = '#c9ced6';
 export const WHEEL_HUB_COLOR = '#3a4048';
 export const WHEEL_HUB_RADIUS = WHEEL_RADIUS * 0.45;
-export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + 0.04;
+export const WHEEL_HUB_PROTRUSION = 0.04; // hub cap stands this proud of the wheel disc face
+export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION;
 export const PLAYER_COLORS = ['#5dade2', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3'];
 
 // --- Combat ---
@@ -227,6 +230,27 @@ export const MUZZLE_BORE_RADIUS_FACTOR = 0.62;
 export const MUZZLE_BORE_THICKNESS = 0.02;
 export const MUZZLE_BORE_SEGMENTS = 16;
 export const MUZZLE_BORE_INSET = 0.005;
+
+// Tank physics / placement single-source (#29953644 Lane 1, continuation of
+// #29953622-43): Tank/TankModel/GameScene still restated these tuning values
+// privately — collider half-width pad, body mass + damping, dummy turret
+// sweep, dead-park depth, spawn point, turret box factors, tread/wheel
+// lateral inset + drop. Byte-identical; SPAWN_POSITION aliases TANK_GROUND_Y
+// (the same y RemoteWorld poses sit at) so a spawn-height retune cannot
+// drift the physics spawn from the kinematic remote height. Gravity
+// [0,-9.81,0] stays inline in GameScene deliberately (documented physical
+// constant, not a restated game-tuning value).
+export const TURRET_WIDTH_FACTOR = 1.7;
+export const TURRET_DEPTH_FACTOR = 2.1;
+export const TANK_COLLIDER_HALF_WIDTH_PAD = 0.12;
+export const TANK_BODY_MASS = 50;
+export const TANK_LINEAR_DAMPING = 0.5;
+export const TANK_ANGULAR_DAMPING = 0.8;
+export const DUMMY_TURRET_SWEEP_SPEED = 0.35;
+export const DUMMY_TURRET_SWEEP_AMPLITUDE = 0.9;
+export const DEAD_TANK_PARK_Y = -100;
+export const SPAWN_POSITION: [number, number, number] = [0, TANK_GROUND_Y, 0];
+export const TREAD_Y_DROP = 0.02; // tread slab sits this far below the wheel-centre line
 
 interface BurstLifetime { bornAt: number }
 
@@ -412,7 +436,7 @@ export const TREAD_MARK_LENGTH = 0.75; // slightly > spacing so consecutive drop
 export const TREAD_MARK_Y = 0.02; // just above the floor/grid
 // (internal-only since #29953634: de-exported — pruneTreads' generic is
 // the only consumer; nothing outside this file ever named it.)
-const TREAD_MARK_LATERAL_OFFSET = BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - 0.04; // tread-box centre (TankModel)
+const TREAD_MARK_LATERAL_OFFSET = BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - TREAD_CENTER_INSET; // tread-box centre (TankModel)
 
 interface TreadLifetime { bornAt: number }
 

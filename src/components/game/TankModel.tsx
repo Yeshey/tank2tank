@@ -14,6 +14,7 @@ import {
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
+  TURRET_WIDTH_FACTOR, TURRET_DEPTH_FACTOR, TREAD_CENTER_INSET, TREAD_Y_DROP,
 } from '../../constants';
 
 interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
@@ -43,7 +44,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
           <RoundedBox
             args={[TREAD_THICKNESS, TREAD_HEIGHT, TREAD_LENGTH]}
             radius={TREAD_EDGE_RADIUS} smoothness={TREAD_SMOOTHNESS}
-            position={[side * (BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - 0.04), WHEEL_Y_OFFSET - 0.02, 0]}
+            position={[side * (BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - TREAD_CENTER_INSET), WHEEL_Y_OFFSET - TREAD_Y_DROP, 0]}
             castShadow receiveShadow
           >
             <meshStandardMaterial color={TREAD_COLOR} metalness={TREAD_METALNESS} roughness={TREAD_ROUGHNESS} />
@@ -52,7 +53,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             // Ref: pale disc + dark hub cap on the charcoal tread. Both
             // cylinders share the wheel centre (hub thicker, so its cap
             // protrudes past the disc face and reads at overview zoom).
-            <group key={`${side}-${z}`} position={[side * (WHEEL_X_OFFSET + TREAD_THICKNESS - 0.02), WHEEL_Y_OFFSET, z]} rotation={[0, 0, Math.PI / 2]}>
+            <group key={`${side}-${z}`} position={[side * (WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET), WHEEL_Y_OFFSET, z]} rotation={[0, 0, Math.PI / 2]}>
               <mesh castShadow>
                 <cylinderGeometry args={[WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_SEGMENTS]} />
                 <meshStandardMaterial color={WHEEL_COLOR} metalness={WHEEL_METALNESS} roughness={WHEEL_ROUGHNESS} />
@@ -69,7 +70,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       {/* Turret + barrel with hollow muzzle */}
       <group ref={turretRef} position={[0, TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET]}>
         <RoundedBox
-          args={[TURRET_RADIUS * 1.7, TURRET_HEIGHT, TURRET_RADIUS * 2.1]}
+          args={[TURRET_RADIUS * TURRET_WIDTH_FACTOR, TURRET_HEIGHT, TURRET_RADIUS * TURRET_DEPTH_FACTOR]}
           radius={TURRET_EDGE_RADIUS} smoothness={TURRET_SMOOTHNESS}
           castShadow receiveShadow
         >

@@ -30,6 +30,26 @@ import {
   FIRE_BUTTON_BACKGROUND_COLOR,
   FIRE_BUTTON_BORDER_COLOR,
   FIRE_BUTTON_BOX_SHADOW,
+  BARREL_EMBED_DEPTH,
+  WHEEL_HUB_PROTRUSION,
+  TREAD_CENTER_INSET,
+  TURRET_WIDTH_FACTOR,
+  TURRET_DEPTH_FACTOR,
+  TANK_COLLIDER_HALF_WIDTH_PAD,
+  TANK_BODY_MASS,
+  TANK_LINEAR_DAMPING,
+  TANK_ANGULAR_DAMPING,
+  DUMMY_TURRET_SWEEP_SPEED,
+  DUMMY_TURRET_SWEEP_AMPLITUDE,
+  DEAD_TANK_PARK_Y,
+  SPAWN_POSITION,
+  TREAD_Y_DROP,
+  BARREL_Z_OFFSET,
+  TURRET_RADIUS,
+  BARREL_LENGTH,
+  TANK_GROUND_Y,
+  BODY_WIDTH,
+  TREAD_THICKNESS,
   MINIMAP_BLIP_STROKE_COLOR,
   MINIMAP_BOX_SHADOW,
   HUD_PILL_TEXT_COLOR,
@@ -1940,5 +1960,66 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     expect(ss).not.toMatch(/\[0, -0\.1, 0\]/);
     expect(ss).not.toMatch(/\[0, -0\.05, 0\]/);
     expect(ss).not.toMatch(/^ *0\.1, \/\/ Keep thickness/m);
+  });
+});
+
+describe('tank physics/placement single-source (#29953644 Lane 1)', () => {
+  it('literals are byte-identical to the former private values', () => {
+    expect(BARREL_EMBED_DEPTH).toBe(0.12);
+    expect(BARREL_Z_OFFSET).toBeCloseTo(-(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH), 12);
+    expect(WHEEL_HUB_PROTRUSION).toBe(0.04);
+    expect(WHEEL_HUB_THICKNESS).toBe(WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION);
+    expect(TREAD_CENTER_INSET).toBe(0.04);
+    expect(TURRET_WIDTH_FACTOR).toBe(1.7);
+    expect(TURRET_DEPTH_FACTOR).toBe(2.1);
+    expect(TANK_COLLIDER_HALF_WIDTH_PAD).toBe(0.12);
+    expect(TANK_BODY_MASS).toBe(50);
+    expect(TANK_LINEAR_DAMPING).toBe(0.5);
+    expect(TANK_ANGULAR_DAMPING).toBe(0.8);
+    expect(DUMMY_TURRET_SWEEP_SPEED).toBe(0.35);
+    expect(DUMMY_TURRET_SWEEP_AMPLITUDE).toBe(0.9);
+    expect(DEAD_TANK_PARK_Y).toBe(-100);
+    expect(TREAD_Y_DROP).toBe(0.02);
+    // spawn aliases the remote-pose ground height — one height, two surfaces
+    expect(SPAWN_POSITION).toEqual([0, TANK_GROUND_Y, 0]);
+    expect(SPAWN_POSITION[1]).toBe(0.5);
+    // tread-mark lateral centre derives from the same inset the tread box uses
+    const [l0, r0] = treadPairPositions(10, 20, 0);
+    expect(r0[0] - 10).toBeCloseTo(BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - TREAD_CENTER_INSET, 12);
+    expect((l0[0] + r0[0]) / 2).toBeCloseTo(10, 12); // strips straddle the hull centreline
+  });
+  it('Tank/TankModel/GameScene consume the names — no raw literals left (#29953644)', () => {
+    const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    const tk = read('src/components/game/Tank.tsx');
+    for (const n of ['TANK_COLLIDER_HALF_WIDTH_PAD', 'TANK_BODY_MASS', 'TANK_LINEAR_DAMPING', 'TANK_ANGULAR_DAMPING', 'DUMMY_TURRET_SWEEP_SPEED', 'DUMMY_TURRET_SWEEP_AMPLITUDE', 'DEAD_TANK_PARK_Y', 'SPAWN_POSITION']) {
+      expect(tk, `Tank must consume ${n}`).toContain(n);
+    }
+    expect(tk).not.toMatch(/mass=\{50\}/);
+    expect(tk).not.toMatch(/linearDamping=\{0\.5\}/);
+    expect(tk).not.toMatch(/angularDamping=\{0\.8\}/);
+    expect(tk).not.toMatch(/turretSpeed = 0\.35/);
+    expect(tk).not.toMatch(/\* 0\.9(?![0-9])/);
+    expect(tk).not.toMatch(/y: -100/);
+    expect(tk).not.toMatch(/BODY_WIDTH \/ 2 \+ 0\.12/);
+    expect(tk).not.toMatch(/\[0, 0\.5, 0\]/);
+    const tm = read('src/components/game/TankModel.tsx');
+    for (const n of ['TURRET_WIDTH_FACTOR', 'TURRET_DEPTH_FACTOR', 'TREAD_CENTER_INSET', 'TREAD_Y_DROP']) {
+      expect(tm, `TankModel must consume ${n}`).toContain(n);
+    }
+    expect(tm).not.toMatch(/TURRET_RADIUS \* 1\.7/);
+    expect(tm).not.toMatch(/TURRET_RADIUS \* 2\.1/);
+    expect(tm).not.toMatch(/- 0\.04\)/);
+    expect(tm).not.toMatch(/WHEEL_Y_OFFSET - 0\.02/);
+    const gs = read('src/components/GameScene.tsx');
+    for (const n of ['SPAWN_POSITION', 'TREAD_MARK_Y']) {
+      expect(gs, `GameScene must consume ${n}`).toContain(n);
+    }
+    expect(gs).not.toMatch(/\[18, 0\.5, 3\]/);
+    expect(gs).not.toMatch(/\[9, 0\.5, -10\]/);
+    expect(gs).not.toMatch(/\[0, 0\.5, 0\]/);
+    expect(gs).not.toMatch(/p\.x, 0\.02, p\.z/);
+    const c = read('src/constants.ts');
+    expect(c).not.toMatch(/WHEEL_THICKNESS \+ 0\.04;/);
+    expect(c).not.toMatch(/BARREL_LENGTH \/ 2 - 0\.12\)/);
   });
 });

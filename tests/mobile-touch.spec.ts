@@ -1118,3 +1118,76 @@ test.describe('mobile 844x390 entry screen', () => {
     expect(real, real.join('\n')).toEqual([]);
   });
 });
+
+// MID-SCREEN floating spawn (#29953646, human directive 2026-12-14:
+// "touch anywhere in their screen half spawns the stick"). Before
+// this slice the zones were 176/148px bottom bands, so a thumb at
+// mid-arena (y=380 on 390x844 — the natural place once the camera
+// pulls back) hit NOTHING. Now the zone is full-height and the
+// spawned origin clamps just below the lifted HUD row: the stick
+// must visibly spawn there (base top >= hint bottom edge), clear
+// radar/HP/scoreboard/hint while deflected, drive the tank, and
+// release despawn. Screen-relative drive is re-proven from this
+// mid-screen spawn (stick-up from a y=380 origin, same early-window
+// up-screen contract as the corner tests).
+test('mobile 390x844 mid-screen thumb spawns floating stick below HUD and drives', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+  await page.getByPlaceholder('Tank Commander').fill('MidTank');
+  await page.getByRole('button', { name: 'Start Game' }).tap();
+  await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+  const poseOf = () => page.evaluate(() => {
+    const w = window as unknown as {
+      __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+      __tank2tankCamera?: { offset: number[] };
+    };
+    return { p: w.__tank2tankPlayerPose?.() ?? null, off: w.__tank2tankCamera?.offset ?? null };
+  });
+  await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+  const before = await poseOf();
+  // Mid-arena thumb on the LEFT half (x=90, y=380): inside the old
+  // dead zone (176px band top was y=668). Deflect straight up.
+  await touch([{ id: 100, x: 90, y: 380 }], 'touchStart');
+  await touch([{ id: 100, x: 90, y: 332 }], 'touchMove');
+  await expect.poll(() => page.evaluate(() => {
+    const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean } } }).__tank2tankTouchInput;
+    return t ? t.drive.active : false;
+  }), { timeout: 5_000 }).toBe(true);
+  // Spawned base: clamped just below the lifted HUD row — centre must
+  // be at/below the hint bottom edge (844-240=604 + base/2 inset is
+  // handled inside; assert base TOP clears the live hint box) and
+  // far above the idle corner ghost (the old band could never spawn
+  // a base this high).
+  const spawned = await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="drive-stick"]');
+    const hint = document.querySelector('[data-testid="controls-hint-pill"]');
+    if (!el || !hint) return null;
+    const r = el.getBoundingClientRect(); const h = hint.getBoundingClientRect();
+    return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, top: r.top, hintBottom: h.bottom };
+  });
+  expect(spawned, 'drive stick missing after mid-screen touch').not.toBeNull();
+  expect(spawned!.top, `mid-screen spawn covers the hint row (stick top ${spawned!.top.toFixed(0)} vs hint bottom ${spawned!.hintBottom.toFixed(0)})`).toBeGreaterThanOrEqual(spawned!.hintBottom - 1);
+  expect(spawned!.cy, `mid-screen thumb did not spawn a floating stick (centre y=${spawned!.cy.toFixed(0)}; idle ghost ~716, clamped spawn ~672)`).toBeLessThan(700);
+  await expectFloatingSticksClearHud(page);
+  await page.waitForTimeout(1500);
+  const after = await poseOf();
+  expect(after.p && after.off, 'mid-screen pose/camera missing').toBeTruthy();
+  const dx = after.p!.x - before.p!.x;
+  const dz = after.p!.z - before.p!.z;
+  const travel = Math.hypot(dx, dz);
+  const gl = Math.hypot(after.off![0], after.off![2]) || 1;
+  const alongUp = dx * (-after.off![0] / gl) + dz * (-after.off![2] / gl);
+  expect(travel, `tank barely moved from mid-screen spawn (travel=${travel.toFixed(2)}u)`).toBeGreaterThan(2);
+  expect(alongUp, `mid-screen stick-up did not drive up-screen (alongUp=${alongUp.toFixed(2)} travel=${travel.toFixed(2)})`).toBeGreaterThan(0.5 * travel);
+  await page.screenshot({ path: 'test-results/mobile-mid-screen-spawn-390x844.png' });
+  await touch([{ id: 100, x: 90, y: 332 }], 'touchEnd');
+  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  expect(real, real.join('\n')).toEqual([]);
+});

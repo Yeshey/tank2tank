@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { touchInput, resetTouchInput } from '../../helpers/touchInput';
-import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_BASE_PX, TOUCH_STICK_TRAVEL_PX, TOUCH_KNOB_PX, TOUCH_FIRE_BUTTON_PX, TOUCH_STICK_LABEL_COLOR, FIRE_BUTTON_TEXT_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BORDER_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
+import { touchStickVector, touchFireHeld, touchFiring, clampFloatingStickOrigin, floatingStickMinOriginY, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_BASE_PX, TOUCH_STICK_TRAVEL_PX, TOUCH_KNOB_PX, TOUCH_FIRE_BUTTON_PX, TOUCH_STICK_LABEL_COLOR, FIRE_BUTTON_TEXT_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BORDER_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
 
 /**
  * Floating multi-touch twin thumbsticks + FIRE button (human playtest
@@ -8,13 +8,17 @@ import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX, TOUC
  * exactly on the 128px bases, and stick-up fought the 45 deg camera).
  *
  * - FLOATING origin: each stick owns a transparent ZONE covering its
- *   screen half's bottom band (TOUCH_FLOAT_ZONE_PX). A pointer-down
- *   anywhere in the zone spawns the stick base at the thumb; the knob
- *   follows relative displacement from that origin; release despawns
- *   back to the idle corner ghost (a resting landmark, and the
- *   `data-testid` box E2E geometry asserts against at rest). The
- *   zone captures its pointerId, so moves outside the band still
- *   steer, and both thumbs work simultaneously, independently.
+ *   WHOLE screen half, full height (#29953646 — touch anywhere in
+ *   the half spawns it, incl. mid-arena thumbs; the old 176/148px
+ *   bottom band silently ignored a high thumb). The spawned origin
+ *   is clamped below the lifted HUD row (clampFloatingStickOrigin /
+ *   floatingStickMinOriginY) so the deflected base never covers
+ *   radar/HP/hint; the knob follows relative displacement from that
+ *   origin and release despawns back to the idle corner ghost (a
+ *   resting landmark, and the `data-testid` box E2E geometry asserts
+ *   against at rest). The zone captures its pointerId, so moves
+ *   outside the zone still steer, and both thumbs work
+ *   simultaneously, independently.
  * - LEFT stick: drive, SCREEN-relative (stick-up = up-screen at the
  *   45 deg camera via cameraPanBasis — see screenRelativeDriveAxes;
  *   the hook converts, this file only reports screen deflection).
@@ -47,11 +51,14 @@ interface StickProps {
    *  (128/52 portrait, 96/38 short landscape) */
   basePx?: number;
   travelPx?: number;
-  /** bottom-band height (px) of this stick's floating zone */
+  /** height (px) of this stick's floating zone (full screen height) */
   zonePx?: number;
+  /** lowest lifted-HUD bottom edge as a bottom offset; spawned origins
+   *  clamp below it (see clampFloatingStickOrigin) */
+  hudClearBottomPx?: number;
 }
 
-function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx = STICK_RADIUS_PX, zonePx = TOUCH_FLOAT_ZONE_PX }: StickProps) {
+function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx = STICK_RADIUS_PX, zonePx = TOUCH_FLOAT_ZONE_PX, hudClearBottomPx }: StickProps) {
   const knobPx = Math.round((KNOB_PX / BASE_PX) * basePx);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const [active, setActive] = useState(false);
@@ -85,13 +92,16 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   const handleDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pointerIdRef.current !== null) return; // already owned by another finger
     pointerIdRef.current = e.pointerId;
-    const margin = basePx / 2 + 4;
     const vw = typeof window !== 'undefined' ? window.innerWidth : e.clientX;
     const vh = typeof window !== 'undefined' ? window.innerHeight : e.clientY;
-    const o = {
-      x: Math.max(margin, Math.min(e.clientX, Math.max(margin, vw - margin))),
-      y: Math.max(margin, Math.min(e.clientY, Math.max(margin, vh - margin))),
-    };
+    // Spawn under the thumb anywhere in the half, clamped on-screen
+    // and below the lifted HUD row so a deflected base never covers
+    // radar/HP/hint (pure helper, unit-tested): a mid-arena thumb
+    // spawns just below the HUD row instead of over it.
+    const o = clampFloatingStickOrigin({
+      clientX: e.clientX, clientY: e.clientY, viewportWidthPx: vw, viewportHeightPx: vh,
+      basePx, minOriginY: floatingStickMinOriginY({ viewportHeightPx: vh, hudClearBottomPx: hudClearBottomPx ?? 0 }),
+    });
     originRef.current = o;
     setOrigin(o);
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -226,7 +236,7 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   );
 }
 
-export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = TOUCH_FIRE_BUTTON_PX, floatZonePx = TOUCH_FLOAT_ZONE_PX }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number; floatZonePx?: number }) {
+export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = TOUCH_FIRE_BUTTON_PX, floatZonePx = TOUCH_FLOAT_ZONE_PX, hudClearBottomPx }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number; floatZonePx?: number; hudClearBottomPx?: number }) {
   // Held FIRE pointerIds (not a boolean): releasing one finger must
   // never cancel another finger's hold on the button (QA LOW).
   const firePointerIdsRef = useRef<Set<number>>(new Set());
@@ -321,11 +331,11 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
 
   if (!enabled) return null;
 
-  // Zone height comes from the caller via touchLayoutCss.floatZonePx —
-  // sized so even a zone-TOP floating spawn clears the lifted HP/hint
-  // row (portrait 176 / landscape 148px; floatingStickTopPx invariant).
-  // The old innerHeight<=480 guess used 200px landscape, whose
-  // zone-top base (390-200-48=142) sat inside the HP row (194).
+  // Zone height comes from the caller via touchLayoutCss.floatZonePx
+  // (full screen height since #29953646). Occlusion is guarded by the
+  // origin clamp below the lifted HUD row (hudClearBottomPx), not by
+  // a shallow zone — a mid-arena thumb spawns just below HP/radar
+  // instead of over it, or not at all.
   const zonePx = floatZonePx;
 
   return (
@@ -342,8 +352,8 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
         fontFamily: 'system-ui, sans-serif',
       }}
     >
-      <ThumbStick testId="drive-stick" label="DRIVE" side="left" onVector={onDrive} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} />
-      <ThumbStick testId="aim-stick" label="AIM" side="right" onVector={onAim} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} />
+      <ThumbStick testId="drive-stick" label="DRIVE" side="left" onVector={onDrive} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} hudClearBottomPx={hudClearBottomPx} />
+      <ThumbStick testId="aim-stick" label="AIM" side="right" onVector={onAim} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} hudClearBottomPx={hudClearBottomPx} />
       <button
         type="button"
         data-testid="fire-button"

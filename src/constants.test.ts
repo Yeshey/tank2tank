@@ -1500,6 +1500,56 @@ describe('ipfsHudSummary (visible IPFS diagnostics in the P2P pill)', () => {
   });
 });
 
+describe('netErrorDisplayText (P2P pill error render cap #29953664)', () => {
+  it('short errors render whole (trimmed); long errors cap at 80 chars with ellipsis; invalid reads empty', async () => {
+    const { netErrorDisplayText, NET_ERROR_DISPLAY_MAX_CHARS } = await import('./constants');
+    expect(NET_ERROR_DISPLAY_MAX_CHARS).toBe(80);
+    expect(netErrorDisplayText('bootstrap dial failed: /dns4/x/tcp/8453/wss')).toBe('bootstrap dial failed: /dns4/x/tcp/8453/wss');
+    expect(netErrorDisplayText('  padded  ')).toBe('padded');
+    const long = `bootstrap dial failed: ${'/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ '.repeat(4)}`;
+    const capped = netErrorDisplayText(long);
+    expect(capped.length).toBe(80);
+    expect(capped.endsWith('…')).toBe(true);
+    expect(capped.startsWith('bootstrap')).toBe(true); // 18 chars keeps the head word
+    // exactly at cap: whole; one over: capped
+    expect(netErrorDisplayText('x'.repeat(80))).toHaveLength(80);
+    expect(netErrorDisplayText('x'.repeat(80))).not.toContain('…');
+    expect(netErrorDisplayText('x'.repeat(81))).toHaveLength(80);
+    expect(netErrorDisplayText('x'.repeat(81)).endsWith('…')).toBe(true);
+    for (const bad of [undefined, null, '', '   ', 42 as never, {} as never]) {
+      expect(netErrorDisplayText(bad)).toBe('');
+    }
+  });
+  it('source guard: Hud renders capped text only, full string stays in title; GameScene e2e surface (#29953664)', () => {
+    const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
+    expect(hud).toContain('netErrorDisplayText(netStatus.error)');
+    expect(hud).toContain('title={netStatus.error}');
+    expect(hud).not.toContain('>{netStatus.error}</span>');
+    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(scene).toContain('__tank2tankInjectNetError');
+  });
+});
+
+describe('netErrorTouchText (tight touch cap, measured 844x390 overlap at 80 #29953664)', () => {
+  it('caps at 18 chars with ellipsis; short/invalid pass through; Hud wires touch branch', async () => {
+    const { netErrorTouchText, NET_ERROR_TOUCH_MAX_CHARS } = await import('./constants');
+    expect(NET_ERROR_TOUCH_MAX_CHARS).toBe(18);
+    expect(netErrorTouchText('dial failed')).toBe('dial failed'); // short errors render whole
+    expect(netErrorTouchText('bootstrap dial failed: /dns4/x')).toBe('bootstrap dial fa…'); // >18 still caps
+    const long = 'bootstrap dial failed: ' + '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ '.repeat(3);
+    const capped = netErrorTouchText(long);
+    expect(capped.length).toBe(18);
+    expect(capped.endsWith('…')).toBe(true);
+    expect(capped.startsWith('bootstrap')).toBe(true); // 18 chars keeps the head word
+    for (const bad of [undefined, null, '', '   ']) expect(netErrorTouchText(bad)).toBe('');
+    expect((await import('./constants')).TOUCH_P2P_PILL_MAX_WIDTH_VW).toBe(42);
+    const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
+    expect(hud).toContain('TOUCH_P2P_PILL_MAX_WIDTH_VW');
+    expect(hud).toContain('netErrorTouchText(netStatus.error)');
+    expect(hud).toContain('touchLayout ? netErrorTouchText');
+  });
+});
+
 describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () => {
   it('hold is on iff at least one pointer is held; releasing one of two keeps firing', () => {
     const held = new Set<number>();

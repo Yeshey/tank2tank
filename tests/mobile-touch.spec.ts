@@ -17,6 +17,18 @@ test.use({
   isMobile: true,
 });
 
+/** `boundingBox()` does not wait and returns null while a box settles on a
+ *  loaded SwiftShader host (QA P3 @3d68165: landscape first attempt died on
+ *  null). Poll until the box is real before any geometry assert. */
+async function boxWhenReady(page: Page, id: string, timeout = 15_000) {
+  let box: { x: number; y: number; width: number; height: number } | null = null;
+  await expect.poll(async () => {
+    box = await page.getByTestId(id).boundingBox();
+    return box !== null;
+  }, { timeout }).toBe(true);
+  return box!;
+}
+
 async function expectNonOverlappingHud(page: Page, width: number, height: number) {
   // Every visible HUD/stick box inside the viewport and pairwise disjoint
   // (scoreboard + hp-pill + hint included — the landscape radar used to
@@ -65,9 +77,7 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
 
   await expectNonOverlappingHud(page, 390, 844);
 
-  const box = (id: string) => page.getByTestId(id).boundingBox();
-  const drive = await box('drive-stick'); const aim = await box('aim-stick'); const fireBtn = await box('fire-button');
-  expect(drive && aim && fireBtn).toBeTruthy();
+  const drive = await boxWhenReady(page, 'drive-stick'); const aim = await boxWhenReady(page, 'aim-stick'); const fireBtn = await boxWhenReady(page, 'fire-button');
 
   // Shell spy (same MutationObserver pattern as smoke.spec).
   await page.evaluate(() => {
@@ -162,13 +172,7 @@ test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD 
   await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
   await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
   await expectNonOverlappingHud(page, 390, 844);
-  // boundingBox() returns null (no wait) while the radar box settles on
-  // a loaded SwiftShader host — poll for a real box like the rotate poll.
-  let portraitRadar: { width: number } | null = null;
-  await expect.poll(async () => {
-    portraitRadar = await page.getByTestId('radar').boundingBox();
-    return portraitRadar !== null;
-  }, { timeout: 15_000 }).toBe(true);
+  const portraitRadar = await boxWhenReady(page, 'radar');
   // Rotate: resize + orientationchange (Playwright setViewportSize fires resize).
   await page.setViewportSize({ width: 844, height: 390 });
   await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
@@ -178,10 +182,9 @@ test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD 
     return r ? Math.round(r.width) : -1;
   }, { timeout: 15_000 }).toBeLessThan(Math.round(portraitRadar!.width));
   await expectNonOverlappingHud(page, 844, 390);
-  const radar = await page.getByTestId('radar').boundingBox();
-  const scoreboard = await page.getByTestId('scoreboard').boundingBox();
-  expect(radar && scoreboard).toBeTruthy();
-  expect(radar!.y, 'radar must clear the scoreboard after live rotate').toBeGreaterThanOrEqual(scoreboard!.y + scoreboard!.height);
+  const radar = await boxWhenReady(page, 'radar');
+  const scoreboard = await boxWhenReady(page, 'scoreboard');
+  expect(radar.y, 'radar must clear the scoreboard after live rotate').toBeGreaterThanOrEqual(scoreboard.y + scoreboard.height);
   await expect(page.getByTestId('drive-stick')).toBeVisible();
   await expect(page.getByTestId('fire-button')).toBeVisible();
   await page.screenshot({ path: 'test-results/mobile-rotated-844x390.png' });
@@ -211,14 +214,12 @@ test.describe('mobile landscape 844x390', () => {
     // scoreboard, HP/hint row above FIRE — nothing overlaps (incl. the
     // scoreboard the portrait lift used to slide the radar under).
     await expectNonOverlappingHud(page, 844, 390);
-    const radar = await page.getByTestId('radar').boundingBox();
-    const scoreboard = await page.getByTestId('scoreboard').boundingBox();
-    expect(radar && scoreboard).toBeTruthy();
-    expect(radar!.y, 'radar must clear the scoreboard in landscape').toBeGreaterThanOrEqual(scoreboard!.y + scoreboard!.height);
+    const radar = await boxWhenReady(page, 'radar');
+    const scoreboard = await boxWhenReady(page, 'scoreboard');
+    expect(radar.y, 'radar must clear the scoreboard in landscape').toBeGreaterThanOrEqual(scoreboard.y + scoreboard.height);
 
-    const drive = await page.getByTestId('drive-stick').boundingBox();
-    const aim = await page.getByTestId('aim-stick').boundingBox();
-    expect(drive && aim).toBeTruthy();
+    const drive = await boxWhenReady(page, 'drive-stick');
+    const aim = await boxWhenReady(page, 'aim-stick');
 
     await page.evaluate(() => {
       const w = window as unknown as { __shellSeen: boolean };
@@ -248,8 +249,7 @@ test.describe('mobile landscape 844x390', () => {
     await touch([{ id: 1, x: dcx, y: dcy - push }, { id: 2, x: acx + push * 0.7, y: acy - push * 0.7 }], 'touchEnd');
     await page.waitForTimeout(3000);
     await page.evaluate(() => { (window as unknown as { __shellSeen: boolean }).__shellSeen = false; });
-    const fireBtn = await page.getByTestId('fire-button').boundingBox();
-    expect(fireBtn).toBeTruthy();
+    const fireBtn = await boxWhenReady(page, 'fire-button');
     const fcx = fireBtn!.x + fireBtn!.width / 2, fcy = fireBtn!.y + fireBtn!.height / 2;
     await touch([{ id: 3, x: fcx, y: fcy }], 'touchStart');
     await page.waitForTimeout(900);

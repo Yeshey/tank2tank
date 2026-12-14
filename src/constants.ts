@@ -975,9 +975,12 @@ export function touchLayoutCss(probe?: {
  *  player could not tell whether their browser was seeding). Pure
  *  formatter over the NetStatus IPFS fields; Hud renders `text` on
  *  desktop and `compactText` on touch (the touch pill is top-centre and
- *  width-constrained). Counts are blockstore traffic counters (see
- *  ipfsSeed.ts), so the wording says served/fetched blocks, never a
- *  network-bytes claim. Invalid counts (NaN/∞/negative/fractional)
+ *  width-constrained). `served` is the Bitswap wire-level counter
+ *  (see `ipfsSeed.ts` `installBitswapServedCounter` — it taps
+ *  `Network._updateSentStats`, which upstream calls after a send
+ *  attempt including stream errors, so it counts attempted sends,
+ *  not proven deliveries); `fetched` is blockstore traffic. Wording
+ *  says served/fetched blocks, never a network-bytes claim. Invalid counts (NaN/∞/negative/fractional)
  *  sanitize to a non-negative integer; a blank/whitespace CID counts as
  *  no CID (the local-relay/dev origin is not an /ipfs/ page, so the pill
  *  honestly reads idle there instead of inventing a CID). */

@@ -36,7 +36,6 @@ import {
   cameraViewMetrics,
   cameraViewHalfExtents,
   cameraPanBasis,
-  TOUCH_AIM_FIRE_MAGNITUDE,
   isTouchLayoutEnabled,
   touchLayoutSignature,
   isShortLandscapePhone,
@@ -45,7 +44,6 @@ import {
   TOUCH_FLOAT_ZONE_LANDSCAPE_PX,
   floatingStickTopPx,
   touchAimDirection,
-  touchDriveAxes,
   screenRelativeDriveAxes,
   TOUCH_TURRET_ROTATE_SPEED,
   TURRET_ROTATE_SPEED,
@@ -936,12 +934,7 @@ describe('touchStickVector', () => {
   });
 });
 
-describe('touchDriveAxes (legacy tank-relative helper) / touchAimDirection', () => {
-  it('legacy mapping kept for reference only — the drive hook uses screenRelativeDriveAxes', () => {
-    expect(touchDriveAxes({ x: 0, y: -1 }).throttle).toBeCloseTo(1);
-    expect(touchDriveAxes({ x: -1, y: 0 }).turn).toBe(1);
-  });
-
+describe('touchAimDirection', () => {
   it('aim direction is ON-SCREEN at the 45° camera: up aims away (screenUp basis), right aims screen-right', () => {
     const basis = cameraPanBasis(); // live (16,22,16): right=[~.707,-.707], screenUp=[-.707,-.707]
     const up = touchAimDirection({ x: 0, y: -1 }, basis)!;
@@ -953,7 +946,6 @@ describe('touchDriveAxes (legacy tank-relative helper) / touchAimDirection', () 
     expect(Math.hypot(up.x, up.z)).toBeCloseTo(1, 10); // unit ground direction
     expect(touchAimDirection({ x: 0, y: 0 }, basis)).toBeNull(); // centred: turret holds heading
     expect(touchAimDirection({ x: scriptNaN(), y: 0 }, basis)).toBeNull();
-    expect(TOUCH_AIM_FIRE_MAGNITUDE).toBeGreaterThan(0.5); // legacy constant retained; firing ignores it
   });
 });
 
@@ -1198,10 +1190,22 @@ describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () 
     expect(touchFireHeld(held)).toBe(false);
   });
   it('firing is the FIRE button ONLY — aim-stick push never fires (2026-12-14)', () => {
-    expect(touchFiring(false, false)).toBe(false);
-    expect(touchFiring(true, false)).toBe(true);
-    expect(touchFiring(false, true)).toBe(false); // rim push = aim only
-    expect(touchFiring(true, true)).toBe(true);
+    expect(touchFiring(false)).toBe(false);
+    expect(touchFiring(true)).toBe(true);
+  });
+  it('banned remnants stay deleted: no push-to-fire threshold, no tank-relative drive (#29953632)', () => {
+    // Fingerprint guard: if a future edit re-adds TOUCH_AIM_FIRE_MAGNITUDE
+    // or the legacy tank-relative touchDriveAxes export, this fails and
+    // forces a deliberate human-reviewed decision instead of a quiet
+    // regression of the 2026-12-14 playtest fixes. Reading the source
+    // (not the import surface) also catches a re-add that nothing imports.
+    const src = readFileSync(resolve(process.cwd(), 'src/constants.ts'), 'utf8');
+    expect(src).not.toContain('export const TOUCH_AIM_FIRE_MAGNITUDE');
+    expect(src).not.toContain('export function touchDriveAxes');
+    expect(src).not.toContain('_aimPushingToFire');
+    // touchFiring is single-argument: an aim input cannot sneak back in
+    // as a second parameter without breaking this arity pin.
+    expect(touchFiring.length).toBe(1);
   });
 });
 

@@ -437,8 +437,8 @@ export function GameScene({ playerName }: GameSceneProps) {
   // Desktop keeps pointerEvents untouched.
   const { touchLayout, touchCss, signature: touchSignature } = useTouchLayout();
 
-  // Touch FIRE poll: while the FIRE button (or a full-power aim-stick
-  // push) is held, fire at the weapon's own cadence — `fire()` already
+  // Touch FIRE poll: while the FIRE button is held, fire at the
+  // weapon's own cadence — `fire()` already
   // enforces cooldown + alive, so a plain rAF poll is safe and needs no
   // edge detection. Runs only on touch layouts.
   useEffect(() => {

@@ -1027,12 +1027,11 @@ export const TOUCH_STICK_DEADZONE = 0.12;
 
 /** Aim-stick push-to-fire REMOVED (human playtest 2026-12-14): aiming
  *  hard at the rim fired unintentionally. The aim stick only aims now;
- *  shots come from the FIRE button (hold-to-fire) — touchFiring's second
- *  input stays in the signature for call-site stability but is pinned
- *  false by TouchControls, and the constant is kept (unused by firing)
- *  only so old imports/tests fail loudly rather than silently. */
-export const TOUCH_AIM_FIRE_MAGNITUDE = 0.85;
-
+ *  shots come from the FIRE button (hold-to-fire) — touchFiring takes
+ *  the FIRE hold only. The old TOUCH_AIM_FIRE_MAGNITUDE threshold
+ *  constant was deleted (#29953632) so no future edit can quietly
+ *  re-wire rim-push firing: reintroducing it must be a deliberate,
+ *  human-reviewed change, not a leftover export. */
 /** Height (px) of the bottom band where floating stick origins may
  *  spawn (see TouchControls): the lower strip of each screen half.
  *  Sized so a base spawned at the zone TOP still clears the lifted
@@ -1102,15 +1101,6 @@ export function touchStickVector(
  *  deflection length (already dead-zoned by touchStickVector, so a
  *  centred stick reads exactly 0). Never NaN: invalid hull forward
  *  -> (0,0). */
-/** Legacy tank-relative drive mapping (stick-up = throttle) kept for
- *  reference/tests only — the drive hook uses screenRelativeDriveAxes
- *  below (tank-relative up fought the 45 deg camera, 2026-12-14). */
-export function touchDriveAxes(stick: { x: number; y: number }): { throttle: number; turn: number } {
-  const x = Number.isFinite(stick?.x) ? stick.x : 0;
-  const y = Number.isFinite(stick?.y) ? stick.y : 0;
-  return { throttle: Math.max(-1, Math.min(1, -y)), turn: Math.max(-1, Math.min(1, -x)) };
-}
-
 export const SCREEN_RELATIVE_TURN_GAIN = 2.5;
 export function screenRelativeDriveAxes(
   stick: { x: number; y: number },
@@ -1171,11 +1161,10 @@ export function touchFireHeld(heldPointerIds: ReadonlySet<number>): boolean {
 }
 
 /** Overall firing intent on a touch layout: FIRE button ONLY (aim-stick
- *  push-to-fire removed 2026-12-14 — aiming must never shoot). The
- *  second parameter is retained for signature stability and IGNORED:
- *  pushing the aim stick to the rim never fires, pinned by unit test. */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- retained for signature stability, intentionally ignored (FIRE-only)
-export function touchFiring(fireHeld: boolean, _aimPushingToFire: boolean): boolean {
+ *  push-to-fire removed 2026-12-14 — aiming must never shoot). There is
+ *  deliberately no aim-input parameter: aiming to the rim can never
+ *  fire, pinned by the fingerprint test in constants.test.ts. */
+export function touchFiring(fireHeld: boolean): boolean {
   return fireHeld;
 }
 

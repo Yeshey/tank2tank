@@ -261,9 +261,12 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   await touch([{ id: 60, x: azx, y: azTopY - 44 }], 'touchEnd');
   // (The settled screen-relative displacement is asserted in the
   // early window above — later windows slide along maze walls.)
-  // Turret flick timing (2026-12-14): release aim, push it opposite,
-  // time the 180 deg swing via the live turret-yaw diagnostic — at
-  // ~300 deg/s a half-turn lands in <1.2s (90 deg/s took 2s).
+  // Turret flick timing (2026-12-14; bound tightened #29953632):
+  // release aim, push it opposite, time the 180deg swing via the live
+  // turret-yaw diagnostic. The old 2500ms bound passed even at 90 deg/s
+  // (2000ms pure slew) — it could NOT separate the fix from the bug.
+  // At 300 deg/s the swing is ~600ms pure slew; 1500ms leaves >2x
+  // headroom for loaded-host latency while 90 deg/s cannot beat it.
   // The touchEnd above closed the CDP session, so the flick below
   // re-presses finger 2 fresh with a touchStart first.
   const yawOf = () => page.evaluate(() => {
@@ -284,7 +287,7 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
     return d;
   }, { timeout: 5_000 }).toBeGreaterThan(2.6); // >~150 deg of the flip
   const flickMs = Date.now() - t0;
-  expect(flickMs, `180 deg touch-aim flick took ${flickMs}ms (300 deg/s expects <1200ms)`).toBeLessThan(2500);
+  expect(flickMs, `180 deg touch-aim flick took ${flickMs}ms (300 deg/s expects ~600ms; old 90 deg/s needs >=2000ms pure slew)`).toBeLessThan(1500);
   await touch([{ id: 2, x: acx, y: acy + 48 }], 'touchEnd');
   // Isolated FIRE-button path: wait out cooldown (0.38s) + shell life
   // (2.2s) so no in-flight shell can trip the spy, reset it, then

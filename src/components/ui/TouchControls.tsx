@@ -230,7 +230,7 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
 
   const syncFiring = useCallback(() => {
     // FIRE button ONLY: aiming to the rim never fires (2026-12-14).
-    touchInput.firing = touchFiring(touchFireHeld(firePointerIdsRef.current), false);
+    touchInput.firing = touchFiring(touchFireHeld(firePointerIdsRef.current));
   }, []);
 
   const onDrive = useCallback((x: number, y: number, _magnitude: number, active: boolean) => {

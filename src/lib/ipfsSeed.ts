@@ -36,8 +36,17 @@ export function pageCidFromLocation(loc: { pathname: string; hostname: string })
   return sub ? sub[1] : null;
 }
 
-/** Proxy counting blockstore puts (fetched) and post-seed gets (served).
- *  Deterministic and free of private upstream APIs.
+/** BUG-2 (QA @4157c6b audit): the blockstore `get`/`getMany` taps this
+ *  proxy used to count as "served" counted LOCAL reads — Helia's own
+ *  playback, pins, GC — i.e. blockstore traffic, not network serves.
+ *  The honest wire counter lives one layer up (see
+ *  `installBitswapServedCounter`): @helia/bitswap 4.0.22's
+ *  `Network.sendMessage` calls `_updateSentStats(message.blocks)` only
+ *  AFTER a Bitswap message containing blocks was successfully written
+ *  to a peer stream — wrapping that method counts real outbound
+ *  blocks/bytes. The proxy below now counts ONLY inbound puts
+ *  (blocksFetched/bytesFetched: every block entering the store,
+ *  gateway HTTP or Bitswap alike — matches the HUD "fetched" label).
  *
  *  BUG-2 root cause #4 (live-proven 2026-12-14): the wrappers MUST be
  *  async GENERATORS like the real interface-blockstore methods.
@@ -72,31 +81,55 @@ function countingBlockstore<T extends object>(inner: T, stats: IpfsSeedStats): T
           yield* (orig as (...a: unknown[]) => AsyncGenerator<unknown>).apply(target, [tapped, ...rest]);
         };
       }
-      if (prop === 'get' && typeof orig === 'function') {
-        return async function* (...args: unknown[]) {
-          for await (const chunk of (orig as (...a: unknown[]) => AsyncGenerator<Uint8Array>).apply(target, args)) {
-            if (stats.seeded && chunk instanceof Uint8Array) {
-              stats.blocksServed += 1;
-              stats.bytesServed += chunk.byteLength;
-            }
-            yield chunk;
-          }
-        };
-      }
-      if (prop === 'getMany' && typeof orig === 'function') {
-        return async function* (...args: unknown[]) {
-          for await (const pair of (orig as (...a: unknown[]) => AsyncGenerator<{ value?: Uint8Array }>).apply(target, args)) {
-            if (stats.seeded && pair?.value instanceof Uint8Array) {
-              stats.blocksServed += 1;
-              stats.bytesServed += pair.value.byteLength;
-            }
-            yield pair;
-          }
-        };
-      }
+      // NOTE (BUG-2 audit fix): `get`/`getMany` are deliberately NOT
+      // tapped — post-seed local reads are not network serves. Wire
+      // serves are counted in installBitswapServedCounter instead.
       return typeof orig === 'function' ? orig.bind(target) : orig;
     },
   });
+}
+
+/**
+ * Wire-level served counter (BUG-2 audit fix). In the installed
+ * @helia/bitswap 4.0.22 (`network.js`): `sendMessage(peerId, message)`
+ * dials the Bitswap protocol, writes every split message, closes the
+ * stream, and ONLY THEN calls `_updateSentStats(message.blocks)`
+ * (`dataSent`/`blocksSent` metrics) — i.e. that method runs exactly
+ * when blocks actually left on the wire to a peer, and never for
+ * HAVE-only messages (empty `blocks` map). Wrapping it to add
+ * `blocks.size` / Σ `block.data.byteLength` to stats counts real
+ * network serves with no metrics plumbing (no prometheus dep).
+ *
+ * Feature-detected and total: if the broker/network shape ever
+ * changes upstream, this is a no-op (returns false) and served stays
+ * honestly 0 — gameplay/seeding unaffected. Wrapping an already-
+ * wrapped network is a no-op (idempotent flag).
+ */
+export function installBitswapServedCounter(helia: unknown, stats: IpfsSeedStats): boolean {
+  try {
+    const h = helia as {
+      blockBrokers?: Array<{
+        bitswap?: { network?: { _updateSentStats?: (blocks: Map<string, { data?: Uint8Array }>) => void; _t2tServedTap?: boolean } };
+      }>;
+    };
+    for (const broker of h.blockBrokers ?? []) {
+      const network = broker?.bitswap?.network;
+      if (!network || typeof network._updateSentStats !== 'function' || network._t2tServedTap) continue;
+      const orig = network._updateSentStats.bind(network);
+      network._updateSentStats = (blocks) => {
+        try {
+          let bytes = 0;
+          for (const b of blocks?.values() ?? []) bytes += b?.data?.byteLength ?? 0;
+          stats.blocksServed += blocks?.size ?? 0;
+          stats.bytesServed += bytes;
+        } catch { /* counter must never break a Bitswap send */ }
+        orig(blocks);
+      };
+      network._t2tServedTap = true;
+      return true;
+    }
+  } catch { /* feature-detect: never throw into Helia startup */ }
+  return false;
 }
 
 /**
@@ -151,6 +184,9 @@ export async function startIpfsSeed(
     { runOnLimitedConnections: true, maxOutboundStreams: 16 },
   ).start();
 
+  // BUG-2 audit fix: honest wire-level served counter (see above).
+  installBitswapServedCounter(helia, stats);
+
   const node = (helia as unknown as { libp2p: Libp2p }).libp2p;
   return {
     helia: helia as unknown,
@@ -161,6 +197,43 @@ export async function startIpfsSeed(
     },
   };
 }
+
+/** Re-announce every block of a page-CID walk to Bitswap peers
+ *  (BUG-2 audit fix). `Bitswap.notify`/`broker.announce` only pushes
+ *  to peers CONNECTED at call time (`peerWantLists.receivedBlock`
+ *  iterates current ledgers), so a one-shot announce at walk time
+ *  misses every peer that connects later — QA's `seeded=1 served=0`
+ *  on the second gateway peer. Re-firing on each `peer:connect`
+ *  (wired in netClient via `announceToBitswapPeers`) closes that.
+ *  Time-boxed + never throws: a hung broker must not stall connects.
+ */
+export async function announceToBitswapPeers(
+  helia: unknown,
+  cids: readonly unknown[],
+  timeoutMs = 15_000,
+): Promise<void> {
+  try {
+    const h = helia as {
+      blockBrokers?: Array<{ announce?(cid: unknown): Promise<void> }>;
+      blocks?: { announce?(cid: unknown): Promise<void> };
+    };
+    const brokers = h.blockBrokers ?? [];
+    if (cids.length === 0 || (brokers.length === 0 && !h.blocks?.announce)) return;
+    await Promise.race([
+      Promise.all(cids.flatMap((cid) => [
+        ...brokers.map((b) => b.announce?.(cid)?.catch(() => undefined)),
+        h.blocks?.announce?.(cid)?.catch(() => undefined),
+      ])),
+      new Promise((res) => setTimeout(res, timeoutMs)),
+    ]).catch(() => undefined);
+  } catch { /* announce is best-effort */ }
+}
+
+/** Walked CIDs of the last successful seedCurrentPage, kept so
+ *  netClient can re-announce them on later peer connects. Module-
+ *  level (one page = one seed); overwritten per walk. */
+let lastWalkedCids: unknown[] = [];
+export function lastSeededCids(): readonly unknown[] { return lastWalkedCids; }
 
 /** Pull the current page CID DAG into the local blockstore (via the
  *  same-origin Kubo gateway HTTP broker), pin it, and announce every
@@ -209,7 +282,7 @@ export async function seedCurrentPage(
     stats.cid = cidStr;
     const fs = unixfs(h as never);
 
-    console.error('[ipfsSeed] walk start', cidStr); // BUG-2 breadcrumb (temp)
+    console.info('[ipfsSeed] walk start', cidStr);
     const walked: InstanceType<typeof CID>[] = [];
     const seen = new Set<string>();
     const walk = async (cid: InstanceType<typeof CID>, depth: number): Promise<void> => {
@@ -226,7 +299,7 @@ export async function seedCurrentPage(
           // semantics) — the recursive walk then cat-drains it.
           if (entry.cid.toString() !== cid.toString()) children.push(entry.cid);
         }
-      } catch (e) { /* not a listable node — fall through to cat */ console.error('[ipfsSeed] ls failed', cid.toString().slice(0, 12), e instanceof Error ? e.name : '?'); // BUG-2 breadcrumb (temp)
+      } catch (e) { /* not a listable node — fall through to cat */ console.info('[ipfsSeed] ls failed', cid.toString().slice(0, 12), e instanceof Error ? e.name : '?');
       }
       if (children.length > 0) {
         // Fan out siblings: gateway block fetches are independent and
@@ -239,7 +312,7 @@ export async function seedCurrentPage(
       }
     };
     await walk(root, 0);
-    console.error('[ipfsSeed] walk done, walked=', walked.length); // BUG-2 breadcrumb (temp)
+    console.info('[ipfsSeed] walk done, walked=', walked.length);
 
     // Pinning is bookkeeping only (protects blocks from GC; serving
     // needs the blocks stored + announced, which the walk already
@@ -255,26 +328,20 @@ export async function seedCurrentPage(
       ]);
     } catch (e) {
       const msg = e instanceof Error ? `${e.name} ${e.message}` : String(e);
-      console.error('[ipfsSeed] pin failed (non-fatal):', msg.slice(0, 200)); // BUG-2 breadcrumb (temp)
+      console.info('[ipfsSeed] pin failed (non-fatal):', msg.slice(0, 200));
     }
     stats.seeded = true;
-    // Announce every walked block to connected Bitswap peers via each
-    // block broker (bitswap broker's announce = bitswap.notify, which
-    // pushes HAVE/block messages to peers holding a want). Runs in
-    // parallel and time-boxed: a hung broker announce must never
-    // delay the seeded flip reaching the status pill.
-    const brokers = h.blockBrokers ?? [];
-    await Promise.race([
-      Promise.all(walked.flatMap((cid) => [
-        ...brokers.map((b) => b.announce?.(cid).catch(() => undefined)),
-        h.blocks?.announce?.(cid).catch(() => undefined),
-      ])),
-      new Promise((res) => setTimeout(res, 15_000)),
-    ]).catch(() => undefined);
+    lastWalkedCids = [...walked];
+    // Announce every walked block to CURRENTLY connected Bitswap
+    // peers (bitswap broker's announce = bitswap.notify, which pushes
+    // HAVE/block messages to peers holding a want). Peers connecting
+    // later are covered by per-connect re-announce (netClient wires
+    // `peer:connect` → announceToBitswapPeers(lastSeededCids())).
+    await announceToBitswapPeers(h, walked);
   } catch (e) {
-    // BUG-2 diagnostics (temporary breadcrumb, removed once the live
-    // walk is green): surface WHY seeding failed instead of swallowing.
-    console.error('[ipfsSeed] seedCurrentPage failed:', e instanceof Error ? `${e.name}: ${e.message}` : String(e));
-    /* dev origin / offline: seeding is best-effort, gameplay unaffected */
+    // Seeding is best-effort (dev origin/offline): log at info level so
+    // the diagnostics stay visible WITHOUT tripping the zero-console-
+    // error E2E gate (`console.error` here failed prod-kubo specs).
+    console.info('[ipfsSeed] seedCurrentPage failed:', e instanceof Error ? `${e.name}: ${e.message}` : String(e));
   }
 }

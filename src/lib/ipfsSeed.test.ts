@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { pageCidFromLocation, seedCurrentPage, type IpfsSeedStats } from './ipfsSeed';
+import { announceToBitswapPeers, installBitswapServedCounter, lastSeededCids, pageCidFromLocation, seedCurrentPage, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -110,15 +110,22 @@ describe('seedCurrentPage (BUG-2)', () => {
     expect(announced).toContain(file.toString());
   });
 
-  it('a non-AlreadyPinned pin error leaves seeded false (real failure)', async () => {
-    const root = cid(11);
-    const { helia } = fakeHelia({
-      tree: new Map([[root.toString(), []]]),
+  it('tolerates a non-AlreadyPinned pin error too: blocks are stored+announced, so seeding still flips (pin is bookkeeping only)', async () => {
+    // Reconciled with the salvaged implementation: pinning never gates
+    // `seeded` (see seedCurrentPage comment) — what matters for serving
+    // is that the walk stored the blocks locally and announced them.
+    // The old expectation (seeded=false on any pin error) was the QA
+    // BUG-2 defect itself: AlreadyPinned threw → seeded stuck at 0.
+    const root = cid(11); const file = cid(12);
+    const { helia, announced } = fakeHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: file }]]]),
+      catCids: new Set([file.toString()]),
       pinError: new Error('datastore exploded'),
     });
     const stats = freshStats();
     await seedCurrentPage(helia, stats, root.toString());
-    expect(stats.seeded).toBe(false);
+    expect(stats.seeded).toBe(true);
+    expect(announced).toContain(file.toString());
   });
 
   it('is a no-op without a CID or helia', async () => {
@@ -127,6 +134,69 @@ describe('seedCurrentPage (BUG-2)', () => {
     await seedCurrentPage(null, stats, cid(1).toString());
     expect(stats.seeded).toBe(false);
     expect(stats.cid).toBeNull();
+  });
+});
+
+describe('announceToBitswapPeers (BUG-2 per-connect re-announce)', () => {
+  it('re-announces the seeded DAG to every broker (late-joiner path)', async () => {
+    const a = cid(21); const b = cid(22);
+    const { helia, announced } = fakeHelia({ tree: new Map() });
+    await announceToBitswapPeers(helia, [a, b]);
+    expect(new Set(announced)).toEqual(new Set([a.toString(), b.toString()]));
+  });
+
+  it('swallows broker hangs/errors and empty inputs (never stalls peer:connect)', async () => {
+    const hanging = { blockBrokers: [{ announce: () => new Promise<void>(() => undefined) }] };
+    await announceToBitswapPeers(hanging, [cid(23)], 20); // resolves via timeout
+    await announceToBitswapPeers(null, [cid(24)]);
+    await announceToBitswapPeers({}, []);
+  });
+
+  it('seedCurrentPage retains walked CIDs for later re-announce', async () => {
+    const root = cid(25); const file = cid(26);
+    const { helia } = fakeHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: file }]]]),
+      catCids: new Set([file.toString()]),
+    });
+    await seedCurrentPage(helia, freshStats(), root.toString());
+    const retained = lastSeededCids().map((c) => String(c));
+    expect(retained).toContain(root.toString());
+    expect(retained).toContain(file.toString());
+  });
+});
+
+describe('installBitswapServedCounter (BUG-2 honest wire counter)', () => {
+  it('counts blocks/bytes only when the network reports a sent message, and still delegates', async () => {
+    const stats = freshStats();
+    const delegated: number[] = [];
+    const network = {
+      _updateSentStats: (blocks: Map<string, { data: Uint8Array }>) => { delegated.push(blocks.size); },
+    };
+    const helia = { blockBrokers: [{ bitswap: { network } }] };
+    expect(installBitswapServedCounter(helia, stats)).toBe(true);
+    // a HAVE-only message (empty blocks map) sends nothing on the wire
+    network._updateSentStats(new Map());
+    expect(stats.blocksServed).toBe(0);
+    // a message carrying blocks to a peer = a real network serve
+    network._updateSentStats(new Map([
+      ['bafyA', { data: new Uint8Array(100) }],
+      ['bafyB', { data: new Uint8Array(50) }],
+    ]));
+    expect(stats.blocksServed).toBe(2);
+    expect(stats.bytesServed).toBe(150);
+    expect(delegated).toEqual([0, 2]); // upstream metrics fn still runs
+    // idempotent: a second install must not double-count
+    expect(installBitswapServedCounter(helia, stats)).toBe(false);
+    network._updateSentStats(new Map([['bafyC', { data: new Uint8Array(10) }]]));
+    expect(stats.blocksServed).toBe(3);
+  });
+
+  it('is a no-op (false) when the bitswap network shape is absent', () => {
+    const stats = freshStats();
+    expect(installBitswapServedCounter({}, stats)).toBe(false);
+    expect(installBitswapServedCounter(null, stats)).toBe(false);
+    expect(installBitswapServedCounter({ blockBrokers: [{ announce: async () => undefined }] }, stats)).toBe(false);
+    expect(stats.blocksServed).toBe(0);
   });
 });
 

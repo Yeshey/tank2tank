@@ -19,7 +19,7 @@
 // Kubo in ~6s.
 
 import { createLibp2p } from 'libp2p';
-import { pageCidFromLocation, seedCurrentPage, startIpfsSeed, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
+import { announceToBitswapPeers, lastSeededCids, pageCidFromLocation, seedCurrentPage, startIpfsSeed, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
 import type { Libp2p, Libp2pInit } from 'libp2p';
 import { webSockets } from '@libp2p/websockets';
 import { webRTC, webRTCDirect } from '@libp2p/webrtc';
@@ -508,6 +508,15 @@ export function createNetClient(
 
       node.addEventListener('peer:connect', () => {
         refreshPeers();
+        // BUG-2 audit fix: Bitswap `notify` only reaches peers connected
+        // at call time — re-announce the seeded DAG to every newly
+        // connected peer so late joiners can fetch game blocks from us.
+        const handle = ipfsHandleRef.current;
+        if (handle && ipfsStats.seeded && lastSeededCids().length > 0) {
+          void announceToBitswapPeers(handle.helia, lastSeededCids())
+            .then(() => refreshPeers())
+            .catch(() => undefined);
+        }
       });
       node.addEventListener('peer:disconnect', refreshPeers);
       node.addEventListener('self:peer:update', () => {

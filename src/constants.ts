@@ -1562,6 +1562,15 @@ export interface TouchLayoutCss {
    *  viewportHeight - this (+ basePx/2 inset) so a deflected base
    *  never covers HP/radar/hint. Unit + E2E invariant. */
   hudClearBottomPx: number;
+  /** max player rows rendered in the touch scoreboard before it
+    *  collapses the rest into a `+N more` line (invalid -> unlimited).
+    *  The scoreboard is anchored top-right with NO max-height: without
+    *  a row cap every remote peer added a 21px row, so in a busy arena
+    *  the box grew down over the P2P pill (portrait, p2pTopPx: 118) and
+    *  the radar (landscape, radar top = 390-190-80 = 120) — i.e. the
+    *  more players joined, the more HUD the phone lost. Unit + E2E
+    *  invariant (11 injected players, both orientations). */
+  scoreboardMaxRows: number;
 }
 
 /** Compact HomeScreen (.home-screen-box) scale for the entry screen.
@@ -1627,6 +1636,11 @@ export function touchLayoutCss(probe?: {
       p2pTopPx: 66,
       floatZonePx: TOUCH_FLOAT_ZONE_LANDSCAPE_PX,
       hudClearBottomPx: 196, // HP/hint row bottom edge (390-196=194)
+      // 3 rows + header (the shipped 3-row box: bottom 111) and the
+      // `+N more` line rides INSIDE the header (same line, #29953650):
+      // 4+ players rebuild this exact height instead of covering the
+      // radar below (top:120).
+      scoreboardMaxRows: 3,
     };
   }
   return {
@@ -1645,6 +1659,10 @@ export function touchLayoutCss(probe?: {
     p2pTopPx: 118,
     floatZonePx: TOUCH_FLOAT_ZONE_PX,
     hudClearBottomPx: 240, // hint row bottom edge (844-240=604)
+    // 3 rows + header (bottom 111, the shipped height p2pTopPx:118
+    // was clearanced against); the `+N more` count rides inside the
+    // header line so 4+ players fold without adding a row.
+    scoreboardMaxRows: 3,
   };
 }
 

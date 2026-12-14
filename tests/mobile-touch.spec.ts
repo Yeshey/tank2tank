@@ -1390,3 +1390,62 @@ test.describe('mobile 844x390 mid-screen floating sticks', () => {
     expect(real, real.join('\n')).toEqual([]);
   });
 });
+
+// BUSY-ARENA scoreboard growth (#29953650): every prior mobile proof
+// ran with the 3 local rows (me + 2 dummies) — the only roster a
+// single-peer phone ever sees locally. The scoreboard had NO
+// max-height, so each real remote peer added a ~23px row downward:
+// portrait over the P2P pill (top:118), landscape over the radar
+// (top:120) — the busier the arena, the more HUD a phone lost.
+// Inject 8 synthetic remotes through the REAL state handler
+// (__tank2tankInjectRemotes, same diagnostic class as the hit
+// injector): 11 players total. The touch scoreboard must stay
+// EXACTLY its 3-row shipped height (overflow count rides the header
+// line), `+8` must read in the header, and the whole HUD must stay
+// non-overlapping. Negative control: cap reverted (slice removed)
+// grows the box ~8 rows and overlaps both neighbours — fails here.
+for (const cfg of [
+  { name: '390x844', width: 390, height: 844, shot: 'test-results/mobile-busy-390x844.png' },
+  { name: '844x390', width: 844, height: 390, shot: 'test-results/mobile-busy-844x390.png' },
+]) {
+  test.describe(`mobile busy arena ${cfg.name}`, () => {
+    test.use({ viewport: { width: cfg.width, height: cfg.height }, hasTouch: true, isMobile: true });
+
+    test(`mobile ${cfg.name}: 11-player scoreboard stays capped, HUD non-overlapping`, async ({ page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+      page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+
+      await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+      await page.getByPlaceholder('Tank Commander').fill('BusyTank');
+      await page.getByRole('button', { name: 'Start Game' }).tap();
+      await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+      await expect(page.getByTestId('scoreboard')).toBeVisible({ timeout: 30_000 });
+
+      // Baseline: the shipped 3-row box (me + 2 range dummies).
+      const before = await boxWhenReady(page, 'scoreboard');
+      await expect.poll(async () => page.getByTestId('scoreboard-more').count(), { timeout: 5_000 }).toBe(0);
+
+      const injected = await page.evaluate(() => {
+        const w = window as unknown as { __tank2tankInjectRemotes?: (n: number) => number };
+        return w.__tank2tankInjectRemotes ? w.__tank2tankInjectRemotes(8) : -1;
+      });
+      expect(injected, '__tank2tankInjectRemotes surface missing (diagnostic wiring reverted?)').toBe(8);
+      await expect(page.getByTestId('remote-count')).toHaveText('8', { timeout: 15_000 });
+      await expect(page.getByTestId('scoreboard-more')).toContainText('+8', { timeout: 15_000 });
+
+      // Height identical to the 3-row baseline (cap rebuilds the
+      // shipped box; the overflow count rides the header line).
+      const after = await boxWhenReady(page, 'scoreboard');
+      expect(after.height, `busy-arena scoreboard grew (${before.height}px -> ${after.height}px at 11 players)`).toBeLessThanOrEqual(before.height + 2);
+      expect(after.height, `busy-arena scoreboard collapsed (${after.height}px)`).toBeGreaterThanOrEqual(80);
+
+      await expectNonOverlappingHud(page, cfg.width, cfg.height);
+      await page.screenshot({ path: cfg.shot });
+      const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+      expect(real, real.join('\n')).toEqual([]);
+    });
+  });
+}

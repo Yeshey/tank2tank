@@ -354,21 +354,70 @@ export const TURRET_ROTATE_SPEED = Math.PI * 0.5;
 // =====================================================================
 // Camera Settings
 // =====================================================================
-export const CAMERA_Y_OFFSET = 10; // elevated-isometric (QA BUG-7): atan(10/8) ≈ 51° elevation, cf. docs/reference/arena-view.jpg
-// (was 25/7 ≈ 74° near-top-down, then 18/14 ≈ 52° at 22.8u distance left the tank ~7% of frame
-// height in headless screenshots, and 12.5/10 ≈ 16u still ~10% vs ~15-18% in the reference;
-// 10/8 = 12.8u distance, ~9-10u vertical span at the tank, keeps treads/wheels/tread-marks legible
-// while the mouse-pan (MAX_WORLD_PAN_DISTANCE) previews corridors ahead)
-export const CAMERA_Z_OFFSET = 8;
-export const CAMERA_FOV = 42; // narrower than the old 50° — closer, less perspective stretch
-export const BASE_CAMERA_OFFSET = new THREE.Vector3(0, CAMERA_Y_OFFSET, CAMERA_Z_OFFSET);
+// Spacious 45° diagonal isometric overview (human directive 2026-12-14,
+// cf. docs/reference/arena-view.jpg): the old (0,10,8) FOV42 rig sat
+// straight-behind the tank ~12.8u away, filling the frame with the hull
+// roof and hiding the surrounding maze. The reference instead orbits at
+// a 45° azimuth with corridors and chunky rounded walls readable on all
+// four sides, grid lines running diagonally, and the tank only ~8-10% of
+// frame height. Offset (16,22,16): azimuth atan2(16,16)=45°, elevation
+// atan(22/hypot(16,16))≈44°, distance ≈31.6u. At FOV 38 the vertical
+// span at the tank is ≈21.8u (≈3.5 maze cells of 6u vertically, ~6 cells
+// horizontally at 16:9) — wide enough to read the maze, tight enough
+// that the 2.2u hull + turret still read at ~8-10% of frame height.
+export const CAMERA_X_OFFSET = 16;
+export const CAMERA_Y_OFFSET = 22;
+export const CAMERA_Z_OFFSET = 16;
+export const CAMERA_FOV = 38; // narrow-ish: mild perspective, near-iso feel
+// Single source of truth for both the Canvas camera and CameraRig.
+export const BASE_CAMERA_OFFSET = new THREE.Vector3(CAMERA_X_OFFSET, CAMERA_Y_OFFSET, CAMERA_Z_OFFSET);
+
+/** Camera geometry derived from BASE_CAMERA_OFFSET + CAMERA_FOV: 45°
+ *  azimuth, ~44° elevation, and the ground-plane half-extents of the
+ *  visible frame at a given aspect. The vertical (screen) axis is
+ *  foreshortened on the ground by 1/sin(elevation), so the ground
+ *  footprint is taller than the perpendicular frustum span — the sun
+ *  shadow box (SUN_SHADOW_HALF_EXTENT) must cover the larger of the
+ *  horizontal / ground-vertical half-extents plus pan margin. */
+export function cameraViewMetrics(offset: THREE.Vector3 = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV) {
+  const groundDistance = Math.hypot(offset.x, offset.z);
+  const distance = offset.length();
+  const azimuthDegrees = (Math.atan2(offset.x, offset.z) * 180) / Math.PI;
+  const elevationDegrees = (Math.atan2(offset.y, groundDistance) * 180) / Math.PI;
+  const verticalSpanAtTank = 2 * distance * Math.tan((fovDegrees * Math.PI) / 360);
+  return { distance, groundDistance, azimuthDegrees, elevationDegrees, verticalSpanAtTank };
+}
+
+export function cameraViewHalfExtents(aspectRatio = 16 / 9, offset: THREE.Vector3 = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV): { horizontal: number; groundVertical: number } {
+  const { verticalSpanAtTank, elevationDegrees } = cameraViewMetrics(offset, fovDegrees);
+  const sinElevation = Math.sin((elevationDegrees * Math.PI) / 180);
+  return {
+    horizontal: (verticalSpanAtTank * aspectRatio) / 2,
+    groundVertical: verticalSpanAtTank / (2 * Math.max(sinElevation, 0.01)),
+  };
+}
+
+/** Ground-plane screen basis for mouse pan: unit vectors (x,z) for
+ *  screen-right and screen-up projected onto the ground, derived from
+ *  the camera azimuth so pan follows the CURSOR on screen at any
+ *  azimuth (at 0° this is the legacy right=+x, up=-z). Degenerate
+ *  top-down offset (no ground component) falls back to that legacy
+ *  basis instead of a zero vector. */
+export function cameraPanBasis(offset: THREE.Vector3 = BASE_CAMERA_OFFSET): { right: [number, number]; screenUp: [number, number] } {
+  const groundDistance = Math.hypot(offset.x, offset.z);
+  if (!(groundDistance > 0)) return { right: [1, 0], screenUp: [0, -1] };
+  return {
+    right: [offset.z / groundDistance, -offset.x / groundDistance],
+    screenUp: [-offset.x / groundDistance, -offset.z / groundDistance],
+  };
+}
 export const LOOK_AT_OFFSET = new THREE.Vector3(0, 0.2, 0); // Vertical offset for look-at target from tank base
 
 export const MIN_CAMERA_Z_OFFSET_FOR_FULL_PAN = 8.0; // Below this CZO, Z-pan will be scaled down.
 export const Z_PAN_SCALING_AT_MIN_CZO = 0.5;     // At CZO=0 (or very small), Z-pan is scaled by this (e.g., 50%)
 
 // export const MOUSE_PAN_FACTOR = 8.0; // We'll replace this simple factor
-export const MAX_WORLD_PAN_DISTANCE = 2.0; // NEW: Max distance (world units) mouse pan can shift the view center.
+export const MAX_WORLD_PAN_DISTANCE = 3.0; // NEW: Max distance (world units) mouse pan can shift the view center. Scaled up with the pulled-back overview (~14% of the 21.8u vertical span).
 
 // Frame-rate-independent camera damping. The rig used to lerp by a fixed
 // per-frame factor (0.05 / 0.07): identical feel at 60fps, but at 20fps
@@ -402,8 +451,8 @@ export function dampingFactor(ratePerSecond: number, deltaSeconds: number): numb
 // soft studio shadows everywhere). The rig snaps to a 1u grid so the shadow
 // map does not shimmer/crawl as the tank moves smoothly.
 export const SUN_OFFSET: [number, number, number] = [10, 18, 6];
-export const SUN_SHADOW_HALF_EXTENT = 22; // covers the ~10u-span play view + mouse pan
-export const SUN_SHADOW_FAR = 60;
+export const SUN_SHADOW_HALF_EXTENT = 30; // covers the pulled-back 45° overview: ground footprint half-extents ≈19.5u (horiz @16:9) / ≈15.7u (vertical) + pan + wall-shadow throw + margin (see cameraViewHalfExtents)
+export const SUN_SHADOW_FAR = 80;
 export const SUN_SNAP = 1; // world-unit grid the sun rig snaps to
 export function sunRigForTarget(x: number, z: number): {
   lightPosition: [number, number, number];

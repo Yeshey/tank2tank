@@ -5,8 +5,13 @@ import {
   BURST_TANK_COLOR,
   BURST_WALL_COLOR,
   WALL_COLOR,
+  CAMERA_X_OFFSET,
   CAMERA_Y_OFFSET,
   CAMERA_Z_OFFSET,
+  BASE_CAMERA_OFFSET,
+  cameraViewMetrics,
+  cameraViewHalfExtents,
+  cameraPanBasis,
   SUN_OFFSET,
   SUN_SHADOW_HALF_EXTENT,
   SUN_SHADOW_FAR,
@@ -85,16 +90,59 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     expect(sunRigForTarget(10.2, 10.2)).not.toEqual(sunRigForTarget(10.6, 10.2));
   });
 
-  it('shadow box covers the tightened play view with room for mouse pan', () => {
-    // CAMERA 10/8 @ FOV 42 => ~9-10u vertical span at the tank; the ±extent
-    // box must comfortably exceed that (and the old fixed ±15u origin box).
+  it('shadow box covers the pulled-back 45° diagonal play view with room for mouse pan', () => {
+    // (16,22,16) @ FOV 38 => ~21.8u vertical span at the tank (~44°
+    // elevation): ground footprint half-extents ~19.5u horizontal /
+    // ~15.7u vertical at 16:9. The ±extent box must exceed both plus
+    // pan margin (and the old fixed ±15u origin box).
     expect(SUN_SHADOW_HALF_EXTENT).toBeGreaterThan(15);
     expect(SUN_SHADOW_FAR).toBeGreaterThan(
       Math.hypot(SUN_OFFSET[0], SUN_OFFSET[1], SUN_OFFSET[2]) + SUN_SHADOW_HALF_EXTENT,
     );
     expect(SUN_SNAP).toBeGreaterThan(0);
-    expect(CAMERA_Y_OFFSET).toBe(10);
-    expect(CAMERA_Z_OFFSET).toBe(8);
+    const { horizontal, groundVertical } = cameraViewHalfExtents();
+    expect(SUN_SHADOW_HALF_EXTENT).toBeGreaterThan(horizontal + 5);
+    expect(SUN_SHADOW_HALF_EXTENT).toBeGreaterThan(groundVertical + 5);
+  });
+
+  it('camera is a spacious 45° diagonal isometric overview (reference framing)', () => {
+    expect(CAMERA_X_OFFSET).toBe(16);
+    expect(CAMERA_Y_OFFSET).toBe(22);
+    expect(CAMERA_Z_OFFSET).toBe(16);
+    const m = cameraViewMetrics();
+    expect(Math.abs(m.azimuthDegrees - 45)).toBeLessThan(1);
+    expect(m.elevationDegrees).toBeGreaterThan(40);
+    expect(m.elevationDegrees).toBeLessThan(48);
+    expect(m.distance).toBeGreaterThan(28);
+    // Tank (~2.2u hull + ~1.1u turret) reads ~8-10% of frame height at
+    // the ~21.8u span instead of filling the frame at the old framing.
+    expect(m.verticalSpanAtTank).toBeGreaterThan(18);
+    expect(m.verticalSpanAtTank).toBeLessThan(26);
+    const tankFraction = (2.2 + 1.1) / m.verticalSpanAtTank;
+    expect(tankFraction).toBeGreaterThan(0.06);
+    expect(tankFraction).toBeLessThan(0.18);
+    expect(BASE_CAMERA_OFFSET.toArray()).toEqual([16, 22, 16]);
+  });
+
+  it('mouse-pan basis is azimuth-aware (45° diagonal) and preserves the legacy 0° basis', () => {
+    const basis = cameraPanBasis();
+    const s = Math.SQRT1_2;
+    expect(basis.right[0]).toBeCloseTo(s, 5);
+    expect(basis.right[1]).toBeCloseTo(-s, 5);
+    expect(basis.screenUp[0]).toBeCloseTo(-s, 5);
+    expect(basis.screenUp[1]).toBeCloseTo(-s, 5);
+    expect(Math.hypot(...basis.right)).toBeCloseTo(1, 5);
+    expect(Math.hypot(...basis.screenUp)).toBeCloseTo(1, 5);
+    // Legacy straight-behind (0, y, z): right=+x, screen-up=-z.
+    const legacy = cameraPanBasis(new THREE.Vector3(0, 10, 8));
+    expect(legacy.right[0]).toBeCloseTo(1, 5);
+    expect(legacy.right[1]).toBeCloseTo(0, 5);
+    expect(legacy.screenUp[0]).toBeCloseTo(0, 5);
+    expect(legacy.screenUp[1]).toBeCloseTo(-1, 5);
+    // Degenerate top-down (no ground component) never yields a zero basis.
+    const topDown = cameraPanBasis(new THREE.Vector3(0, 30, 0));
+    expect(Math.hypot(...topDown.right)).toBeCloseTo(1, 5);
+    expect(Math.hypot(...topDown.screenUp)).toBeCloseTo(1, 5);
   });
 
   // QA BUG-14 wiring regression (helper level): SceneSetup must feed the rig

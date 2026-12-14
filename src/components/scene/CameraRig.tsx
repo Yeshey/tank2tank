@@ -13,6 +13,7 @@ import {
     MIN_CAMERA_Z_OFFSET_FOR_FULL_PAN,
     Z_PAN_SCALING_AT_MIN_CZO,
     USE_ASPECT_RATIO_FOR_PAN,
+    cameraPanBasis,
 } from '../../constants';
 
 const tankPositionVec = new THREE.Vector3();
@@ -89,22 +90,36 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
         // will remain initialized to MAX_WORLD_PAN_DISTANCE, giving uniform pan reach.
 
         const panAmountX = normalizedMouseX * panXMultiplier;
-        let panAmountZ = -normalizedMouseY * panZMultiplier;
+        const panAmountZ = -normalizedMouseY * panZMultiplier;
 
-        // Adaptive Z-Pan based on CAMERA_Z_OFFSET (using BASE_CAMERA_OFFSET.z)
-        const actualCameraZOffset = BASE_CAMERA_OFFSET.z; // Ensure this uses the Z from BASE_CAMERA_OFFSET
+        // Azimuth-aware pan (45° diagonal overview): screen-right /
+        // screen-up project onto the ground along the camera's ground
+        // axes, so the view center follows the cursor ON SCREEN. At the
+        // legacy 0° azimuth this reduces to panAmountX / panAmountZ
+        // unchanged (see cameraPanBasis in constants.ts).
+        const panBasis = cameraPanBasis();
+        const panScreenRight = panAmountX;
+        const panScreenUp = panAmountZ; // == -normalizedMouseY * panZMultiplier
+        const panX = panScreenRight * panBasis.right[0] + panScreenUp * panBasis.screenUp[0];
+        const panZ = panScreenRight * panBasis.right[1] + panScreenUp * panBasis.screenUp[1];
+
+        // Adaptive scale based on the camera's ground-plane distance
+        // (was: z-component alone, which read a 45° rig at face value:
+        // BASE.z=16 with MIN=8 still gave full pan — only a near-top-down
+        // rig scales down, and legacy 0°/10u views are unchanged).
+        const actualCameraGroundOffset = Math.hypot(BASE_CAMERA_OFFSET.x, BASE_CAMERA_OFFSET.z);
         let zPanScale = 1.0;
-        if (actualCameraZOffset < MIN_CAMERA_Z_OFFSET_FOR_FULL_PAN) {
+        if (actualCameraGroundOffset < MIN_CAMERA_Z_OFFSET_FOR_FULL_PAN) {
             if (MIN_CAMERA_Z_OFFSET_FOR_FULL_PAN <= 0) {
                 zPanScale = Z_PAN_SCALING_AT_MIN_CZO;
             } else {
-                const t = Math.max(0, actualCameraZOffset) / MIN_CAMERA_Z_OFFSET_FOR_FULL_PAN;
+                const t = Math.max(0, actualCameraGroundOffset) / MIN_CAMERA_Z_OFFSET_FOR_FULL_PAN;
                 zPanScale = Z_PAN_SCALING_AT_MIN_CZO + t * (1.0 - Z_PAN_SCALING_AT_MIN_CZO);
             }
         }
-        panAmountZ *= zPanScale;
+        const panScale = zPanScale;
 
-        worldPanOffset.set(panAmountX, 0, panAmountZ);
+        worldPanOffset.set(panX * panScale, 0, panZ * panScale);
 
         finalDesiredCameraPosition.copy(desiredBaseCameraPosition).add(worldPanOffset);
 
@@ -112,11 +127,10 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
         let lookAtTargetY = tankPositionVec.y + LOOK_AT_OFFSET.y;
         if (normalizedMouseY < 0) {
             const yAdjustFactor = -normalizedMouseY;
-            // If aspect ratio is ignored, panZMultiplier is MAX_WORLD_PAN_DISTANCE.
             // If aspect ratio is used, panZMultiplier reflects that.
             const potentialZPanForTilt = Math.abs(-normalizedMouseY * panZMultiplier);
             const yDropAmountBase = potentialZPanForTilt * 0.15;
-            const yDropAmount = yDropAmountBase * zPanScale;
+            const yDropAmount = yDropAmountBase * panScale;
             lookAtTargetY -= yAdjustFactor * yDropAmount;
         }
 

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -557,6 +557,45 @@ describe('isDirectUpgradeAddr (BUG-12: destination-suffix filter)', () => {
     expect(isDirectUpgradeAddr(viaRelay, RELAY_ID)).toBe(false);
     expect(isDirectUpgradeAddr(`/ip4/127.0.0.1/tcp/4001/ws/p2p/${PEER}`, PEER)).toBe(false);
     expect(isDirectUpgradeAddr('/ip4/127.0.0.1/tcp/4001/ws', PEER)).toBe(false);
+  });
+  // #29953669 (Safari residual): a WT-capable peer advertises its
+  // reservation in WT-underlay form; a WT-less browser dialling it
+  // burns a 75s slot per addr. The upgrade-target filter must drop
+  // circuit addrs whose underlay this browser cannot dial, exactly
+  // like the listen builder — while ws/wss-underlay and bare
+  // `/webrtc` targets stay admitted on every browser.
+  it('Safari-class (no WebTransport): WT-underlay circuit upgrade rejected; wss + bare webrtc kept', () => {
+    const NO_WT = { webTransport: false, rtcPeerConnection: true };
+    const FULL = { webTransport: true, rtcPeerConnection: true };
+    const wtCircuit = `/ip6/2603:c027:8700:c37e::1/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/${RELAY_ID}/p2p-circuit/webrtc/p2p/${PEER}`;
+    const wssCircuit = `/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/${RELAY_ID}/p2p-circuit/webrtc/p2p/${PEER}`;
+    expect(isDirectUpgradeAddr(wtCircuit, PEER, NO_WT)).toBe(false);
+    expect(isDirectUpgradeAddr(wtCircuit, PEER, FULL)).toBe(true);
+    expect(isDirectUpgradeAddr(wssCircuit, PEER, NO_WT)).toBe(true);
+    expect(isDirectUpgradeAddr(`/webrtc/p2p/${PEER}`, PEER, NO_WT)).toBe(true);
+    // Omitted caps read real globals (Node/vitest = WT-absent).
+    expect(isDirectUpgradeAddr(wtCircuit, PEER)).toBe(false);
+  });
+});
+
+describe('isUnsupportedListenError (#29953669 start-failure fallback predicate)', () => {
+  it('matches by name or message; rejects everything else', () => {
+    const named = new Error('nope');
+    named.name = 'UnsupportedListenAddressesError';
+    expect(isUnsupportedListenError(named)).toBe(true);
+    expect(isUnsupportedListenError(new Error('Some configured addresses failed… UnsupportedListenAddressesError: [/p2p-circuit]'))).toBe(true);
+    expect(isUnsupportedListenError(new Error('bootstrap dial failed: signal timed out'))).toBe(false);
+    expect(isUnsupportedListenError(new TypeError('x is not a function'))).toBe(false);
+    expect(isUnsupportedListenError('UnsupportedListenAddressesError')).toBe(false);
+    expect(isUnsupportedListenError(null)).toBe(false);
+    expect(isUnsupportedListenError(undefined)).toBe(false);
+  });
+  it('source guard: start() retries exactly once, dial-only, on that error only', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('isUnsupportedListenError(e)');
+    expect(src).toContain('retrying dial-only');
+    expect(src).toContain("addresses: { listen: ['/webrtc'] }");
+    expect(src).toContain('faultTolerance: FaultTolerance.NO_FATAL');
   });
 });
 

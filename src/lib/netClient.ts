@@ -621,13 +621,25 @@ export function circuitUpgradeAddr(base: string, peerIdStr: string): string | nu
  * <bootstrap>/p2p-circuit/webrtc/p2p/<peer> addrs from
  * circuitUpgradeAddr are always shape (b). Pure + unit-tested.
  */
-export function isDirectUpgradeAddr(addr: string, peerIdStr: string): boolean {
+export function isDirectUpgradeAddr(addr: string, peerIdStr: string, caps: BrowserCapabilities = defaultBrowserCapabilities()): boolean {
   const canon = canonicalPeerId(peerIdStr);
   if (!canon) return false;
   const m = /\/p2p\/([^/]+)\s*$/.exec(addr);
   if (!m) return false;
   if (canonicalPeerId(m[1]) !== canon) return false;
-  return addr.includes('/webrtc');
+  if (!addr.includes('/webrtc')) return false;
+  // #29953669 (Safari residual): a circuit upgrade addr whose UNDERLAY
+  // this browser cannot dial can never complete a DCUtR handshake —
+  // e.g. a WT-capable peer's `…/webtransport/…/p2p-circuit/webrtc/
+  // p2p/<us>` reservation form advertised to a WT-less Safari peer
+  // (no WebTransport transport registered ⇒ the dial is denied
+  // upstream and the batch slot burns 75s/addr before failing). The
+  // peer's own ws/wss-underlay circuit forms (and bare `/webrtc`)
+  // stay admitted. Same `isCircuitListenUnderlayDialable` gate as
+  // the LISTEN side — a browser must only dial addrs whose underlay
+  // transport it registered (listen + dial + upgrade legs).
+  if (addr.includes('/p2p-circuit') && !isCircuitListenUnderlayDialable(addr, caps)) return false;
+  return true;
 }
 
 /**
@@ -840,6 +852,20 @@ export function isCircuitListenUnderlayDialable(addr: string, caps: BrowserCapab
   if (/\/webrtc-direct(\/|$)/.test(addr)) return caps.rtcPeerConnection;
   if (/\/(wss|ws)(\/|$)/.test(addr)) return true;
   return false;
+}
+
+/**
+ * #29953669: is this error libp2p's guarded listen failure
+ * (`UnsupportedListenAddressesError` — its `name` in
+ * libp2p@3.5.6 `errors.js`)? Name/message check (not instanceof
+ * the class) so the predicate stays pure + unit-testable without
+ * importing libp2p internals; anything else is NOT retried — a
+ * dial-only rebuild would mask a real config/transport bug.
+ * Exported for tests.
+ */
+export function isUnsupportedListenError(e: unknown): boolean {
+  if (!(e instanceof Error)) return false;
+  return e.name === 'UnsupportedListenAddressesError' || /UnsupportedListenAddressesError/.test(e.message);
 }
 
 /**
@@ -1132,10 +1158,18 @@ export function createNetClient(
     // 3) the peer's OWN complete webrtc addrs from the peerstore
     //    (isDirectUpgradeAddr filter — reservation advertisements
     //    without the destination suffix are dropped, see above).
+    // #29953669: target 1 is capability-gated the same way —
+    // `bootstrapList` is already caps-filtered, but a `?bootstrap=` /
+    // test list bypassing usableBootstrap must not reintroduce a WT-
+    // underlay upgrade dial on a WT-less browser (isCircuitListen-
+    // UnderlayDialable is the underlay-can-dial-here predicate used
+    // for listens too; plain /webrtc targets are unaffected).
     const addrs: string[] = [];
     const seenAddr = new Set<string>();
     const pushAddr = (a: string | null) => { if (a && !seenAddr.has(a)) { seenAddr.add(a); addrs.push(a); } };
-    for (const ma of bootstrapList) pushAddr(circuitUpgradeAddr(ma, peerIdStr));
+    for (const ma of bootstrapList) {
+      if (isCircuitListenUnderlayDialable(ma, browserCaps)) pushAddr(circuitUpgradeAddr(ma, peerIdStr));
+    }
     for (const ma of node.getMultiaddrs()) {
       const s = ma.toString();
       if (s.includes('/p2p-circuit') && !s.includes('/p2p-circuit/webrtc')) {
@@ -1193,7 +1227,7 @@ export function createNetClient(
           // isDirectUpgradeAddr) — the peer's reservation
           // advertisement (`…/p2p-circuit/p2p/<peer>`, `…/p2p-circuit/webrtc`)
           // targets the relay, not the peer.
-          if (isDirectUpgradeAddr(s, peerIdStr)) pushAddr(s);
+          if (isDirectUpgradeAddr(s, peerIdStr, browserCaps)) pushAddr(s);
         }
       })
       .catch(() => undefined)
@@ -1310,7 +1344,23 @@ export function createNetClient(
       // bootstrap dial by 20-50s under host load, and two-peer meshes
       // timed out 4/4. If Helia later fails, gameplay keeps running
       // on this node — IPFS seeding is best-effort by design.
-      node = await createLibp2p(libp2pOptions);
+      // #29953669 belt-and-braces: even with NO_FATAL + capability-
+      // gated listens, a future libp2p/transport regression that
+      // throws UnsupportedListenAddressesError at start must degrade
+      // to a dial-only node (no listens) instead of stranding the
+      // player in the permanent error state (GameScene's catch).
+      // One retry, only on that error class, only while not stopped.
+      try {
+        node = await createLibp2p(libp2pOptions);
+      } catch (e) {
+        if (stopped || !isUnsupportedListenError(e)) throw e;
+        console.info('[netClient] node start hit UnsupportedListenAddressesError — retrying dial-only (bare /webrtc listen):', e instanceof Error ? e.message.slice(0, 180) : String(e).slice(0, 180));
+        node = await createLibp2p({
+          ...libp2pOptions,
+          addresses: { listen: ['/webrtc'] },
+          transportManager: { faultTolerance: FaultTolerance.NO_FATAL },
+        });
+      }
 
       node.addEventListener('peer:connect', () => {
         refreshPeers();

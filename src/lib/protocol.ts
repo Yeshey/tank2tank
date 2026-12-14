@@ -54,10 +54,64 @@ export interface ByeMessage {
 
 export type NetMessage = StateMessage | FireMessage | HitMessage | ByeMessage;
 
+/** Wire-shape guards (#29953659 Lane 0): gossipsub is an untrusted
+ *  boundary — any peer (or a future Kubo-forwarded sender) can publish
+ *  to `tank2tank/v1`. A bare `kind` check used to admit payloads that
+ *  poisoned consumers downstream: missing `damage` → `Math.max(0,
+ *  hp - undefined)` = NaN hp forever; negative `damage` healed past
+ *  MAX_HP; `1e309` parses to `Infinity` pose/speed (NaN extrapolation);
+ *  missing `from` crashed the fire handler on `.x` reads. `isNetMessage`
+ *  now validates every field the consumers actually read:
+ *  - strings: name/color/peer ids/shooterName must be strings (peer-id
+ *    fields additionally non-empty where they key rosters);
+ *  - numerics (x/z/yaws/speed/hp/seq/t/from/dir): finite numbers only;
+ *  - `alive`: boolean;
+ *  - `hit.damage`: finite AND in (0, 1000] — our only publisher sends
+ *    SHELL_DAMAGE (34); the generous cap rejects insta-kill/heal spoofs
+ *    without pinning the exact tuning constant here;
+ *  - `fire.dir`: finite and non-zero length (a zero dir is never a
+ *    legitimate shot — the publisher sends a unit muzzle direction).
+ *  Extra unknown fields are tolerated (forward-compatible). */
+const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+const isVec3Wire = (v: unknown): v is Vec3Wire => {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Record<string, unknown>;
+  return isFiniteNum(o.x) && isFiniteNum(o.y) && isFiniteNum(o.z);
+};
+
 export const isNetMessage = (v: unknown): v is NetMessage => {
   if (typeof v !== 'object' || v === null) return false;
-  const m = v as { kind?: unknown };
-  return m.kind === 'state' || m.kind === 'fire' || m.kind === 'hit' || m.kind === 'bye';
+  const m = v as Record<string, unknown>;
+  switch (m.kind) {
+    case 'state':
+      return (
+        isNonEmptyStr(m.peerId) &&
+        typeof m.name === 'string' && typeof m.color === 'string' &&
+        isFiniteNum(m.seq) && isFiniteNum(m.t) &&
+        isFiniteNum(m.x) && isFiniteNum(m.z) &&
+        isFiniteNum(m.hullYaw) && isFiniteNum(m.turretYaw) &&
+        isFiniteNum(m.speed) && isFiniteNum(m.hp) &&
+        typeof m.alive === 'boolean'
+      );
+    case 'fire':
+      return (
+        isNonEmptyStr(m.peerId) && typeof m.name === 'string' &&
+        isFiniteNum(m.seq) && isFiniteNum(m.t) &&
+        isVec3Wire(m.from) && isVec3Wire(m.dir) &&
+        (m.dir.x !== 0 || m.dir.y !== 0 || m.dir.z !== 0)
+      );
+    case 'hit':
+      return (
+        isNonEmptyStr(m.victim) && isNonEmptyStr(m.shooter) &&
+        typeof m.shooterName === 'string' &&
+        isFiniteNum(m.damage) && m.damage > 0 && m.damage <= 1000
+      );
+    case 'bye':
+      return isNonEmptyStr(m.peerId);
+    default:
+      return false;
+  }
 };
 
 export const encodeMessage = (m: NetMessage): Uint8Array =>

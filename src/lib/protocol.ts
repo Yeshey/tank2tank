@@ -38,13 +38,23 @@ export interface FireMessage {
   dir: Vec3Wire;
 }
 
-/** Victim-authoritative damage claim: the victim applies the damage. */
+/** Victim-authoritative damage claim: the victim applies the damage.
+ *  `seq` (#29953665) is the shooter's shell seq for the shot that
+ *  connected (same counter as `fire.seq` — the publisher's shellId).
+ *  It lets receivers dedup a claim delivered twice (direct WebRTC
+ *  leg + relay-leg re-delivery) — a claim has no other identity:
+ *  duplicate damage (100 -> 32 from ONE shot) was live-proven in
+ *  tests/p2p.spec.ts after the `fire`-leg dedup (#29953663) landed.
+ *  Optional for wire back-compat: a claim without a finite seq is
+ *  admitted exactly as before (legacy publishers), only a claim
+ *  WITH a seq participates in dedup. */
 export interface HitMessage {
   kind: 'hit';
   victim: string;
   shooter: string;
   shooterName: string;
   damage: number;
+  seq?: number;
 }
 
 export interface ByeMessage {
@@ -141,7 +151,12 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
       return (
         isWireId(m.victim) && isWireId(m.shooter) &&
         isWireText(m.shooterName) &&
-        isFiniteNum(m.damage) && m.damage > 0 && m.damage <= 1000
+        isFiniteNum(m.damage) && m.damage > 0 && m.damage <= 1000 &&
+        // `seq` is optional (legacy publishers omit it); when present
+        // it must be a finite shot counter — a garbage seq would
+        // poison the dedup keyspace (NaN keys never collide, ∞ keys
+        // collide across unrelated shots).
+        (m.seq === undefined || (isFiniteNum(m.seq) && m.seq >= 0))
       );
     case 'bye':
       return isWireId(m.peerId);

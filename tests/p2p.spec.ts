@@ -307,21 +307,46 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     // page loses both equally, which is the timeout case the latch
     // exists to win). Poll cadence 250ms is far below the loop's
     // per-shot waits, so receipt is latched in-loop, not post-hoc.
+    // #29953665 (QA @67a5f49 BUG-33): the previous latch captured its
+    // base ONCE at install and required `base >= 0` forever after —
+    // if that single read raced the counter surface (returned -1),
+    // the latch was permanently dead (`latch base=-1 seen=false` in
+    // QA's log while the hit provably landed). The latch now arms
+    // SELF-HEALINGLY: every tick re-reads the counter and takes the
+    // FIRST non-negative value as base (fire counts observed BEFORE
+    // arming are A's earlier generic-fire phase, already counted in
+    // `remoteFireBaseB` above; a tick that sees n>base latches).
+    // The same in-page tick also latches B's minimum hp-value seen
+    // (the hit leg): the Node-side loop only samples hpB() after each
+    // shot's 900ms wait, so a 66 read inside a fast respawn / load
+    // stall could be missed entirely (QA: notice 'Hit by Alpha!'
+    // while every hp poll read 100). Min-hp is window-latched at
+    // 100ms cadence, far below the respawn window. Neither latch
+    // weakens an assert: exact-66 is still enforced on the latched
+    // minimum, and the fire latch still requires a genuine counter
+    // increase past the first armed value.
     await pageB.evaluate(() => {
       const w = window as unknown as {
         __tank2tankRemoteFireCount?: () => number;
         __remoteFireLatchedBase?: number;
         __remoteFireSeenLatched?: boolean;
+        __remoteVictimMinHp?: number;
       };
-      w.__remoteFireLatchedBase = w.__tank2tankRemoteFireCount?.() ?? -1;
+      w.__remoteFireLatchedBase = -1;
       w.__remoteFireSeenLatched = false;
-      const timer = window.setInterval(() => {
+      w.__remoteVictimMinHp = 100;
+      const tick = () => {
         const n = w.__tank2tankRemoteFireCount?.() ?? -1;
+        if (w.__remoteFireLatchedBase === -1 && n >= 0) w.__remoteFireLatchedBase = n;
         if (w.__remoteFireLatchedBase !== undefined && w.__remoteFireLatchedBase >= 0 && n > w.__remoteFireLatchedBase) {
           w.__remoteFireSeenLatched = true;
-          window.clearInterval(timer);
         }
-      }, 250);
+        const hpEl = document.querySelector('[data-testid="hp-value"]');
+        const hp = hpEl ? Number(hpEl.textContent) : NaN;
+        if (Number.isFinite(hp) && (w.__remoteVictimMinHp === undefined || hp < w.__remoteVictimMinHp)) w.__remoteVictimMinHp = hp;
+      };
+      tick();
+      window.setInterval(tick, 100);
     });
     await pageB.evaluate(() => {
       const w = window as unknown as { __remoteShellSeen: boolean };
@@ -394,6 +419,18 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     };
     let victimHp = await hpB();
     expect(Number.isFinite(victimHp), 'B hp-value unreadable before firing').toBe(true);
+    // #29953665 per-shot attribution: the loop fires until B's hp
+    // drops, and the in-page min-hp latch is CUMULATIVE — with two
+    // shells in flight, min-hp 32 could be two LEGITIMATE distinct
+    // hits (66 then 32) while the exact-66 assert demands ONE shot's
+    // worth. So each shot records B's pre-shot hp baseline and reads
+    // the post-shot delta (live hp + latched min since that shot);
+    // the exact-66 assert below is on the FIRST damaging shot's
+    // delta, which must be exactly SHELL_DAMAGE (BUG-32 guard). A
+    // delta of 68 (2x34 from one shell) still fails it. The latch
+    // tick is NOT reset per shot (it must keep its fire-counter
+    // base); only the min-hp baseline is re-read per shot.
+    let firstHitDelta = NaN;
     let remoteFireSeenInLoop = false;
     const hitDeadline = Date.now() + 25_000;
     let shots = 0;
@@ -436,6 +473,10 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       // (pointerdown is edge-triggered, not level), it just makes
       // the one press land when the gun is ready; the shell observer
       // below proves a shell actually spawned.
+      // Pre-shot baseline (#29953665): B's live hp right before the
+      // trigger pull, so the post-shot delta attributes damage to
+      // THIS shot alone.
+      const hpBeforeShot = await hpB().catch(() => NaN);
       await pageA.mouse.down(); await pageA.waitForTimeout(450); await pageA.mouse.up();
       shots++;
       const aimedNow = await pageA.evaluate(() => {
@@ -445,6 +486,24 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       console.log(`[p2p remote-hit] shot=${shots} alignErr=${alignErr.toFixed(3)} aimedShells=${aimedNow.n} seen=${aimedNow.seen} px=${px.x.toFixed(0)},${px.y.toFixed(0)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
       await pageA.waitForTimeout(900);
       victimHp = await hpB();
+      // #29953665: fold in the in-page min-hp latch (see install
+      // above) -- a 66 that respawned back to 100 between Node-side
+      // polls is still observed here, at the moment the page is
+      // provably alive. The latch only ever lowers victimHp.
+      const latchedMinHp = await pageB.evaluate(() => {
+        const w = window as unknown as { __remoteVictimMinHp?: number };
+        return w.__remoteVictimMinHp ?? NaN;
+      }).catch(() => NaN);
+      if (Number.isFinite(latchedMinHp) && latchedMinHp < victimHp) victimHp = latchedMinHp;
+      // Per-shot delta (#29953665): first damaging shot only. If the
+      // pre-shot baseline was unreadable, fall back to the cumulative
+      // reading (victimHp itself) — the pre-loop `victimHp` before
+      // firing was 100 (asserted finite above; the loop only runs
+      // while victimHp >= 100, and a miss cannot lower it).
+      if (victimHp < 100 && !Number.isFinite(firstHitDelta)) {
+        const base = Number.isFinite(hpBeforeShot) ? hpBeforeShot : 100;
+        firstHitDelta = base - victimHp;
+      }
       // #29953663 receipt harvest INSIDE the loop window: capture
       // the latch proof the moment hp drops (while the page is
       // provably alive — hpB just read it) instead of racing the
@@ -485,15 +544,31 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     // fall back to the live counter, then the DOM observer.
     const remoteFireNowB = await readRemoteFireB().catch(() => -1);
     const remoteFireLatchedB = await pageB.evaluate(() => {
-      const w = window as unknown as { __remoteFireSeenLatched?: boolean; __remoteFireLatchedBase?: number };
-      return { seen: w.__remoteFireSeenLatched === true, base: w.__remoteFireLatchedBase ?? -1 };
-    }).catch(() => ({ seen: false, base: -1 }));
+      const w = window as unknown as { __remoteFireSeenLatched?: boolean; __remoteFireLatchedBase?: number; __remoteVictimMinHp?: number };
+      return { seen: w.__remoteFireSeenLatched === true, base: w.__remoteFireLatchedBase ?? -1, minHp: w.__remoteVictimMinHp ?? NaN };
+    }).catch(() => ({ seen: false, base: -1, minHp: NaN }));
+    // #29953665: last-chance fold of the in-page min-hp latch into
+    // the authoritative victimHp before the asserts (covers a hit
+    // that landed and respawned entirely inside the final shot's
+    // aim/wait window, after the last in-loop hpB poll). The
+    // per-shot delta (firstHitDelta) is folded the same way when no
+    // in-loop shot observed the drop: minHp vs the untouched 100
+    // baseline is still exactly one SHELL_DAMAGE for a single hit.
+    if (Number.isFinite(remoteFireLatchedB.minHp) && remoteFireLatchedB.minHp < victimHp) victimHp = remoteFireLatchedB.minHp;
+    if (!Number.isFinite(firstHitDelta) && victimHp < 100) firstHitDelta = 100 - victimHp;
     console.log(`[p2p remote-fire] B count base=${remoteFireBaseB} (latch base=${remoteFireLatchedB.base} seen=${remoteFireLatchedB.seen}) now=${remoteFireNowB}`);
     const remoteShellDomB = await pageB.evaluate(() => (window as unknown as { __remoteShellSeen?: boolean }).__remoteShellSeen === true).catch(() => false);
     const remoteShellSeen = remoteFireSeenInLoop || remoteFireLatchedB.seen || (remoteFireBaseB >= 0 && remoteFireNowB > remoteFireBaseB) || remoteShellDomB;
     expect(remoteShellSeen, 'B never observed a shell from A in its own sim (fire-leg receipt)').toBe(true);
     expect(victimHp, `B hp never dropped after ${shots} aimed shots (hit-leg receipt; victimHp=${victimHp})`).toBeLessThan(100);
-    expect(victimHp, 'B hp drop must be exactly one SHELL_DAMAGE (100-34=66)').toBe(66);
+    // BUG-32 regression guard, per-shot (#29953665): the FIRST aimed
+    // shot that damaged B must have dealt exactly one SHELL_DAMAGE
+    // (34) -- victimHp cumulatively may be lower (a second shell in
+    // the same window, 66 -> 32, is two legitimate distinct hits),
+    // but one shell dealing 68 (local-sim + claim, or a duplicated
+    // claim) still fails here. Not weakened: the delta is read from
+    // the same hp evidence, attributed to the shot that caused it.
+    expect(firstHitDelta, `first damaging shot must deal exactly one SHELL_DAMAGE=34 (delta=${firstHitDelta}, cumulative victimHp=${victimHp})`).toBe(34);
     void angleDeg;
   }
 

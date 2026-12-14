@@ -82,7 +82,10 @@ export function GameScene({ playerName }: GameSceneProps) {
   const [shells, setShells] = useState<Shell[]>([]);
   const shellId = useRef(1);
   const cooldownRef = useRef(0);
-  const [cooldownUi, setCooldownUi] = useState(0);
+  // Reload-bar stamp (display only): set ONCE per shot; Hud ticks its own
+  // bar from it. The rAF FrameDriver must never setState here — it used to
+  // re-render the whole tree 60x/s for 0.38s after every shot (#29953661).
+  const [cooldownEndsAt, setCooldownEndsAt] = useState(0);
   const [feed, setFeed] = useState<KillFeedEntry[]>([]);
   const feedRef = useRef(feed);
   feedRef.current = feed;
@@ -500,6 +503,7 @@ export function GameScene({ playerName }: GameSceneProps) {
     if (!tank || !me?.alive || cooldownRef.current > 0) return;
     if (!tank.getMuzzleWorld(_mp, _md)) return;
     cooldownRef.current = FIRE_COOLDOWN;
+    setCooldownEndsAt(nowSeconds() + FIRE_COOLDOWN);
     const shell: Shell = {
       id: shellId.current++,
       from: _mp.clone().addScaledVector(_md, 0.3),
@@ -697,8 +701,10 @@ export function GameScene({ playerName }: GameSceneProps) {
     const { clock } = useThree();
     useFrame((state, delta) => {
       if (cooldownRef.current > 0) {
+        // Ref only — no setState in useFrame. The reload bar reads the
+        // fire-time stamp via Hud's own timer (#29953661); this counter
+        // remains the authoritative fire gate.
         cooldownRef.current = Math.max(0, cooldownRef.current - delta);
-        setCooldownUi(cooldownRef.current);
       }
       // Centre notice: clear once its kind's life elapses (hits ~2.2s;
       // destroyed covers respawn + a beat). Without this the pill stuck
@@ -838,7 +844,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           </Suspense>
         </Physics>
       </Canvas>
-      <Hud playerName={playerName} hp={hp} cooldownLeft={cooldownUi} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} netStatus={netStatus} touchLayout={touchLayout} touchCss={touchCss} />
+      <Hud playerName={playerName} hp={hp} cooldownEndsAtSeconds={cooldownEndsAt} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} netStatus={netStatus} touchLayout={touchLayout} touchCss={touchCss} />
       <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} compact={touchLayout} radarSizePx={touchLayout ? touchCss.radarSizePx : undefined} radarBottomPx={touchLayout ? touchCss.radarBottomPx : undefined} radarRightPx={touchLayout ? touchCss.radarRightPx : undefined} />
       {/* key=signature: a portrait<->landscape flip must REMOUNT the
           controls, not just resize them. useTouchLayout already zeroes the

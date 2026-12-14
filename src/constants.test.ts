@@ -234,6 +234,8 @@ import {
   destroyedScale,
   destroyedScaleAt,
   ipfsHudSummary,
+  cooldownLeftAt, cooldownNextWakeMs, reloadFraction, COOLDOWN_UI_STEP_MS,
+  FIRE_COOLDOWN,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -2629,5 +2631,53 @@ describe('cosmetic spring juice (#29953660 Lane 1 — giggly feel, visual only)'
     expect(kickBlock).not.toContain('setLinvel');
     expect(kickBlock).not.toContain('setAngvel');
     expect(tank).toContain('juiceGroupRef');
+  });
+});
+
+describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in useFrame)', () => {
+  it('cooldownLeftAt/reloadFraction: full just-fired, ready at end, clamped beyond', () => {
+    const end = 100 + FIRE_COOLDOWN;
+    expect(cooldownLeftAt(end, 100)).toBeCloseTo(FIRE_COOLDOWN, 10);
+    expect(reloadFraction(end, 100)).toBeCloseTo(0, 10);
+    expect(cooldownLeftAt(end, 100 + FIRE_COOLDOWN / 2)).toBeCloseTo(FIRE_COOLDOWN / 2, 10);
+    expect(reloadFraction(end, 100 + FIRE_COOLDOWN / 2)).toBeCloseTo(0.5, 10);
+    expect(cooldownLeftAt(end, end)).toBe(0);
+    expect(reloadFraction(end, end + 5)).toBe(1);
+    expect(reloadFraction(0, 100)).toBe(1); // never fired = READY
+    expect(COOLDOWN_UI_STEP_MS).toBeGreaterThan(0);
+    expect(COOLDOWN_UI_STEP_MS).toBeLessThanOrEqual(100);
+  });
+
+  it('poisoned stamp/now fails closed to READY (never wedged on RELOADING)', () => {
+    for (const bad of [Number.NaN, Infinity, -Infinity]) {
+      expect(cooldownLeftAt(bad, 100)).toBe(0);
+      expect(cooldownLeftAt(100, bad)).toBe(0);
+      expect(reloadFraction(bad, 100)).toBe(1);
+      expect(cooldownNextWakeMs(bad, 100)).toBe(0);
+    }
+    // future-poisoned stamp is clamped to one cooldown, not Infinity
+    expect(cooldownLeftAt(1e9, 100)).toBe(FIRE_COOLDOWN);
+  });
+
+  it('cooldownNextWakeMs parks on the 50ms grid and stops at ready', () => {
+    const end = 100 + FIRE_COOLDOWN;
+    expect(cooldownNextWakeMs(end, 100)).toBeCloseTo(COOLDOWN_UI_STEP_MS, 6);
+    expect(cooldownNextWakeMs(end, 100.01)).toBeCloseTo(COOLDOWN_UI_STEP_MS - 10, 6);
+    expect(cooldownNextWakeMs(end, end)).toBe(0);
+    expect(cooldownNextWakeMs(end, end + 1)).toBe(0);
+    expect(cooldownNextWakeMs(0, 100)).toBe(0);
+  });
+
+  it('GameScene stamps reload once per shot and never setStates cooldown in useFrame; Hud ticks locally', () => {
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
+    expect(gs).toContain('setCooldownEndsAt(nowSeconds() + FIRE_COOLDOWN)');
+    expect(gs).toContain('cooldownEndsAtSeconds={cooldownEndsAt}');
+    expect(gs).not.toContain('setCooldownUi');
+    const frame = gs.slice(gs.indexOf('function FrameDriver'), gs.indexOf('const noticeLife ='));
+    expect(frame).not.toContain('setCooldown');
+    expect(hud).toContain('cooldownNextWakeMs(cooldownEndsAtSeconds, now)');
+    expect(hud).toContain('reloadFraction(cooldownEndsAtSeconds, reloadNow)');
+    expect(hud).not.toContain('cooldownLeft: number');
   });
 });

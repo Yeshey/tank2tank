@@ -165,6 +165,49 @@ export const SHELL_DAMAGE = 34;
 export const SHELL_SPEED = 32;
 export const SHELL_LIFE = 2.2;
 export const FIRE_COOLDOWN = 0.38;
+
+/** Reload-bar cadence (#29953661 Lane 1, TOP MISSION B churn): the bar
+ *  used to be driven by `setCooldownUi` from the rAF `FrameDriver` every
+ *  frame while cooling — one full React tree re-render per frame (Tank,
+ *  Maze, Hud…) for 0.38s after every shot. Now GameScene stamps
+ *  `cooldownEndsAtSeconds` ONCE at fire (state commits once per shot,
+ *  like `shells`), and Hud ticks its OWN reload bar on this grid.
+ *  50 ms = 20 Hz: the READY/RELOADING label threshold is <=0.02s, and
+ *  at 0.38s cooldown a 50 ms step leaves <=1 step of lag. */
+export const COOLDOWN_UI_STEP_MS = 50;
+
+/** Seconds of cooldown left at `now` for a shot that ends at `endsAt`
+ *  (performance-clock seconds, same domain as nowSeconds). Pure.
+ *  Invalid input fails closed to READY (0): a poisoned stamp/now must
+ *  never wedge the bar on RELOADING forever — the authoritative gate
+ *  stays `cooldownRef` in GameScene (a remaining-seconds counter), so
+ *  this is display-only. +Infinity endsAt -> 0 too (never wedge). */
+export function cooldownLeftAt(endsAtSeconds: number, nowSec: number): number {
+  if (!Number.isFinite(endsAtSeconds) || !Number.isFinite(nowSec)) return 0;
+  const left = endsAtSeconds - nowSec;
+  if (left <= 0) return 0;
+  return Math.min(left, FIRE_COOLDOWN);
+}
+
+/** Reload fraction 0..1 (0 = just fired, 1 = ready). Pure; invalid
+ *  cooldown -> 1 (ready) so the bar can never stick empty-on-fire. */
+export function reloadFraction(endsAtSeconds: number, nowSec: number): number {
+  const left = cooldownLeftAt(endsAtSeconds, nowSec);
+  if (!(FIRE_COOLDOWN > 0)) return 1;
+  return Math.max(0, Math.min(1, 1 - left / FIRE_COOLDOWN));
+}
+
+/** ms until the reload bar next needs a repaint, on the COOLDOWN_UI_STEP_MS
+ *  grid anchored to `endsAt` (so steps are stable across re-renders).
+ *  <=0 when ready (Hud stops its timer). Invalid -> 0. */
+export function cooldownNextWakeMs(endsAtSeconds: number, nowSec: number): number {
+  const left = cooldownLeftAt(endsAtSeconds, nowSec);
+  if (left <= 0) return 0;
+  const sinceFire = FIRE_COOLDOWN - left;
+  const ageMs = sinceFire * 1000;
+  const next = (Math.floor(ageMs / COOLDOWN_UI_STEP_MS) + 1) * COOLDOWN_UI_STEP_MS - ageMs;
+  return Number.isFinite(next) && next > 0 ? next : COOLDOWN_UI_STEP_MS;
+}
 export const RESPAWN_DELAY = 2.5;
 
 // Impact bursts (Effects.ImpactBurst): a flash that EXPANDS + fades over

@@ -270,6 +270,28 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   expect(fired, 'expected a shell to be in flight after firing').toBe(true);
   await page.waitForTimeout(1500);
 
+  // Stamp-driven reload bar (#29953661 Lane 1, TOP MISSION B churn): the
+  // READY/RELOADING pill must still flip around a real shot (fired above)
+  // even though GameScene no longer setStates per rAF frame — Hud ticks
+  // its own bar from the fire-time stamp on a 50ms grid. Wait out the
+  // 0.38s cooldown, then fire again and poll for the RELOADING→READY
+  // transition through the hp pill text (polling tolerates load; the
+  // asserts stay strict). Screenshot eyeballed later via latest.png.
+  {
+    await expect.poll(async () => page.evaluate(() =>
+      document.querySelector('[data-testid="hp-pill"]')?.textContent ?? ''),
+      { timeout: 30_000, message: 'hp pill never showed READY after cooldown' }).toContain('READY');
+    await page.mouse.move(1000, 380);
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect.poll(async () => page.evaluate(() =>
+      document.querySelector('[data-testid="hp-pill"]')?.textContent ?? ''),
+      { timeout: 30_000, message: 'reload bar never showed RELOADING after a shot (stamp wiring broken)' }).toContain('RELOADING');
+    await expect.poll(async () => page.evaluate(() =>
+      document.querySelector('[data-testid="hp-pill"]')?.textContent ?? ''),
+      { timeout: 30_000, message: 'reload bar never returned to READY (Hud tick stopped early)' }).toContain('READY');
+  }
+
   // QA BUG-33 mouse-slew guard: TURRET_ROTATE_SPEED was pi/2 (90 deg/s),
   // so a 180deg turret swing took 2s and fixed-dwell aim loops fired
   // before the barrel arrived. The slew is now pi rad/s (180 deg/s):

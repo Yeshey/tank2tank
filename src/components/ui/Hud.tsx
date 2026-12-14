@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, cooldownLeftAt, cooldownNextWakeMs, reloadFraction, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -17,7 +17,11 @@ export interface ScoreEntry {
 interface HudProps {
   playerName: string;
   hp: number;
-  cooldownLeft: number;
+  /** performance-clock second the current reload ends (0 = never fired);
+   *  display-only — Hud ticks its own reload bar from this stamp on the
+   *  tested COOLDOWN_UI_STEP_MS grid so GameScene's rAF loop never
+   *  setStates per frame (#29953661). */
+  cooldownEndsAtSeconds?: number;
   scores: ScoreEntry[];
   /** kill-feed lines, newest first (id-keyed: repeated identical text
    *  keeps a stable identity + its own expiry stamp, see pruneKillFeed) */
@@ -56,13 +60,34 @@ const pill: React.CSSProperties = {
 
 /** Minimal pill HUD matching docs/reference/arena-view.jpg:
  *  name/status badge (TL), health+reload (BL), scoreboard (TR), kill feed. */
-export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, touchLayout = false, touchCss }: HudProps) {
+export function Hud({ playerName, hp, cooldownEndsAtSeconds = 0, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, touchLayout = false, touchCss }: HudProps) {
   const css = touchCss ?? touchLayoutCss();
   // BUG-34 hint (see pill below): computed once per render; eligible only on a node-start listen failure whose named capability is absent here.
   const errorExcerpt = netStatus?.state === 'error' ? (touchLayout ? netErrorTouchText(netStatus.error) : netErrorDisplayText(netStatus.error)) : '';
   const errorHint = netStatus?.state === 'error' ? netErrorHintText(netStatus.error, undefined, touchLayout) : '';
   const showErrorHint = errorHint !== '' && errorHint !== errorExcerpt;
-  const reloadPct = Math.max(0, Math.min(1, 1 - cooldownLeft / FIRE_COOLDOWN));
+  // Reload bar: derive from the fire-time stamp on our own timer grid.
+  // Local state ticks at most every COOLDOWN_UI_STEP_MS (50ms) while
+  // cooling and stops at READY — never a parent rAF setState (#29953661:
+  // that re-rendered the whole 3D tree 60x/s for 0.38s per shot).
+  const [reloadNow, setReloadNow] = useState(() => nowSeconds());
+  useEffect(() => {
+    if (!(cooldownEndsAtSeconds > 0)) return;
+    let timer = 0;
+    let cancelled = false;
+    const tick = () => {
+      if (cancelled) return;
+      const now = nowSeconds();
+      setReloadNow(now);
+      const wait = cooldownNextWakeMs(cooldownEndsAtSeconds, now);
+      if (wait <= 0) return;
+      timer = window.setTimeout(tick, wait);
+    };
+    tick();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [cooldownEndsAtSeconds]);
+  const cooldownLeft = cooldownLeftAt(cooldownEndsAtSeconds, reloadNow);
+  const reloadPct = reloadFraction(cooldownEndsAtSeconds, reloadNow);
 
   // Centre-notice fade driver. Bursts/treads fade via useFrame; this DOM
   // pill used to sample its opacity from a render-time age snapshot -

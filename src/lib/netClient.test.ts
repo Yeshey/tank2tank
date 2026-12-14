@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, __resetDynamicBootstrapCacheForTests, circuitUpgradeAddr, fetchDynamicBootstrap, parseBootstrapJson, scrubMessagePeerIds, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, fetchDynamicBootstrap, isDirectUpgradeAddr, parseBootstrapJson, scrubMessagePeerIds, shouldInitiateUpgrade, usableBootstrap } from './netClient';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -125,6 +125,103 @@ describe('circuitUpgradeAddr (BUG-12: relay + destination PeerIDs)', () => {
   });
   it('returns null when no relay PeerID exists anywhere in the base', () => {
     expect(circuitUpgradeAddr('/ip4/127.0.0.1/tcp/14001/ws', PEER)).toBeNull();
+  });
+});
+
+// BUG-12 (#29953638, live-diag proven): peerstore addrs include the
+// peer's reservation ADVERTISEMENTS (`…/p2p-circuit/p2p/<peer>`, bare
+// `…/p2p-circuit/webrtc`) — dialling those targets the relay itself
+// and burns the timeout. Only complete destination addrs dial.
+describe('isDirectUpgradeAddr (BUG-12: destination-suffix filter)', () => {
+  const RELAY_ID = '12D3KooWRelayPeerIdExample00000000000000000000000';
+  // real (valid base58) ids — canonicalisation parses them
+  const PEER = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const viaRelay = `/ip4/127.0.0.1/tcp/44101/ws/p2p/${RELAY_ID}/p2p-circuit/webrtc/p2p/${PEER}`;
+  it('accepts the complete circuit+webrtc destination form', () => {
+    expect(isDirectUpgradeAddr(viaRelay, PEER)).toBe(true);
+  });
+  it('accepts a plain webrtc destination addr', () => {
+    expect(isDirectUpgradeAddr(`/webrtc/p2p/${PEER}`, PEER)).toBe(true);
+  });
+  it('accepts a CID-form destination suffix (canonicalised both sides)', () => {
+    const cidForm = CID.createV1(0x72, peerIdFromString(PEER).toMultihash()).toString();
+    expect(isDirectUpgradeAddr(`/webrtc/p2p/${cidForm}`, PEER)).toBe(true);
+    expect(isDirectUpgradeAddr(viaRelay, cidForm)).toBe(true);
+  });
+  it('rejects the reservation advertisement (no /webrtc)', () => {
+    expect(isDirectUpgradeAddr(`/ip4/127.0.0.1/tcp/44101/ws/p2p/${RELAY_ID}/p2p-circuit/p2p/${PEER}`, PEER)).toBe(false);
+  });
+  it('rejects the bare circuit-webrtc advertisement (no destination)', () => {
+    expect(isDirectUpgradeAddr(`/ip4/127.0.0.1/tcp/44101/ws/p2p/${RELAY_ID}/p2p-circuit/webrtc`, PEER)).toBe(false);
+  });
+  it('rejects addrs for a different peer and non-webrtc addrs', () => {
+    expect(isDirectUpgradeAddr(viaRelay, RELAY_ID)).toBe(false);
+    expect(isDirectUpgradeAddr(`/ip4/127.0.0.1/tcp/4001/ws/p2p/${PEER}`, PEER)).toBe(false);
+    expect(isDirectUpgradeAddr('/ip4/127.0.0.1/tcp/4001/ws', PEER)).toBe(false);
+  });
+});
+
+// BUG-12 (#29953638): the cooldown must be claimed SYNCHRONOUSLY — the
+// old async stamp let every 12Hz `state` message queue a parallel
+// dial batch before the first stamp landed.
+describe('claimUpgradeAttempt (BUG-12: synchronous cooldown claim)', () => {
+  it('first caller wins, repeats inside the cooldown lose, expiry wins again', () => {
+    const attempts = new Map<string, number>();
+    const t0 = 1_000_000;
+    expect(claimUpgradeAttempt(attempts, 'peer-a', t0)).toBe(true);
+    expect(claimUpgradeAttempt(attempts, 'peer-a', t0 + 100)).toBe(false);
+    expect(claimUpgradeAttempt(attempts, 'peer-a', t0 + 7_900)).toBe(false);
+    expect(claimUpgradeAttempt(attempts, 'peer-a', t0 + 8_000)).toBe(true);
+  });
+  it('stamps immediately (a second claim in the same tick loses)', () => {
+    const attempts = new Map<string, number>();
+    const t0 = 1_000_000;
+    expect(claimUpgradeAttempt(attempts, 'peer-a', t0)).toBe(true);
+    expect(attempts.get('peer-a')).toBe(t0);
+    expect(claimUpgradeAttempt(attempts, 'peer-a', t0)).toBe(false);
+  });
+  it('tracks peers independently', () => {
+    const attempts = new Map<string, number>();
+    const t0 = 1_000_000;
+    expect(claimUpgradeAttempt(attempts, 'peer-a', t0)).toBe(true);
+    expect(claimUpgradeAttempt(attempts, 'peer-b', t0)).toBe(true);
+  });
+});
+
+// BUG-12 (#29953638): DCUtR needs OUR live relay connection —
+// splitAddr in @libp2p/webrtc re-dials the circuit portion when
+// absent, which starved the handshake in the live diag.
+// BUG-12 glare (#29953638): simultaneous initiation from both
+// sides aborts handshakes (Remote sent GoAway in the live diag).
+// Only the smaller canonical PeerId initiates; the larger side
+// accepts and takes over initiating after the takeover window.
+describe('shouldInitiateUpgrade (BUG-12: glare tie-break)', () => {
+  const A = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const B = '12D3KooWGSzc4bHy3ugnJ5CGjTyAyaNxt1Tk1UG4PSHRKK18uyRi';
+  it('exactly one side initiates (smaller canonical id)', () => {
+    expect(shouldInitiateUpgrade(A, B)).toBe(A < B);
+    expect(shouldInitiateUpgrade(B, A)).toBe(B < A);
+    expect(shouldInitiateUpgrade(A, B)).not.toBe(shouldInitiateUpgrade(B, A));
+  });
+  it('waiter takeover flips the larger side to initiating', () => {
+    const larger = A < B ? B : A;
+    const smallerPeer = A < B ? A : B;
+    expect(shouldInitiateUpgrade(larger, smallerPeer)).toBe(false);
+    expect(shouldInitiateUpgrade(larger, smallerPeer, true)).toBe(true);
+  });
+  it('self / garbage ids never initiate', () => {
+    expect(shouldInitiateUpgrade(A, A)).toBe(false);
+    expect(shouldInitiateUpgrade(A, '')).toBe(false);
+    expect(shouldInitiateUpgrade('', B)).toBe(false);
+  });
+});
+
+describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
+  it('true only when we hold a circuit (reservation) multiaddr', () => {
+    expect(canAttemptUpgrade(['/webrtc', '/p2p-circuit/p2p/us'])).toBe(true);
+    expect(canAttemptUpgrade(['/ip4/127.0.0.1/tcp/44101/ws/p2p/relay/p2p-circuit/p2p/us'])).toBe(true);
+    expect(canAttemptUpgrade(['/webrtc'])).toBe(false);
+    expect(canAttemptUpgrade([])).toBe(false);
   });
 });
 

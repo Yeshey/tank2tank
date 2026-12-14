@@ -31,6 +31,11 @@ async function join(page: import('@playwright/test').Page, name: string) {
 }
 
 test('two browsers discover each other over libp2p and exchange state', async ({ browser }) => {
+  // QA @eaf3173 (BUG-12): the direct-webrtc poll below wants 120s but
+  // the global per-test timeout was also 120s — the poll was capped
+  // by the test timeout before expiring, masking a slow-but-alive
+  // handshake. Give the whole test 300s; the poll stays 120s.
+  test.setTimeout(300_000);
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const pageA = await ctxA.newPage();

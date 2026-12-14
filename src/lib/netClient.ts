@@ -144,6 +144,22 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
  *  Exported for tests. */
 export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   if (typeof v !== 'string' || !v.startsWith('/')) return false;
+  // BUG-23 (live-probed #29953650): an IPv4 WebTransport bootstrap addr
+  // (/ip4/<public>/udp/4001/quic-v1/webtransport/…) is NOT actually
+  // browser-dialable against skyloft's Kubo — every dial dies
+  // ERR_QUIC_PROTOCOL_ERROR/QUIC_NETWORK_IDLE_TIMEOUT after ~4s
+  // ("Opening handshake failed.") and the peer sits at connecting:0
+  // forever, while the identical-certhash IPv6 WT addr connects in
+  // seconds. Kubo advertises both; the live :8451 dashboard payload
+  // lists the IPv4 one FIRST in kuboMultiaddrs, so admitting it burns
+  // a 30s budget round (×4 retries in one 90s probe) on a dead addr
+  // ahead of the working IPv6 one. Drop ip4-WT at this gate — the same
+  // admission point #29953649 used for raw-TCP/plain-QUIC swarm addrs.
+  // (Deliberately narrow: ip4 ws/wss/webrtc-direct stay admitted —
+  // only the webtransport transport on ip4 is proven dead. This
+  // mirrors the ipv6-only WT filter from the never-landed f7c930f,
+  // which fixed it once in a branch that never merged.)
+  if (v.startsWith('/ip4/') && v.includes('/webtransport/')) return false;
   if (!/\/(webtransport|webrtc-direct|wss|ws)(\/|$)/.test(v)) return false;
   return /\/p2p\/[^/]+/.test(v);
 }

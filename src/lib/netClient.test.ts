@@ -147,6 +147,26 @@ describe('parseBootstrapJson (dynamic discovery, directive P1-4)', () => {
       'not-an-addr', '', 42, null];
     for (const a of no) expect(isBrowserDialableBootstrapAddr(a), String(a)).toBe(false);
   });
+  // BUG-23 (live-probed #29953650): Kubo's IPv4 WebTransport addr dies
+  // in every browser dial (ERR_QUIC_PROTOCOL_ERROR / 4s idle timeout,
+  // peer stuck connecting:0) while the same-certhash IPv6 WT addr
+  // connects in seconds. The live :8451 dashboard lists the IPv4 WT
+  // addr in kuboMultiaddrs, so parseBootstrapJson must drop it — but
+  // ONLY the ip4+webtransport shape; ip4 ws/wss/webrtc-direct stay.
+  it('drops the dead IPv4 WebTransport addr, keeps ip4 ws / ip6 WT (BUG-23)', () => {
+    const WT4 = '/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const WS4 = '/ip4/143.47.53.175/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const WRD4 = '/ip4/143.47.53.175/udp/4001/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    // live :8451 dashboard shape (2026-12-15): ip4 WT listed, ip6 WT too
+    expect(parseBootstrapJson({ kuboMultiaddrs: [WT4, WT6()] })).toEqual([WT6()]);
+    expect(parseBootstrapJson({ kuboMultiaddrs: [WT4] })).toEqual([]);
+    expect(isBrowserDialableBootstrapAddr(WT4)).toBe(false);
+    // untouched neighbours: ip4 ws (loopback/lan fallback), ip4 webrtc-direct
+    expect(isBrowserDialableBootstrapAddr(WS4)).toBe(true);
+    expect(isBrowserDialableBootstrapAddr(WRD4)).toBe(true);
+    expect(parseBootstrapJson({ bootstrap: [WS4, WT4] })).toEqual([WS4]);
+    function WT6() { return '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ'; }
+  });
   it('parses docs/deploy format (bootstrap[]) and dedupes', () => {
     expect(parseBootstrapJson({ bootstrap: [WT, WT] })).toEqual([WT]);
   });

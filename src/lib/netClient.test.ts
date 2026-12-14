@@ -597,6 +597,31 @@ describe('isUnsupportedListenError (#29953669 start-failure fallback predicate)'
     expect(src).toContain("addresses: { listen: ['/webrtc'] }");
     expect(src).toContain('faultTolerance: FaultTolerance.NO_FATAL');
   });
+  // #29953670: the node-start config itself must stay capability-gated —
+  // listens built via circuitListenAddrs (never the raw bootstrap list),
+  // transports via browserTransports, AND every upgrade-dial target leg
+  // gated by isCircuitListenUnderlayDialable. A revert to FATAL_ALL
+  // defaults or an ungated own-reservation target passes the pure
+  // predicate tests above, so pin the wiring.
+  it('source guard: node-start listens/transports and ALL upgrade legs are capability-gated (Safari nodes start dial-only-safe)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('...circuitListenAddrs(bootstrapList, pageProtocol, browserCaps)');
+    expect(src).toContain('transports: browserTransports({');
+    expect(src).toContain('}, browserCaps),');
+    expect(src).toContain('transportManager: { faultTolerance: FaultTolerance.NO_FATAL }');
+    // Exactly THREE upgrade-target gates (constructed bootstrap targets,
+    // own-reservation targets, peerstore targets via isDirectUpgradeAddr)
+    // — the own-reservation leg was the last ungated one.
+    expect(src.match(/isCircuitListenUnderlayDialable\(ma, browserCaps\)/g)?.length).toBe(1);
+    expect(src.match(/isCircuitListenUnderlayDialable\(s, browserCaps\)/g)?.length).toBe(1);
+    expect(src.match(/isDirectUpgradeAddr\(s, peerIdStr, browserCaps\)/g)?.length).toBe(1);
+    // And the WT-underlay circuit listen must never be emitted even when
+    // WebTransport IS present against our pinned circuit-relay build?
+    // No: decoder implements [/p2p/<id>, /p2p-circuit] exactMatch over
+    // ANY prefix, so the gated builder keeps WT when capable (live
+    // desktop path); the Safari leg (WT absent) drops it — pinned above.
+    expect(circuitListenAddrs([DEFAULT_BOOTSTRAP[0]], 'https:', { webTransport: false, rtcPeerConnection: true })).toEqual([]);
+  });
 });
 
 // BUG-12 (#29953638): the cooldown must be claimed SYNCHRONOUSLY — the

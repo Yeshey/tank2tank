@@ -71,6 +71,15 @@ import {
   MINIMAP_CANVAS_SCALE,
   MINIMAP_SIZE_PX,
   MINIMAP_VIEW_RANGE_RADIUS,
+  MINIMAP_PLAYER_DOT_COLOR,
+  MINIMAP_PLAYER_DOT_SIZE_PX,
+  MINIMAP_WALL_DOT_COLOR,
+  MINIMAP_WALL_DOT_MIN_SIZE_PX,
+  MINIMAP_BACKGROUND_COLOR,
+  MINIMAP_BORDER_COLOR,
+  MINIMAP_RING_COLOR,
+  MINIMAP_HEADING_COLOR,
+  MINIMAP_DEAD_BLIP_COLOR,
   minimapBackingSizePx,
   minimapPoint,
   HIT_NOTICE_LIFE_SECONDS,
@@ -1186,6 +1195,29 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
     expect(1 - wall).toBeGreaterThan(0.4); // vs white clear colour
     expect(grid - wall).toBeGreaterThan(0.2); // walls darker than grid lines
     expect(WALL_COLOR).toBe('#adb4be');
+  });
+});
+
+describe('radar palette wired + walls contrast on the white disc (QA P3 @002970d)', () => {
+  const luminance = (hex: string): number => {
+    const c = new THREE.Color(hex);
+    return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  };
+  it('wall grey is well below the near-white radar background (was pale #c9ced6, washed out)', () => {
+    // MiniMap filled walls #c9ced6 on rgba(255,255,255,0.92) — ~0.18 luminance gap,
+    // unreadable at 104-160px. Pin a wide gap so the maze reads on the radar.
+    expect(luminance('#ffffff') - luminance(MINIMAP_WALL_DOT_COLOR)).toBeGreaterThan(0.4);
+    expect(MINIMAP_WALL_DOT_COLOR).not.toBe('#c9ced6');
+    expect(MINIMAP_WALL_DOT_COLOR).toBe('#788597');
+  });
+  it('player dot + border are the near-black/blue accents, wired sizes positive', () => {
+    expect(MINIMAP_PLAYER_DOT_SIZE_PX).toBe(10); // radius 5, as hardcoded before
+    expect(MINIMAP_WALL_DOT_MIN_SIZE_PX).toBeGreaterThanOrEqual(2);
+    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#5dade2');
+    expect(MINIMAP_BACKGROUND_COLOR).toContain('255,255,255');
+    for (const c of [MINIMAP_BORDER_COLOR, MINIMAP_RING_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_DEAD_BLIP_COLOR]) {
+      expect(c).toMatch(/^#|^rgba?\(/);
+    }
   });
 });
 

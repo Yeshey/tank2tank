@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import type { WallBox } from '../../lib/maze';
 import type { TankRef } from '../game/Tank';
-import { MINIMAP_CANVAS_SCALE, MINIMAP_SIZE_PX, MINIMAP_VIEW_RANGE_RADIUS, minimapBackingSizePx, minimapPoint } from '../../constants';
+import { MINIMAP_BACKGROUND_COLOR, MINIMAP_BORDER_COLOR, MINIMAP_CANVAS_SCALE, MINIMAP_DEAD_BLIP_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_PLAYER_DOT_COLOR, MINIMAP_PLAYER_DOT_SIZE_PX, MINIMAP_RING_COLOR, MINIMAP_SIZE_PX, MINIMAP_VIEW_RANGE_RADIUS, MINIMAP_WALL_DOT_COLOR, MINIMAP_WALL_DOT_MIN_SIZE_PX, minimapBackingSizePx, minimapPoint } from '../../constants';
 
 export interface RadarBlip {
   x: number;
@@ -61,7 +61,7 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
       const px = _p.x;
       const pz = _p.z;
       ctx.clearRect(0, 0, S, S);
-      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillStyle = MINIMAP_BACKGROUND_COLOR;
       ctx.beginPath();
       ctx.arc(c, c, c - 1, 0, Math.PI * 2);
       ctx.fill();
@@ -70,7 +70,7 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
       ctx.arc(c, c, c - 2, 0, Math.PI * 2);
       ctx.clip();
       // range rings
-      ctx.strokeStyle = 'rgba(120,130,140,0.35)';
+      ctx.strokeStyle = MINIMAP_RING_COLOR;
       ctx.lineWidth = 1;
       for (const f of [0.33, 0.66]) {
         ctx.beginPath();
@@ -78,7 +78,7 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
         ctx.stroke();
       }
       // walls
-      ctx.fillStyle = '#c9ced6';
+      ctx.fillStyle = MINIMAP_WALL_DOT_COLOR;
       for (const w of wallsRef.current) {
         const rx = w.position[0] - px;
         const rz = w.position[2] - pz;
@@ -87,7 +87,7 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
         const mz = c + (rz / R) * c;
         const mw = (w.size[0] / R) * c;
         const mh = (w.size[2] / R) * c;
-        ctx.fillRect(mx - mw / 2, mz - mh / 2, Math.max(2, mw), Math.max(2, mh));
+        ctx.fillRect(mx - mw / 2, mz - mh / 2, Math.max(MINIMAP_WALL_DOT_MIN_SIZE_PX, mw), Math.max(MINIMAP_WALL_DOT_MIN_SIZE_PX, mh));
       }
       // remote blips: placed via the tested minimapPoint helper — in-range
       // blips map linearly; beyond-range blips clamp onto the rim keeping
@@ -99,7 +99,7 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
         const rz = b.z - pz;
         const { x: mx, y: mz } = minimapPoint(rx, rz, S, R);
         const s = b.sizePx ?? 7;
-        ctx.fillStyle = b.dead ? '#9aa0a6' : b.color;
+        ctx.fillStyle = b.dead ? MINIMAP_DEAD_BLIP_COLOR : b.color;
         ctx.beginPath();
         ctx.arc(mx, mz, s / 2, 0, Math.PI * 2);
         ctx.fill();
@@ -110,18 +110,18 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
       const yaw = tankRef.current?.getHullYaw() ?? 0;
       const hx = Math.sin(yaw);
       const hz = Math.cos(yaw);
-      ctx.fillStyle = 'rgba(93,173,226,0.55)';
+      ctx.fillStyle = MINIMAP_HEADING_COLOR;
       ctx.beginPath();
       ctx.moveTo(c, c);
       ctx.arc(c, c, 20, Math.atan2(hz, hx) - 0.45, Math.atan2(hz, hx) + 0.45);
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = '#5dade2';
+      ctx.fillStyle = MINIMAP_PLAYER_DOT_COLOR;
       ctx.beginPath();
-      ctx.arc(c, c, 5, 0, Math.PI * 2);
+      ctx.arc(c, c, MINIMAP_PLAYER_DOT_SIZE_PX / 2, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
-      ctx.strokeStyle = '#c3cad4';
+      ctx.strokeStyle = MINIMAP_BORDER_COLOR;
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.arc(c, c, c - 1.5, 0, Math.PI * 2);

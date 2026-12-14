@@ -14,6 +14,8 @@ import {
   cameraPanBasis,
   TOUCH_AIM_FIRE_MAGNITUDE,
   isTouchLayoutEnabled,
+  isShortLandscapePhone,
+  touchLayoutCss,
   touchAimDirection,
   touchDriveAxes,
   touchStickVector,
@@ -830,6 +832,51 @@ describe('touchDriveAxes / touchAimDirection (WASD-equivalent axes)', () => {
 });
 
 function scriptNaN(): number { return Number.NaN; }
+
+describe('short landscape phone touch layout (844x390)', () => {
+  it('detects short landscape only (wide + short), not portrait or tall landscape', () => {
+    expect(isShortLandscapePhone({ viewportWidthPx: 844, viewportHeightPx: 390 })).toBe(true);
+    expect(isShortLandscapePhone({ viewportWidthPx: 390, viewportHeightPx: 844 })).toBe(false);
+    expect(isShortLandscapePhone({ viewportWidthPx: 1280, viewportHeightPx: 800 })).toBe(false);
+    expect(isShortLandscapePhone({ viewportWidthPx: 844, viewportHeightPx: 481 })).toBe(false);
+    expect(isShortLandscapePhone({ viewportWidthPx: Number.NaN, viewportHeightPx: 390 })).toBe(false);
+    expect(isShortLandscapePhone({ viewportWidthPx: 844, viewportHeightPx: Number.POSITIVE_INFINITY })).toBe(false);
+  });
+  it('landscape geometry clears scoreboard/HP/hint/sticks on a 390px-tall screen', () => {
+    const css = touchLayoutCss({ viewportWidthPx: 844, viewportHeightPx: 390 });
+    expect(css.landscape).toBe(true);
+    expect(css.stickBasePx).toBeLessThan(128); // shrunk to fit height
+    expect(css.stickTravelPx).toBeLessThan(css.stickBasePx / 2);
+    // radar bottom edge (390 - radarBottom) sits below the scoreboard
+    // bottom (~111px at top:14 + content): the old portrait lift put it
+    // at 88px, overlapping. Radar top (390-190-80=120) must clear it.
+    expect(390 - css.radarBottomPx - css.radarSizePx).toBeGreaterThanOrEqual(115);
+    expect(css.radarBottomPx).toBeGreaterThan(css.stickBasePx + 40); // above aim stick top zone
+    // HP/hint row sits above FIRE (72px at bottom:28) and clear of the
+    // stick tops (390-36-96=258): HP bottom edge (390-hpBottomPx=194)
+    // must be above 258, i.e. hpBottomPx > 36+stickBasePx=132.
+    expect(css.hpBottomPx).toBeGreaterThan(css.firePx + 28);
+    expect(css.hpBottomPx).toBeGreaterThan(36 + css.stickBasePx);
+    expect(css.hintBottomPx).toBe(css.hpBottomPx); // hint shares the HP row in landscape
+    expect(css.killFeedTopPx).toBeLessThan(390 - css.radarBottomPx - css.radarSizePx); // kill feed above radar, no clash
+    expect(css.killFeedOnLeft).toBe(true); // landscape: kill feed hangs under the name pill (right edge full)
+  });
+  it('portrait geometry clears sticks/scoreboard on 390x844 (E2E boxes)', () => {
+    const css = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });
+    expect(css).toMatchObject({
+      landscape: false, stickBasePx: 128, stickTravelPx: 52, firePx: 84,
+      radarSizePx: 104, hpBottomPx: 280, hintBottomPx: 240, radarBottomPx: 280, killFeedTopPx: 162,
+    });
+    // portrait clearance (E2E boxes): hint bottom edge (844-180=664)
+    // above the stick-label zone (stick top 680, labels to ~700);
+    // radar top (844-218-104=522) clear of the scoreboard; p2p below it.
+    expect(844 - css.hintBottomPx).toBeLessThan(844 - 36 - css.stickBasePx - 20);
+    expect(844 - css.radarBottomPx - css.radarSizePx).toBeGreaterThan(120);
+    expect(css.p2pTopPx).toBeGreaterThan(111); // below scoreboard bottom
+    // invalid probe falls back to portrait defaults, never landscape
+    expect(touchLayoutCss({ viewportWidthPx: Number.NaN, viewportHeightPx: Number.NaN }).landscape).toBe(false);
+  });
+});
 
 describe('isTouchLayoutEnabled', () => {
   it('coarse pointer or any touch points win; narrow width counts; wide mouse-only desktop does not', () => {

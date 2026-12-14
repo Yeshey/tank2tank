@@ -19,14 +19,20 @@ interface MiniMapProps {
   /** touch layout: smaller radar lifted above the aim stick + FIRE
    *  button so thumbs never cover it (see TouchControls) */
   compact?: boolean;
+  /** explicit touch geometry from constants.touchLayoutCss (portrait
+   *  lift vs short-landscape tuck under the scoreboard); falls back to
+   *  the compact defaults when omitted */
+  radarSizePx?: number;
+  radarBottomPx?: number;
+  radarRightPx?: number;
 }
 
 const _p = new THREE.Vector3();
 
 /** Circular radar: light walls, player heading wedge at centre, coloured
  *  remote/dummy blips within MINIMAP_VIEW_RANGE_RADIUS. North-up. */
-export function MiniMap({ tankRef, walls, blipsRef, compact = false }: MiniMapProps) {
-  const cssSize = compact ? 104 : MINIMAP_SIZE_PX;
+export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx, radarBottomPx, radarRightPx }: MiniMapProps) {
+  const cssSize = radarSizePx ?? (compact ? 104 : MINIMAP_SIZE_PX);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wallsRef = useRef(walls);
   wallsRef.current = walls;
@@ -133,8 +139,10 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false }: MiniMapPr
       height={minimapBackingSizePx(cssSize)}
       style={{
         position: 'absolute',
-        right: 'max(16px, env(safe-area-inset-right))',
-        bottom: compact ? 'max(198px, calc(env(safe-area-inset-bottom) + 190px))' : 16,
+        right: `max(${radarRightPx ?? 16}px, env(safe-area-inset-right))`,
+        bottom: radarBottomPx !== undefined
+          ? `max(${radarBottomPx}px, calc(env(safe-area-inset-bottom) + ${radarBottomPx - 8}px))`
+          : compact ? 'max(198px, calc(env(safe-area-inset-bottom) + 190px))' : 16,
         width: cssSize, height: cssSize,
         borderRadius: '50%', pointerEvents: 'none', zIndex: 100,
         filter: 'drop-shadow(0 4px 14px rgba(60,70,90,0.25))',

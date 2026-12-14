@@ -824,3 +824,91 @@ export function isTouchLayoutEnabled(probe?: {
   const width = p.viewportWidthPx ?? (typeof window !== 'undefined' ? window.innerWidth : Infinity);
   return Number.isFinite(width) && width <= 640;
 }
+
+/** Short landscape phones (844x390 class): height is the scarce axis, so
+ *  the touch HUD compacts vertically instead of using the portrait lift.
+ *  Pure over the same injected-probe style as isTouchLayoutEnabled. */
+export function isShortLandscapePhone(probe?: {
+  viewportWidthPx?: number;
+  viewportHeightPx?: number;
+}): boolean {
+  const p = probe ?? {};
+  const fallbackW = typeof window !== 'undefined' ? window.innerWidth : Infinity;
+  const fallbackH = typeof window !== 'undefined' ? window.innerHeight : Infinity;
+  const width = p.viewportWidthPx ?? fallbackW;
+  const height = p.viewportHeightPx ?? fallbackH;
+  return Number.isFinite(width) && Number.isFinite(height) && width > height && height <= 480;
+}
+
+/** CSS lengths for the touch layout, resolved from the viewport size so
+ *  portrait (390x844) and short landscape (844x390) phones share one
+ *  non-overlapping arrangement. Portrait lifts HP/radar above the hint
+ *  (bottom:198/160, as shipped and E2E-verified in #29953582); landscape
+ *  instead tucks the radar under the scoreboard on the right edge and
+ *  parks HP + hint in the row above the centred FIRE button, with the
+ *  sticks shrunk to fit the 390px-tall screen. Invalid sizes -> portrait. */
+export interface TouchLayoutCss {
+  landscape: boolean;
+  stickBasePx: number;
+  stickTravelPx: number;
+  firePx: number;
+  radarSizePx: number;
+  scoreboardMinWidthPx: number;
+  hpBottomPx: number;
+  hintBottomPx: number;
+  radarBottomPx: number;
+  radarRightPx: number;
+  killFeedTopPx: number;
+  /** landscape phones: kill feed hangs under the top-left name pill
+   *  (the right edge is full: scoreboard over radar) */
+  killFeedOnLeft: boolean;
+  /** top-centre P2P pill top offset on touch layouts (portrait: below
+   *  the scoreboard row; landscape: beside it) */
+  p2pTopPx: number;
+}
+
+export function touchLayoutCss(probe?: {
+  viewportWidthPx?: number;
+  viewportHeightPx?: number;
+}): TouchLayoutCss {
+  const p = probe ?? {};
+  const fallbackW = typeof window !== 'undefined' ? window.innerWidth : 0;
+  const fallbackH = typeof window !== 'undefined' ? window.innerHeight : 0;
+  const width = p.viewportWidthPx ?? fallbackW;
+  const height = p.viewportHeightPx ?? fallbackH;
+  if (isShortLandscapePhone({ viewportWidthPx: width, viewportHeightPx: height })) {
+    // 390px tall: 96px sticks at bottom:36 leave 258px above them; the
+    // scoreboard (top row, ~97px) + 80px radar below it + HP/hint row
+    // above FIRE must all fit without touching the sticks or each other.
+    return {
+      landscape: true,
+      stickBasePx: 96,
+      stickTravelPx: 38,
+      firePx: 72,
+      radarSizePx: 80,
+      scoreboardMinWidthPx: 132,
+      hpBottomPx: 196,
+      hintBottomPx: 196,
+      radarBottomPx: 190,
+      radarRightPx: 14,
+      killFeedTopPx: 60,
+      killFeedOnLeft: true,
+      p2pTopPx: 66,
+    };
+  }
+  return {
+    landscape: false,
+    stickBasePx: 128,
+    stickTravelPx: 52,
+    firePx: 84,
+    radarSizePx: 104,
+    scoreboardMinWidthPx: 118,
+    hpBottomPx: 280,
+    hintBottomPx: 240,
+    radarBottomPx: 280,
+    radarRightPx: 16,
+    killFeedTopPx: 162,
+    killFeedOnLeft: false,
+    p2pTopPx: 118,
+  };
+}

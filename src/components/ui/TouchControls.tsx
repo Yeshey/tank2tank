@@ -31,9 +31,14 @@ interface StickProps {
   label: string;
   side: 'left' | 'right';
   onVector: (x: number, y: number, magnitude: number, active: boolean) => void;
+  /** stick base diameter + knob travel; TouchControls picks these from
+   *  constants.touchLayoutCss (128/52 portrait, 96/38 short landscape) */
+  basePx?: number;
+  travelPx?: number;
 }
 
-function ThumbStick({ testId, label, side, onVector }: StickProps) {
+function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx = STICK_RADIUS_PX }: StickProps) {
+  const knobPx = Math.round((KNOB_PX / BASE_PX) * basePx);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const [active, setActive] = useState(false);
   const baseRef = useRef<HTMLDivElement>(null);
@@ -46,11 +51,11 @@ function ThumbStick({ testId, label, side, onVector }: StickProps) {
       const rect = el.getBoundingClientRect();
       const cx = rect.left + rect.width / 2;
       const cy = rect.top + rect.height / 2;
-      const v = touchStickVector(clientX - cx, clientY - cy, STICK_RADIUS_PX);
-      setKnob({ x: v.x * STICK_RADIUS_PX, y: v.y * STICK_RADIUS_PX });
+      const v = touchStickVector(clientX - cx, clientY - cy, travelPx);
+      setKnob({ x: v.x * travelPx, y: v.y * travelPx });
       onVector(v.x, v.y, v.magnitude, true);
     },
-    [onVector],
+    [onVector, travelPx],
   );
 
   const release = useCallback(() => {
@@ -93,8 +98,8 @@ function ThumbStick({ testId, label, side, onVector }: StickProps) {
         position: 'absolute',
         bottom: 'max(36px, env(safe-area-inset-bottom))',
         [side]: 'max(18px, env(safe-area-inset-left))',
-        width: BASE_PX,
-        height: BASE_PX,
+        width: basePx,
+        height: basePx,
         borderRadius: '50%',
         background: active ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.28)',
         border: '1.5px solid rgba(140,150,165,0.55)',
@@ -114,8 +119,8 @@ function ThumbStick({ testId, label, side, onVector }: StickProps) {
           position: 'absolute',
           left: '50%',
           top: '50%',
-          width: KNOB_PX,
-          height: KNOB_PX,
+          width: knobPx,
+          height: knobPx,
           borderRadius: '50%',
           background: 'rgba(93,173,226,0.85)',
           border: '1.5px solid rgba(70,130,180,0.7)',
@@ -144,7 +149,7 @@ function ThumbStick({ testId, label, side, onVector }: StickProps) {
   );
 }
 
-export function TouchControls({ enabled }: { enabled: boolean }) {
+export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = 84 }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number }) {
   const fireHeldRef = useRef(false);
   const aimFullPushRef = useRef(false);
 
@@ -210,8 +215,8 @@ export function TouchControls({ enabled }: { enabled: boolean }) {
         fontFamily: 'system-ui, sans-serif',
       }}
     >
-      <ThumbStick testId="drive-stick" label="DRIVE" side="left" onVector={onDrive} />
-      <ThumbStick testId="aim-stick" label="AIM · PUSH TO FIRE" side="right" onVector={onAim} />
+      <ThumbStick testId="drive-stick" label="DRIVE" side="left" onVector={onDrive} basePx={stickBasePx} travelPx={stickTravelPx} />
+      <ThumbStick testId="aim-stick" label="AIM · PUSH TO FIRE" side="right" onVector={onAim} basePx={stickBasePx} travelPx={stickTravelPx} />
       <button
         type="button"
         data-testid="fire-button"
@@ -226,8 +231,8 @@ export function TouchControls({ enabled }: { enabled: boolean }) {
           left: '50%',
           transform: 'translateX(-50%)',
           bottom: 'max(28px, env(safe-area-inset-bottom))',
-          width: 84,
-          height: 84,
+          width: firePx,
+          height: firePx,
           borderRadius: '50%',
           background: 'rgba(231,76,60,0.88)',
           border: '2px solid rgba(255,255,255,0.75)',

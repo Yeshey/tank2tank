@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
 
 // Mobile playability (human directive 2026-12-14): 390x844 touch viewport
@@ -15,6 +16,34 @@ test.use({
   hasTouch: true,
   isMobile: true,
 });
+
+async function expectNonOverlappingHud(page: Page, width: number, height: number) {
+  // Every visible HUD/stick box inside the viewport and pairwise disjoint
+  // (scoreboard + hp-pill + hint included — the landscape radar used to
+  // slide under the scoreboard in the 390px-tall frame).
+  const overlap = await page.evaluate(() => {
+    const ids = ['drive-stick', 'aim-stick', 'fire-button', 'radar', 'p2p-pill', 'scoreboard', 'hp-pill', 'controls-hint-pill'];
+    const boxes: { id: string; r: DOMRect }[] = [];
+    for (const id of ids) {
+      const el = document.querySelector(`[data-testid="${id}"]`);
+      if (el) { const r = el.getBoundingClientRect(); if (r.width > 0 && r.height > 0) boxes.push({ id, r }); }
+    }
+    const hits: string[] = [];
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i].r, b = boxes[j].r;
+      if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)
+        hits.push(`${boxes[i].id} x ${boxes[j].id}`);
+    }
+    return { hits, boxes: boxes.map(({ id, r }) => ({ id, left: r.left, top: r.top, right: r.right, bottom: r.bottom })) };
+  });
+  expect(overlap.hits, `overlapping HUD: ${overlap.hits.join(', ')}`).toEqual([]);
+  for (const b of overlap.boxes) {
+    expect(b.left, `${b.id} off left edge`).toBeGreaterThanOrEqual(-1);
+    expect(b.top, `${b.id} off top edge`).toBeGreaterThanOrEqual(-1);
+    expect(b.right, `${b.id} off right edge`).toBeLessThanOrEqual(width + 1);
+    expect(b.bottom, `${b.id} off bottom edge`).toBeLessThanOrEqual(height + 1);
+  }
+}
 
 test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlapping, zero errors', async ({ page }) => {
   const errors: string[] = [];
@@ -34,28 +63,7 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 }); // mounts after <Suspense> under SwiftShader — generous like smoke
   await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
 
-  // Non-overlap: every HUD/stick box inside the 390x844 viewport and
-  // pairwise disjoint (the salvaged layout stacked the p2p pill exactly
-  // on the controls hint — this guards that class of bug).
-  const overlap = await page.evaluate(() => {
-    const ids = ['drive-stick', 'aim-stick', 'fire-button', 'radar', 'p2p-pill', 'hp-value'];
-    const boxes: { id: string; r: DOMRect }[] = [];
-    for (const id of ids) {
-      const el = document.querySelector(`[data-testid="${id}"]`);
-      if (el) boxes.push({ id, r: el.getBoundingClientRect() });
-    }
-    const hits: string[] = [];
-    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
-      const a = boxes[i].r, b = boxes[j].r;
-      if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)
-        hits.push(`${boxes[i].id} x ${boxes[j].id}`);
-    }
-    const offscreen = boxes.filter(({ r }) => r.left < -1 || r.top < -1 || r.right > 391 || r.bottom > 845).map(({ id }) => id);
-    const hint = [...document.querySelectorAll('div')].find((d) => d.textContent?.includes('Left stick drive'));
-    return { hits, offscreen, hintVisible: !!hint };
-  });
-  expect(overlap.hits, `overlapping HUD: ${overlap.hits.join(', ')}`).toEqual([]);
-  expect(overlap.offscreen, `offscreen HUD: ${overlap.offscreen.join(', ')}`).toEqual([]);
+  await expectNonOverlappingHud(page, 390, 844);
 
   const box = (id: string) => page.getByTestId(id).boundingBox();
   const drive = await box('drive-stick'); const aim = await box('aim-stick'); const fireBtn = await box('fire-button');
@@ -113,4 +121,80 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   await page.screenshot({ path: 'test-results/mobile-390x844.png' });
   const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
   expect(real, real.join('\n')).toEqual([]);
+});
+
+test.describe('mobile landscape 844x390', () => {
+  test.use({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+
+  test('mobile 844x390: twin sticks drive+aim+fire multi-touch, HUD non-overlapping, zero errors', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+
+    await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+    await page.getByPlaceholder('Tank Commander').fill('LandscapeTank');
+    await page.getByRole('button', { name: 'Start Game' }).tap();
+
+    await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('aim-stick')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('fire-button')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+
+    // Short-landscape geometry: shrunk sticks, radar tucked under the
+    // scoreboard, HP/hint row above FIRE — nothing overlaps (incl. the
+    // scoreboard the portrait lift used to slide the radar under).
+    await expectNonOverlappingHud(page, 844, 390);
+    const radar = await page.getByTestId('radar').boundingBox();
+    const scoreboard = await page.getByTestId('scoreboard').boundingBox();
+    expect(radar && scoreboard).toBeTruthy();
+    expect(radar!.y, 'radar must clear the scoreboard in landscape').toBeGreaterThanOrEqual(scoreboard!.y + scoreboard!.height);
+
+    const drive = await page.getByTestId('drive-stick').boundingBox();
+    const aim = await page.getByTestId('aim-stick').boundingBox();
+    expect(drive && aim).toBeTruthy();
+
+    await page.evaluate(() => {
+      const w = window as unknown as { __shellSeen: boolean };
+      w.__shellSeen = false;
+      const check = () => {
+        const el = document.querySelector('[data-testid="shell-count"]');
+        if (el && el.textContent !== '0') { w.__shellSeen = true; }
+      };
+      new MutationObserver(check).observe(document.body, { childList: true, characterData: true, subtree: true });
+      check();
+    });
+
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+    const dcx = drive!.x + drive!.width / 2, dcy = drive!.y + drive!.height / 2;
+    const acx = aim!.x + aim!.width / 2, acy = aim!.y + aim!.height / 2;
+    const push = Math.min(drive!.width, 96) / 2 - 4;
+    await touch([{ id: 1, x: dcx, y: dcy }, { id: 2, x: acx, y: acy }], 'touchStart');
+    await touch([{ id: 1, x: dcx, y: dcy - push }, { id: 2, x: acx + push * 0.7, y: acy - push * 0.7 }], 'touchMove');
+    await page.waitForTimeout(2500);
+    const firedBySticks = await page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true);
+    await page.getByTestId('fire-button').tap();
+    await page.waitForTimeout(800);
+    const firedByButton = await page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true);
+    await touch([{ id: 1, x: dcx, y: dcy - push }, { id: 2, x: acx + push * 0.7, y: acy - push * 0.7 }], 'touchEnd');
+    expect(firedBySticks || firedByButton, 'no shell fired from touch sticks/FIRE').toBe(true);
+
+    const moved = await page.evaluate(async () => {
+      const w = window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } };
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        const rig = w.__tank2tankSunRig;
+        if (rig && (Math.abs(rig.targetPosition[0]) > 2 || Math.abs(rig.targetPosition[2]) > 2)) return true;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      return false;
+    });
+    expect(moved, 'drive stick did not move the tank off spawn').toBe(true);
+
+    await page.screenshot({ path: 'test-results/mobile-844x390.png' });
+    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    expect(real, real.join('\n')).toEqual([]);
+  });
 });

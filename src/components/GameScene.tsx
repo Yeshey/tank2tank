@@ -402,12 +402,18 @@ export function GameScene({ playerName }: GameSceneProps) {
   }, [touchLayout]);
 
   useEffect(() => {
-    const down = (e: MouseEvent) => {
-      // On touch layouts a tap that reaches the window as a synthesized
-      // mouse event must not double-fire alongside the FIRE button /
-      // aim-stick push-to-fire (fire() cooldown would dedupe anyway,
-      // but a stray tap on the arena is not a shot command).
-      if (e.button === 0 && !touchLayout) fireRef.current();
+    const down = (e: PointerEvent) => {
+      // Primary-button pointer presses only. Filter on pointerType,
+      // NOT on touchLayout: hybrid devices (touchscreen laptops,
+      // tablets with a mouse/trackpad) show the thumbsticks because
+      // maxTouchPoints>0, and gating on touchLayout silenced their
+      // real mouse clicks entirely — no FIRE button is reachable
+      // while a hand stays on the mouse. Touch/pen pointerdowns are
+      // the thumbsticks/FIRE button's business (their own handlers
+      // own them; a stray arena tap is not a shot command and must
+      // not double-fire alongside them — cooldown would dedupe
+      // anyway, but the intent is explicit here).
+      if (e.button === 0 && e.pointerType === 'mouse') fireRef.current();
     };
     const key = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
@@ -420,13 +426,13 @@ export function GameScene({ playerName }: GameSceneProps) {
         fireRef.current();
       }
     };
-    window.addEventListener('mousedown', down);
+    window.addEventListener('pointerdown', down);
     window.addEventListener('keydown', key);
     return () => {
-      window.removeEventListener('mousedown', down);
+      window.removeEventListener('pointerdown', down);
       window.removeEventListener('keydown', key);
     };
-  }, [touchLayout]);
+  }, []);
 
   const expireShells = useCallback((ids: number[]) => {
     setShells((s) => s.filter((sh) => !ids.includes(sh.id)));

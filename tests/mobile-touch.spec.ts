@@ -290,6 +290,23 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   expect(stillReleasedAfterPageshowMove, 'still-down finger re-acquired a stick after bfcache restore (pageshow)').toBe(true);
   await touch([{ id: 50, x: dcx, y: dcy - 48 }, { id: 51, x: fcx, y: fcy }], 'touchEnd');
 
+  // Hybrid-device mouse fire (Lane 1 #29953603): touchLayout is on
+  // (maxTouchPoints>0), so the old `!touchLayout` gate on the window
+  // mousedown silenced a real mouse click entirely — a touchscreen-
+  // laptop / tablet-with-mouse player held the mouse in one hand and
+  // could not fire with it. Fire is now pointerType-filtered ('mouse')
+  // instead. A real CDP mouse press at arena centre (away from every
+  // stick/FIRE control) must produce a shell on this touch layout.
+  await page.waitForTimeout(3000); // drain shells/cooldown so the spy only sees this shot
+  await page.evaluate(() => { (window as unknown as { __shellSeen: boolean }).__shellSeen = false; });
+  await page.mouse.move(195, 300);
+  await page.mouse.down();
+  await expect.poll(
+    () => page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true),
+    { timeout: 10_000 },
+  ).toBe(true);
+  await page.mouse.up();
+
   // Tank actually moved off spawn under the drive stick (sun rig follows).
   const moved = await page.evaluate(async () => {
     const w = window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } };

@@ -18,6 +18,17 @@ import { announceToBitswapPeers, installBitswapServedCounter, lastSeededCids, pa
 // REAL helia 7.2.1 API (blockstore + blockBrokers[].announce, no
 // `blocks` property) and a fake unixfs whose ls() mirrors
 // @helia/unixfs semantics (file -> yields itself).
+//
+// Regression for the self-yield bug (2026-12-14): real `@helia/unixfs`
+// ls.js yields the node itself (`type:'file'`/`'raw'`) for
+// non-directories. The walk collected `children` only from entries
+// whose cid !== self, so a file landed in the `children.length===0`
+// branch — where the OLD condition (`!lsYielded`) skipped the
+// cat-drain entirely, meaning file DATA-CHUNK blocks never entered
+// the store (only the unixfs root block did, via ls). The fake here
+// models ls(file) = yields itself (tree entry pointing at itself) so
+// the tests below pin cat-draining for exactly that shape, while
+// still covering ls-throws leaves.
 
 // sha256.digest is sync at runtime but typed `Promise | Digest` in
 // multiformats 14 — cast through unknown to the sync MultihashDigest.
@@ -126,6 +137,53 @@ describe('seedCurrentPage (BUG-2)', () => {
     await seedCurrentPage(helia, stats, root.toString());
     expect(stats.seeded).toBe(true);
     expect(announced).toContain(file.toString());
+  });
+
+  it('cat-drains a file whose ls() yields ITSELF (real @helia/unixfs self-yield — chunks must enter the store)', async () => {
+    const root = cid(31); const file = cid(32);
+    const { helia, announced, catCalls } = fakeHelia({
+      tree: new Map([
+        [root.toString(), [{ type: 'directory', cid: file }]],
+        // real ls(file): yields the file entry itself, not an error
+        [file.toString(), [{ type: 'file', cid: file }]],
+      ]),
+      catCids: new Set([file.toString()]),
+    });
+    const stats = freshStats();
+    await seedCurrentPage(helia, stats, root.toString());
+    expect(stats.seeded).toBe(true);
+    // THE regression assertion: the self-yielded file IS cat-drained
+    // (its chunk blocks enter the blockstore and can be served).
+    expect(catCalls).toContain(file.toString());
+    expect(new Set(announced)).toEqual(new Set([root.toString(), file.toString()]));
+  });
+
+  it('cat-drains the root itself when the page CID is a single file (ls yields itself at depth 0)', async () => {
+    const file = cid(33);
+    const { helia, catCalls } = fakeHelia({
+      tree: new Map([[file.toString(), [{ type: 'file', cid: file }]]]),
+      catCids: new Set([file.toString()]),
+    });
+    const stats = freshStats();
+    await seedCurrentPage(helia, stats, file.toString());
+    expect(stats.seeded).toBe(true);
+    expect(catCalls).toEqual([file.toString()]);
+  });
+
+  it('does not loop or re-cat when a directory child is listed (normal dir walk, no self-entry)', async () => {
+    const root = cid(34); const sub = cid(35); const file = cid(36);
+    const { helia, catCalls } = fakeHelia({
+      tree: new Map([
+        [root.toString(), [{ type: 'directory', cid: sub }]],
+        [sub.toString(), [{ type: 'file', cid: file }]],
+        [file.toString(), [{ type: 'file', cid: file }]], // self-yield leaf
+      ]),
+      catCids: new Set([file.toString()]),
+    });
+    const stats = freshStats();
+    await seedCurrentPage(helia, stats, root.toString());
+    expect(stats.seeded).toBe(true);
+    expect(catCalls).toEqual([file.toString()]); // exactly once; dirs never cat-ed
   });
 
   it('is a no-op without a CID or helia', async () => {

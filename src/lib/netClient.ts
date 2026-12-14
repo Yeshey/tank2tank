@@ -357,6 +357,37 @@ export function claimUpgradeSlot(inFlight: Set<string>, peerIdStr: string): bool
 }
 
 /**
+ * QA BUG-26 (#29953645, live baseline): `p2p.spec` peer stuck at
+ * `connecting:0:...:0` for 60s, never online. Root cause is the
+ * bootstrap dial path, the LAST unguarded dial loop: `dialBootstrap()`
+ * fired a fresh set of 15s-signal dials immediately AND on every 5s
+ * retry tick (`relayPeers===0`), so under SwiftShader load — where a
+ * single dial routinely needs >15s of main-thread time — up to 3
+ * overlapping dial rounds to the SAME relay addr raced each other
+ * and every round's signal expired before identify completed.
+ * A node-level probe with the identical transport stack (two
+ * libp2p nodes -> scripts/test-relay.mjs via ws) dialled in <2s at
+ * host load 15, so the relay/transport path is sound; the browser
+ * stall is purely this overlap + too-short signal. Fix, mirroring
+ * `claimUpgradeSlot`: single-flight per bootstrap addr —
+ * `nextBootstrapDialTargets` claims every not-in-flight addr for
+ * the round (the caller releases each in `finally` when its dial
+ * settles), and the signal budget rises 15s -> 30s so one dial
+ * gets to finish instead of being aborted mid-handshake while its
+ * replacement starts. Pure (set injected) + unit-tested.
+ */
+export const BOOTSTRAP_DIAL_TIMEOUT_MS = 30_000;
+export function nextBootstrapDialTargets(list: readonly string[], inFlight: Set<string>): string[] {
+  const targets: string[] = [];
+  for (const ma of list) {
+    if (!ma || inFlight.has(ma)) continue;
+    inFlight.add(ma);
+    targets.push(ma);
+  }
+  return targets;
+}
+
+/**
  * BUG-12: is the remote DCUtR-upgradeable right now? @libp2p/webrtc
  * `splitAddr` dials the circuit portion via transportManager — with
  * NO live relay connection that becomes a fresh relay dial whose
@@ -519,20 +550,30 @@ export function createNetClient(
   // direct connection event — refresh the player count then too.
   const onPubsubSubscribe = () => refreshPeers();
 
+  // QA BUG-26 (#29953645): single-flight bootstrap dials — addrs
+  // with a dial currently in flight (see nextBootstrapDialTargets).
+  const bootstrapDialInFlight = new Set<string>();
   const dialBootstrap = () => {
     if (!node || stopped) return;
-    for (const ma of bootstrapList) {
-      void node
-        .dial(multiaddr(ma), { signal: AbortSignal.timeout(15_000) })
-        .then(() => {
-          refreshPeers();
-        })
-        .catch((e) => {
-          // surface (was silently swallowed — QA BUG-6) and keep retrying
+    const targets = nextBootstrapDialTargets(bootstrapList, bootstrapDialInFlight);
+    if (targets.length === 0) return; // a round is already in flight — let it finish
+    void Promise.allSettled(
+      targets.map(async (ma) => {
+        try {
+          await node!.dial(multiaddr(ma), { signal: AbortSignal.timeout(BOOTSTRAP_DIAL_TIMEOUT_MS) });
+        } catch (e) {
+          // surface (was silently swallowed — QA BUG-6) and keep retrying;
+          // console line so E2E traces can classify connecting:0 stalls
+          // (BUG-26: overlapping 15s rounds were invisible).
           const msg = e instanceof Error ? e.message : String(e);
+          console.info('[netClient] bootstrap dial failed:', msg.slice(0, 180));
           emit({ error: `bootstrap dial failed: ${msg.slice(0, 160)}` });
-        });
-    }
+        } finally {
+          bootstrapDialInFlight.delete(ma);
+          refreshPeers();
+        }
+      }),
+    );
   };
 
   // Direct-upgrade attempts per player peer (rate-limited): dial
@@ -786,6 +827,11 @@ export function createNetClient(
       dialBootstrap();
       retryTimer = setInterval(() => {
         if (stopped) return;
+        // BUG-26: refresh FIRST so the relayPeers decision is fresh
+        // (a landed dial emits via refreshPeers anyway, but a settle
+        // raced with this tick must not re-fire a redundant round —
+        // and now single-flight makes any overlap a no-op anyway).
+        refreshPeers();
         if (status.relayPeers === 0) dialBootstrap();
         // Mesh membership can change with no event we subscribed to
         // (fanout/heartbeat) — poll, but only while the topic-derived
@@ -874,6 +920,7 @@ export function createNetClient(
 
     async stop() {
       stopped = true;
+      bootstrapDialInFlight.clear();
       if (retryTimer) {
         clearInterval(retryTimer);
         retryTimer = null;

@@ -111,16 +111,17 @@ export interface NetClientOptions {
  * simultaneous HTTPS peers saw each other (remote=1). The `ws://` addr
  * stays as a fallback for HTTP/loopback origins (filtered out on secure
  * origins by `usableBootstrap`, below, so HTTPS pages never attempt a
- * blocked ws dial). The Tailscale :8453 WSS addr is the ZERO-EXPIRY
- * fallback (no rotating certhash can expire it) — probed dead host-side
- * 2026-12-14 (Serve 404s / on :8453; humanRequests records the fix)
- * but kept listed so it works the moment the host serves it. Kept in
- * sync with public/bootstrap.json (shipped inside the CID) —
- * netClient.test.ts fails if the two drift (QA BUG-13).
+ * blocked ws dial). QA BUG-21 (@b425b33): the Tailscale :8453 WSS
+ * addr was REMOVED from all three bootstrap sources — it is dead
+ * host-side (Serve 404s it, re-probed 2026-12-14/15) and every HTTPS
+ * session burned dial attempts on it. It returns (in all three
+ * files, together) only when the host actually serves :8453
+ * (humanRequests). Kept in sync with public/bootstrap.json
+ * (shipped inside the CID) AND docs/deploy/bootstrap.json —
+ * netClient.test.ts fails if any of the three drift (BUG-13/21).
  */
 export const DEFAULT_BOOTSTRAP: string[] = [
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
-  '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
 ];
 

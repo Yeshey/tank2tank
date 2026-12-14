@@ -141,6 +141,29 @@ describe('public/bootstrap.json (BUG-13: shipped discovery file)', () => {
   });
 });
 
+// QA BUG-21 (@b425b33): docs/deploy/bootstrap.json had DRIFTED from the
+// other two sources (missing the :8453 WSS addr, notes claiming it
+// "DROPPED" while DEFAULT_BOOTSTRAP + public/bootstrap.json kept it).
+// The :8453 addr is dead host-side (Tailscale Serve 404s it, re-probed
+// 2026-12-14/15), so it was REMOVED from all three sources — every
+// HTTPS session was burning dial attempts on a 404. The zero-expiry
+// fallback returns only when the host actually serves :8453
+// (humanRequests). This guard keeps all three sources byte-equal on
+// the addr list so they can never drift again.
+describe('docs/deploy/bootstrap.json (BUG-21: third source, no drift)', () => {
+  const shipped = JSON.parse(readFileSync(resolve(process.cwd(), 'docs/deploy/bootstrap.json'), 'utf8')) as { bootstrap?: string[]; kuboPeerId?: string };
+  it('mirrors DEFAULT_BOOTSTRAP exactly (no drift)', () => {
+    expect(shipped.bootstrap).toEqual(DEFAULT_BOOTSTRAP);
+  });
+  it('parses through the same path the client uses', () => {
+    expect(parseBootstrapJson(shipped)).toEqual(DEFAULT_BOOTSTRAP);
+  });
+  it('kuboPeerId matches the peer id in every bootstrap addr', () => {
+    expect(shipped.kuboPeerId).toBeTruthy();
+    for (const ma of DEFAULT_BOOTSTRAP) expect(ma.endsWith(`/p2p/${shipped.kuboPeerId}`)).toBe(true);
+  });
+});
+
 // QA BUG-12 (live-proven #29953635): the direct-WebRTC upgrade dial
 // addr must put /p2p-circuit BEFORE the relay's trailing /p2p/<id>.
 // The old append (`${ma}/p2p-circuit/...`) dropped the relay PeerID

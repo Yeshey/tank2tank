@@ -1,5 +1,5 @@
 import { RoundedBox } from '@react-three/drei';
-import { WALL_COLOR, WALL_PRESENTATION_HEIGHT, wallCornerRadius, wallPresentationSize } from '../../constants';
+import { WALL_COLOR, WALL_METALNESS, WALL_ROUGHNESS, WALL_SMOOTHNESS, WALL_PRESENTATION_HEIGHT, wallCornerRadius, wallPresentationSize } from '../../constants';
 
 interface RoundedWallProps {
   position: [number, number, number];
@@ -22,12 +22,12 @@ export function RoundedWall({ position, size }: RoundedWallProps) {
     <RoundedBox
       args={presentationSize}
       radius={radius}
-      smoothness={3}
+      smoothness={WALL_SMOOTHNESS}
       position={[position[0], groundedY, position[2]]}
       castShadow
       receiveShadow
     >
-      <meshStandardMaterial color={WALL_COLOR} metalness={0.05} roughness={0.85} />
+      <meshStandardMaterial color={WALL_COLOR} metalness={WALL_METALNESS} roughness={WALL_ROUGHNESS} />
     </RoundedBox>
   );
 }

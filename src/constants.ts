@@ -179,6 +179,55 @@ export const BURST_WALL_COLOR = '#f5a623';
 export const BURST_TANK_COLOR = '#e74c3c';
 export const BURST_DEFAULT_COLOR = '#ffb347';
 
+// Material / geometry tuning single-source (#29953642 Lane 1): the studio
+// materials (metalness/roughness), impact-burst + shell geometry, and the
+// load-bearing SHELL_HIT_RADIUS swept-hit test radius used to be private
+// literals restated in Effects/Shells/TankModel/RoundedWall — a restyle of
+// the tank or a hit-feel tweak drifted per component. Byte-identical.
+export const IMPACT_SPHERE_BASE_OPACITY = 0.85;
+export const IMPACT_RING_BASE_OPACITY = 0.65;
+export const IMPACT_SPHERE_RADIUS = 0.28;
+export const IMPACT_SPHERE_WIDTH_SEGMENTS = 16;
+export const IMPACT_SPHERE_HEIGHT_SEGMENTS = 12;
+export const IMPACT_RING_INNER_RADIUS = 0.3;
+export const IMPACT_RING_OUTER_RADIUS = 0.55;
+export const IMPACT_RING_SEGMENTS = 24;
+export const IMPACT_SPHERE_MIN_SCALE = 0.001;
+export const SHELL_HIT_RADIUS = 1.35; // swept segmentPointT radius vs tank centres
+export const SHELL_RADIUS = 0.16;
+export const SHELL_SPHERE_WIDTH_SEGMENTS = 14;
+export const SHELL_SPHERE_HEIGHT_SEGMENTS = 10;
+export const SHELL_EMISSIVE_INTENSITY = 0.7;
+export const SHELL_ROUGHNESS = 0.4;
+export const WALL_METALNESS = 0.05;
+export const WALL_ROUGHNESS = 0.85;
+export const WALL_SMOOTHNESS = 3;
+export const HULL_METALNESS = 0.15;
+export const HULL_ROUGHNESS = 0.55;
+export const TREAD_METALNESS = 0.1;
+export const TREAD_ROUGHNESS = 0.9;
+export const TREAD_EDGE_RADIUS = 0.12;
+export const TREAD_SMOOTHNESS = 3;
+export const WHEEL_SEGMENTS = 20;
+export const WHEEL_METALNESS = 0.3;
+export const WHEEL_ROUGHNESS = 0.6;
+export const WHEEL_HUB_SEGMENTS = 16;
+export const WHEEL_HUB_METALNESS = 0.3;
+export const WHEEL_HUB_ROUGHNESS = 0.6;
+export const TURRET_EDGE_RADIUS = 0.18;
+export const TURRET_SMOOTHNESS = 4;
+export const TURRET_METALNESS = 0.2;
+export const TURRET_ROUGHNESS = 0.5;
+export const BARREL_END_RADIUS_FACTOR = 1.15;
+export const BARREL_SEGMENTS = 20;
+export const BARREL_METALNESS = 0.55;
+export const BARREL_ROUGHNESS = 0.4;
+export const BARREL_Y_OFFSET = 0.03;
+export const MUZZLE_BORE_RADIUS_FACTOR = 0.62;
+export const MUZZLE_BORE_THICKNESS = 0.02;
+export const MUZZLE_BORE_SEGMENTS = 16;
+export const MUZZLE_BORE_INSET = 0.005;
+
 interface BurstLifetime { bornAt: number }
 
 // Centre hit-notice pill (Hud): a non-fatal hit flashes for a couple of

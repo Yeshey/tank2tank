@@ -3,7 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { segmentBoxT, segmentPointT, type BoxXZ } from '../../lib/combat';
 import type { WallBox } from '../../lib/maze';
-import { BURST_TANK_COLOR, BURST_WALL_COLOR, IMPACT_BURST_MAX, SHELL_COLOR, SHELL_DAMAGE, SHELL_EMISSIVE_COLOR, pruneBursts } from '../../constants';
+import { BURST_TANK_COLOR, BURST_WALL_COLOR, IMPACT_BURST_MAX, SHELL_COLOR, SHELL_DAMAGE, SHELL_EMISSIVE_COLOR, SHELL_HIT_RADIUS, SHELL_RADIUS, SHELL_SPHERE_WIDTH_SEGMENTS, SHELL_SPHERE_HEIGHT_SEGMENTS, SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, pruneBursts } from '../../constants';
 
 export interface Burst {
   id: number;
@@ -91,7 +91,7 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
         if (target.key === shell.owner) continue;
         const p = target.getPos();
         if (!p || target.getHp() <= 0) continue;
-        const t = segmentPointT(_prev, _next, p.x, p.z, 1.35);
+        const t = segmentPointT(_prev, _next, p.x, p.z, SHELL_HIT_RADIUS);
         if (t !== null && t < bestT) {
           bestT = t;
           hitTarget = target;
@@ -137,8 +137,8 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
           }}
           position={s.from.toArray()}
         >
-          <sphereGeometry args={[0.16, 14, 10]} />
-          <meshStandardMaterial color={SHELL_COLOR} emissive={SHELL_EMISSIVE_COLOR} emissiveIntensity={0.7} roughness={0.4} />
+          <sphereGeometry args={[SHELL_RADIUS, SHELL_SPHERE_WIDTH_SEGMENTS, SHELL_SPHERE_HEIGHT_SEGMENTS]} />
+          <meshStandardMaterial color={SHELL_COLOR} emissive={SHELL_EMISSIVE_COLOR} emissiveIntensity={SHELL_EMISSIVE_INTENSITY} roughness={SHELL_ROUGHNESS} />
         </mesh>
       ))}
       {bursts.map((b) => (

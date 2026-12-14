@@ -12,6 +12,10 @@ import {
   TREAD_MARK_OPACITY,
   TREAD_MARK_WIDTH,
   TREAD_MARK_Y,
+  IMPACT_SPHERE_BASE_OPACITY, IMPACT_RING_BASE_OPACITY,
+  IMPACT_SPHERE_RADIUS, IMPACT_SPHERE_WIDTH_SEGMENTS, IMPACT_SPHERE_HEIGHT_SEGMENTS,
+  IMPACT_RING_INNER_RADIUS, IMPACT_RING_OUTER_RADIUS, IMPACT_RING_SEGMENTS,
+  IMPACT_SPHERE_MIN_SCALE,
 } from '../../constants';
 
 /** Expanding ring + flash sphere at an impact point. Animates over
@@ -20,15 +24,15 @@ import {
  *  used to be permanent litter (see Shells.pruneBursts usage). */
 export function ImpactBurst({ position, color = BURST_DEFAULT_COLOR, bornAt }: { position: [number, number, number]; color?: string; bornAt: number }) {
   const sphereMat = useMemo(
-    () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false }),
+    () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: IMPACT_SPHERE_BASE_OPACITY, depthWrite: false }),
     [color],
   );
   const ringMat = useMemo(
-    () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.65, depthWrite: false, side: THREE.DoubleSide }),
+    () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: IMPACT_RING_BASE_OPACITY, depthWrite: false, side: THREE.DoubleSide }),
     [color],
   );
-  const sphereGeo = useMemo(() => new THREE.SphereGeometry(0.28, 16, 12), []);
-  const ringGeo = useMemo(() => new THREE.RingGeometry(0.3, 0.55, 24), []);
+  const sphereGeo = useMemo(() => new THREE.SphereGeometry(IMPACT_SPHERE_RADIUS, IMPACT_SPHERE_WIDTH_SEGMENTS, IMPACT_SPHERE_HEIGHT_SEGMENTS), []);
+  const ringGeo = useMemo(() => new THREE.RingGeometry(IMPACT_RING_INNER_RADIUS, IMPACT_RING_OUTER_RADIUS, IMPACT_RING_SEGMENTS), []);
   // Manual materials/geometries are NOT auto-disposed by R3F (QA BUG-14 P3):
   // every expired burst otherwise leaked GPU buffers for the session.
   useEffect(() => () => {
@@ -39,13 +43,13 @@ export function ImpactBurst({ position, color = BURST_DEFAULT_COLOR, bornAt }: {
   useFrame(({ clock }) => {
     const v = burstVisual(clock.elapsedTime - bornAt);
     if (sphereRef.current) {
-      sphereRef.current.scale.setScalar(Math.max(0.001, v.sphereScale));
+      sphereRef.current.scale.setScalar(Math.max(IMPACT_SPHERE_MIN_SCALE, v.sphereScale));
     }
     if (ringRef.current) {
       ringRef.current.scale.setScalar(v.ringScale);
     }
-    sphereMat.opacity = 0.85 * v.opacity;
-    ringMat.opacity = 0.65 * v.opacity;
+    sphereMat.opacity = IMPACT_SPHERE_BASE_OPACITY * v.opacity;
+    ringMat.opacity = IMPACT_RING_BASE_OPACITY * v.opacity;
   });
   return (
     <group position={position}>

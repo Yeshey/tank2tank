@@ -104,6 +104,16 @@ import {
   SUN_SNAP,
   sunRigForTarget,
   dampingFactor,
+  IMPACT_SPHERE_BASE_OPACITY, IMPACT_RING_BASE_OPACITY, IMPACT_SPHERE_RADIUS,
+  IMPACT_SPHERE_WIDTH_SEGMENTS, IMPACT_SPHERE_HEIGHT_SEGMENTS, IMPACT_RING_INNER_RADIUS,
+  IMPACT_RING_OUTER_RADIUS, IMPACT_RING_SEGMENTS, IMPACT_SPHERE_MIN_SCALE,
+  SHELL_HIT_RADIUS, SHELL_RADIUS, SHELL_SPHERE_WIDTH_SEGMENTS, SHELL_SPHERE_HEIGHT_SEGMENTS,
+  SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, WALL_METALNESS, WALL_ROUGHNESS, WALL_SMOOTHNESS,
+  HULL_METALNESS, HULL_ROUGHNESS, TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_EDGE_RADIUS, TREAD_SMOOTHNESS,
+  WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
+  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS,
+  BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
+  MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
   STATE_PUBLISH_INTERVAL_MS,
   REMOTE_PRUNE_INTERVAL_MS,
   RESPAWN_TICK_INTERVAL_MS,
@@ -1805,5 +1815,84 @@ describe('interval/EMA cadence single-source (#29953641 Lane 1)', () => {
     expect(rt).toContain('NAME_TAG_MOVING_SPEED_UPS');
     expect(rt).not.toMatch(/delta \* 6/);
     expect(rt).not.toMatch(/const NAME_TAG_MOVING_SPEED_UPS/);
+  });
+});
+
+describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
+  it('literals are byte-identical to the former private values', () => {
+    expect(IMPACT_SPHERE_BASE_OPACITY).toBe(0.85);
+    expect(IMPACT_RING_BASE_OPACITY).toBe(0.65);
+    expect(IMPACT_SPHERE_RADIUS).toBe(0.28);
+    expect(IMPACT_SPHERE_WIDTH_SEGMENTS).toBe(16);
+    expect(IMPACT_SPHERE_HEIGHT_SEGMENTS).toBe(12);
+    expect(IMPACT_RING_INNER_RADIUS).toBe(0.3);
+    expect(IMPACT_RING_OUTER_RADIUS).toBe(0.55);
+    expect(IMPACT_RING_SEGMENTS).toBe(24);
+    expect(IMPACT_SPHERE_MIN_SCALE).toBe(0.001);
+    expect(SHELL_HIT_RADIUS).toBe(1.35);
+    expect(SHELL_RADIUS).toBe(0.16);
+    expect(SHELL_SPHERE_WIDTH_SEGMENTS).toBe(14);
+    expect(SHELL_SPHERE_HEIGHT_SEGMENTS).toBe(10);
+    expect(SHELL_EMISSIVE_INTENSITY).toBe(0.7);
+    expect(SHELL_ROUGHNESS).toBe(0.4);
+    expect(WALL_METALNESS).toBe(0.05);
+    expect(WALL_ROUGHNESS).toBe(0.85);
+    expect(WALL_SMOOTHNESS).toBe(3);
+    expect(HULL_METALNESS).toBe(0.15);
+    expect(HULL_ROUGHNESS).toBe(0.55);
+    expect(TREAD_METALNESS).toBe(0.1);
+    expect(TREAD_ROUGHNESS).toBe(0.9);
+    expect(TREAD_EDGE_RADIUS).toBe(0.12);
+    expect(TREAD_SMOOTHNESS).toBe(3);
+    expect(WHEEL_SEGMENTS).toBe(20);
+    expect(WHEEL_METALNESS).toBe(0.3);
+    expect(WHEEL_ROUGHNESS).toBe(0.6);
+    expect(WHEEL_HUB_SEGMENTS).toBe(16);
+    expect(WHEEL_HUB_METALNESS).toBe(0.3);
+    expect(WHEEL_HUB_ROUGHNESS).toBe(0.6);
+    expect(TURRET_EDGE_RADIUS).toBe(0.18);
+    expect(TURRET_SMOOTHNESS).toBe(4);
+    expect(TURRET_METALNESS).toBe(0.2);
+    expect(TURRET_ROUGHNESS).toBe(0.5);
+    expect(BARREL_END_RADIUS_FACTOR).toBe(1.15);
+    expect(BARREL_SEGMENTS).toBe(20);
+    expect(BARREL_METALNESS).toBe(0.55);
+    expect(BARREL_ROUGHNESS).toBe(0.4);
+    expect(BARREL_Y_OFFSET).toBe(0.03);
+    expect(MUZZLE_BORE_RADIUS_FACTOR).toBe(0.62);
+    expect(MUZZLE_BORE_THICKNESS).toBe(0.02);
+    expect(MUZZLE_BORE_SEGMENTS).toBe(16);
+    expect(MUZZLE_BORE_INSET).toBe(0.005);
+  });
+  it('Effects/Shells/TankModel/RoundedWall consume the names — no raw literals left (#29953642)', () => {
+    const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    const fx = read('src/components/game/Effects.tsx');
+    for (const n of ['IMPACT_SPHERE_BASE_OPACITY', 'IMPACT_RING_BASE_OPACITY', 'IMPACT_SPHERE_RADIUS', 'IMPACT_RING_INNER_RADIUS', 'IMPACT_SPHERE_MIN_SCALE']) {
+      expect(fx, `Effects must consume ${n}`).toContain(n);
+    }
+    expect(fx).not.toMatch(/opacity: 0\.85/);
+    expect(fx).not.toMatch(/opacity: 0\.65/);
+    expect(fx).not.toMatch(/SphereGeometry\(0\.28/);
+    expect(fx).not.toMatch(/RingGeometry\(0\.3/);
+    expect(fx).not.toMatch(/Math\.max\(0\.001/);
+    const sh = read('src/components/game/Shells.tsx');
+    expect(sh).toContain('SHELL_HIT_RADIUS');
+    expect(sh).not.toMatch(/p\.z, 1\.35\)/);
+    expect(sh).not.toMatch(/args=\{\[0\.16, 14, 10\]\}/);
+    expect(sh).not.toMatch(/emissiveIntensity=\{0\.7\}/);
+    const tm = read('src/components/game/TankModel.tsx');
+    for (const n of ['HULL_METALNESS', 'TREAD_METALNESS', 'WHEEL_METALNESS', 'TURRET_METALNESS', 'BARREL_METALNESS', 'BARREL_Y_OFFSET', 'MUZZLE_BORE_INSET', 'MUZZLE_BORE_RADIUS_FACTOR']) {
+      expect(tm, `TankModel must consume ${n}`).toContain(n);
+    }
+    expect(tm).not.toMatch(/metalness=\{[0-9]/);
+    expect(tm).not.toMatch(/roughness=\{[0-9]/);
+    expect(tm).not.toMatch(/radius=\{(?:0\.12|0\.18)\}/);
+    expect(tm).not.toMatch(/\[0, 0\.03,/);
+    expect(tm).not.toMatch(/BARREL_RADIUS \* 1\.15/);
+    expect(tm).not.toMatch(/BARREL_RADIUS \* 0\.62/);
+    const rw = read('src/components/game/RoundedWall.tsx');
+    expect(rw).toContain('WALL_METALNESS');
+    expect(rw).not.toMatch(/metalness=\{0\.05\}/);
+    expect(rw).not.toMatch(/smoothness=\{3\}/);
   });
 });

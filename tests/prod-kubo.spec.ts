@@ -355,3 +355,80 @@ test('Safari-class browser (no WebTransport global) comes online via :8453 WSS a
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);
 });
+
+// HTTPS-origin twin of the Safari-class spec above (#29953671): real
+// Safari users load the game from the canonical HTTPS gateway
+// (:8452 / IPFS gateway), where THREE extra legs run that the http
+// spec never exercises — usableBootstrap drops the plain-ws fallback
+// AND the WT addr (no WebTransport global), the dynamic
+// ./bootstrap.json fetch merges the shipped WT-first list ahead of
+// the defaults, and circuitListenAddrs drops the insecure-ws relay.
+// A regression in any of those (e.g. nodeListenAddrs emitting the
+// …/webtransport/…/p2p-circuit listen on https) kills the node with
+// UnsupportedListenAddressesError only on https — invisible to the
+// http spec. This test serves the CURRENT dist/ over HTTPS (same
+// hermetic pattern as the BUG-13 spec), deletes the WebTransport
+// global before app code, loads with NO ?bootstrap= override (the
+// real user path: DEFAULT_BOOTSTRAP + ./bootstrap.json merge), and
+// asserts the node comes online via wss with zero Mixed Content and
+// zero UnsupportedListenAddresses errors.
+test('Safari-class browser on HTTPS origin comes online via :8453 WSS alone', async ({ browser }) => {
+  test.setTimeout(240_000);
+  const { createServer } = await import('node:https');
+  const { readFile } = await import('node:fs/promises');
+  const { existsSync } = await import('node:fs');
+  const { extname, join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const certDir = mkdtempSync(join(tmpdir(), 'tank2tank-httpssafari-'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-keyout', join(certDir, 'key.pem'), '-out', join(certDir, 'cert.pem'), '-days', '2', '-nodes', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost'], { stdio: 'ignore' });
+  const types: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.svg': 'image/svg+xml' };
+  const httpsServer = createServer({ key: await readFile(join(certDir, 'key.pem')), cert: await readFile(join(certDir, 'cert.pem')) }, async (req, res) => {
+    try {
+      let p = decodeURIComponent(new URL(req.url ?? '/', 'https://x').pathname);
+      if (p === '/ipfs' || p.startsWith('/ipfs/')) p = p.replace(/^\/ipfs\/[^/]+/, '') || '/'; // simulate /ipfs/<CID>/ subpath root
+      if (p.endsWith('/')) p += 'index.html';
+      const file = join(process.cwd(), 'dist', p);
+      if (!existsSync(file)) { res.writeHead(404); res.end('not found'); return; }
+      res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' });
+      res.end(await readFile(file));
+    } catch { res.writeHead(500); res.end('error'); }
+  });
+  await new Promise<void>((r) => httpsServer.listen(0, '127.0.0.1', r));
+  const port = (httpsServer.address() as { port: number }).port;
+  const base = `https://127.0.0.1:${port}`;
+  try {
+    const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+    await ctx.addInitScript(() => {
+      // Safari <26.4 has NO WebTransport global at all.
+      try { delete (window as unknown as Record<string, unknown>).WebTransport; } catch { /* fall through */ }
+      try {
+        Object.defineProperty(window, 'WebTransport', { value: undefined, configurable: true });
+      } catch { /* already undefined */ }
+    });
+    const page = await ctx.newPage();
+    const errs: string[] = [];
+    page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
+    // NO ?bootstrap= override: the real https user path (defaults +
+    // in-CID ./bootstrap.json dynamic merge, both WT-first).
+    await page.goto(`${base}/`);
+    expect(await page.evaluate(() => typeof (globalThis as { WebTransport?: unknown }).WebTransport)).toBe('undefined');
+    expect(await page.evaluate(() => window.location.protocol)).toBe('https:');
+    await page.getByPlaceholder('Tank Commander').fill('SafariHttps');
+    await page.getByRole('button', { name: 'Start Game' }).click();
+    await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => {
+      const t = await page.getByTestId('p2p-status').innerText();
+      return /^online:/.test(t) && t.includes('wss');
+    }, { timeout: 90_000, message: 'HTTPS Safari-class peer (no WebTransport) never came online via :8453 WSS' }).toBe(true);
+    expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
+    expect(errs.filter((e) => /Mixed Content|insecure.*[Ww]ebSocket|ws:\/\//i.test(e)), errs.join('\n')).toEqual([]);
+    const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+    expect(real, real.join('\n')).toEqual([]);
+    await ctx.close().catch(() => undefined);
+  } finally {
+    await new Promise<void>((r) => httpsServer.close(() => r()));
+  }
+});

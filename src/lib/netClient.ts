@@ -825,6 +825,29 @@ export function circuitListenAddrs(
   return out;
 }
 
+/**
+ * The FULL `addresses.listen` array for `createLibp2p` — the bare
+ * legs plus one specific circuit reservation per usable relay.
+ * Extracted as the single pure builder (#29953671) so the exact
+ * listen set a WT-less browser boots with is unit-pinned in one
+ * place: a WT-underlay `…/webtransport/…/p2p-circuit` entry can
+ * NEVER appear when `caps.webTransport` is false (Safari/iOS
+ * <26.4), on ANY origin — https included, where
+ * `usableBootstrap` also drops the plain-ws fallback so the
+ * `:8453` WSS circuit is the only specific reservation. Bare
+ * `/webrtc` + `/p2p-circuit` stay unconditional (their transports
+ * register in every browser; NO_FATAL tolerates their failure).
+ * Pure (list + protocol + caps in) + unit-tested for
+ * https × {WT present, WT absent} × bootstrap mixes.
+ */
+export function nodeListenAddrs(
+  bootstrapList: readonly string[],
+  protocol: string | undefined,
+  caps: BrowserCapabilities = defaultBrowserCapabilities(),
+): string[] {
+  return ['/webrtc', '/p2p-circuit', ...circuitListenAddrs(bootstrapList, protocol, caps)];
+}
+
 /** Capability flags for transports that are browser-optional. Pure
  *  shape (booleans in) so `circuitListenAddrs` stays unit-testable;
  *  `defaultBrowserCapabilities` reads the real globals. */
@@ -1273,7 +1296,7 @@ export function createNetClient(
           // relay underlays this browser cannot dial — e.g. a
           // WebTransport relay on Safari, which has no WebTransport
           // global) so a WT-less browser reserves over :8453 WSS alone.
-          listen: ['/webrtc', '/p2p-circuit', ...circuitListenAddrs(bootstrapList, pageProtocol, browserCaps)],
+          listen: nodeListenAddrs(bootstrapList, pageProtocol, browserCaps),
         },
         // Human mobile report 2026-12-14: never let a failed listen
         // kill the node. libp2p@3.5.6's transport-manager defaults to

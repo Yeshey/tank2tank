@@ -97,6 +97,20 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
 
   await expectNonOverlappingHud(page, 390, 844);
+  // Full-size, fully-visible HUD on a real 390x844 phone (#29953637):
+  // containment+overlap alone would pass a collapsed 1px radar (it fits
+  // the viewport and overlaps nothing). Pin the rendered sizes: radar
+  // 104px square (touchLayoutCss portrait design), scoreboard at its
+  // 118px min-width, HP pill at its 168px touch width — an occluded or
+  // shrunk HUD fails here even if it stays inside the frame.
+  const radarBox = await boxWhenReady(page, 'radar');
+  expect(Math.min(radarBox.width, radarBox.height), `radar collapsed on 390x844: ${radarBox.width}x${radarBox.height}`).toBeGreaterThanOrEqual(103);
+  const scoreBox = await boxWhenReady(page, 'scoreboard');
+  expect(scoreBox.width, `scoreboard shrunk below its 118px touch min-width on 390x844: ${scoreBox.width}`).toBeGreaterThanOrEqual(117);
+  expect(scoreBox.height, `scoreboard collapsed on 390x844: ${scoreBox.height}`).toBeGreaterThanOrEqual(80);
+  const hpBox = await boxWhenReady(page, 'hp-pill');
+  expect(hpBox.width, `HP pill shrunk below its 168px touch width on 390x844: ${hpBox.width}`).toBeGreaterThanOrEqual(167);
+  expect(hpBox.height, `HP pill collapsed on 390x844: ${hpBox.height}`).toBeGreaterThanOrEqual(40);
 
   // Portrait camera pull-back (#29953605): at 390x844 the fixed landscape
   // offset's horizontal span collapses to ~10u (<2 maze cells) — probe

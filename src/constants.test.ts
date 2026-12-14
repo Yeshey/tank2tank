@@ -1073,6 +1073,28 @@ describe('short landscape phone touch layout (844x390)', () => {
     // invalid probe falls back to portrait defaults, never landscape
     expect(touchLayoutCss({ viewportWidthPx: Number.NaN, viewportHeightPx: Number.NaN }).landscape).toBe(false);
   });
+  it('390x844 HUD renders at full size, never collapsed/occluded underneath (#29953637 Lane 1)', () => {
+    // Human playtest 2026-12-14: radar/HP/scoreboard must never be
+    // occluded on a real phone. The E2E containment+overlap checks catch
+    // boxes sliding off-screen or over each other, but a 1px/collapsed
+    // radar still fits inside the viewport and overlaps nothing — so it
+    // would pass every geometry check while being invisible. Pin the
+    // RENDERED sizes on 390x844 here (design px minus the E2E's 1px
+    // sub-pixel tolerance) plus the scoreboard's minimum width, and
+    // pin that Hud/MiniMap actually consume the touch-layout sizes.
+    const p = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });
+    expect(p.radarSizePx).toBe(104);
+    expect(p.stickBasePx).toBe(128);
+    expect(p.firePx).toBeGreaterThanOrEqual(96); // thumb target, measured live in E2E
+    expect(p.scoreboardMinWidthPx).toBeGreaterThanOrEqual(118);
+    const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
+    const mini = readFileSync(resolve(process.cwd(), 'src/components/ui/MiniMap.tsx'), 'utf8');
+    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(hud, 'scoreboard must consume the touch min-width').toContain('css.scoreboardMinWidthPx');
+    expect(mini, 'radar must stay a square of radarSizePx').toContain('radarSizePx');
+    expect(scene, 'GameScene must feed the touch radar size/position to MiniMap').toContain('touchCss.radarSizePx');
+    expect(scene).toContain('touchCss.radarBottomPx');
+  });
 });
 
 describe('homeScreenScale (entry screen fit on short viewports)', () => {

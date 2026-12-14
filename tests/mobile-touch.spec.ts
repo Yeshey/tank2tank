@@ -1988,3 +1988,71 @@ for (const cfg of [
     });
   });
 }
+
+// AIM-RELEASE HOLD (Lane 1 fix this iteration): the turret used to
+// fall through to the R3F mouse raycast the moment the aim thumb
+// lifted. On a phone `pointer` is stale/centred, so aiming right and
+// lifting to hit FIRE slewed the barrel toward the centre-screen
+// direction (~90-135°) exactly as the shot fired. Now decideTurretAim
+// holds the heading after release until a REAL mouse move (hybrid
+// reclaim). Proof: aim hard right, lift the finger, turret yaw must
+// stay put for 1.5s; then a synthetic mouse pointermove must reclaim
+// it (yaw moves >0.35 rad toward the mouse point). Pre-fix this test
+// fails at the hold read (the stale centred raycast drags the yaw).
+test('mobile 390x844 aim-release holds turret heading until real mouse moves', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+  await page.getByPlaceholder('Tank Commander').fill('HoldTank');
+  await page.getByRole('button', { name: 'Start Game' }).tap();
+  await expect(page.getByTestId('aim-stick')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+  const yawOf = () => page.evaluate(() => {
+    const w = window as unknown as { __tank2tankTurretYaw?: () => number | null };
+    return w.__tank2tankTurretYaw?.() ?? null;
+  });
+  await expect.poll(async () => (await yawOf()) !== null, { timeout: 30_000 }).toBe(true);
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+  const aim = await boxWhenReady(page, 'aim-stick');
+  const acx = aim.x + aim.width / 2;
+  const acy = aim.y + aim.height / 2;
+  // Aim hard right and let the ~300deg/s slew settle (~1.2s for the
+  // flick), so the held heading is the settled right-aim heading.
+  await touch([{ id: 97, x: acx, y: acy }], 'touchStart');
+  await touch([{ id: 97, x: acx + 48, y: acy }], 'touchMove');
+  await page.waitForTimeout(1500);
+  const yawHeldStart = await yawOf();
+  expect(yawHeldStart, 'turret yaw missing while aiming').not.toBeNull();
+  // Lift the aim thumb (CDP touchEnd ends all points; the aim stick
+  // alone was down, so this releases only it).
+  await touch([{ id: 97, x: acx + 48, y: acy }], 'touchEnd');
+  await page.waitForTimeout(1500);
+  const yawAfterRelease = await yawOf();
+  const drift = (() => {
+    let d = Math.abs((yawAfterRelease ?? 0) - (yawHeldStart ?? 0));
+    if (d > Math.PI) d = 2 * Math.PI - d;
+    return d;
+  })();
+  expect(drift, `turret slewed ${drift.toFixed(3)} rad after aim-thumb release (stale-raycast fall-through; must hold)`).toBeLessThan(0.15);
+  // Eyeballed screenshot at 390x844: barrel still right, radar/HP/
+  // scoreboard fully visible, FIRE reachable without the barrel moving.
+  await page.screenshot({ path: 'test-results/mobile-aim-release-hold-390x844.png' });
+  // Hybrid reclaim: a REAL mouse pointermove (pointerType mouse)
+  // hands aim back to the mouse — the turret must follow it (>0.35 rad
+  // toward the mouse point at top-centre of the arena).
+  await page.mouse.move(195, 200);
+  await page.waitForTimeout(1200);
+  const yawReclaimed = await yawOf();
+  const reclaim = (() => {
+    let d = Math.abs((yawReclaimed ?? 0) - (yawAfterRelease ?? 0));
+    if (d > Math.PI) d = 2 * Math.PI - d;
+    return d;
+  })();
+  expect(reclaim, `turret did not follow a real mouse move after the hold (moved ${reclaim.toFixed(3)} rad)`).toBeGreaterThan(0.35);
+  await page.screenshot({ path: 'test-results/mobile-aim-release-reclaim-390x844.png' });
+  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  expect(real, real.join('\n')).toEqual([]);
+});

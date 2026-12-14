@@ -2,7 +2,8 @@ import { useCallback } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 // Import constant
-import { TURRET_ROTATE_SPEED, TOUCH_TURRET_ROTATE_SPEED, touchAimDirection } from '../constants'; // Adjust path if needed
+import { useEffect } from 'react';
+import { TURRET_ROTATE_SPEED, TOUCH_TURRET_ROTATE_SPEED, touchAimDirection, decideTurretAim } from '../constants'; // Adjust path if needed
 import { touchInput } from '../helpers/touchInput';
 
 // Helper vectors/quaternions (keep these)
@@ -21,6 +22,19 @@ export function useTurretAiming(
     groundPlaneRef: React.RefObject<THREE.Mesh | null> // Needs to be the raycast plane mesh
 ) {
     const { camera, raycaster, pointer } = useThree();
+
+    // Hybrid reclaim: a REAL mouse move hands aim back to the mouse
+    // after touch-aim latched a hold (see decideTurretAim). Filtered
+    // on pointerType 'mouse' — touch/pen moves are the sticks' own
+    // business, and R3F's `pointer` updates from those too (that
+    // stale pointer is exactly what the hold exists to ignore).
+    useEffect(() => {
+        const onMove = (e: PointerEvent) => {
+            if (e.pointerType === 'mouse') touchInput.mouseMovedSinceTouch = true;
+        };
+        window.addEventListener('pointermove', onMove);
+        return () => window.removeEventListener('pointermove', onMove);
+    }, []);
 
     // Rotate the turret toward a world-space ground direction (dx,dz).
     // Shared by mouse aim (raycast point -> direction) and the touch aim
@@ -54,17 +68,31 @@ export function useTurretAiming(
             return; // Exit if refs aren't ready
         }
 
-        // Touch aim stick (mobile): the right thumbstick aims directly.
-        // While it is held, it owns the turret — the mouse pointer does
-        // not fight it (and on touch devices there is no hover pointer
-        // anyway). Stick released -> mouse aim resumes unchanged.
-        if (touchInput.aim.active) {
+        // Aim-source arbitration (pure decideTurretAim in constants.ts):
+        // the aim stick owns the turret while deflected; once touch-aimed
+        // the heading HOLDS after release until a real mouse pointer
+        // moves. Falling through to the mouse raycast on release was the
+        // bug: on a phone `pointer` is stale/centred, so lifting the aim
+        // thumb to hit FIRE slewed the barrel ~90-135° off the aim.
+        const aimMag = Math.hypot(touchInput.aim.x || 0, touchInput.aim.y || 0);
+        const source = decideTurretAim({
+            aimActive: touchInput.aim.active,
+            aimMagnitude: aimMag,
+            touchUsed: touchInput.aimTouched === true,
+            mouseMovedSinceTouch: touchInput.mouseMovedSinceTouch === true,
+        });
+        if (source === 'touch') {
+            // Latch: touch has aimed this life; a later mouse move (the
+            // listener above) is what reclaims the mouse path.
+            touchInput.aimTouched = true;
+            touchInput.mouseMovedSinceTouch = false;
             const dir = touchAimDirection(touchInput.aim);
             // ~300 deg/s on the touch stick (was the shared 90 deg/s:
             // human playtest 2026-12-14 called touch aiming broken).
             if (dir) rotateTowardDirection(dir.x, dir.z, delta, TOUCH_TURRET_ROTATE_SPEED);
             return;
         }
+        if (source === 'hold') return; // turret keeps its last heading verbatim
 
         raycaster.setFromCamera(pointer, camera);
         const intersects = raycaster.intersectObject(groundPlaneRef.current);

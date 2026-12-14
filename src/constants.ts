@@ -573,6 +573,45 @@ export const TURRET_ROTATE_SPEED = Math.PI;
  *  fine mouse point (see useTurretAiming). */
 export const TOUCH_TURRET_ROTATE_SPEED = (Math.PI * 300) / 180;
 
+/** Which aim source owns the turret this frame (pure decision, see
+ *  `decideTurretAim` — the hook wiring lives in useTurretAiming). */
+export type TurretAimSource = 'touch' | 'mouse' | 'hold';
+
+/** Pick the turret's aim source for one frame.
+ *
+ *  The bug this closes: the touch aim stick owned the turret only
+ *  while HELD (`touchInput.aim.active`). On release the hook fell
+ *  through to the R3F mouse raycast every frame — but on a phone
+ *  there is no mouse, so `pointer` is stale/centred: aim right, lift
+ *  the thumb to reach FIRE, and the barrel slewed ~90-135° toward the
+ *  centre-screen direction exactly as the shot was pressed. Aiming
+ *  must NEVER silently hand off.
+ *
+ *  Contract:
+ *  - the aim stick is active/deflected -> `touch` (it owns the turret).
+ *  - once touch-aimed, the heading HOLDS (`hold`) until a REAL mouse
+ *    pointer moves (pointerType 'mouse') — hybrid laptops/tablets
+ *    keep mouse aim when a mouse actually moves, and a touch used
+ *    again (`touchUsed`) re-arms the hold. A still-down but centred
+ *    stick also holds (never fall through to the stale raycast).
+ *  - never touch-aimed yet -> `mouse` (desktop default, unchanged).
+ *
+ *  Pure + total: missing/poisoned flags read as "not touch", never
+ *  throw or NaN — the caller supplies the flags it sampled. */
+export function decideTurretAim(args: {
+  aimActive?: boolean;
+  aimMagnitude?: number;
+  touchUsed?: boolean;
+  mouseMovedSinceTouch?: boolean;
+}): TurretAimSource {
+  const active = args?.aimActive === true;
+  const mag = Number.isFinite(args?.aimMagnitude) ? (args?.aimMagnitude as number) : 0;
+  if (active && mag > 1e-6) return 'touch';
+  if (args?.touchUsed === true && args?.mouseMovedSinceTouch !== true) return 'hold';
+  if (active) return 'hold';
+  return 'mouse';
+}
+
 // =====================================================================
 // Camera Settings - No changes needed unless physics changes warrant them
 // =====================================================================

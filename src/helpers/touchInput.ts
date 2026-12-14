@@ -21,12 +21,27 @@ interface TouchInputState {
   aim: TouchStickState;
   /** FIRE button held (aim-stick rim push never fires — 2026-12-14) */
   firing: boolean;
+  /** Touch aim has been used this life/session (see decideTurretAim in
+   *  constants.ts): after the first touch-aim the turret HOLDS its
+   *  heading on stick release instead of falling through to the stale
+   *  mouse raycast, until a real mouse pointer moves
+   *  (`mouseMovedSinceTouch`). Set by useTurretAiming while the aim
+   *  stick is deflected; cleared by resetTouchInput on death/blur/
+   *  rotate (the same boundaries that clear the sticks). */
+  aimTouched?: boolean;
+  /** A real mouse pointer (pointerType 'mouse') moved since the last
+   *  touch-aim — hybrid devices reclaim mouse aim with it. Set by the
+   *  pointermove listener in useTurretAiming; cleared whenever the
+   *  aim stick is deflected again. */
+  mouseMovedSinceTouch?: boolean;
 }
 
 export const touchInput: TouchInputState = {
   drive: { x: 0, y: 0, active: false },
   aim: { x: 0, y: 0, active: false },
   firing: false,
+  aimTouched: false,
+  mouseMovedSinceTouch: false,
 };
 
 // Test-only diagnostic surface (same class as `window.__tank2tankSunRig`):
@@ -45,4 +60,9 @@ export function resetTouchInput(): void {
   touchInput.aim.y = 0;
   touchInput.aim.active = false;
   touchInput.firing = false;
+  // Aim latch follows the same boundaries: after death/blur/rotate the
+  // next life re-decides from scratch (a mouse user must not be stuck
+  // in 'hold' because a finger touched the screen last life).
+  touchInput.aimTouched = false;
+  touchInput.mouseMovedSinceTouch = false;
 }

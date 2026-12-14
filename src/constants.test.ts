@@ -106,6 +106,7 @@ import {
   clampFloatingStickOrigin,
   floatingStickDeflectionPx,
   touchAimDirection,
+  decideTurretAim,
   screenRelativeDriveAxes,
   TOUCH_TURRET_ROTATE_SPEED,
   TURRET_ROTATE_SPEED,
@@ -2410,5 +2411,38 @@ describe('README runbook accuracy (#29953654 Lane 1 clean-clone)', () => {
     // no stale claims back
     expect(r).not.toContain('push rim to fire');
     expect(r).not.toContain('latest CID is in');
+  });
+});
+
+describe('decideTurretAim (aim-release hold: no stale-raycast fall-through)', () => {
+  it('deflected aim stick owns the turret; centred-but-held stick holds', () => {
+    expect(decideTurretAim({ aimActive: true, aimMagnitude: 0.8 })).toBe('touch');
+    expect(decideTurretAim({ aimActive: true, aimMagnitude: 0 })).toBe('hold');
+    expect(decideTurretAim({ aimActive: true, aimMagnitude: 0, touchUsed: false })).toBe('hold');
+  });
+  it('released after touch-aim holds until a real mouse move reclaims', () => {
+    expect(decideTurretAim({ aimActive: false, aimMagnitude: 0, touchUsed: true })).toBe('hold');
+    expect(decideTurretAim({ aimActive: false, aimMagnitude: 0, touchUsed: true, mouseMovedSinceTouch: false })).toBe('hold');
+    expect(decideTurretAim({ aimActive: false, aimMagnitude: 0, touchUsed: true, mouseMovedSinceTouch: true })).toBe('mouse');
+  });
+  it('never touch-aimed: mouse owns (desktop default unchanged) + poisoned input is total', () => {
+    expect(decideTurretAim({})).toBe('mouse');
+    expect(decideTurretAim({ aimActive: false, aimMagnitude: 0 })).toBe('mouse');
+    expect(decideTurretAim({ aimActive: false, aimMagnitude: 0, mouseMovedSinceTouch: true })).toBe('mouse');
+    expect(decideTurretAim({ aimMagnitude: Number.NaN })).toBe('mouse');
+    // +Infinity magnitude sanitizes to 0 -> centred-but-held still holds
+    expect(decideTurretAim({ aimActive: true, aimMagnitude: Number.POSITIVE_INFINITY })).toBe('hold');
+    expect(decideTurretAim(undefined as never)).toBe('mouse');
+    expect(decideTurretAim(null as never)).toBe('mouse');
+  });
+  it('hook wires the latch + pointerType-filtered reclaim (source guard)', () => {
+    const hook = readFileSync(resolve(process.cwd(), 'src/hooks/useTurretAiming.ts'), 'utf8');
+    expect(hook).toContain('decideTurretAim(');
+    expect(hook).toContain('touchInput.aimTouched = true');
+    expect(hook).toContain("e.pointerType === 'mouse'");
+    expect(hook).toContain("source === 'hold'");
+    // and the hook must not resurrect the fall-through: no direct
+    // `if (touchInput.aim.active)` gate ahead of the decision.
+    expect(hook).not.toMatch(/if \(touchInput\.aim\.active\) \{/);
   });
 });

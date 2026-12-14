@@ -8,7 +8,7 @@
 // own element), so left thumb driving and right thumb aiming/firing are
 // fully independent simultaneous touches — the core mobile requirement.
 
-export interface TouchStickState {
+interface TouchStickState {
   /** deflection in unit space: x right, y DOWN (DOM), magnitude <= 1,
    *  already dead-zoned (see touchStickVector) */
   x: number;
@@ -16,7 +16,7 @@ export interface TouchStickState {
   active: boolean;
 }
 
-export interface TouchInputState {
+interface TouchInputState {
   drive: TouchStickState;
   aim: TouchStickState;
   /** FIRE button held (aim-stick rim push never fires — 2026-12-14) */

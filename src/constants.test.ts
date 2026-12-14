@@ -1476,6 +1476,42 @@ describe('HUD status colours + design aspect single-source (#29953624 Lane 1)', 
   });
 });
 
+describe('internal-only helpers de-exported; tested paths wired into Hud (#29953634 Lane 1)', () => {
+  it('no-internal-only-exports: single-file helpers stay file-private (drift promise nobody keeps removed)', () => {
+    // Continuation of the #29953622 audit: these names had ONE definition
+    // and only same-file consumers. Exporting them promised an API no
+    // component used, so a re-tune could silently drift from every call
+    // site. They stay implemented (generics / rate derivation / return
+    // types) but file-private; re-exporting one fails here.
+    const src = readFileSync(resolve(process.cwd(), 'src/constants.ts'), 'utf8');
+    for (const dead of ['export interface BurstLifetime', 'export interface TreadLifetime', 'export const TREAD_MARK_LATERAL_OFFSET', 'export const CAMERA_REFERENCE_FPS', 'export const TOUCH_STICK_DEADZONE', 'export interface IpfsHudSummary']) {
+      expect(src, `${dead} must stay file-private`).not.toContain(dead);
+    }
+    const touch = readFileSync(resolve(process.cwd(), 'src/helpers/touchInput.ts'), 'utf8');
+    for (const dead of ['export interface TouchStickState', 'export interface TouchInputState']) {
+      expect(touch, `${dead} must stay file-private`).not.toContain(dead);
+    }
+    // …and the implementations still exist (de-exported, not deleted).
+    expect(src).toContain('interface BurstLifetime');
+    expect(src).toContain('interface TreadLifetime');
+    expect(src).toContain('const TREAD_MARK_LATERAL_OFFSET');
+    expect(src).toContain('const CAMERA_REFERENCE_FPS');
+    expect(src).toContain('const TOUCH_STICK_DEADZONE');
+    expect(src).toContain('interface IpfsHudSummary');
+  });
+  it('Hud fade loop consumes the tested noticeOpacityAt/noticeAgeSeconds/nowSeconds path (no hand-rolled clock)', () => {
+    const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
+    for (const used of ['noticeOpacityAt(', 'noticeAgeFromStamp(', 'nowSeconds()']) {
+      expect(hud, `Hud must consume ${used}`).toContain(used);
+    }
+    // The bug class this slice closes: an inline `Math.max(0, performance…`
+    // reimplementation that silently drifted from noticeAgeSeconds'
+    // invalid-input policy (NaN stamp -> 0-age -> full opacity).
+    expect(hud).not.toContain('performance.now() / 1000 - stamp');
+    expect(hud).not.toContain('Math.max(0, performance.now()');
+  });
+});
+
 describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
   it('published literals are byte-identical to the retired private ones (zero visual change)', () => {
     expect(AMBER_COLOR).toBe('#f5c542');

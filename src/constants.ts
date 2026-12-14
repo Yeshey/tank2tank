@@ -118,7 +118,7 @@ export const BURST_WALL_COLOR = '#f5a623';
 export const BURST_TANK_COLOR = '#e74c3c';
 export const BURST_DEFAULT_COLOR = '#ffb347';
 
-export interface BurstLifetime { bornAt: number }
+interface BurstLifetime { bornAt: number }
 
 // Centre hit-notice pill (Hud): a non-fatal hit flashes for a couple of
 // seconds; the destroyed pill must outlive the respawn wait so the player
@@ -275,9 +275,11 @@ export const TREAD_MARK_COLOR = '#9aa0a6';
 export const TREAD_MARK_WIDTH = TREAD_THICKNESS; // strip matches the tread it trails
 export const TREAD_MARK_LENGTH = 0.75; // slightly > spacing so consecutive drops overlap into a track
 export const TREAD_MARK_Y = 0.02; // just above the floor/grid
-export const TREAD_MARK_LATERAL_OFFSET = BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - 0.04; // tread-box centre (TankModel)
+// (internal-only since #29953634: de-exported — pruneTreads' generic is
+// the only consumer; nothing outside this file ever named it.)
+const TREAD_MARK_LATERAL_OFFSET = BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - 0.04; // tread-box centre (TankModel)
 
-export interface TreadLifetime { bornAt: number }
+interface TreadLifetime { bornAt: number }
 
 /** Treads still alive at `nowSeconds` (age < life). Pure. Invalid-input
  *  policy as in pruneBursts (invalid life -> default; NaN/-Infinity
@@ -545,7 +547,9 @@ export const MAX_WORLD_PAN_DISTANCE = 3.0; // NEW: Max distance (world units) mo
 // the old per-frame factors at 60fps so the tuned 60fps feel is unchanged.
 export const POSITION_LERP_FACTOR_AT_60FPS = 0.05; // legacy per-frame factor @60fps
 export const LOOK_AT_LERP_FACTOR_AT_60FPS = 0.07;  // legacy per-frame factor @60fps
-export const CAMERA_REFERENCE_FPS = 60;
+// (internal-only since #29953634: de-exported — the two smooth-rate
+// derivations below are its only consumers.)
+const CAMERA_REFERENCE_FPS = 60;
 export const POSITION_SMOOTH_RATE =
   -Math.log(1 - POSITION_LERP_FACTOR_AT_60FPS) * CAMERA_REFERENCE_FPS; // ≈3.08 /s
 export const LOOK_AT_SMOOTH_RATE =
@@ -1023,7 +1027,9 @@ export function minimapPoint(
 /** Dead-zone fraction of full stick travel (0..1 of the stick radius).
  *  Below this the stick reads as centred — thumbs rest with a small tremor
  *  and a held tank must not creep or spin. */
-export const TOUCH_STICK_DEADZONE = 0.12;
+// (internal-only since #29953634: de-exported — touchStickVector's
+// default parameter is its only consumer.)
+const TOUCH_STICK_DEADZONE = 0.12;
 
 /** Aim-stick push-to-fire REMOVED (human playtest 2026-12-14): aiming
  *  hard at the rim fired unintentionally. The aim stick only aims now;
@@ -1371,7 +1377,7 @@ export function touchLayoutCss(probe?: {
  *  “seeding” — the root landed (seeded) but part of the DAG is missing,
  *  so it reads “partial seed” with the proven-stored block count when
  *  known. Absent fields (older status shapes) keep the legacy wording. */
-export interface IpfsHudSummary {
+interface IpfsHudSummary {
   /** full desktop wording, e.g. `IPFS seeding · served 12 · fetched 3 · bafybeig5t…9f3a` */
   text: string;
   /** short touch wording, e.g. `IPFS 12↑/3↓`, `IPFS partial 12↑/3↓`, or `IPFS idle` */

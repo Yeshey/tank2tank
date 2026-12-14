@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -74,8 +74,12 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
     let cancelled = false;
     const tick = () => {
       if (cancelled) return;
-      const age = Math.max(0, performance.now() / 1000 - stamp);
-      const opacity = noticeOpacity(age, noticeLife);
+      // One clock sample feeds both helpers (noticeOpacityAt is the
+      // tested stamp->opacity path; the inline reimplementation it
+      // replaces drifted from noticeAgeSeconds' invalid-input policy).
+      const now = nowSeconds();
+      const age = noticeAgeFromStamp(stamp, now);
+      const opacity = noticeOpacityAt(stamp, now, noticeLife);
       setNoticeOpacityNow(opacity);
       if (noticeRef.current) noticeRef.current.style.opacity = String(opacity);
       const wait = noticeFadeStepMs(age, noticeLife);

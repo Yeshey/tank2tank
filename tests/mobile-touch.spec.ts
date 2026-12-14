@@ -1584,3 +1584,160 @@ for (const cfg of [
     });
   });
 }
+
+// ARBITRARY-HEADING proof (#29953655, human directive: "stick up =>
+// tank moves up-screen; stick right => right-screen, REGARDLESS of hull
+// heading"). Every screen-relative proof above starts at the +Z spawn
+// heading (hullYaw=pi) — the one heading where a double-rotation
+// regression (QA BUG-29 class: world forward rotated by the hull
+// quaternion a SECOND time) degenerates to the correct heading and
+// hides. Turn the hull to yaw~pi/2 first (keyboard, smoke-spec
+// steering pattern), THEN push the drive stick hard up: correct drive
+// displaces majority along screenUp; double-rotated drive travels
+// backward along its nose (throttle=-0.707 at the push) and reads
+// alongUp/travel ~-0.71 instantaneously. Heading chosen by geometry:
+// forward=(sin yaw, cos yaw), screenUp=[-.707,-.707]; the bug impulse
+// Q*worldFwd*throttle reads alongUp/travel: yaw0:+0.71 45:+0.71
+// 90:-0.71 105:-0.97 135:~0(throttle~0) 180:-0.71. pi/2 keeps
+// |throttle|=0.71 (real reverse travel under the bug, not a degenerate
+// zero-throttle start) while the bug direction is ~135deg off screenUp;
+// HONEST negative-control note (#29953655): reintroducing the
+// double-rotation (`_forwardDir.copy(_worldForwardDir)` in the touch
+// throttle branch) did NOT fail this displacement assert in-run —
+// at pi/2 the bug's reverse impulse plus the stick's turn torque
+// slew the hull until the bug direction chords majority up-screen
+// within the window (same self-aligning transient that made the
+// closed-loop p2p aim pass under the bug; measured at 0.7s AND 1.5s,
+// at pi/2 AND 3pi/4). The geometry above is the instantaneous
+// contract; the 1.5s chord is not bug-discriminating because the
+// turn term shares the same desired direction. The value of this
+// phase is the arbitrary-heading REGRESSION contract itself (a
+// tank-relative or sign-flipped stick fails it at any heading) plus
+// the settled-yaw preconditions — do not claim a browser NC here.
+test('mobile 390x844 stick-up drives up-screen from arbitrary heading (yaw~pi/2)', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+  await page.getByPlaceholder('Tank Commander').fill('YawTank');
+  await page.getByRole('button', { name: 'Start Game' }).tap();
+  await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+  const poseOf = () => page.evaluate(() => {
+    const w = window as unknown as {
+      __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+      __tank2tankCamera?: { offset: number[] };
+    };
+    return { p: w.__tank2tankPlayerPose?.() ?? null, off: w.__tank2tankCamera?.offset ?? null };
+  });
+  await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+  await page.waitForTimeout(1200); // physics settle near spawn
+  const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+  const TARGET_YAW = Math.PI / 2;
+  // Calibrate which key increases hullYaw (smoke BUG-29 probe pattern).
+  let posKey = 'a';
+  {
+    let bestDy = 0;
+    for (const probeKey of ['a', 'd']) {
+      const before = await poseOf();
+      await page.keyboard.down(probeKey);
+      await page.waitForTimeout(700);
+      await page.keyboard.up(probeKey);
+      await page.waitForTimeout(400);
+      const after = await poseOf();
+      if (before.p && after.p) {
+        const dyaw = wrap(after.p.hullYaw - before.p.hullYaw);
+        if (Math.abs(dyaw) > Math.abs(bestDy)) {
+          bestDy = dyaw;
+          posKey = dyaw > 0 ? probeKey : probeKey === 'a' ? 'd' : 'a';
+        }
+      }
+    }
+  }
+  let negKey = posKey === 'a' ? 'd' : 'a';
+  // Continuous-hold steer to TARGET_YAW (pulses flake at low fps),
+  // then a SETTLE poll: keyup leaves residual yaw rate and a fixed
+  // coast can drift ~0.35 rad (observed in-run), so poll until yaw is
+  // in-band AND stable across reads, re-steering if it drifts out.
+  const steerToTarget = async () => {
+    let heldKey: string | null = null;
+    let prevAbsErr = Infinity;
+    let growingReads = 0;
+    const steerDeadline = Date.now() + 30_000;
+    while (Date.now() < steerDeadline) {
+      const { p } = await poseOf();
+      if (!p) break;
+      const err = wrap(TARGET_YAW - p.hullYaw);
+      if (Math.abs(err) < 0.15) break;
+      if (Math.abs(err) > prevAbsErr + 0.05) {
+        growingReads++;
+        if (growingReads >= 3) { [posKey, negKey] = [negKey, posKey]; growingReads = 0; }
+      } else growingReads = 0;
+      prevAbsErr = Math.abs(err);
+      const wantKey = err > 0 ? posKey : negKey;
+      if (heldKey !== wantKey) {
+        if (heldKey) await page.keyboard.up(heldKey);
+        await page.keyboard.down(wantKey);
+        heldKey = wantKey;
+      }
+      await page.waitForTimeout(250);
+    }
+    if (heldKey) await page.keyboard.up(heldKey);
+  };
+  await steerToTarget();
+  let before = await poseOf();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let prevYaw = before.p?.hullYaw ?? 0;
+    let settled = false;
+    const settleDeadline = Date.now() + 8_000;
+    while (Date.now() < settleDeadline) {
+      await page.waitForTimeout(500);
+      const cur = await poseOf();
+      if (!cur.p) break;
+      const errNow = Math.abs(wrap(TARGET_YAW - cur.p.hullYaw));
+      const dyaw = Math.abs(wrap(cur.p.hullYaw - prevYaw));
+      prevYaw = cur.p.hullYaw;
+      before = cur;
+      if (errNow < 0.2 && dyaw < 0.02) { settled = true; break; }
+      if (errNow >= 0.35) break; // drifted out: re-steer below
+    }
+    if (settled) break;
+    await steerToTarget();
+    before = await poseOf();
+  }
+  expect(before.p && before.off, 'pose/camera missing at target yaw').toBeTruthy();
+  const yawAtPush = before.p!.hullYaw;
+  expect(Math.abs(wrap(TARGET_YAW - yawAtPush)), `push must start near target yaw=pi/2 (yaw=${yawAtPush.toFixed(2)})`).toBeLessThan(0.25);
+  const drive = await boxWhenReady(page, 'drive-stick');
+  const dcx = drive!.x + drive!.width / 2, dcy = drive!.y + drive!.height / 2;
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+  await touch([{ id: 95, x: dcx, y: dcy }], 'touchStart');
+  await touch([{ id: 95, x: dcx, y: dcy - 48 }], 'touchMove'); // hard screen-up
+  await page.waitForTimeout(700);
+  const after = await poseOf();
+  expect(after.p && after.off, 'pose/camera missing after stick-up').toBeTruthy();
+  const dx = after.p!.x - before.p!.x;
+  const dz = after.p!.z - before.p!.z;
+  const travel = Math.hypot(dx, dz);
+  const gl = Math.hypot(after.off![0], after.off![2]) || 1;
+  const upX = -after.off![0] / gl, upZ = -after.off![2] / gl;
+  const rightX = after.off![2] / gl, rightZ = -after.off![0] / gl;
+  const alongUp = dx * upX + dz * upZ;
+  const alongRight = dx * rightX + dz * rightZ;
+  expect(travel, `tank barely moved stick-up at yaw~pi/2 (travel=${travel.toFixed(2)}u)`).toBeGreaterThan(2);
+  // Same 0.5*travel majority bound as the spawn up-proof. At pi/2 the
+  // hull must slew ~135deg onto screenUp; correct drive chords
+  // majority up-screen within the early window. Honest NC note: the
+  // double-rotation bug self-aligns inside this window (see header)
+  // — this assert does not discriminate it; tank-relative/sign-flip
+  // regressions still fail it.
+  expect(alongUp, `stick-up at yaw~pi/2 did not drive up-screen (alongUp=${alongUp.toFixed(2)} alongRight=${alongRight.toFixed(2)} travel=${travel.toFixed(2)} yaw=${yawAtPush.toFixed(2)}; tank-relative/double-rotated reads <=0)`)
+    .toBeGreaterThan(0.5 * travel);
+  await page.screenshot({ path: 'test-results/mobile-stick-up-arbheading-390x844.png' });
+  await touch([{ id: 95, x: dcx, y: dcy - 48 }], 'touchEnd');
+  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  expect(real, real.join('\n')).toEqual([]);
+});

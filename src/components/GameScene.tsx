@@ -376,7 +376,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   // phone mid-game now swaps portrait<->short-landscape HUD geometry
   // instead of keeping the mount-time portrait lift (QA @4157c6b).
   // Desktop keeps pointerEvents untouched.
-  const { touchLayout, touchCss } = useTouchLayout();
+  const { touchLayout, touchCss, signature: touchSignature } = useTouchLayout();
 
   // Touch FIRE poll: while the FIRE button (or a full-power aim-stick
   // push) is held, fire at the weapon's own cadence — `fire()` already
@@ -662,7 +662,15 @@ export function GameScene({ playerName }: GameSceneProps) {
       </Canvas>
       <Hud playerName={playerName} hp={hp} cooldownLeft={cooldownUi} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} netStatus={netStatus} touchLayout={touchLayout} touchCss={touchCss} />
       <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} compact={touchLayout} radarSizePx={touchLayout ? touchCss.radarSizePx : undefined} radarBottomPx={touchLayout ? touchCss.radarBottomPx : undefined} radarRightPx={touchLayout ? touchCss.radarRightPx : undefined} />
-      {touchLayout && <TouchControls enabled={alive} stickBasePx={touchCss.stickBasePx} stickTravelPx={touchCss.stickTravelPx} firePx={touchCss.firePx} />}
+      {/* key=signature: a portrait<->landscape flip must REMOUNT the
+          controls, not just resize them. useTouchLayout already zeroes the
+          singleton on flip, but the old ThumbStick would keep its pointer
+          owner + knob offset and the FIRE set its held ids — the still-down
+          finger's next move would re-acquire and resurrect phantom
+          drive/fire after the rotate (#29953598, sixth leg of
+          #29953591-95). Remount drops every owner/id/knob; the finger must
+          lift and re-touch, exactly like the blur/pagehide releases. */}
+      {touchLayout && <TouchControls key={touchSignature} enabled={alive} stickBasePx={touchCss.stickBasePx} stickTravelPx={touchCss.stickTravelPx} firePx={touchCss.firePx} />}
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
       <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>
       <span data-testid="p2p-status" style={{ display: 'none' }}>{netStatus.state}:{netStatus.peers}:{netStatus.transports.join(',')}:{netStatus.peerId}:{netStatus.relayPeers}:{netStatus.playerPeers}:{netStatus.topicPeers}:{netStatus.ipfsSeeded ? 1 : 0}:{netStatus.blocksServed}:{netStatus.blocksFetched}</span>

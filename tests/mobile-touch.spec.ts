@@ -1102,6 +1102,32 @@ test.describe('mobile 844x390 entry screen', () => {
     };
     await assertFits(844, 390);
     const landH = (await boxWhenReady(page, 'home-screen-box', 30_000)).height;
+    // Visual-viewport shrink (#29953656 Lane 1): NO layout resize, NO
+    // orientation flip — the on-screen keyboard shrinks
+    // window.visualViewport.height. HomeScreen must rescale live and
+    // the box must fit the VISIBLE height (250px), not the 390px
+    // layout height. Simulated by overriding visualViewport.height +
+    // firing its resize event; the component's own scale is read back
+    // via the box height (must shrink vs the 390px-tall step, and fit).
+    await page.evaluate(() => {
+      const vv = window.visualViewport;
+      if (!vv) return;
+      Object.defineProperty(vv, 'height', { value: 250, configurable: true });
+      vv.dispatchEvent(new Event('resize'));
+    });
+    await expect.poll(async () => Math.round((await boxWhenReady(page, 'home-screen-box', 2_000)).height), { timeout: 15_000 }).toBeLessThan(Math.round(landH));
+    const shrunk = await boxWhenReady(page, 'home-screen-box', 30_000);
+    expect(shrunk.height, 'box must fit the 250px visual viewport, not clip at the 390px layout height').toBeLessThanOrEqual(250);
+    expect(shrunk.y, 'box top clipped under visual-viewport shrink').toBeGreaterThanOrEqual(-1);
+    await expect(page.getByRole('heading', { name: 'Tank2Tank' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Start Game' })).toBeVisible();
+    // Restore the real visualViewport (rotate phase below resizes for real).
+    await page.evaluate(() => {
+      const vv = window.visualViewport;
+      if (!vv) return;
+      Object.defineProperty(vv, 'height', { value: window.innerHeight, configurable: true });
+      vv.dispatchEvent(new Event('resize'));
+    });
     // Rotate on the entry screen: box must rescale back up (taller in
     // portrait, still fully on-screen) instead of keeping the compact
     // landscape scale.

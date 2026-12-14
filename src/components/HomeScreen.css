@@ -4,6 +4,7 @@
     align-items: center;
     width: 100vw;
     height: 100vh;
+    height: 100dvh; /* visible height under mobile browser chrome (slice 29953656); vh fallback above */
     /* Entry screen must never scroll/clip on short phones: the box is
      * zoom-scaled to fit (homeScreenScale in HomeScreen.tsx); keep the
      * container itself from overflowing instead of relying on body. */

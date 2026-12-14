@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import './HomeScreen.css'; // We'll create this CSS file
 import { isTouchLayoutEnabled, homeScreenScale } from '../constants';
 import { useTouchLayout } from '../hooks/useTouchLayout';
@@ -18,7 +18,23 @@ export function HomeScreen({ onStart }: HomeScreenProps) {
   // the signature is the re-render trigger, the scale is pure geometry.
   const { signature } = useTouchLayout();
   void signature;
-  const scale = homeScreenScale();
+  // Visual-viewport height (keyboard / URL-bar / pinch shrink it with
+  // NO layout resize and NO signature flip): a landscape 390->250px
+  // shrink used to keep the 390px scale and clip the box. Track it
+  // live and feed it to homeScreenScale, which prefers it when
+  // finite-positive (#29953656 Lane 1).
+  const [vvHeight, setVvHeight] = useState<number | undefined>(() =>
+    typeof window !== 'undefined' ? window.visualViewport?.height : undefined);
+  useEffect(() => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!vv) return;
+    const sync = () => setVvHeight(vv.height);
+    sync();
+    vv.addEventListener('resize', sync);
+    vv.addEventListener('scroll', sync);
+    return () => { vv.removeEventListener('resize', sync); vv.removeEventListener('scroll', sync); };
+  }, []);
+  const scale = homeScreenScale({ visualViewportHeightPx: vvHeight });
 
   const handleStartClick = () => {
     if (playerName.trim()) {

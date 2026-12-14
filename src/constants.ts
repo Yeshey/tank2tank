@@ -1601,10 +1601,15 @@ export interface TouchLayoutCss {
 export function homeScreenScale(probe?: {
   viewportWidthPx?: number;
   viewportHeightPx?: number;
+  /** Live window.visualViewport.height (keyboard/URL-bar/pinch shrink
+   *  the visual viewport without a layout resize or orientation flip);
+   *  finite-positive wins over viewportHeightPx (#29953656 Lane 1). */
+  visualViewportHeightPx?: number;
 }): number {
   const p = probe ?? {};
   const fallbackH = typeof window !== 'undefined' ? window.innerHeight : 0;
-  const height = p.viewportHeightPx ?? fallbackH;
+  const vv = p.visualViewportHeightPx;
+  const height = Number.isFinite(vv) && (vv as number) > 0 ? (vv as number) : (p.viewportHeightPx ?? fallbackH);
   if (!Number.isFinite(height) || height <= 0) return 1;
   // Natural box height at scale 1 measured 447px (probe 2026-12-15,
   // 390px-wide box); keep ~16px of margin so the shrunk box clears the

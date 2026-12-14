@@ -1397,6 +1397,19 @@ describe('homeScreenScale (entry screen fit on short viewports)', () => {
     expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: Number.NaN })).toBe(1);
     expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 0 })).toBe(1);
     expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: Number.POSITIVE_INFINITY })).toBe(1);
+    // Visual-viewport shrink (#29953656 Lane 1): no layout resize /
+    // signature flip needed — a finite-positive visualViewport height
+    // always wins (keyboard open at 250px in a 390px landscape frame
+    // must rescale to fit 250, not stay at the 390 scale and clip).
+    expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390, visualViewportHeightPx: 250 })).toBeLessThan(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390 }));
+    expect(447 * homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390, visualViewportHeightPx: 250 })).toBeLessThanOrEqual(250 - 16);
+    // ...even over a TALL layout viewport (keyboard over a portrait page)
+    expect(homeScreenScale({ viewportWidthPx: 390, viewportHeightPx: 844, visualViewportHeightPx: 430 })).toBeLessThan(1);
+    // invalid visualViewport heights fall back to the layout height
+    expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390, visualViewportHeightPx: Number.NaN })).toBe(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390 }));
+    expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390, visualViewportHeightPx: 0 })).toBe(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390 }));
+    expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390, visualViewportHeightPx: -50 })).toBe(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390 }));
+    expect(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390, visualViewportHeightPx: Number.POSITIVE_INFINITY })).toBe(homeScreenScale({ viewportWidthPx: 844, viewportHeightPx: 390 }));
   });
 });
 

@@ -17,6 +17,7 @@ import {
   fitNameTagFontPx,
   nameTagOpacityAt,
   nameTagSpriteOpacity,
+  nowSeconds,
 } from '../../constants';
 
 // Canvas-sprite name tag — replaces drei <Text>/troika, which fetched
@@ -38,14 +39,14 @@ export function PlayerNameTag({ name, visible }: { name: string; visible: boolea
   const prevVisibleRef = useRef(visible);
   if (prevVisibleRef.current !== visible) {
     prevVisibleRef.current = visible;
-    changedAtRef.current = performance.now() / 1000;
+    changedAtRef.current = nowSeconds();
   }
   useFrame(() => {
     const mat = matRef.current;
     const sprite = spriteRef.current;
     if (!mat || !sprite) return;
     const changedAt = changedAtRef.current;
-    const opacity = changedAt === null ? (visible ? 1 : 0) : nameTagOpacityAt(changedAt, performance.now() / 1000, visible);
+    const opacity = changedAt === null ? (visible ? 1 : 0) : nameTagOpacityAt(changedAt, nowSeconds(), visible);
     // Moving (visible=false) settles at NAME_TAG_MOVING_OPACITY rather
     // than vanishing (#29953614): the reference tanks carry no labels,
     // but in multiplayer a dim ghost keeps a moving peer identifiable

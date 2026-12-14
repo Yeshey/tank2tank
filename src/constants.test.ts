@@ -1510,6 +1510,22 @@ describe('internal-only helpers de-exported; tested paths wired into Hud (#29953
     expect(hud).not.toContain('performance.now() / 1000 - stamp');
     expect(hud).not.toContain('Math.max(0, performance.now()');
   });
+  it('PlayerNameTag + kill-feed render consume nowSeconds/noticeAgeSeconds (no hand-rolled clocks, #29953635)', () => {
+    // Continuation of the sweep above: PlayerNameTag stamped/aged its
+    // fade with inline `performance.now() / 1000` and Hud aged kill-feed
+    // lines with `Math.max(0, feedNow - f.bornAt)` — both drifted from
+    // nowSeconds'/noticeAgeSeconds' invalid-input policy (e.g. a -Infinity
+    // bornAt aged to +Infinity = expired/invisible instead of fresh).
+    const tag = readFileSync(resolve(process.cwd(), 'src/components/game/PlayerNameTag.tsx'), 'utf8');
+    expect(tag).toContain('nowSeconds()');
+    expect(tag).not.toContain('performance.now()');
+    const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
+    expect(hud).toContain('killFeedOpacity(noticeAgeFromStamp(f.bornAt, feedNow))');
+    expect(hud).not.toContain('Math.max(0, feedNow - f.bornAt)');
+    // Valid inputs are byte-identical under both age paths.
+    expect(noticeAgeSeconds(10, 12.5)).toBe(Math.max(0, 12.5 - 10));
+    expect(killFeedOpacity(noticeAgeSeconds(10, 12.5))).toBe(killFeedOpacity(Math.max(0, 12.5 - 10)));
+  });
 });
 
 describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {

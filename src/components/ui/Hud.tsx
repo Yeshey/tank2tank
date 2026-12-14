@@ -160,7 +160,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
       {/* kill feed */}
       <div data-testid="kill-feed" style={{ position: 'absolute', top: touchLayout ? css.killFeedTopPx : 86, ...(touchLayout && css.killFeedOnLeft ? { left: 'max(14px, env(safe-area-inset-left))', alignItems: 'flex-start' } : { right: 'max(14px, env(safe-area-inset-right))', alignItems: 'flex-end' }), display: 'flex', flexDirection: 'column', gap: 5 }}>
         {feed.map((f) => (
-          <div key={f.id} data-testid="kill-feed-line" data-born-at={f.bornAt} style={{ ...pill, fontSize: 12, padding: '4px 11px', opacity: killFeedOpacity(Math.max(0, feedNow - f.bornAt)) }}>{f.text}</div>
+          <div key={f.id} data-testid="kill-feed-line" data-born-at={f.bornAt} style={{ ...pill, fontSize: 12, padding: '4px 11px', opacity: killFeedOpacity(noticeAgeFromStamp(f.bornAt, feedNow)) }}>{f.text}</div>
         ))}
       </div>
 

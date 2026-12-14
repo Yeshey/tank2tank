@@ -570,7 +570,7 @@ describe('isDirectUpgradeAddr (BUG-12: destination-suffix filter)', () => {
     const wtCircuit = `/ip6/2603:c027:8700:c37e::1/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/${RELAY_ID}/p2p-circuit/webrtc/p2p/${PEER}`;
     const wssCircuit = `/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/${RELAY_ID}/p2p-circuit/webrtc/p2p/${PEER}`;
     expect(isDirectUpgradeAddr(wtCircuit, PEER, NO_WT)).toBe(false);
-    expect(isDirectUpgradeAddr(wtCircuit, PEER, FULL)).toBe(true);
+    expect(isDirectUpgradeAddr(wtCircuit, PEER, FULL)).toBe(false); // #29953673: WT-underlay circuit dials NEVER admitted (browser WT dialFilter claims 0 addrs)
     expect(isDirectUpgradeAddr(wssCircuit, PEER, NO_WT)).toBe(true);
     expect(isDirectUpgradeAddr(`/webrtc/p2p/${PEER}`, PEER, NO_WT)).toBe(true);
     // Omitted caps read real globals (Node/vitest = WT-absent).
@@ -773,7 +773,7 @@ describe('circuitListenAddrs (GAP-1/BUG-31: specific relay reservations)', () =>
   const BARE = { webTransport: false, rtcPeerConnection: false };
   it('appends /p2p-circuit to browser-dialable bootstrap relays (trailing /p2p/<id>)', () => {
     expect(circuitListenAddrs([WSS], 'https:', FULL)).toEqual([`${WSS}/p2p-circuit`]);
-    expect(circuitListenAddrs([WT6], 'https:', FULL)).toEqual([`${WT6}/p2p-circuit`]);
+    expect(circuitListenAddrs([WT6], 'https:', FULL)).toEqual([]); // #29953673: WT-underlay never a browser circuit listen
     expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws/p2p/' + RELAY_ID], 'http:', FULL)).toEqual([`/ip4/127.0.0.1/tcp/14001/ws/p2p/${RELAY_ID}/p2p-circuit`]);
   });
   it('drops insecure ws:// relays on https: (mixed-content can never reserve there)', () => {
@@ -786,7 +786,7 @@ describe('circuitListenAddrs (GAP-1/BUG-31: specific relay reservations)', () =>
     expect(circuitListenAddrs(['', 'garbage'], 'http:', FULL)).toEqual([]);
   });
   it('dedupes and preserves order', () => {
-    expect(circuitListenAddrs([WSS, WT6, WSS], 'https:', FULL)).toEqual([`${WSS}/p2p-circuit`, `${WT6}/p2p-circuit`]);
+    expect(circuitListenAddrs([WSS, WT6, WSS], 'https:', FULL)).toEqual([`${WSS}/p2p-circuit`]); // #29953673: WT leg dropped
   });
   // Human mobile report 2026-12-14 (~20:15 CET): Safari has NO
   // WebTransport global. The old builder emitted
@@ -800,17 +800,18 @@ describe('circuitListenAddrs (GAP-1/BUG-31: specific relay reservations)', () =>
     expect(circuitListenAddrs([WT6], 'https:', NO_WT)).toEqual([]);
     expect(circuitListenAddrs([WSS], 'https:', NO_WT)).toEqual([`${WSS}/p2p-circuit`]);
   });
-  it('WT present: WT circuit listen IS emitted (full-capability desktop path unchanged)', () => {
-    expect(circuitListenAddrs([WT_DEFAULT, WSS], 'https:', FULL)).toEqual([`${WT_DEFAULT}/p2p-circuit`, `${WSS}/p2p-circuit`]);
+  it('#29953673: WT present STILL never emits a WT-underlay circuit listen (browser WT dialFilter claims 0 addrs — live-probed; listenFilter=[] by design)', () => {
+    expect(circuitListenAddrs([WT_DEFAULT, WSS], 'https:', FULL)).toEqual([`${WSS}/p2p-circuit`]);
+    expect(circuitListenAddrs([WT_DEFAULT], 'https:', FULL)).toEqual([]);
   });
-  it('webrtc-direct underlay gated on RTCPeerConnection; ws/wss always dialable', () => {
+  it('#29953673: webrtc-direct underlay NEVER a circuit listen in-browser (listenFilter=[] by design — dial-only transport); ws/wss always dialable', () => {
     const WRTCD = `/ip4/143.47.53.175/udp/4001/quic-v1/webrtc-direct/certhash/uEiX/p2p/${RELAY_ID}`;
-    expect(circuitListenAddrs([WRTCD], 'https:', FULL)).toEqual([`${WRTCD}/p2p-circuit`]);
+    expect(circuitListenAddrs([WRTCD], 'https:', FULL)).toEqual([]);
     expect(circuitListenAddrs([WRTCD], 'https:', NO_RTC)).toEqual([]);
     expect(isCircuitListenUnderlayDialable(WSS, BARE)).toBe(true);
     expect(isCircuitListenUnderlayDialable('/dns4/x/tcp/443/ws/p2p/' + RELAY_ID, BARE)).toBe(true);
     expect(isCircuitListenUnderlayDialable(WT6, BARE)).toBe(false);
-    expect(isCircuitListenUnderlayDialable(WT6, FULL)).toBe(true);
+    expect(isCircuitListenUnderlayDialable(WT6, FULL)).toBe(false); // #29953673: global present ≠ dialable
     expect(isCircuitListenUnderlayDialable('/ip4/127.0.0.1/tcp/4001/p2p/' + RELAY_ID, FULL)).toBe(false);
   });
   it('omitted caps default to the real globals (Node/vitest: no WebTransport global → WT dropped)', () => {
@@ -833,10 +834,10 @@ describe('nodeListenAddrs (the full createLibp2p listen set, #29953671)', () => 
     expect(listens.some((a) => a.includes('/webtransport/'))).toBe(false);
     expect(listens.some((a) => a.includes('/4002/ws'))).toBe(false); // https drops insecure ws too
   });
-  it('https × WT present (desktop default): WT circuit listen retained, :8453 WSS second', () => {
-    expect(nodeListenAddrs(DEFAULT_BOOTSTRAP, 'https:', FULL)).toEqual([
-      '/webrtc', '/p2p-circuit', `${WT_DEFAULT}/p2p-circuit`, `${WSS}/p2p-circuit`,
-    ]);
+  it('#29953673: https × WT present (desktop default): WT circuit listen NEVER emitted — :8453 WSS is the only specific reservation (live GAP-1 trace: WT-underlay listen never landed, upgrade gate never opened)', () => {
+    const listens = nodeListenAddrs(DEFAULT_BOOTSTRAP, 'https:', FULL);
+    expect(listens).toEqual(['/webrtc', '/p2p-circuit', `${WSS}/p2p-circuit`]);
+    expect(listens.some((a) => a.includes('/webtransport/'))).toBe(false);
   });
   it('http × WT absent: ws circuit listen kept (plain-ws relay is dialable on http origins)', () => {
     expect(nodeListenAddrs([WS6], 'http:', NO_WT)).toEqual(['/webrtc', '/p2p-circuit', `${WS6}/p2p-circuit`]);

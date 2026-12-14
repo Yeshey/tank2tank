@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { CELL } from './lib/maze';
 import { InfiniteGridHelper } from './helpers/InfiniteGridHelper';
-import { pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledPlaneGeometry, pooledRingGeometry, pooledStandardMaterial, pooledBasicMaterial } from './helpers/pooledGeometry';
+import { pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledPlaneGeometry, pooledRingGeometry, pooledStandardMaterial, pooledBasicMaterial, pooledWallSlabGeometry } from './helpers/pooledGeometry';
 import {
   BURST_DEFAULT_COLOR,
   BURST_TANK_COLOR,
@@ -75,6 +75,11 @@ import {
   MUZZLE_BORE_COLOR,
   TREAD_MARK_COLOR,
   WHEEL_ZS,
+  WHEEL_PITCH,
+  WALL_CAP_CURVE_SEGMENTS,
+  TURRET_DOME_FACTOR,
+  TURRET_DOME_SQUASH,
+  TURRET_DOME_Y_OFFSET,
   wallCornerRadius,
   wallGeometryBucketKey,
   CAMERA_X_OFFSET,
@@ -1717,10 +1722,17 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
     // reference ordering floor(white) > grid > walls with a wide gap.
     const wall = luminance(WALL_COLOR);
     const grid = luminance('#c9d1db');
-    expect(1 - wall).toBeGreaterThan(0.35); // vs white clear colour (QA @002970d: still pale)
-    expect(grid - wall).toBeGreaterThan(0.2); // walls darker than grid lines
-    expect(WALL_COLOR).toBe('#8b95a3');
-    expect(wall).toBeLessThan(luminance('#adb4be')); // one step darker than the pre-002970d grey
+    // #29953670 Lane 1 side-by-side vs arena-view.jpg: the reference walls
+    // are PALE slabs (near-white tops, light-grey sides), separated from
+    // the floor by soft shadows rather than a dark fill — the old #8b95a3
+    // read as heavy mid-grey bars in the latest screenshot. Keep a safe
+    // gap below the grid lines (the flat top still reads via sun+shadow),
+    // but stop pinning the dark bar grey.
+    expect(1 - wall).toBeGreaterThan(0.2); // vs white clear colour
+    expect(grid - wall).toBeGreaterThan(0.05); // walls still below grid lines
+    expect(WALL_COLOR).toBe('#a9b2bd');
+    expect(wall).toBeLessThan(luminance('#d9dde2')); // below the old washed-out pale
+    expect(wall).toBeGreaterThan(luminance('#8b95a3')); // paler than the blobby-bar grey
   });
 });
 
@@ -1823,7 +1835,7 @@ describe('quieter nameplates (QA P3 @ca83ceb)', () => {
 describe('rounded maze wall corners (QA P3 @002970d: slab-like at radius 0.32)', () => {
   it('canonical wall gets the chunky bullnose cap, not the squarer old 0.32', () => {
     // lane-owned maze geometry: CELL-tall runs, WALL_THICKNESS thick, WALL_HEIGHT tall
-    expect(WALL_CORNER_RADIUS).toBe(0.28);
+    expect(WALL_CORNER_RADIUS).toBe(0.16); // #29953670: lightly pillowed vertical corners only
     expect(WALL_CORNER_RADIUS).toBeLessThan(0.32); // slim slab: lightly rounded, flat top (reference)
     expect(wallCornerRadius([6, 2.2, 1.4])).toBe(WALL_CORNER_RADIUS);
     expect(wallCornerRadius([1.4, 2.2, 6])).toBe(WALL_CORNER_RADIUS);
@@ -1831,9 +1843,9 @@ describe('rounded maze wall corners (QA P3 @002970d: slab-like at radius 0.32)',
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(1.4 / 2);
   });
   it('clamps to half the smallest side so thin/short walls stay valid geometry', () => {
-    expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(0.2);
-    expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(0.25);
-    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.28); // cap binds before half-thickness
+    expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(WALL_CORNER_RADIUS); // cap binds before half-thickness 0.2
+    expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(WALL_CORNER_RADIUS); // cap 0.16 < half-height 0.25
+    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.16); // cap binds before half-thickness
   });
   it('degenerate dimensions render sharp (0) instead of propagating NaN', () => {
     expect(wallCornerRadius([0, 2.2, 1.4])).toBe(0);
@@ -1871,9 +1883,9 @@ describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
     }
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
-    expect(WHEEL_ZS).toEqual([-0.8, -0.4, 0, 0.4, 0.8]);
+    expect(WHEEL_ZS).toEqual([-0.82, -0.41, 0, 0.41, 0.82]); // #29953670: exact 0.41u pitch family
     const pitch = WHEEL_ZS[1] - WHEEL_ZS[0];
-    expect(pitch).toBeCloseTo(0.4);
+    expect(pitch).toBeCloseTo(0.41);
     expect(WHEEL_ZS[4] - WHEEL_ZS[3]).toBeCloseTo(pitch);
   });
   it('deleted dead exports stay deleted (no resurrection)', () => {
@@ -2492,12 +2504,12 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(CANVAS_DPR[1]).toBeLessThan(2);
   });
   it('walls are slim slabs ~1.2-1.6x tank height at presentation, not fat bars', () => {
-    expect(WALL_PRESENTATION_HEIGHT).toBe(2.1);
+    expect(WALL_PRESENTATION_HEIGHT).toBe(1.65);
     const tankH = BODY_HEIGHT + TURRET_HEIGHT;
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.8);
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.3);
-    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBe(0.28);
+    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBe(WALL_CORNER_RADIUS);
   });
   it('chunky saturated toy tank: wider/shorter hull, short thick barrel, dome turret', () => {
     expect(TANK_HULL_COLOR).toBe('#1e88e5');
@@ -2694,7 +2706,7 @@ describe('instanced maze walls (#29953663 Lane 1 — TOP MISSION B)', () => {
     expect(wallGeometryBucketKey([7.4, 2.2, 1.4])).toBe(horiz); // stable
     // float-noise lengths from merged runs still bucket together
     expect(wallGeometryBucketKey([7.40004, 2.2, 1.4])).toBe(horiz);
-    expect(horiz).toContain('2.1'); // presentation height in the key
+    expect(horiz).toContain('1.65'); // presentation height in the key
     // degenerate footprint never shares the canonical bucket (sharp fallback)
     expect(wallGeometryBucketKey([0, 2.2, 1.4])).not.toBe(horiz);
   });
@@ -2705,9 +2717,8 @@ describe('instanced maze walls (#29953663 Lane 1 — TOP MISSION B)', () => {
     expect(mf).not.toContain('<RoundedWall');
     expect(mf).toContain('<CuboidCollider');
     expect(rw).toContain('instancedMesh');
-    expect(rw).toContain('RoundedBoxGeometry');
+    expect(rw).toContain('pooledWallSlabGeometry'); // #29953670 flat-top slab, not the RoundedBox bar
     expect(rw).toContain('wallGeometryBucketKey');
-    expect(rw).toContain('WALL_SMOOTHNESS');
     expect(rw).toContain('__tank2tankWallInstances');
   });
 });
@@ -2755,9 +2766,48 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(fx).toMatch(/sphereMat\.dispose\(\)/);
     expect(fx).toMatch(/mat\.dispose\(\)/);
   });
+  it('reference wall remodel (#29953670 Lane 1): flat-top extruded slabs, slim 1.65u, pooled, floor-seated', () => {
+    // Geometry contract: floor-based flat top at exactly the presentation
+    // height, footprint preserved, top face FLAT (extrude, no bevel) with
+    // only the vertical corners pillowed — the reference slab read.
+    const slab = pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS);
+    slab.computeBoundingBox();
+    const bb = slab.boundingBox!;
+    expect(bb.min.y).toBeCloseTo(0, 5);
+    expect(bb.max.y).toBeCloseTo(WALL_PRESENTATION_HEIGHT, 5);
+    expect(bb.max.x - bb.min.x).toBeCloseTo(6, 5);
+    expect(bb.max.z - bb.min.z).toBeCloseTo(1.4, 5);
+    // pooled identity per key; degenerate footprints never share a bucket
+    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS)).toBe(slab);
+    expect(pooledWallSlabGeometry(0, WALL_PRESENTATION_HEIGHT, 1.4, 0, WALL_CAP_CURVE_SEGMENTS)).not.toBe(slab);
+    // height = ~1.5x the real tank silhouette (brief: upright slabs 1.2-1.6x)
+    const tankH = BODY_HEIGHT + TURRET_HEIGHT;
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.6);
+    expect(WALL_CAP_CURVE_SEGMENTS).toBe(4);
+    expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.2);
+    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 1.4]);
+    // wiring: flat-top slab geometry serves both the single wall and the
+    // instances; RoundedBox/WALL_SMOOTHNESS blobby look is gone from walls.
+    const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
+    expect(rw).toContain('pooledWallSlabGeometry');
+    expect(rw).toContain('WALL_CAP_CURVE_SEGMENTS');
+    expect(rw).not.toContain('pooledRoundedBoxGeometry');
+    expect(rw).not.toContain('WALL_SMOOTHNESS');
+    expect(rw).toContain("__tank2tankWallInstances");
+    // wheels ride the 0.41u pitch family (5/side over the tread run)
+    expect(WHEEL_PITCH).toBe(0.41);
+    expect(WHEEL_ZS).toEqual([-2 * 0.41, -0.41, 0, 0.41, 2 * 0.41]);
+    // turret dome cupola constants + TankModel wiring (reference silhouette)
+    expect(TURRET_DOME_FACTOR).toBeGreaterThan(1);
+    expect(TURRET_DOME_SQUASH).toBeLessThan(1);
+    expect(TURRET_DOME_Y_OFFSET).toBeGreaterThan(0);
+    const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    for (const n of ['pooledSphereGeometry', 'TURRET_DOME_FACTOR', 'TURRET_DOME_SQUASH', 'TURRET_DOME_Y_OFFSET']) expect(tm, `TankModel must consume ${n}`).toContain(n);
+  });
   it('WallInstances serves bucket geometries/material from the pool — no rebuild+dispose sweep on bucket-set change', () => {
     const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
-    expect(rw).toContain('pooledRoundedBoxGeometry');
+    expect(rw).toContain('pooledWallSlabGeometry');
     expect(rw).toContain('pooledStandardMaterial');
     expect(rw).not.toContain('new RoundedBoxGeometry(');
     expect(rw).not.toContain('geometries.forEach((g) => g.dispose())');

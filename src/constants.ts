@@ -30,6 +30,9 @@ export const GRID_FADE_DISTANCE = 140; // shader fade-to-transparent range
 // =====================================================================
 // ... (rest of your existing constants) ...
 export const BODY_WIDTH = 1.62;
+/** Road-wheel pitch: wheel discs sit at z = pitch*{-2,-1,0,1,2} over the
+ *  1.95u tread run, so the family spans the pod (WHEEL_ZS derived). */
+export const WHEEL_PITCH = 0.41;
 export const BODY_HEIGHT = 0.62; // Keep base height
 export const BODY_DEPTH = 2.05;
 export const BODY_EDGE_RADIUS = 0.22; // chunky toy fillet (reference hull)
@@ -58,7 +61,7 @@ export const WHEEL_THICKNESS = 0.15; // How wide the wheel is
 // 5 road wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
 // (the old unused spacing export was deleted — the array is the
 // geometry source TankModel consumes, #29953622 Lane 1).
-export const WHEEL_ZS = [-0.8, -0.4, 0, 0.4, 0.8];
+export const WHEEL_ZS = [-2 * WHEEL_PITCH, -WHEEL_PITCH, 0, WHEEL_PITCH, 2 * WHEEL_PITCH];
 export const WHEEL_Y_OFFSET = -(BODY_HEIGHT / 2) + WHEEL_RADIUS * 0.8; // Position wheels slightly below the body center
 export const WHEEL_X_OFFSET = BODY_WIDTH / 2; // Position wheels at the edge of the body width
 export const TREAD_LENGTH = 1.95;
@@ -259,6 +262,7 @@ export const SHELL_EMISSIVE_INTENSITY = 0.7;
 export const SHELL_ROUGHNESS = 0.4;
 export const WALL_METALNESS = 0.05;
 export const WALL_ROUGHNESS = 0.85;
+/** @deprecated #29953670: uniform RoundedBox walls retired (flat-top slabs); kept for any legacy guard. */
 export const WALL_SMOOTHNESS = 2;
 export const HULL_METALNESS = 0.15;
 export const HULL_ROUGHNESS = 0.55;
@@ -295,6 +299,13 @@ export const MUZZLE_BORE_INSET = 0.005;
 // drift the physics spawn from the kinematic remote height. Gravity
 // [0,-9.81,0] stays inline in GameScene deliberately (documented physical
 // constant, not a restated game-tuning value).
+/** Turret dome cupola (Lane-1 remodel #29953670): a flattened sphere cap
+ *  (radius ×TURRET_DOME_FACTOR, squashed to TURRET_DOME_SQUASH of its
+ *  height) seated on the turret box — the reference's domed/cupola turret
+ *  read instead of a flat slab. Pure size constants; TankModel consumes. */
+export const TURRET_DOME_FACTOR = 1.25;
+export const TURRET_DOME_SQUASH = 0.55;
+export const TURRET_DOME_Y_OFFSET = 0.18; // dome centre above the turret box centre
 export const TURRET_WIDTH_FACTOR = 1.95;
 export const TURRET_DEPTH_FACTOR = 2.3;
 /** Turret dome squat (#29953659 Lane 1): the reference turret reads as a
@@ -1275,14 +1286,16 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // Maze walls: deterministic generator in src/lib/maze.ts (legacy random-wall
 // constants removed)
 // =====================================================================
-// Medium-light studio grey. QA @ca83ceb P3: the old #d9dde2 was lighter than
-// the floor grid lines (#d3d8de) and only ~0.28 luminance below the white
-// clear colour, so walls washed into the floor at overview zoom — reference
-// walls are a clearly darker grey than its white tiles. #adb4be improved
-// that, but QA @002970d still read the walls pale/slab-like vs the
-// reference's mid-grey — #9aa3ae darkens one step (wider white/grid gaps
-// pinned by unit test in constants.test.ts) while staying light.
-export const WALL_COLOR = '#8b95a3';
+// Pale studio grey (#29953670 Lane 1, side-by-side vs arena-view.jpg):
+// the reference walls are LIGHT grey slabs — top faces near-white, sides
+// a step darker — separated from the white floor by their soft cast
+// shadows, NOT by a dark fill. The darker #8b95a3 read as heavy mid-grey
+// bars in the latest screenshot. #a9b2bd sits back at the reference
+// lightness while staying clearly below the #c9d1db grid lines (contrast
+// pinned by unit test; the sun-lit top face reads paler still). Earlier
+// pale-wash QA (@ca83ceb/#d9dde2) was at the old tight camera; at the
+// shipped 45° overview the reference proportion is the pale slab.
+export const WALL_COLOR = '#a9b2bd';
 
 /** Corner radius cap for maze walls (world units). QA P3 @002970d: the old
  *  hardcoded 0.32 in RoundedWall read slab-like / squarer than the reference's
@@ -1290,7 +1303,7 @@ export const WALL_COLOR = '#8b95a3';
  *  ~39% of thickness (and below the 0.7 half-thickness a RoundedBox allows),
  *  so walls get a visibly rounded top/end profile without becoming capsules.
  *  Single-sourced here like WALL_COLOR so the look is unit-pinnable. */
-export const WALL_CORNER_RADIUS = 0.28;
+export const WALL_CORNER_RADIUS = 0.16;
 
 /** PRESENTATION height of rendered maze walls (world units). QA P3
  *  @002970d (screenshot vs docs/reference/arena-view.jpg): the walls
@@ -1309,7 +1322,22 @@ export const WALL_CORNER_RADIUS = 0.28;
  *  still stop exactly at the visible wall footprint and the maze
  *  stays honest. Taller than the 2.2u generator box is safe: nothing
  *  flies over walls, and the extra height only reads as mass. */
-export const WALL_PRESENTATION_HEIGHT = 2.1;
+export const WALL_PRESENTATION_HEIGHT = 1.65;
+
+/** Flat-top upright wall slab caps (#29953670 Lane 1, reference remodel):
+ *  reference maze walls are slim upright slabs with a FLAT top face and
+ *  only the vertical corners pillowed — the old uniform RoundedBox read as
+ *  "fat blobby bars" (rounded on every edge incl. the top) in the latest
+ *  screenshot vs docs/reference/arena-view.jpg's pale slabs. So the
+ *  rendered wall is a floor-based ExtrudeGeometry: rounded-rect footprint
+ *  (radius = wallCornerRadius) extruded straight up to the presentation
+ *  height, one shared material — the top face reads lighter than the
+ *  sides from the sun alone (normals), exactly the reference read.
+ *  Bevel stays OFF (a bevel would re-round the top edge); curve segments
+ *  4 per corner = the mint reference pillow read without mesh blow-up.
+ *  Geometry Y-up from the floor (see pooledWallSlabGeometry); callers seat
+ *  it at y=0. Colliders untouched (full generator box in MazeField). */
+export const WALL_CAP_CURVE_SEGMENTS = 4;
 
 /** Rendered size for a generator wall `size` [sx, sy, sz]: footprint
  *  unchanged, height replaced by WALL_PRESENTATION_HEIGHT. Pure — any

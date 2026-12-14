@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { WallBox } from '../../lib/maze';
-import { pooledRoundedBoxGeometry, pooledStandardMaterial } from '../../helpers/pooledGeometry';
+import { pooledWallSlabGeometry, pooledStandardMaterial } from '../../helpers/pooledGeometry';
 import {
-  WALL_COLOR, WALL_METALNESS, WALL_ROUGHNESS, WALL_SMOOTHNESS, WALL_PRESENTATION_HEIGHT,
+  WALL_COLOR, WALL_METALNESS, WALL_ROUGHNESS, WALL_CAP_CURVE_SEGMENTS,
   wallCornerRadius, wallPresentationSize, wallGeometryBucketKey,
 } from '../../constants';
 
@@ -12,21 +12,22 @@ interface RoundedWallProps {
   size: [number, number, number];
 }
 
-/** Thick rounded studio maze wall (visual only; collider owned by MazeField).
- *  Renders at WALL_PRESENTATION_HEIGHT on the SAME ground footprint, seated
- *  on the floor (centre y = h/2 relative to the caller's position anchor,
- *  which MazeField places at WALL_HEIGHT/2 — so the visual drops by
- *  (PRESENTATION - generator)/2 to stay grounded). Kept for the source
- *  guards + any single-wall consumer; the maze field itself pools walls
- *  through WallInstances below (#29953663, TOP MISSION B). */
+/** Flat-top upright studio maze slab (visual only; collider owned by
+ *  MazeField). Renders at WALL_PRESENTATION_HEIGHT on the SAME ground
+ *  footprint as a floor-based extruded slab (#29953670 Lane 1, reference
+ *  remodel): pillowed vertical corners, perfectly flat top — NOT the old
+ *  uniform RoundedBox whose every-edge rounding read as fat blobby bars.
+ *  The slab geometry spans y∈[0,h], so it seats on the floor at y=0
+ *  regardless of the caller's anchor height. Kept for the source guards +
+ *  any single-wall consumer; the maze field pools walls through
+ *  WallInstances below (#29953663, TOP MISSION B). */
 export function RoundedWall({ position, size }: RoundedWallProps) {
   const presentationSize = wallPresentationSize(size);
   const radius = wallCornerRadius(presentationSize);
-  const groundedY = position[1] - (size[1] - WALL_PRESENTATION_HEIGHT) / 2;
   // Pooled, process-lifetime (#29953665) — never disposed.
-  const geometry = pooledRoundedBoxGeometry(presentationSize[0], presentationSize[1], presentationSize[2], WALL_SMOOTHNESS, radius);
+  const geometry = pooledWallSlabGeometry(presentationSize[0], presentationSize[1], presentationSize[2], radius, WALL_CAP_CURVE_SEGMENTS);
   return (
-    <mesh geometry={geometry} position={[position[0], groundedY, position[2]]} castShadow receiveShadow>
+    <mesh geometry={geometry} position={[position[0], 0, position[2]]} castShadow receiveShadow>
       <meshStandardMaterial color={WALL_COLOR} metalness={WALL_METALNESS} roughness={WALL_ROUGHNESS} />
     </mesh>
   );
@@ -38,18 +39,16 @@ const _v = new THREE.Vector3();
 const _s = new THREE.Vector3(1, 1, 1);
 
 /** Pooled instanced renderer for the visible maze (#29953663, TOP MISSION B):
- *  one shared material + one RoundedBoxGeometry per distinct rendered size
- *  bucket (`wallGeometryBucketKey`), drawn as a single InstancedMesh per
- *  bucket instead of a fresh drei RoundedBox (geometry AND material) per
- *  wall segment every time chunks stream in/out. Colliders stay in
- *  MazeField's RigidBodies (unchanged); instances sit at the same grounded
- *  transform RoundedWall computed (y = WALL_PRESENTATION_HEIGHT/2, since
- *  Field anchors position [0,0,0] inside a RigidBody at w.position with
- *  y = generator WALL_HEIGHT/2). Walls never move within a chunk, so the
- *  matrices are written once per walls-array change — zero per-frame work.
- *  Behaviour-preserving re-render must keep the same look: same geometry
- *  parameters (radius/smoothness from the single-sourced constants), same
- *  material, cast+receive shadows. */
+ *  one shared material + one flat-top slab geometry per distinct rendered
+ *  size bucket (`wallGeometryBucketKey`, WALL_PRESENTATION_HEIGHT inside),
+ *  drawn as a single InstancedMesh
+ *  per bucket instead of minting geometry per wall segment every time
+ *  chunks stream in/out. Colliders stay in MazeField's RigidBodies
+ *  (unchanged) — and note the visual is NOT parented to those bodies:
+ *  instances are floor-based (slab spans y∈[0,h]) seated at y=0 in world
+ *  space, exactly like the grounded RoundedWall above. Walls never move
+ *  within a chunk, so the matrices are written once per walls-array
+ *  change — zero per-frame work. Same material, cast+receive shadows. */
 export function WallInstances({ walls }: { walls: WallBox[] }) {
   const meshRefs = useRef<Map<string, THREE.InstancedMesh>>(new Map());
   const buckets = useMemo(() => {
@@ -58,21 +57,20 @@ export function WallInstances({ walls }: { walls: WallBox[] }) {
       const p = wallPresentationSize(w.size);
       const radius = wallCornerRadius(p);
       const key = wallGeometryBucketKey(w.size);
-      const groundedY = WALL_PRESENTATION_HEIGHT / 2;
       const b = byKey.get(key);
-      if (b) b.positions.push([w.position[0], groundedY, w.position[2]]);
-      else byKey.set(key, { size: p, radius, positions: [[w.position[0], groundedY, w.position[2]]] });
+      if (b) b.positions.push([w.position[0], 0, w.position[2]]);
+      else byKey.set(key, { size: p, radius, positions: [[w.position[0], 0, w.position[2]]] });
     }
     return [...byKey.entries()].map(([key, b]) => ({ key, ...b }));
   }, [walls]);
   // Material + per-bucket geometries are process-lifetime pooled
   // (#29953665): previously the memo disposed and rebuilt EVERY bucket
   // geometry whenever the bucket-key set changed — i.e. potentially on
-  // every chunk stream-in — recreating identical RoundedBoxGeometry
+  // every chunk stream-in — recreating identical slab geometry
   // buffers the pool already held. InstancedMesh args recompute from the
   // pooled instances per render; counts still come from the effect below.
   const material = pooledStandardMaterial({ color: WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS });
-  const geometries = new Map(buckets.map((b) => [b.key, pooledRoundedBoxGeometry(b.size[0], b.size[1], b.size[2], WALL_SMOOTHNESS, b.radius)]));
+  const geometries = new Map(buckets.map((b) => [b.key, pooledWallSlabGeometry(b.size[0], b.size[1], b.size[2], b.radius, WALL_CAP_CURVE_SEGMENTS)]));
   // Write instance matrices once buckets (or their counts) change.
   useEffect(() => {
     for (const b of buckets) {

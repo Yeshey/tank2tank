@@ -101,7 +101,8 @@ import {
   TOUCH_FIRE_BUTTON_PX,
   TOUCH_STICK_BASE_PX_LANDSCAPE,
   TOUCH_STICK_TRAVEL_PX_LANDSCAPE,
-  floatingStickTopPx,
+  floatingStickMinOriginY,
+  clampFloatingStickOrigin,
   touchAimDirection,
   screenRelativeDriveAxes,
   TOUCH_TURRET_ROTATE_SPEED,
@@ -1113,30 +1114,54 @@ describe('short landscape phone touch layout (844x390)', () => {
     expect(css.killFeedTopPx).toBeLessThan(390 - css.radarBottomPx - css.radarSizePx); // kill feed above radar, no clash
     expect(css.killFeedOnLeft).toBe(true); // landscape: kill feed hangs under the name pill (right edge full)
   });
-  it('floating-stick zone clears lifted HP/hint/radar at the zone-top spawn (both orientations)', () => {
-    // Regression (#29953617 residual): the 260/200px zones let a
-    // floating base spawned at the zone top reach y=520 portrait /
-    // y=142 landscape — straight over the HP pill / radar. The zones
-    // are now sized so floatingStickTopPx sits AT the lowest lifted
-    // HUD bottom edge: portrait hint row (844-240=604), landscape HP
-    // row (390-196=194). Radar spans sit above those edges, so the
-    // same bound clears radar too.
-    expect(TOUCH_FLOAT_ZONE_PX).toBe(176);
-    expect(TOUCH_FLOAT_ZONE_LANDSCAPE_PX).toBe(148);
+  it('floating-stick zones are full-height; origins clamp below the lifted HUD (both orientations) (#29953646)', () => {
+    // Human directive 2026-12-14: touch ANYWHERE in the stick's
+    // screen half spawns it. The old 176/148px bottom bands silently
+    // ignored a high (mid-arena) thumb. Occlusion is now guarded by
+    // the origin clamp, not zone shallowness: clampFloatingStickOrigin
+    // keeps the base top >= the lowest lifted HUD bottom edge
+    // (portrait hint 844-240=604, landscape HP row 390-196=194) at ANY
+    // thumb height, and the base on-screen — so a mid-arena thumb
+    // spawns just BELOW the HUD row instead of over it (or nowhere).
+    expect(TOUCH_FLOAT_ZONE_PX).toBeGreaterThanOrEqual(9999);
+    expect(TOUCH_FLOAT_ZONE_LANDSCAPE_PX).toBeGreaterThanOrEqual(9999);
     const p = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });
     const l = touchLayoutCss({ viewportWidthPx: 844, viewportHeightPx: 390 });
     expect(p.floatZonePx).toBe(TOUCH_FLOAT_ZONE_PX);
     expect(l.floatZonePx).toBe(TOUCH_FLOAT_ZONE_LANDSCAPE_PX);
-    const pTop = floatingStickTopPx({ viewportHeightPx: 844, zonePx: p.floatZonePx, stickBasePx: p.stickBasePx });
-    expect(pTop).toBeGreaterThanOrEqual(844 - p.hintBottomPx); // hint bottom edge
-    expect(pTop).toBeGreaterThanOrEqual(844 - p.hpBottomPx); // HP bottom edge
-    expect(pTop).toBeGreaterThanOrEqual(844 - p.radarBottomPx - p.radarSizePx); // radar top
-    const lTop = floatingStickTopPx({ viewportHeightPx: 390, zonePx: l.floatZonePx, stickBasePx: l.stickBasePx });
-    expect(lTop).toBeGreaterThanOrEqual(390 - l.hpBottomPx);
-    expect(lTop).toBeGreaterThanOrEqual(390 - l.hintBottomPx);
-    expect(lTop).toBeGreaterThanOrEqual(390 - l.radarBottomPx - l.radarSizePx);
-    // invalid input never silently "clears" — reads as +inf (below all)
-    expect(floatingStickTopPx({ viewportHeightPx: Number.NaN, zonePx: 176, stickBasePx: 128 })).toBe(Number.POSITIVE_INFINITY);
+    expect(p.hudClearBottomPx).toBe(p.hintBottomPx); // lowest lifted row portrait
+    expect(l.hudClearBottomPx).toBe(l.hpBottomPx); // HP/hint row landscape
+    const pMinY = floatingStickMinOriginY({ viewportHeightPx: 844, hudClearBottomPx: p.hudClearBottomPx });
+    expect(pMinY).toBe(844 - p.hintBottomPx); // 604
+    const lMinY = floatingStickMinOriginY({ viewportHeightPx: 390, hudClearBottomPx: l.hudClearBottomPx });
+    expect(lMinY).toBe(390 - l.hpBottomPx); // 194
+    // A thumb at EVERY height spawns (or clamps) with base top clearing
+    // the HUD bottom edge and the base fully on-screen.
+    for (const y of [10, 200, 400, 600, 700, 843]) {
+      const o = clampFloatingStickOrigin({ clientX: 90, clientY: y, viewportWidthPx: 390, viewportHeightPx: 844, basePx: p.stickBasePx, minOriginY: pMinY });
+      expect(o.y - p.stickBasePx / 2, `portrait origin y=${y}: base top must clear hint row`).toBeGreaterThanOrEqual(844 - p.hintBottomPx - 1);
+      expect(o.y + p.stickBasePx / 2, `portrait origin y=${y}: base bottom on-screen`).toBeLessThanOrEqual(844 + 1);
+      expect(o.x, `portrait origin y=${y}: base on-screen horizontally`).toBeGreaterThanOrEqual(p.stickBasePx / 2);
+    }
+    for (const y of [10, 100, 190, 300, 389]) {
+      const o = clampFloatingStickOrigin({ clientX: 760, clientY: y, viewportWidthPx: 844, viewportHeightPx: 390, basePx: l.stickBasePx, minOriginY: lMinY });
+      expect(o.y - l.stickBasePx / 2, `landscape origin y=${y}: base top must clear HP row`).toBeGreaterThanOrEqual(390 - l.hpBottomPx - 1);
+      expect(o.y + l.stickBasePx / 2, `landscape origin y=${y}: base bottom on-screen`).toBeLessThanOrEqual(390 + 1);
+    }
+    // Mid-arena thumb spawns just below the HUD row (not over it, not nowhere).
+    const mid = clampFloatingStickOrigin({ clientX: 90, clientY: 380, viewportWidthPx: 390, viewportHeightPx: 844, basePx: p.stickBasePx, minOriginY: pMinY });
+    expect(mid.y - p.stickBasePx / 2).toBeGreaterThanOrEqual(603);
+    expect(mid.y).toBeGreaterThan(600); // spawned below the row, above the old 176px band top (668)
+    expect(mid.y).toBeLessThanOrEqual(844 - 176 + 4); // just below the old band top (668+4 inset) — was unreachable at all
+    // A low thumb (in the old band) keeps its exact spawn point.
+    const low = clampFloatingStickOrigin({ clientX: 90, clientY: 760, viewportWidthPx: 390, viewportHeightPx: 844, basePx: p.stickBasePx, minOriginY: pMinY });
+    expect(low).toEqual({ x: 90, y: 760 });
+    // Invalid input never yields NaN or an over-HUD origin (+inf floor
+    // clamps to the screen bottom inset = safe side).
+    expect(floatingStickMinOriginY({ viewportHeightPx: Number.NaN, hudClearBottomPx: 240 })).toBe(Number.POSITIVE_INFINITY);
+    const bad = clampFloatingStickOrigin({ clientX: Number.NaN, clientY: Number.NaN, viewportWidthPx: 390, viewportHeightPx: 844, basePx: 128, minOriginY: Number.POSITIVE_INFINITY });
+    expect(Number.isFinite(bad.x) && Number.isFinite(bad.y)).toBe(true);
+    expect(bad.y).toBeGreaterThanOrEqual(844 - 240);
   });
   it('portrait geometry clears sticks/scoreboard on 390x844 (E2E boxes)', () => {
     const css = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });

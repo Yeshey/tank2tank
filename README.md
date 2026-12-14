@@ -26,7 +26,9 @@ loaded). See `AGENTS.md`, `ROADMAP.md`, `MEMORY.md`, `WORKFLOW.md`.
   **FIRE** button (centred between the sticks) is the only shot, on press/hold — both
   thumbs work simultaneously, the page never scrolls/zooms mid-battle, and
   the HUD/radar shrink and lift clear of the sticks — at rest AND while a
-  floating stick is spawned/deflected at the top of its zone (portrait
+  floating stick is spawned/deflected anywhere in its half (mid-arena
+  thumbs spawn just below the lifted HUD row — never over the radar/HP)
+  (portrait
   390×844 and short landscape 844×390 phones both verified non-overlapping
   in `tests/mobile-touch.spec.ts`, incl. an eyeballed 390×844 screenshot).
   The pill HUD shows P2P status (relay/player/topic peers, transport)

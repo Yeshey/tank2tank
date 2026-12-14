@@ -1246,16 +1246,19 @@ const TOUCH_STICK_DEADZONE = 0.12;
  *  constant was deleted (#29953632) so no future edit can quietly
  *  re-wire rim-push firing: reintroducing it must be a deliberate,
  *  human-reviewed change, not a leftover export. */
-/** Height (px) of the bottom band where floating stick origins may
- *  spawn (see TouchControls): the lower strip of each screen half.
- *  Sized so a base spawned at the zone TOP still clears the lifted
- *  HP/hint row (floatingStickTopPx >= lowest HUD bottom edge):
- *  portrait 176 → worst top 844-176-64=604 == hint bottom edge
- *  (844-240); landscape 148 → 390-148-48=194 == HP/hint row bottom
- *  (390-196). The 260/200 predecessors overlapped HP/hint at the
- *  zone-top spawn — unit-tested invariant, E2E-proven while held. */
-export const TOUCH_FLOAT_ZONE_PX = 176;
-export const TOUCH_FLOAT_ZONE_LANDSCAPE_PX = 148;
+/** Height (px) of each floating-stick zone (see TouchControls):
+ *  the FULL screen height — a thumb-down anywhere in the stick's
+ *  screen half spawns it (human directive 2026-12-14: "touch anywhere
+ *  in their screen half"). The 176/148px bottom bands it replaced
+ *  forced thumbs into the bottom strip, so a high thumb (mid-arena,
+ *  natural once the camera pulls back) hit nothing at all. HUD
+ *  occlusion is no longer bought by shrinking the zone: the spawned
+ *  ORIGIN is clamped below the lifted HUD row (floatingStickMinOriginY
+ *  >= lowest HUD bottom edge, via TouchLayoutCss.hudClearBottomPx),
+ *  so a deflected base can never cover HP/radar/hint — unit-tested
+ *  invariant + E2E-proven while held at a mid-screen spawn. */
+export const TOUCH_FLOAT_ZONE_PX = 9999;
+export const TOUCH_FLOAT_ZONE_LANDSCAPE_PX = 9999;
 
 /** Portrait touch-control geometry (#29953645): the single source for the
  *  stick base/travel, thumb knob and FIRE button sizes. `touchLayoutCss`
@@ -1273,23 +1276,50 @@ export const TOUCH_FIRE_BUTTON_PX = 96;
 export const TOUCH_STICK_BASE_PX_LANDSCAPE = 96;
 export const TOUCH_STICK_TRAVEL_PX_LANDSCAPE = 38;
 
-/** Top edge (viewport y) of a floating stick base spawned at the very
- *  TOP of its zone: `viewportHeight - zonePx - basePx/2` (the zone's
- *  top touch lands at y = H-zonePx; origin clamping only insets by
- *  base/2+4 from the screen edges, so the worst case is a full base
- *  half above that point). The E2E occlusion check compares this
- *  against the HP-pill bottom / radar top edges — a floating stick
- *  deflecting at the zone-top spawn must still clear both. */
-export function floatingStickTopPx(args: {
+/** Minimum viewport y for a floating stick origin: the lowest lifted
+ *  HUD bottom edge (`viewportHeight - hudClearBottomPx`). TouchControls
+ *  clamps the spawned origin to y >= this (+ basePx/2 inset), so the
+ *  base's top edge stays >= the HUD bottom edge at ANY thumb height
+ *  and the stick never covers radar/HP/hint. Derived from the LIVE
+ *  touchLayoutCss values (hintBottomPx portrait, HP row landscape) —
+ *  never restated. Invalid input -> +Infinity (origin clamps to the
+ *  screen bottom: the safe side, never over the HUD). */
+export function floatingStickMinOriginY(args: {
   viewportHeightPx: number;
-  zonePx: number;
-  stickBasePx: number;
+  hudClearBottomPx: number;
 }): number {
   const h = args?.viewportHeightPx;
-  const z = args?.zonePx;
-  const b = args?.stickBasePx;
-  if (!Number.isFinite(h) || !Number.isFinite(z) || !Number.isFinite(b)) return Number.POSITIVE_INFINITY;
-  return h - z - b / 2;
+  const c = args?.hudClearBottomPx;
+  if (!Number.isFinite(h) || !Number.isFinite(c)) return Number.POSITIVE_INFINITY;
+  return h - c;
+}
+
+/** Clamp a thumb-down point to a legal floating-stick origin: the
+ *  base (basePx wide) stays on-screen (inset basePx/2+4, the shipped
+ *  margin) and its centre stays at/below minOriginY so the base top
+ *  clears the lifted HUD row. Split from the DOM wiring so the
+ *  invariant is unit-tested for both orientations incl. the mid-screen
+ *  spawn. Invalid input falls back to the bottom centre-ish point of
+ *  the viewport — safe side (never over the HUD), never NaN. */
+export function clampFloatingStickOrigin(args: {
+  clientX: number;
+  clientY: number;
+  viewportWidthPx: number;
+  viewportHeightPx: number;
+  basePx: number;
+  minOriginY: number;
+}): { x: number; y: number } {
+  const { clientX, clientY, viewportWidthPx: vw, viewportHeightPx: vh, basePx, minOriginY } = args ?? ({} as never);
+  const margin = Number.isFinite(basePx) && basePx > 0 ? basePx / 2 + 4 : 0;
+  const cx = Number.isFinite(clientX) ? clientX : Number.isFinite(vw) ? vw / 2 : 0;
+  const cy = Number.isFinite(clientY) ? clientY : Number.isFinite(vh) ? vh : 0;
+  const maxX = Number.isFinite(vw) ? Math.max(margin, vw - margin) : Math.max(margin, cx);
+  const maxY = Number.isFinite(vh) ? Math.max(margin, vh - margin) : Math.max(margin, cy);
+  const floorY = Number.isFinite(minOriginY) ? minOriginY + margin : vh;
+  return {
+    x: Math.max(margin, Math.min(cx, maxX)),
+    y: Math.max(Math.min(floorY, maxY), Math.min(cy, maxY)),
+  };
 }
 
 /** Radial clamp + dead-zone for a raw stick offset in px. Returns the
@@ -1492,12 +1522,16 @@ export interface TouchLayoutCss {
   /** top-centre P2P pill top offset on touch layouts (portrait: below
    *  the scoreboard row; landscape: beside it) */
   p2pTopPx: number;
-  /** bottom-band height (px) where floating stick origins may spawn.
-   *  Sized (TOUCH_FLOAT_ZONE_*) so floatingStickTopPx at the zone-top
-   *  spawn sits exactly at the lowest lifted-HUD bottom edge (hint
-   *  row portrait, HP row landscape) — a deflected floating stick
-   *  never covers HP/radar/hint. Unit + E2E invariant. */
+  /** height (px) of each floating-stick zone (TOUCH_FLOAT_ZONE_*:
+   *  the full screen height since #29953646 — touch anywhere in the
+   *  stick's half spawns it). Occlusion is guarded by origin clamping
+   *  (clampFloatingStickOrigin), not by a shallow zone. */
   floatZonePx: number;
+  /** lowest lifted-HUD bottom edge as a bottom offset (hint row
+   *  portrait, HP/hint row landscape) — floating origins clamp to
+   *  viewportHeight - this (+ basePx/2 inset) so a deflected base
+   *  never covers HP/radar/hint. Unit + E2E invariant. */
+  hudClearBottomPx: number;
 }
 
 /** Compact HomeScreen (.home-screen-box) scale for the entry screen.
@@ -1562,6 +1596,7 @@ export function touchLayoutCss(probe?: {
       killFeedOnLeft: true,
       p2pTopPx: 66,
       floatZonePx: TOUCH_FLOAT_ZONE_LANDSCAPE_PX,
+      hudClearBottomPx: 196, // HP/hint row bottom edge (390-196=194)
     };
   }
   return {
@@ -1579,6 +1614,7 @@ export function touchLayoutCss(probe?: {
     killFeedOnLeft: false,
     p2pTopPx: 118,
     floatZonePx: TOUCH_FLOAT_ZONE_PX,
+    hudClearBottomPx: 240, // hint row bottom edge (844-240=604)
   };
 }
 

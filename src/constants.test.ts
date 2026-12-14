@@ -194,6 +194,7 @@ import {
   MINIMAP_SIZE_PX,
   MINIMAP_VIEW_RANGE_RADIUS,
   MINIMAP_PLAYER_DOT_COLOR,
+  PLAYER_COLORS,
   MINIMAP_PLAYER_DOT_SIZE_PX,
   MINIMAP_WALL_DOT_COLOR,
   MINIMAP_WALL_DOT_MIN_SIZE_PX,
@@ -1753,7 +1754,7 @@ describe('radar palette wired + walls contrast on the white disc (QA P3 @002970d
   it('player dot + border are the near-black/blue accents, wired sizes positive', () => {
     expect(MINIMAP_PLAYER_DOT_SIZE_PX).toBe(10); // radius 5, as hardcoded before
     expect(MINIMAP_WALL_DOT_MIN_SIZE_PX).toBeGreaterThanOrEqual(2);
-    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#1e88e5');
+    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#0b6fd4');
     expect(MINIMAP_BACKGROUND_COLOR).toContain('255,255,255');
     for (const c of [MINIMAP_BORDER_COLOR, MINIMAP_RING_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_DEAD_BLIP_COLOR]) {
       expect(c).toMatch(/^#|^rgba?\(/);
@@ -1874,15 +1875,15 @@ describe('desktop P2P pill anchor (QA P3 @ca83ceb: bottom-centre pills crowded)'
 });
 
 describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
-  it('TANK_HULL_COLOR is the sky-blue literal Tank/TankModel/Hud shared', () => {
-    expect(TANK_HULL_COLOR).toBe('#1e88e5');
+  it('TANK_HULL_COLOR is the saturated-blue literal Tank/TankModel/Hud shared', () => {
+    expect(TANK_HULL_COLOR).toBe('#0b6fd4');
     // Drift guard (same class as the bootstrap.json mirror guards): the
     // three consumers read the constant, never a private literal.
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     for (const rel of ['src/components/game/Tank.tsx', 'src/components/game/TankModel.tsx', 'src/components/ui/Hud.tsx']) {
       const src = read(rel);
       expect(src, `${rel} must consume TANK_HULL_COLOR`).toContain('TANK_HULL_COLOR');
-      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#1e88e5'");
+      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#0b6fd4'");
     }
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
@@ -2515,13 +2516,33 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBe(WALL_CORNER_RADIUS);
   });
   it('chunky saturated toy tank: wider/shorter hull, short thick barrel, dome turret', () => {
-    expect(TANK_HULL_COLOR).toBe('#1e88e5');
+    expect(TANK_HULL_COLOR).toBe('#0b6fd4');
+    expect(PLAYER_COLORS[0]).toBe(TANK_HULL_COLOR);
+    expect(MINIMAP_PLAYER_DOT_COLOR).toBe(TANK_HULL_COLOR);
     expect(BODY_WIDTH).toBeGreaterThanOrEqual(1.6);
     expect(BODY_DEPTH).toBeLessThanOrEqual(2.1);
     expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.15);
     expect(BARREL_LENGTH).toBeLessThanOrEqual(0.85);
     expect(TURRET_VISUAL_SCALE_Y).toBeLessThan(1);
     expect(TURRET_VISUAL_SCALE_Y).toBeGreaterThanOrEqual(0.7);
+  });
+  it('reference tank proportions: SHORT THICK barrel + SMALL wheels inside the pod (#29953673)', () => {
+    // Barrel: fat stub — radius up, length down from the 0.16/0.78 stick;
+    // the exposed run past the turret face (front at -TURRET_RADIUS +
+    // embed) stays short vs the turret depth, like the reference cannon.
+    expect(BARREL_RADIUS).toBe(0.19);
+    expect(BARREL_LENGTH).toBe(0.62);
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(3.5); // stubby, not a stick
+    const turretDepth = TURRET_RADIUS * TURRET_DEPTH_FACTOR;
+    const exposed = BARREL_LENGTH - BARREL_EMBED_DEPTH;
+    expect(exposed).toBeLessThan(turretDepth); // never out-runs the turret
+    expect(BARREL_Z_OFFSET).toBeCloseTo(-(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH), 12);
+    // Wheels: small pale discs whose rim stays INSIDE the charcoal pod
+    // silhouette (pod height TREAD_HEIGHT, centres on WHEEL_Y_OFFSET).
+    expect(WHEEL_RADIUS).toBe(0.19);
+    expect(WHEEL_RADIUS * 2).toBeLessThan(TREAD_HEIGHT); // disc < pod height
+    expect(WHEEL_SPIN_PER_SPEED).toBeCloseTo(1 / WHEEL_RADIUS, 12); // spin derives
+    expect(WHEEL_HUB_RADIUS).toBeCloseTo(WHEEL_RADIUS * 0.45, 12);
   });
   it('fine diamond grid: 12 minor tiles per 6u maze cell', () => {
     expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(12);
@@ -2627,7 +2648,7 @@ describe('cosmetic spring juice (#29953660 Lane 1 — giggly feel, visual only)'
     expect(SPRING_DAMPING_ZETA).toBeLessThan(1);
     expect(SPRING_DAMPING_ZETA).toBeGreaterThan(0);
     expect(RECOIL_DAMPING_ZETA).toBeLessThan(1);
-    expect(WHEEL_SPIN_PER_SPEED).toBeCloseTo(1 / 0.24, 10);
+    expect(WHEEL_SPIN_PER_SPEED).toBeCloseTo(1 / WHEEL_RADIUS, 12); // derives (#29953673, was 1/0.24)
     expect(SPRING_STIFFNESS).toBeGreaterThan(0);
   });
 

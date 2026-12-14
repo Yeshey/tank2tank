@@ -1191,3 +1191,66 @@ test('mobile 390x844 mid-screen thumb spawns floating stick below HUD and drives
   const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
   expect(real, real.join('\n')).toEqual([]);
 });
+
+// MID-SCREEN DIRECTION FIDELITY (#29953647): the visual base clamps
+// below the HUD row, but deflection must be measured from the RAW
+// thumb-down point. Before this fix a mid-arena thumb (y=380 on
+// 390x844) clamped its origin to y=668, so pushing RIGHT read as
+// up-right (288px up-bias) — the exact "stick-up != up-screen"
+// playtest complaint in floating form. Push RIGHT from the clamped
+// spawn: the tank must travel right-screen-majority.
+test('mobile 390x844 mid-screen stick-right drives right-screen (no clamp bias)', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+  await page.getByPlaceholder('Tank Commander').fill('MidRightTank');
+  await page.getByRole('button', { name: 'Start Game' }).tap();
+  await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+  const poseOf = () => page.evaluate(() => {
+    const w = window as unknown as {
+      __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+      __tank2tankCamera?: { offset: number[] };
+    };
+    return { p: w.__tank2tankPlayerPose?.() ?? null, off: w.__tank2tankCamera?.offset ?? null };
+  });
+  await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+  const before = await poseOf();
+  // Mid-arena LEFT-half thumb (90,380) -> clamped visual spawn below
+  // the HUD row. Push RIGHT (+52px): a correct stick reads pure right;
+  // the pre-fix clamped-origin stick read up-right.
+  await touch([{ id: 101, x: 90, y: 380 }], 'touchStart');
+  await touch([{ id: 101, x: 142, y: 380 }], 'touchMove');
+  await expect.poll(() => page.evaluate(() => {
+    const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean; x: number; y: number } } }).__tank2tankTouchInput;
+    return t ? t.drive.active : false;
+  }), { timeout: 5_000 }).toBe(true);
+  // Direction fidelity at the singleton: pure right (x ~ +1, y ~ 0).
+  // Pre-fix this read (~0.17, ~-0.98) — up-dominated.
+  const vec = await page.evaluate(() => {
+    const t = (window as unknown as { __tank2tankTouchInput?: { drive: { x: number; y: number } } }).__tank2tankTouchInput;
+    return t ? { x: t.drive.x, y: t.drive.y } : null;
+  });
+  expect(vec, 'drive vector missing').not.toBeNull();
+  expect(vec!.x, `mid-screen stick-right vector not right-dominant (x=${vec!.x.toFixed(2)} y=${vec!.y.toFixed(2)}; clamped-origin reads up-dominant)`).toBeGreaterThan(0.7);
+  expect(Math.abs(vec!.y), `mid-screen stick-right vector biased up-screen (y=${vec!.y.toFixed(2)}; pre-fix ~-0.98)`).toBeLessThan(0.3);
+  await page.waitForTimeout(1500);
+  const after = await poseOf();
+  expect(after.p && after.off, 'mid-screen pose/camera missing').toBeTruthy();
+  const dx = after.p!.x - before.p!.x;
+  const dz = after.p!.z - before.p!.z;
+  const travel = Math.hypot(dx, dz);
+  const gl = Math.hypot(after.off![0], after.off![2]) || 1;
+  const rx = after.off![2] / gl, rz = -after.off![0] / gl; // screen-right ground dir
+  const alongRight = dx * rx + dz * rz;
+  expect(travel, `tank barely moved from mid-screen stick-right (travel=${travel.toFixed(2)}u)`).toBeGreaterThan(2);
+  expect(alongRight, `mid-screen stick-right did not drive right-screen (alongRight=${alongRight.toFixed(2)} travel=${travel.toFixed(2)}; clamp-biased stick reads up-screen)`).toBeGreaterThan(0.5 * travel);
+  await page.screenshot({ path: 'test-results/mobile-mid-screen-right-390x844.png' });
+  await touch([{ id: 101, x: 142, y: 380 }], 'touchEnd');
+  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  expect(real, real.join('\n')).toEqual([]);
+});

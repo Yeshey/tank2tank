@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { touchInput, resetTouchInput } from '../../helpers/touchInput';
-import { touchStickVector, touchFireHeld, touchFiring, clampFloatingStickOrigin, floatingStickMinOriginY, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_BASE_PX, TOUCH_STICK_TRAVEL_PX, TOUCH_KNOB_PX, TOUCH_FIRE_BUTTON_PX, TOUCH_STICK_LABEL_COLOR, FIRE_BUTTON_TEXT_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BORDER_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
+import { touchStickVector, touchFireHeld, touchFiring, clampFloatingStickOrigin, floatingStickMinOriginY, floatingStickDeflectionPx, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_BASE_PX, TOUCH_STICK_TRAVEL_PX, TOUCH_KNOB_PX, TOUCH_FIRE_BUTTON_PX, TOUCH_STICK_LABEL_COLOR, FIRE_BUTTON_TEXT_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BORDER_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
 
 /**
  * Floating multi-touch twin thumbsticks + FIRE button (human playtest
@@ -63,18 +63,32 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const [active, setActive] = useState(false);
   // Floating origin (viewport px) while held; null = idle corner ghost.
+  // VISUAL origin only (clamped below the HUD row): the base renders
+  // here so it can never cover radar/HP/hint. Deflection is measured
+  // from the RAW thumb-down point (thumbOriginRef) via
+  // floatingStickDeflectionPx — otherwise a clamped mid-arena spawn
+  // biases every push up-screen by the clamp offset (#29953647).
   const [origin, setOrigin] = useState<{ x: number; y: number } | null>(null);
   const originRef = useRef<{ x: number; y: number } | null>(null);
+  const thumbOriginRef = useRef<{ x: number; y: number } | null>(null);
   const pointerIdRef = useRef<number | null>(null);
 
   const apply = useCallback(
     (clientX: number, clientY: number) => {
-      // Origin fixed at the down point: deflection is relative to it,
-      // so the base never chases the thumb (classic floating stick).
+      // Deflection is relative to the RAW thumb-down point (fixed for
+      // the hold), so the base never chases the thumb and a HUD-clamped
+      // visual spawn cannot skew the pushed direction. The knob renders
+      // relative to the clamped visual origin, so it is translated by
+      // (thumbOrigin - visualOrigin) to stay under the thumb.
+      const t = thumbOriginRef.current;
       const o = originRef.current;
-      if (!o) return;
-      const v = touchStickVector(clientX - o.x, clientY - o.y, travelPx);
-      setKnob({ x: v.x * travelPx, y: v.y * travelPx });
+      if (!t || !o) return;
+      const d = floatingStickDeflectionPx({
+        thumbX: clientX, thumbY: clientY,
+        thumbOriginX: t.x, thumbOriginY: t.y, travelPx,
+      });
+      const v = touchStickVector(d.dxPx, d.dyPx, travelPx);
+      setKnob({ x: v.x * travelPx + (t.x - o.x), y: v.y * travelPx + (t.y - o.y) });
       onVector(v.x, v.y, v.magnitude, true);
     },
     [onVector, travelPx],
@@ -83,6 +97,7 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   const release = useCallback(() => {
     pointerIdRef.current = null;
     originRef.current = null;
+    thumbOriginRef.current = null;
     setKnob({ x: 0, y: 0 });
     setActive(false);
     setOrigin(null);
@@ -103,6 +118,7 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
       basePx, minOriginY: floatingStickMinOriginY({ viewportHeightPx: vh, hudClearBottomPx: hudClearBottomPx ?? 0 }),
     });
     originRef.current = o;
+    thumbOriginRef.current = { x: e.clientX, y: e.clientY };
     setOrigin(o);
     e.currentTarget.setPointerCapture(e.pointerId);
     setActive(true);

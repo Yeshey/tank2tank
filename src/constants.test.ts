@@ -103,6 +103,7 @@ import {
   TOUCH_STICK_TRAVEL_PX_LANDSCAPE,
   floatingStickMinOriginY,
   clampFloatingStickOrigin,
+  floatingStickDeflectionPx,
   touchAimDirection,
   screenRelativeDriveAxes,
   TOUCH_TURRET_ROTATE_SPEED,
@@ -1162,6 +1163,42 @@ describe('short landscape phone touch layout (844x390)', () => {
     const bad = clampFloatingStickOrigin({ clientX: Number.NaN, clientY: Number.NaN, viewportWidthPx: 390, viewportHeightPx: 844, basePx: 128, minOriginY: Number.POSITIVE_INFINITY });
     expect(Number.isFinite(bad.x) && Number.isFinite(bad.y)).toBe(true);
     expect(bad.y).toBeGreaterThanOrEqual(844 - 240);
+  });
+  it('floating deflection is measured from the RAW thumb-down point, not the HUD-clamped visual origin (#29953647)', () => {
+    // Mid-arena thumb (90,380) on 390x844: visual origin clamps to
+    // y=668 (604+64), a 288px offset. Pushing RIGHT from the thumb
+    // must read pure right (52,0) — measuring from the clamped origin
+    // read up-right (biased by the clamp offset). Pushing UP reads
+    // pure up. The knob offset (thumbOrigin - visualOrigin) is what
+    // TouchControls adds so the knob still renders under the thumb.
+    const p = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });
+    const pMinY = floatingStickMinOriginY({ viewportHeightPx: 844, hudClearBottomPx: p.hudClearBottomPx });
+    const vis = clampFloatingStickOrigin({ clientX: 90, clientY: 380, viewportWidthPx: 390, viewportHeightPx: 844, basePx: p.stickBasePx, minOriginY: pMinY });
+    expect(vis.y).toBeGreaterThan(600); // clamped spawn (unchanged visual invariant)
+    const right = floatingStickDeflectionPx({ thumbX: 142, thumbY: 380, thumbOriginX: 90, thumbOriginY: 380, travelPx: p.stickTravelPx });
+    expect(right).toEqual({ dxPx: 52, dyPx: 0 }); // pure right — no up-screen bias
+    const up = floatingStickDeflectionPx({ thumbX: 90, thumbY: 328, thumbOriginX: 90, thumbOriginY: 380, travelPx: p.stickTravelPx });
+    expect(up).toEqual({ dxPx: 0, dyPx: -52 }); // pure up
+    // Over-travel saturates radially at the travel radius.
+    const far = floatingStickDeflectionPx({ thumbX: 90 + 300, thumbY: 380 - 400, thumbOriginX: 90, thumbOriginY: 380, travelPx: 52 });
+    expect(Math.hypot(far.dxPx, far.dyPx)).toBeCloseTo(52, 9);
+    expect(far.dyPx).toBeLessThan(0); // direction preserved (up-right)
+    // Unclamped spawn (thumb already below HUD row): deflection from
+    // the raw point equals deflection from the visual origin — legacy.
+    const lowVis = clampFloatingStickOrigin({ clientX: 90, clientY: 760, viewportWidthPx: 390, viewportHeightPx: 844, basePx: p.stickBasePx, minOriginY: pMinY });
+    expect(lowVis).toEqual({ x: 90, y: 760 });
+    const lowRight = floatingStickDeflectionPx({ thumbX: 142, thumbY: 760, thumbOriginX: 90, thumbOriginY: 760, travelPx: p.stickTravelPx });
+    expect(lowRight).toEqual({ dxPx: 142 - lowVis.x, dyPx: 0 });
+    // Invalid input reads centred, never NaN.
+    expect(floatingStickDeflectionPx({ thumbX: Number.NaN, thumbY: 0, thumbOriginX: 0, thumbOriginY: 0, travelPx: 52 })).toEqual({ dxPx: 0, dyPx: 0 });
+    expect(floatingStickDeflectionPx({ thumbX: 10, thumbY: 10, thumbOriginX: 0, thumbOriginY: 0, travelPx: 0 })).toEqual({ dxPx: 0, dyPx: 0 });
+    // Source-read guard: ThumbStick measures deflection from the raw
+    // thumb origin and consumes the helper (a future edit reverting
+    // to origin-relative deflection reintroduces the bias silently).
+    const src = readFileSync(resolve(process.cwd(), 'src/components/ui/TouchControls.tsx'), 'utf8');
+    expect(src).toContain('floatingStickDeflectionPx');
+    expect(src).toContain('thumbOriginRef');
+    expect(src).not.toContain('touchStickVector(clientX - o.x, clientY - o.y, travelPx)');
   });
   it('portrait geometry clears sticks/scoreboard on 390x844 (E2E boxes)', () => {
     const css = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });

@@ -1322,6 +1322,36 @@ export function clampFloatingStickOrigin(args: {
   };
 }
 
+/** Deflection (px) of a floating stick from its thumb-down point.
+ *  The VISUAL base is clamped below the HUD row by
+ *  clampFloatingStickOrigin, but deflection must be measured from the
+ *  RAW thumb-down point — measuring from the clamped origin biases
+ *  every mid-arena push up-screen by the clamp offset (#29953647:
+ *  a thumb at y=380 clamped to y=668 pushing right read as up-right).
+ *  The raw offset is radially clamped to the stick travel radius;
+ *  invalid input reads (0,0) (centred). When the spawn was not
+ *  clamped (thumb already below the HUD row) this is exactly
+ *  thumb-minus-origin, i.e. unchanged legacy behaviour. */
+export function floatingStickDeflectionPx(args: {
+  thumbX: number;
+  thumbY: number;
+  thumbOriginX: number;
+  thumbOriginY: number;
+  travelPx: number;
+}): { dxPx: number; dyPx: number } {
+  const zero = { dxPx: 0, dyPx: 0 };
+  const { thumbX, thumbY, thumbOriginX, thumbOriginY, travelPx } = args ?? ({} as never);
+  if (!Number.isFinite(thumbX) || !Number.isFinite(thumbY) || !Number.isFinite(thumbOriginX) || !Number.isFinite(thumbOriginY)) return zero;
+  if (!Number.isFinite(travelPx) || travelPx <= 0) return zero;
+  const dx = thumbX - thumbOriginX;
+  const dy = thumbY - thumbOriginY;
+  const len = Math.hypot(dx, dy);
+  if (!(len > 0)) return zero;
+  if (len <= travelPx) return { dxPx: dx, dyPx: dy };
+  const scale = travelPx / len;
+  return { dxPx: dx * scale, dyPx: dy * scale };
+}
+
 /** Radial clamp + dead-zone for a raw stick offset in px. Returns the
  *  deflection clamped to unit length (over-travel past the rim saturates
  *  at magnitude 1, never beyond) and zeroed inside the dead-zone so a

@@ -629,6 +629,65 @@ for (const dir of [
   });
 }
 
+// SCREEN-DIAGONAL proof (#29953629): the only deflection class where
+// both stick axes are non-zero at once — the everyday phone gesture
+// (push "up-right" toward where you want to go). Cardinals up/right/
+// down/left are E2E-proven (#29953616-18/#29953628) but each exercises
+// one axis; a sign error in either axis of the basis sum passes all
+// four cardinals' mirrors only if... it doesn't: flipped-x passes
+// up/down but fails left/right. The diagonal instead pins the SUM:
+// at the 45deg camera (screenUp=[-.707,-.707], right=[.707,-.707]) an
+// up-right push maps to desired ground dir right+screenUp=[0,-1]
+// (world -Z) — exactly opposite the +Z spawn heading, so a correct
+// screen-relative drive reverses straight up-right on screen with
+// ~zero hull turn. Legacy tank-relative axes (throttle +.707 along
+// +Z, turn -.707) drive down-left and read strongly negative along
+// [0,-1]; a flipped-x or flipped-y regression reads ~0 along it
+// (desired [-1,0] / [1,0]). Bound 0.5*travel, same 1.5s window.
+test('mobile 390x844 stick-up-right drives up-right-screen from +Z spawn', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+  await page.getByPlaceholder('Tank Commander').fill('DiagTank');
+  await page.getByRole('button', { name: 'Start Game' }).tap();
+  await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+  const drive = await boxWhenReady(page, 'drive-stick');
+  const dcx = drive!.x + drive!.width / 2, dcy = drive!.y + drive!.height / 2;
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+  const poseOf = () => page.evaluate(() => {
+    const w = window as unknown as {
+      __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+    };
+    return w.__tank2tankPlayerPose?.() ?? null;
+  });
+  await expect.poll(async () => (await poseOf()) !== null, { timeout: 30_000 }).toBe(true);
+  const before = await poseOf();
+  const yawDeg = Math.abs(((before!.hullYaw * 180) / Math.PI) % 360);
+  expect(Math.abs(yawDeg - 180), `stick-up-right assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
+  // 48px diagonal push (34,34) — same throw length as the cardinals.
+  await touch([{ id: 90, x: dcx, y: dcy }], 'touchStart');
+  await touch([{ id: 90, x: dcx + 34, y: dcy - 34 }], 'touchMove');
+  await page.waitForTimeout(1500);
+  const after = await poseOf();
+  expect(after, 'stick-up-right pose missing').toBeTruthy();
+  const dx = after!.x - before!.x;
+  const dz = after!.z - before!.z;
+  const travel = Math.hypot(dx, dz);
+  const alongUpRight = -dz; // desired ground dir is world -Z at 45deg (see above)
+  expect(travel, `tank barely moved stick-up-right (travel=${travel.toFixed(2)}u)`).toBeGreaterThan(2);
+  expect(alongUpRight, `stick-up-right did not drive up-right-screen (dx=${dx.toFixed(2)} dz=${dz.toFixed(2)} travel=${travel.toFixed(2)}; tank-relative reads strongly negative, flipped-axis reads ~0)`)
+    .toBeGreaterThan(0.5 * travel);
+  await page.screenshot({ path: 'test-results/mobile-stick-up-right-390x844.png' });
+  await touch([{ id: 90, x: dcx + 34, y: dcy - 34 }], 'touchEnd');
+  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  expect(real, real.join('\n')).toEqual([]);
+});
+
 test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD live, non-overlapping, sticks survive', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
@@ -737,6 +796,11 @@ test.describe('mobile landscape 844x390', () => {
     const radar = await boxWhenReady(page, 'radar');
     const scoreboard = await boxWhenReady(page, 'scoreboard');
     expect(radar.y, 'radar must clear the scoreboard in landscape').toBeGreaterThanOrEqual(scoreboard.y + scoreboard.height);
+    // Measured FIRE >=96px in landscape too (#29953629): portrait has
+    // measured it live since #29953628; landscape firePx=96 was
+    // unit-only until now.
+    const fireAtRest = await boxWhenReady(page, 'fire-button');
+    expect(Math.min(fireAtRest!.width, fireAtRest!.height), `landscape FIRE button must measure >=95px (got ${fireAtRest!.width}x${fireAtRest!.height})`).toBeGreaterThanOrEqual(95);
 
     const drive = await boxWhenReady(page, 'drive-stick');
     const aim = await boxWhenReady(page, 'aim-stick');

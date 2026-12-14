@@ -198,7 +198,13 @@ test('hit -> kill -> respawn against the training dummy, zero page errors', asyn
     };
     throw new Error(`dummy HP never dropped after aimed bursts; diag=${JSON.stringify(d)}`);
   }
-  await expect(dummyRow).toHaveAttribute('data-alive', '1');
+  // Sanity only, NOT a hard assert (BUG-22 sibling race, seen at
+  // load ~18 this run): under load each burst stretches to ~6s, so
+  // the hit bursts can themselves kill the dummy (alive=0, 💀) before
+  // this line — failing here would discard a proven hit+kill. The HP
+  // drop above is the hit proof; the kill loop below re-kills the
+  // respawned dummy and its observer captures that feed line.
+  void (await dummyRow.getAttribute('data-alive'));
 
   // ---- Kill: keep firing until the dummy dies ----
   // Race (proven by failure @load-13): RESPAWN_DELAY=2.5s is SHORTER
@@ -225,6 +231,41 @@ test('hit -> kill -> respawn against the training dummy, zero page errors', asyn
     return true;
   };
   let observedDead = false;
+  // QA BUG-22 (Lane 1): the in-poll capture below still flakes in a
+  // batch under host load — between one quickFire cycle (~1s of
+  // evaluate round-trips at load 10+) and the next <=250ms poll, the
+  // 5s-life feed line can be born AND expire. Capture at the source
+  // instead, exactly like smoke's shell observer: a MutationObserver
+  // on document.body records any kill-feed-line containing
+  // 'destroyed' the instant React commits it, so poll latency can
+  // never lose it. Installed BEFORE the first kill-phase shot (any
+  // earlier burst only wounded — hp was 100->dropped, alive still 1),
+  // re-resolving lines on every mutation (feed mounts lazily) and
+  // disconnecting on first sight. The persisted kills-counter poll
+  // remains the backstop proof; after the loop the captured text is
+  // asserted (with one bounded live poll as fallback only, never as
+  // the primary capture).
+  await page.evaluate(() => {
+    const w = window as unknown as { __killFeedSeen: string };
+    w.__killFeedSeen = '';
+    const check = () => {
+      if (w.__killFeedSeen) return;
+      const lines = [...document.querySelectorAll('[data-testid="kill-feed-line"]')]
+        .map((el) => el.textContent ?? '')
+        .filter((t) => t.includes('destroyed'));
+      if (lines.length) {
+        w.__killFeedSeen = lines.join('\n');
+        observer.disconnect();
+      }
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+    check();
+  });
+  const killFeedSeen = (): Promise<string> =>
+    page.evaluate(
+      () => (window as unknown as { __killFeedSeen?: string }).__killFeedSeen ?? '',
+    );
   // BUG-17 (QA @eaf3173): capture the kill-feed text in the SAME <=250ms
   // poll that observes death. The feed line lives only
   // KILL_FEED_LIFE_SECONDS=5s; under host load the old post-loop
@@ -239,9 +280,8 @@ test('hit -> kill -> respawn against the training dummy, zero page errors', asyn
   while (!observedDead && Date.now() < killDeadline) {
     await quickFireAtDummy();
     for (let i = 0; i < 6 && !observedDead; i++) {
-      const texts = await feedTexts();
-      const joined = texts.join('\n');
-      if (joined.includes('destroyed')) capturedFeed = joined;
+      // Feed capture is observer-owned now (BUG-22); this poll only
+      // watches the durable alive/kills transitions.
       if ((await dummyRow.getAttribute('data-alive')) === '0') observedDead = true;
       else if (Number(await localRow.getAttribute('data-kills')) > killsBefore) observedDead = true;
       else await page.waitForTimeout(250);
@@ -253,10 +293,11 @@ test('hit -> kill -> respawn against the training dummy, zero page errors', asyn
   // under load it read 100 (already respawned) after the kill was
   // proven. The kills-counter increment + captured feed below are the
   // persistent proofs; respawn asserts cover the rest.
+  capturedFeed = await killFeedSeen();
   if (!capturedFeed) {
-    // Feed state updates land in the same commit as the kill, so this
-    // is normally already captured; one short bounded poll covers a
-    // poll that raced the React commit.
+    // Observer missed nothing if the line is still live (same-commit
+    // race normal case); one short bounded poll covers it. Kept as
+    // fallback only — the observer above is the primary capture.
     await expect
       .poll(async () => (await feedTexts()).join('\n'), { timeout: 5_000 })
       .toContain('destroyed');

@@ -127,7 +127,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
       <div data-testid="scoreboard" style={{ ...pill, position: 'absolute', top: 'max(14px, env(safe-area-inset-top))', right: 'max(14px, env(safe-area-inset-right))', borderRadius: 18, minWidth: touchLayout ? css.scoreboardMinWidthPx : 168, ...(touchLayout ? { padding: '5px 10px' } : {}) }}>
         <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, opacity: 0.55, marginBottom: 4 }}>SCOREBOARD</div>
         {scores.map((s) => (
-          <div key={s.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13, padding: '1px 0' }}>
+          <div key={s.name} data-player={s.name} data-hp={s.hp} data-alive={s.alive ? '1' : '0'} data-kills={s.kills} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13, padding: '1px 0' }}>
             <span>
               <span style={{ display: 'inline-block', width: 9, height: 9, borderRadius: 3, background: s.color, marginRight: 7 }} />
               {s.name}

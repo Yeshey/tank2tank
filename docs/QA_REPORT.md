@@ -1,115 +1,91 @@
-# QA Report — Tank2Tank @ `002970d`
+# QA Report — Tank2Tank @ `7138a09`
 
-- **Tested Commit:** `002970d9d3cce616fbf07ec8011f93cb9821fee7` (branch `t3/83d8b56e`)
-- **Worktree:** `/home/yeshey/.t3/worktrees/tank2tank/t3-83d8b56e-7b613449968daa64`
+- **Tested Commit:** `7138a09968007ac5ad07a62566237f212b59d8cb` (branch `t3/33d36b12`)
+- **Worktree:** `/home/yeshey/.t3/worktrees/tank2tank/t3-33d36b12-b0cf3979cffba691`
 - **Date / hosts:** 2026-12-14, **skyloft only** (`aarch64-linux`). **`hyrulecastle` offline:** `ssh -o ConnectTimeout=4 yeshey@hyrulecastle true` → timeout at start and end. `crossHostVerified: false`.
-- **Pinned CID tested:** `bafybeigu5237gsocs55q7awieqibj5pzbc4c5jos46bxdvhvh7qgyrdgxq` (brief-supplied "latest"). Kubo 0.43.2, PeerID `12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`.
-- **Method:** 2 parallel read-only sub-agents ([maintainability+IPFS](t3-thread://v2/dd5a83d6-6ee0-49bb-9a27-abbfd0dffa66/thread:delegated-task:command%3Amcp%3Af989b65c-74ee-4585-ad2f-88820615d40c%3Adelegate-task%3A3be43aee-ac42-4bc0-acab-116c7a1bfe75), [visual code](t3-thread://v2/dd5a83d6-6ee0-49bb-9a27-abbfd0dffa66/thread:delegated-task:command%3Amcp%3Af989b65c-74ee-4585-ad2f-88820615d40c%3Adelegate-task%3A7885178a-af3c-49c1-95ea-f4f998fbbe0c)) + parent on skyloft: `npm ci && build && lint && test`, smoke+mobile+combat-loop, `prod-kubo.spec`, `p2p.spec` ×2, `prod-kubo-bitswap.spec`. All secrets/servers cleaned; no app source modified.
+- **Pinned CID tested:** `bafybeihri5zlvimyy4p4besomg55t4lqkuanzak64jqd4l6uzp4l6kispu` (= `:8451 latestCid`, commit `7138a09`, updated `2026-12-14T12:52:50Z`). Kubo 0.43.2, PeerID `12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`, recursive pin present.
+- **Method:** skyloft only, all browser runs serialised with `flock -w 300 /tmp/tank2tank-browser.lock`. `npm ci && build && lint && test`; smoke (screenshot), mobile+combat, `p2p.spec`, `prod-kubo.spec` (incl. 1 retry of HTTPS test), `prod-kubo-bitswap.spec`. No app source modified.
 - **Reference policy:** compared **only** against `docs/reference/arena-view.jpg` (deleted close-up forgotten entirely).
-- **Screenshot:** `docs/screenshots/latest-002970d.png` (copy of gitignored `latest.png` from smoke run) parent-inspected vs reference.
+- **Screenshots:** `docs/screenshots/latest-7138a09.png` (smoke `latest.png`, parent-inspected vs reference), `p2p-a.png`/`p2p-b.png` (2-peer mesh, parent-inspected).
 
 ## Verdict: **PARTIAL**
 
-Good: build/lint/**175/175 unit**, smoke ✅, mobile 4/4 ✅, combat-loop ✅, prod WS+HTTPS mesh through real Kubo **3/3** ✅, IPFS fetch both gateways ✅, visuals improved (finer grid + pale wheels now visible), maintainability ✅ w/ nits.
+Breakthrough vs `002970d` (prior QA PARTIAL): **BUG-2 Bitswap seeding now PASS live** and **BUG-12 direct WebRTC upgrade now PASS (local relay)**; **205/205 unit** (was 175); `:8451` now advertises this exact commit/CID (BUG-27 closed); fresh build `index-Bk5kimsF.js` byte-size/hash matches pinned CID (453,557 B).
 
 Why PARTIAL, not PASS:
-1. **BUG-2 live Bitswap proof still FAILS (8th consecutive QA run):** B never seeded from A alone in 300s; B's walk logs empty, `abortedBlocks=0` (gateway-cut assertion also unmet at timeout — cut condition never triggered because B kept fetching via gateway, see below), A `blocksServed` never proven >0 end-to-end. Note delta vs prior run: no `LoadBlockFailedError` text this run (walk logs B empty) but same outcome — B did not complete `seeded=1` from A alone.
-2. **BUG-12 persists (8th run):** local-relay `p2p.spec` meshes via relay but **neither peer upgraded to direct `webrtc` in 120s**. First run this session was worse (`connecting:0` at 60s, never online — flake/load), retry reached relay-mesh then failed only at upgrade. Prod-Kubo mesh (WS+HTTPS) passes, so **same-host P2P via production Kubo is proven**; direct browser↔browser transport is not.
+1. **Cross-host `skyloft`↔`hyrulecastle` not verified** — host offline ×2 probes. Prior iterations proved cross-host mesh; not re-proven here (per brief: skipped, not failed).
+2. **Prod-Kubo HTTPS test flaked once** (full-suite run): mesh + remote-count passed, then BUG-8 player-count poll timed out at `prod-kubo.spec.ts:129` with A's pill stuck at `P2P CONNECTING… 0 players · 0 relay` in the error-context snapshot while scoreboard showed both players. Isolated retry passed in 31.2s. Treat as load/trace flake (host load ~7–11) **but** it exposes a real observability gap: at failure, pill, hidden `p2p-status`, and roster disagreed with no snapshot in the thrown error (see BUG-28).
 
-Progress vs `ca83ceb`: grid finer (1.5u/6u) and wheels legible in fresh screenshot; unit 169→175; BUG-25 class partly explained (see below); `p2p.spec` first-run `connecting:0` is a new flake worth tracking vs the classic BUG-12 tail.
+Direct-WebRTC through *production Kubo* (as opposed to local test relay) is still not asserted by any spec — `p2p.spec` proves it via test relay; prod tests prove mesh + transports list may include `webrtc` opportunistically. That is the remaining gap before PASS.
 
 ## Check Matrix
 
 | Area | Result | Evidence |
 |---|---|---|
-| Build (`nix develop`, `npm ci --prefer-offline && npm run build && npm run lint`) | ✅ PASS | Exit 0 all; `base:'./'` relative refs (`./assets/…`); chunk-size >500kB warning only. |
-| Unit tests (`npm run test`) | ✅ PASS | **175/175** (constants 72, netClient 40, ipfsSeed 28, peerId 8, protocol 8, maze 7, combat 7, remoteWorld 5). |
-| Smoke E2E | ✅ PASS | 1 passed, zero page errors; fresh `latest-002970d.png`. |
-| Mobile E2E | ✅ PASS | **4/4** portrait/landscape/rotate/entry-fit. |
-| Combat-loop E2E | ✅ PASS | Hit→kill→respawn vs dummy, zero page errors. |
-| Visuals vs `docs/reference/arena-view.jpg` | ✅ PASS w/ nits | `latest-002970d.png`: 45° diagonal iso, white fine diagonal grid, thick rounded pale walls, soft shadows, sky-blue rounded tank+turret+dark barrel with pale-disc wheels now discernible at gameplay zoom, faint tread trail, full-disc radar w/ heading wedge, pill HUDs. Nits: tank smaller than ref (~8–10% vs ~15–18% frame height — camera 31.6u FOV38 perspective vs near-ortho ref); walls pale/slab-like, corner radius 0.32 reads squarer than ref; grid still coarser than ref fine tiles; nameplates clutter; bottom-centre P2P+hint pills denser than ref's 3 badges; minimap walls pale-on-white low contrast, unused `MINIMAP_*_COLOR` constants drift. |
-| Infinite maze (determinism/connectivity) | ✅ PASS | 7/7 maze tests; `WORLD_SEED=1337`, shared boundary openings, spawn plaza/avenue (unit-proven; visual spot-check consistent). Long-drive soak still not done. |
-| Minimap / radar | ✅ PASS | Full disc, rim-clamped blips, heading wedge, centred player; contrast nit only. |
-| Combat (drive/aim/fire/hit/kill/respawn) | ✅ PASS (local) | Smoke+combat-loop cover local; remote-shell receipt/damage still unasserted by any spec. |
-| IPFS fetch (gateway load) | ✅ PASS | `:8181` + `:8452` identical: index 200/798B sha `b0bbab46…`, bootstrap 200/1116B sha `c305d636…` byte-identical to `public/bootstrap.json`; assets all 200 (`index-ClpvKszF.js` 451,576B matches fresh build hash); recursive pin present; in-CID refs relative. |
-| IPFS browser seeding (Helia/Bitswap) | ❌ FAIL (BUG-2) | `prod-kubo-bitswap.spec`: B never `seeded=1` from A in 300s (`aborted: 0, seenIpfs: 27`, walk logs B empty). `blocksServed>0` unproven live. Unit-proven only (28 tests). |
-| Same-host P2P via local relay (`p2p.spec`) | ❌ FAIL (BUG-12 + flake) | Run 1: `connecting:0:…:0:0:0:0:0:0` 60s timeout (never online). Run 2: relay-mesh ✅ then `neither peer upgraded to direct webrtc` 120s at `p2p.spec.ts:105`. |
-| Same-host P2P via production Kubo (`prod-kubo.spec`) | ✅ PASS | **3/3:** WS mesh ✅, HTTPS webtransport mesh ✅, BUG-13 zero-console ✅ (1.5m). This is the user-facing path; gameplay mesh through Kubo relay/gossip is proven same-host. |
-| Maze agreement between peers | ✅ by construction + mesh | Both peers compute same deterministic maze from shared seed (unit tests); prod mesh tests assert remote tank visibility/positions, not a pixel-diff of walls. No disagreement observed. |
-| Cross-host P2P (`skyloft` ↔ `hyrulecastle`) | ⏭️ **SKIPPED** | SSH timeout ×2; host powered off. `crossHostVerified: false`. (Prior iterations proved cross-host HTTPS mesh @`f525c6f`-era; not re-proven here.) |
-| Maintainability / upstream audit | ✅ PASS w/ nits | No forks/patches/patch-package/overrides; exact libp2p/helia pins; zero TODO/FIXME/HACK/`as any`/`@ts-ignore` in `src/lib`. Private taps isolated in `ipfsSeed.ts` (`_updateSentStats` wrap, `safeDispatchEvent('peer:connected')` kick, `blockBrokers` splice, blockstore Proxy) — all feature-detected/fail-open/unit-tested (grep-verified vs installed `@helia/bitswap@4.0.22`). Residual: silent no-op if upstream renames internals on pin bump. Residual hardcodes: `p2p.spec.ts:13 startTestRelay(14001)`, `prod-kubo-bitswap.spec.ts:22` gateway const no env override. |
+| Build (`nix develop`, `npm ci --prefer-offline && npm run build && npm run lint`) | ✅ PASS | Exit 0; `base:'./'`, relative `./assets/…`; fresh `index-Bk5kimsF.js` 453,557 B **matches pinned CID asset exactly** (size + name). |
+| Unit tests (`npm run test`) | ✅ PASS | **205/205** (9 files: constants, netClient 51, ipfsSeed 28, peerId 8, protocol 8, maze 7, combat 7, remoteWorld 5, bitswapProbe 7). |
+| Smoke E2E + visuals | ✅ PASS w/ nits | 1 passed (56.4s), zero page errors. `latest-7138a09.png` vs `arena-view.jpg`: 45° diagonal iso, white fine diagonal grid (0.75u minors), thick rounded mid-grey walls, soft shadows, sky-blue rounded tank+turret+dark barrel, pale wheel discs discernible, faint tread, full-disc radar w/ heading wedge, pill HUDs, quiet nameplate. Nits: tank still ~8–10% frame height vs ref ~15–18% (deliberate per human directive — camera unchanged); wall corners read squarer than ref despite radius 0.55; minimap walls improved contrast but still pale. |
+| Mobile E2E | ✅ PASS | **4/4** mobile-touch (390×844 twin-stick, rotate, landscape, entry-fit) + combat-loop in same serial run: 5 passed (3.6m), zero errors. (Screenshot assertions inside spec; QA did not separately eyeball a 390×844 frame this run — spec covers occlusion/screen-relative drive.) |
+| Combat (drive/aim/fire/hit/kill/respawn) | ✅ PASS (local) | Smoke + combat-loop (hit→kill→respawn vs dummy) pass. Remote-shell receipt/damage still not asserted by any spec. |
+| Infinite maze | ✅ PASS | 7/7 maze unit tests; deterministic per-chunk from shared seed; p2p screenshots show both peers in same walled arena with matching maze walls (by construction). Long-drive soak not done. |
+| Minimap / radar | ✅ PASS | Disc, rim-clamped blips, heading wedge, walls now wired to `MINIMAP_*` constants (`#788597`). Contrast nit only. |
+| IPFS fetch (gateway load) | ✅ PASS | `:8181` + `:8452`: `bootstrap.json` 200/1116B **byte-identical to `public/bootstrap.json`**; `index-Bk5kimsF.js` 200/453,557B both; root `/` 307→index (normal gateway). Recursive pin present for brief CID. |
+| IPFS browser seeding (Helia/Bitswap) | ✅ **PASS (BUG-2 closed live)** | `prod-kubo-bitswap.spec`: **1 passed (2.5m)** — B seeded from A with gateway cut, A `blocksServed>0`. First live pass after 8 consecutive QA failures. Unit-proven (28 tests) + live-proven. |
+| Same-host P2P via local relay (`p2p.spec`) | ✅ **PASS (BUG-12 + BUG-26 closed)** | 1 passed (1.2m): relay mesh → drive/fire exchange → **direct `webrtc` upgrade observed** (B pill: `ws + circuit-relay + webrtc`). No `connecting:0` stall this run. |
+| Same-host P2P via production Kubo (`prod-kubo.spec`) | ✅ PASS w/ flake | WS mesh ✅, HTTPS-WebTransport mesh ✅ (retry 31.2s), BUG-13 zero-console ✅. Full-suite run: HTTPS test failed once at BUG-8 player-count poll (`:129`, 30s) despite mesh passing — see BUG-28. 2/3 then 1/1 on retry. |
+| Maze agreement between peers | ✅ by construction + mesh | Shared-seed determinism (unit) + both prod/p2p peers render same arena; screenshots consistent. No pixel-diff assert (unchanged). |
+| Cross-host P2P (`skyloft`↔`hyrulecastle`) | ⏭️ **SKIPPED** | SSH timeout ×2 (start + end). `crossHostVerified: false`. |
+| Maintainability / upstream audit | ✅ PASS w/ nits | No forks/patches/patch-package/overrides; exact pins (`helia 7.2.1`, `@helia/bitswap 4.0.22`, `libp2p 3.5.6`); zero TODO/FIXME/HACK/`as any`/`@ts-ignore` in `src/`. Private taps in `ipfsSeed.ts` (`_updateSentStats` wrap :122-130, blockstore Proxy :71, `blockBrokers` splice :335, `safeDispatchEvent('peer:connected')` kick :367-373) — all feature-detected/fail-open/unit-tested (grep-verified present in pinned `@helia/bitswap@4.0.22` shape). Residual: silent no-op if upstream renames internals on pin bump. `p2p.spec.ts:13` now `startTestRelay(0)` (BUG-16 closed). |
 
 ## Prior-bug status
 
-| Prior bug | Status at `002970d` |
+| Prior bug | Status at `7138a09` |
 |---|---|
-| BUG-2 Helia seeding | ❌ **Still FAIL live (8th run)** — B never seeded from A in 300s; walk logs B empty this run. P0. |
-| BUG-12 WebRTC upgrade | ❌ **Still unproven (8th run)** — relay mesh ✅, direct upgrade ❌ 120s. Plus new run-1 `connecting:0` flake (see BUG-26). |
-| BUG-13 bootstrap.json 404 | ✅ Kept: prod 3/3 incl. zero-console; in-CID 200 both gateways. |
-| BUG-14 sun rig | ✅ Kept (smoke sun-rig assertion + code). |
-| BUG-15 two-peer mesh | ✅ Prod WS+HTTPS mesh ✅; local-relay mesh ✅ (retry). |
-| BUG-16 fixed test ports | ⚠️ `tests/p2p.spec.ts:13` still `startTestRelay(14001)`; playwright preview port now probed-free (improved). |
-| BUG-24 `:8451` stale `:8453` | ⚠️ Persists host-side: live `:8451/bootstrap.json` still advertises dead `tailscaleWssMultiaddr …:8453` (404 on probe); repo/in-CID files clean. |
-| BUG-25 pin ≠ fresh dist | 🔍 **Explained, not a defect at this CID:** audited CID's main hash `index-ClpvKszF.js` **equals fresh `002970d` build** (451,576B). The mismatch is that `:8451` advertises a *different, newer* pin `bafybeif6hcm…` @`f525c6f` (`index-B0SdQ_S4.js`); `002970d..f525c6f` touches zero `src/` (only MEMORY/ROADMAP/tests) yet rebuilt chunk hash differs → builds not byte-reproducible across runs/machines. See BUG-27. |
-| Visual grid/wheels (post-ca83ceb fixes) | ✅ **Confirmed in fresh screenshot:** fine 1.5u/6u grid + pale wheel discs visible (were code-only last run). |
-| Camera size vs ref | ⚠️ Tank ~8–10% frame height vs ref ~15–18% — persistence nit (perspective FOV38 @31.6u, not ortho). |
+| BUG-2 Helia seeding | ✅ **PASS live** — bitswap spec 1 passed (2.5m), gateway cut, `blocksServed>0` end-to-end. |
+| BUG-12 WebRTC upgrade | ✅ **PASS (local relay)** — `p2p.spec` 1 passed incl. direct-webrtc poll; B screenshot pill shows `+ webrtc`. Prod-Kubo direct upgrade still unasserted. |
+| BUG-26 `connecting:0` stall | ✅ Not reproduced — DialQueue timeout raise (`e79f9b6`) + single-flight dials; both mesh specs online promptly. |
+| BUG-27 pin≠fresh / `:8451` drift | ✅ **Closed** — `:8451` advertises `7138a09`/`bafybeihri…`; fresh build asset name+size equals pinned; `scripts/pin.sh` refuses dirty/stale inputs. |
+| BUG-24 `:8453` | ⚠️ **Reframed:** plain GET 404 is normal, but WS upgrade now returns **101 Switching Protocols** (`/multistream/1.0.0`) — `:8453` WSS swarm endpoint is actually LIVE (`curl --http1.1 -H Upgrade:websocket …:8453/`). Client deliberately does not read legacy `tailscaleWssMultiaddr` field (`netClient.ts:155`, tested :119) and repo bootstrap sources omit `:8453` — so a working zero-expiry fallback exists host-side but is unused by clients. `:8451` still publishes it. Builder decision needed: re-add to all three bootstrap sources together, or remove host field to stop drift confusion. |
+| BUG-16 fixed test port | ✅ Closed — `startTestRelay(0)` OS-assigned. |
+| BUG-13 bootstrap 404 | ✅ Kept — in-CID 200 both gateways, zero-console tests pass. |
+| Visual P3s (grid/walls/nameplates/minimap/HUD pills) | ✅ Kept/improved — fine grid, darker walls, bullnose corners, wired minimap palette, top-centre P2P pill all visible in fresh screenshots. Camera-size nit persists by design. |
 
 ## Defects (exact repro, prioritized)
 
-### BUG-2 (P0, carried, 8th run) — live Bitswap proof fails: B never seeds from A
+### BUG-28 (P1, new) — HTTPS prod mesh: BUG-8 player-count pill lags roster under load; failure snapshot contradicts itself
 ```bash
-nix develop --command bash -c 'npx playwright test tests/prod-kubo-bitswap.spec.ts'
-# Error: B never seeded from A alone (aborted: 0, seenIpfs: 27, sample:
-#   /ipfs/bafybeigu523…rdgxq/ | …/assets/index-ClpvKszF.js |
-#   …/assets/vendor-libp2p-U5KQ8Qh7.js | …/vendor-three-BBKPKMcX.js |
-#   …/vendor-rapier-BodjHcp2.js | …/index-BxHojxFe.css, walk logs B: )
-# Timeout 300000ms at prod-kubo-bitswap.spec.ts:92
+flock -w 300 /tmp/tank2tank-browser.lock nix develop --command bash -c \
+  'npx playwright test tests/prod-kubo.spec.ts --timeout=300000'
+# 2 passed, 1 failed (1.6m): HTTPS test mesh+remote-count=1 passed, then
+# "A player count stuck at 0 in live match (BUG-8)" Timeout 30000ms at prod-kubo.spec.ts:129
+# error-context snapshot: pill "P2P CONNECTING… 0 players · 0 relay" while scoreboard lists HttpsAlpha+HttpsBravo
+# Isolated retry: 1 passed (31.2s)
 ```
-New detail this run: `abortedBlocks=0` and B walk logs are **empty** — B's page-load fetches to the bare CID were *seen* (27 URL hits) but the gateway-abort counter stayed 0, so either the abort interception never fired on the fetches that matter (Helia HTTP broker / verified-fetch path bypasses route-abort?) or interception raced. Combined with empty walk logs, the spec's diagnostic surface itself needs strengthening before the root cause is legible. **Fix direction:** (a) instrument B's Bitswap `want-block`/A's `send-block` + topology in-browser and dump at timeout; (b) assert the abort actually engages (fail fast if `abortedBlocks==0` after N seconds rather than burning 300s); (c) check whether B's walk starts before relay identify completes (kick timing). Do not weaken the proof.
+Player impact if real (not just test load): pill says CONNECTING/0 players while opponent tank is in match — exactly BUG-8's symptom class. Likely contributors: `playerPeers` derived in `refreshPeers()` from direct∪mesh∪subscribers minus relays, plus roster `reportPlayers` → `refreshPeers` (`netClient.ts:549-579,991`); under SwiftShader load the 30s poll may expire before roster→status propagation, or Kubo relay peer drops out of `bootstrapPeerIds` accounting transiently (pill showed `0 relay` too, suggesting `refreshPeers` ran with empty connection set while gossip still delivered state). **Fix direction:** (a) in the spec, on timeout dump `p2p-status` + pill text + roster for both peers (as `p2p.spec` trace does); (b) consider deriving pill `playerPeers` directly from roster count when roster non-empty (single source of truth, BUG-8 original intent); (c) widen poll to 60s to match mesh polls if (b) shows code is correct-but-slow. Do not just widen without (a).
 
-### BUG-12 (P0, carried, 8th run) — direct browser↔browser WebRTC upgrade never observed
+### BUG-24 residual (P2) — live `:8453` WSS works (101) but no client dials it; `:8451` field and repo sources disagree
 ```bash
-nix develop --command bash -c 'npx playwright test tests/p2p.spec.ts'
-# neither peer upgraded to direct webrtc transport — Timeout 120000ms at p2p.spec.ts:105
-# (relay mesh, drive/fire phases passed first)
+curl -sk --http1.1 -i -H "Upgrade: websocket" -H "Connection: Upgrade" \
+  -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Sec-WebSocket-Version: 13" \
+  https://skyloft.tailb6874b.ts.net:8453/
+# → HTTP/1.1 101 Switching Protocols … /multistream/1.0.0   (plain GET → 404, normal)
+grep -rn tailscaleWss src/ public/   # client ignores the field; bootstrap[] omits :8453
+curl -sk https://skyloft.tailb6874b.ts.net:8451/bootstrap.json  # still publishes tailscaleWssMultiaddr :8453
 ```
-**Fix direction:** instrument circuit-relay upgrade dial attempts/ICE results in-browser; verify relay advertises `/webrtc` listen; add direct-webrtc assertion to `prod-kubo.spec.ts` (prod mesh currently passes without proving direct transport — user path may be relay-only today).
+Earlier “dead :8453” diagnosis conflated plain-GET 404 with dead WebSocket endpoint. **Fix direction:** decide once — either (preferred, zero-expiry fallback) add `:8453` WSS addr back to all three bootstrap sources (`DEFAULT_BOOTSTRAP`, `public/bootstrap.json`, `docs/deploy/bootstrap.json`) + tests together, or remove the field host-side from `:8451`. Current state wastes a proven fallback and invites repeat misdiagnosis. Update the stale “Tailscale Serve 404s it” notes in bootstrap files.
 
-### BUG-26 (P1, new) — `p2p.spec` run 1: peer stuck `connecting:0`, never online in 60s
-```bash
-nix develop --command bash -c 'npx playwright test tests/p2p.spec.ts'
-# Received: "connecting:0::12D3KooWCteYeTP4bqAaZngaH4TmUgp79w1qzSDRoecuZhatk6Ly:0:0:0:0:0:0"
-# Timeout 60000ms at p2p.spec.ts:48 (page B never 'online'). Retry passed relay-mesh.
-```
-Zero relay/player peers advertised — test relay (hardcoded port 14001, BUG-16) possibly failed to start/race on a loaded host, or bootstrap dial to `127.0.0.1:14001` missed listen readiness. **Fix direction:** port `0` for `p2p.spec` relay (BUG-16 one-liner), surface relay-start errors into test output, consider retry-on-connecting:0 in harness (not product code).
-
-### BUG-27 (P2, new framing of BUG-25) — `:8451` advertises different CID than brief/latest pin; builds not reproducible
-```bash
-curl -sk https://skyloft.tailb6874b.ts.net:8451/bootstrap.json
-# → commit=f525c6f, latestCid=bafybeif6hcm537wtkkz7gf3d6gfqrhdinbqw4i3bd3bynunxtnlmlzbks4,
-#   updatedAt 2026-12-14T11:32:52Z, still contains dead tailscaleWssMultiaddr :8453 (404)
-curl -sk http://127.0.0.1:8181/ipfs/bafybeigu5237gsocs55q7awieqibj5pzbc4c5jos46bxdvhvh7qgyrdgxq/index.html
-# → index-ClpvKszF.js (matches fresh 002970d build exactly)
-git diff --stat 002970d f525c6f   # only MEMORY.md, ROADMAP.md, tests/* — zero src/
-```
-Player impact: anyone following `:8451` gets `f525c6f` build (functionally same source) while brief/QA pin is `002970d` build — source-of-truth pointer drift, plus dead `:8453` field (BUG-24). **Fix:** republish `:8451/bootstrap.json` from the intended latest pin (or pin `f525c6f` and update brief), drop `tailscaleWssMultiaddr`, and note chunk-hash non-reproducibility (same source → different `index-*.js` hash across builds is expected with content hashing only if source/deps differ; here deps identical so investigate build determinism — e.g. build-time stamps/env in chunks).
-
-### BUG-16 residual (P2) — `p2p.spec.ts:13` hard-codes relay port 14001
-```bash
-grep -n "14001" tests/p2p.spec.ts   # → 13: relay = await startTestRelay(14001);
-```
-All other specs/relay default use port `0`; playwright preview port is now probed. One-liner: `startTestRelay()`.
+### GAP-1 (P1) — direct `webrtc` upgrade through production Kubo unproven/unasserted
+`p2p.spec` proves direct upgrade via test relay; `prod-kubo.spec` proves mesh through Kubo but never asserts a `/webrtc` transport between the two browser peers (only bootstrap transport to Kubo). Prod path may be relay/gossip-only today. **Fix:** add direct-transport assertion to `prod-kubo.spec` (poll `p2p-status` transports for `webrtc` on at least one peer, generous timeout, trace dump on failure like `p2p.spec`).
 
 ## Prioritized Fixes for the Builder
-1. **P0 BUG-2:** make the bitswap spec fail-fast-diagnosable (abort-engagement assertion, in-browser want/send logs dumped at timeout), then fix root-want delivery A→B. Keep spec strict; pin-failure currently `test.skip`s — make it a failure in CI.
-2. **P0 BUG-12:** prove/fix direct `webrtc` upgrade; add direct-transport assertion to `prod-kubo.spec.ts` so the production path's transport mix is known.
-3. **P1 BUG-26:** `p2p.spec` relay port `0` + relay-start error surfacing (also closes BUG-16).
-4. **P2 BUG-27/24 (host-side):** republish `:8451/bootstrap.json` for the intended latest CID, remove dead `:8453` WSS field, investigate chunk-hash reproducibility.
-5. **P3 visuals:** closer/ortho-like framing (tank ~15% frame height), wall corner radius up / darker gray vs floor, wire or delete unused `MINIMAP_*_COLOR` constants, quieter nameplates.
-6. **Watch:** prod zero-console gate green; QUIC noise absent. Keep strict.
+1. **P1 BUG-28:** reproduce HTTPS player-count lag with trace dump; make roster the single source for pill count.
+2. **P1 GAP-1:** prove direct `webrtc` on prod-Kubo path in spec.
+3. **P2 BUG-24:** settle `:8453` — re-add everywhere or remove host field; fix stale notes.
+4. **P3 visuals:** keep (camera-size nit is by-design per directive); no action unless human reopens.
+5. **Watch:** BUG-2/BUD-12 fixes are live-proven — keep bitswap + p2p specs strict and in CI so regressions surface immediately.
 
 ## Human Requests
-- Power on `hyrulecastle` (or confirm schedule) to re-enable cross-host verification — skipped this run ×2 SSH timeouts.
-- Host-side: republish `https://skyloft.tailb6874b.ts.net:8451/bootstrap.json` to the intended latest CID and drop the dead `:8453` `tailscaleWssMultiaddr` (BUG-24/27); confirm whether canonical latest is `bafybeigu523…` (`002970d`) or `bafybeif6hcm…` (`f525c6f`).
-- Confirm durable `tank2tank-pubsub-forward.service` (Kubo pubsub forwarding) is enabled at boot on skyloft — `pubsub/ls` showed both topics live this run, but production P2P depends on it staying up.
-- (No NixOS changes made by QA; snippet-level only if the above need host changes.)
+- Power on `hyrulecastle` to re-enable cross-host verification — skipped this run (SSH timeout ×2). Cross-host is the only unproven matrix cell.
+- Decide `:8453` fate (BUG-24): host endpoint is live (101 on upgrade); either confirm it should return to all bootstrap sources as zero-expiry fallback, or remove `tailscaleWssMultiaddr` from `:8451/bootstrap.json`.
+- Confirm durable `tank2tank-pubsub-forward.service` remains enabled at boot on skyloft (prod mesh depends on it; was live during this audit).
+- (No NixOS changes made by QA.)

@@ -32,6 +32,7 @@ describe('message codec', () => {
       state({}),
       { kind: 'fire' as const, peerId: 'p', name: 'A', seq: 2, t: 1, from: { x: 1, y: 2, z: 3 }, dir: { x: 0, y: 0, z: -1 } },
       { kind: 'hit' as const, victim: 'v', shooter: 's', shooterName: 'S', damage: 34 },
+      { kind: 'hit' as const, victim: 'v', shooter: 's', shooterName: 'S', damage: 34, seq: 9 },
       { kind: 'bye' as const, peerId: 'p' },
     ];
     for (const m of msgs) expect(decodeMessage(encodeMessage(m))).toEqual(m);
@@ -58,6 +59,14 @@ describe('message codec', () => {
     expect(hit({ damage: '34' })).toBeNull();
     expect(hit({ victim: '' })).toBeNull();
     expect(hit({ victim: 123 })).toBeNull();
+    // #29953665: `seq` is optional (legacy claims omit it) but when
+    // present must be a finite shot counter — a garbage seq would
+    // poison the claim-dedup keyspace (NaN never collides, Infinity
+    // collides across unrelated shots).
+    expect(hit({ seq: 9 })).not.toBeNull();
+    expect(hit({ seq: -1 })).toBeNull();
+    expect(hit({ seq: '9' })).toBeNull();
+    expect(hit({ seq: null })).toBeNull();
     expect(hit({ shooter: undefined })).toBeNull();
     expect(hit({ shooterName: 7 })).toBeNull();
     // Infinity damage arrives as 1e999 in JSON text (JSON.stringify would null it)

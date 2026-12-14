@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap, type FireSeqTracker } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -147,6 +147,63 @@ describe('claimFireSeq (#29953663 duplicate-fire dedup)', () => {
     // (accepted residual: a >cap-late duplicate's shell is long expired)
     expect(claimFireSeq(seen, BARE, MAX_REMEMBERED_FIRE_SEQS_PER_PEER + 5)).toBe(false);
     expect(claimFireSeq(seen, BARE, 1)).toBe(true);
+  });
+});
+
+// #29953665: the hit-CLAIM leg had no dedup while the fire leg did
+// (#29953663) — one shot's claim delivered over both the direct and
+// relay legs applied 2xSHELL_DAMAGE on the victim (100 -> 32,
+// live-proven in tests/p2p.spec.ts). Claims carry the shot seq;
+// claimHitSeq is the boundary dedup keyed by (shooter, victim, seq).
+describe('claimHitSeq (#29953665 duplicate-hit-claim dedup)', () => {
+  const SHOOTER = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const VICTIM = '12D3KooWQ9fGcS3xV5mN7pR2tY8wZ4aB6cD1eF3gH5jK7mN9pQ2rS4tU';
+  const OTHER_VICTIM = '12D3KooWOtherVictimForTestsOnly000000000000000000000002';
+
+  it('first delivery claims; exact duplicate dropped, distinct seqs admitted', () => {
+    const seen: HitSeqTracker = new Map();
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, 7)).toBe(true);
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, 7)).toBe(false); // relay-leg re-delivery of the same claim
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, 8)).toBe(true); // next legitimate shot's claim
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, 8)).toBe(false);
+  });
+
+  it('admits a distinct seq out of order and separates victims/shooters', () => {
+    const seen: HitSeqTracker = new Map();
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, 10)).toBe(true);
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, 9)).toBe(true); // late-arriving distinct shot
+    expect(claimHitSeq(seen, SHOOTER, OTHER_VICTIM, 10)).toBe(true); // different victim, same seq: distinct claim
+    expect(claimHitSeq(seen, VICTIM, SHOOTER, 10)).toBe(true); // reversed roles: distinct claim
+  });
+
+  it('legacy unstamped claims (seq undefined) stay admitted, stamped dups still drop', () => {
+    const seen: HitSeqTracker = new Map();
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, undefined)).toBe(true);
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, undefined)).toBe(true); // no identity to dedup on
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, 3)).toBe(true);
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, 3)).toBe(false);
+  });
+
+  it('canonicalises ids (CID-form duplicate still dedupes) and fails closed on garbage', () => {
+    const seen: HitSeqTracker = new Map();
+    const cidForm = CID.createV1(0x72, peerIdFromString(SHOOTER).toMultihash()).toString();
+    expect(claimHitSeq(seen, cidForm, VICTIM, 3)).toBe(true);
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, 3)).toBe(false);
+    expect(claimHitSeq(seen, '', VICTIM, 4)).toBe(false);
+    expect(claimHitSeq(seen, SHOOTER, '', 4)).toBe(false);
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, NaN)).toBe(false);
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, Infinity)).toBe(false);
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, 4)).toBe(true); // garbage never claimed the slot
+  });
+
+  it('bounds remembered seqs per (shooter,victim) pair', () => {
+    const seen: HitSeqTracker = new Map();
+    for (let s = 1; s <= MAX_REMEMBERED_FIRE_SEQS_PER_PEER + 3; s++) {
+      expect(claimHitSeq(seen, SHOOTER, VICTIM, s)).toBe(true);
+    }
+    const key = `${canonicalPeerId(SHOOTER)}\u0000${canonicalPeerId(VICTIM)}`;
+    expect(seen.get(key)?.size).toBe(MAX_REMEMBERED_FIRE_SEQS_PER_PEER);
+    expect(claimHitSeq(seen, SHOOTER, VICTIM, MAX_REMEMBERED_FIRE_SEQS_PER_PEER + 3)).toBe(false);
   });
 });
 

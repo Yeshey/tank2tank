@@ -407,6 +407,52 @@ export const MAX_REMEMBERED_FIRE_SEQS_PER_PEER = 2048;
  * `state`. Pure + unit-tested; the tracker lives in the message
  * handler closure.
  */
+/** Admitted (shooter, seq) `hit`-claim pairs per victim — see
+ *  claimHitSeq. Keyed by shooter because every claim for the same
+ *  shot names the same shooter; the victim component separates
+ *  claims a shooter legitimately lands on different victims with
+ *  (impossible for one seq — one shell, one impact — but the
+ *  composite key costs nothing and keeps the dedup exact). */
+export type HitSeqTracker = Map<string, Set<string>>;
+
+/**
+ * Duplicate-`hit`-claim admission (#29953665): the claim leg had NO
+ * dedup while the `fire` leg did (#29953663) — a claim is published
+ * by the shooter's sim, can arrive over BOTH the direct WebRTC leg
+ * and the relay leg (gossipsub has no exactly-once delivery), and
+ * the victim applies damage per delivery. One trigger pull dealing
+ * 2xSHOT_DAMAGE was live-proven in tests/p2p.spec.ts (victim hp
+ * 100 -> 32, BUG-32 symptom class through the CLAIM leg instead of
+ *  the local-sim leg). Claims now carry the shot's `seq` (the
+ *  publisher's shellId, stamped at the impact site in GameScene);
+ *  first delivery of (`shooter`, `victim`, `seq`) wins, exact
+ *  repeats drop. Legacy claims without a seq stay admitted (wire
+ *  back-compat; only current publishers stamp it). Pure +
+ *  unit-tested; tracker lives in the message-handler closure,
+ *  bounded like claimFireSeq (oldest evicted past the cap).
+ */
+export function claimHitSeq(tracker: HitSeqTracker, shooter: string, victim: string, seq: number | undefined): boolean {
+  if (seq === undefined) return true; // legacy unstamped claim: admitted as before
+  if (!Number.isFinite(seq)) return false;
+  const s = canonicalPeerId(shooter);
+  const v = canonicalPeerId(victim);
+  if (!s || !v) return false;
+  const key = `${s}\u0000${v}`;
+  let seen = tracker.get(key);
+  if (!seen) {
+    seen = new Set();
+    tracker.set(key, seen);
+  }
+  if (seen.has(String(seq))) return false;
+  seen.add(String(seq));
+  while (seen.size > MAX_REMEMBERED_FIRE_SEQS_PER_PEER) {
+    const oldest = seen.values().next().value;
+    if (oldest === undefined) break;
+    seen.delete(oldest);
+  }
+  return true;
+}
+
 export function claimFireSeq(tracker: FireSeqTracker, peerId: string, seq: number): boolean {
   const id = canonicalPeerId(peerId);
   if (!id || !Number.isFinite(seq)) return false;
@@ -808,6 +854,9 @@ export function createNetClient(
   // already delivered to the app — see claimFireSeq. Lives for the
   // client session; entries are tiny (one number per peer).
   const admittedFireSeqs: FireSeqTracker = new Map();
+  // Duplicate-`hit`-claim dedup (#29953665): (shooter, victim, seq)
+  // pairs already delivered — see claimHitSeq.
+  const admittedHitSeqs: HitSeqTracker = new Map();
   const canonSet = (ids: Iterable<string>) => new Set(canonicalPeerIdSet(ids));
   const canonicalPeerIdSet = (ids: Iterable<string>) => {
     const out = new Set<string>();
@@ -1267,6 +1316,12 @@ export function createNetClient(
         // per duplicate. Claim the publisher's monotonic seq here,
         // at the boundary, before the app spawns anything.
         if (bound.msg.kind === 'fire' && !claimFireSeq(admittedFireSeqs, bound.msg.peerId, bound.msg.seq)) return;
+        // Duplicate-`hit`-claim drop (#29953665): the same claim can
+        // arrive over the direct leg and the relay leg; the victim
+        // applies damage per delivery, so one shot dealt 2x damage
+        // (100 -> 32, live-proven). Claim-at-boundary, before the
+        // app's damage handler ever sees it.
+        if (bound.msg.kind === 'hit' && !claimHitSeq(admittedHitSeqs, bound.msg.shooter, bound.msg.victim, bound.msg.seq)) return;
         // Research P0-3: `state` proves the sender is a live player
         // (signed peerId) — a race-free trigger for the direct WebRTC
         // upgrade, unlike the one-shot peer:discovery event. Only an

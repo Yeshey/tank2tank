@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -58,6 +58,10 @@ const pill: React.CSSProperties = {
  *  name/status badge (TL), health+reload (BL), scoreboard (TR), kill feed. */
 export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, touchLayout = false, touchCss }: HudProps) {
   const css = touchCss ?? touchLayoutCss();
+  // BUG-34 hint (see pill below): computed once per render; eligible only on a node-start listen failure whose named capability is absent here.
+  const errorExcerpt = netStatus?.state === 'error' ? (touchLayout ? netErrorTouchText(netStatus.error) : netErrorDisplayText(netStatus.error)) : '';
+  const errorHint = netStatus?.state === 'error' ? netErrorHintText(netStatus.error, undefined, touchLayout) : '';
+  const showErrorHint = errorHint !== '' && errorHint !== errorExcerpt;
   const reloadPct = Math.max(0, Math.min(1, 1 - cooldownLeft / FIRE_COOLDOWN));
 
   // Centre-notice fade driver. Bursts/treads fade via useFrame; this DOM
@@ -252,6 +256,17 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
               full text stays hover-accessible via the pill title. */}
           {netStatus.state === 'error' && (touchLayout ? netErrorTouchText(netStatus.error) : netErrorDisplayText(netStatus.error)) && (
             <span data-testid="p2p-error" title={netStatus.error} style={{ color: STATUS_ERROR_TEXT_COLOR, overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flex: '0 1 auto' }}>{touchLayout ? netErrorTouchText(netStatus.error) : netErrorDisplayText(netStatus.error)}</span>
+          )}
+          {/* Node-start capability hint (BUG-34 Lane-1 half): only when
+              the error is the unsupported-listen start failure AND the
+              named capability is genuinely absent here — the pure
+              netErrorHintText decides (omitted caps = real globals).
+              For every other error it falls back to the capped excerpt
+              above, so this span renders ONLY the named-capability
+              remedy (hence the not-equal guard), inline in the pill —
+              no new box, so measured pill geometry cannot regress. */}
+          {showErrorHint && (
+            <span data-testid="p2p-error-hint" title={netStatus.error} style={{ color: STATUS_ERROR_TEXT_COLOR, overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flex: '0 1 auto' }}>{errorHint}</span>
           )}
         </div>
       )}

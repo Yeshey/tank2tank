@@ -1913,3 +1913,78 @@ for (const cfg of [
     });
   });
 }
+
+// BUG-34 hint on touch (Lane-1 half): with WebTransport deleted (the
+// Safari-class condition) a node-start UnsupportedListenAddressesError
+// must render the named-capability remedy in the pill, the pill must
+// fit the viewport, and the HUD must stay non-overlapping. The pill
+// keeps its 42vw touch cap; the hint truncates inside it (full text in
+// `title`). Negative control: hint span removed -> the poll times out.
+for (const cfg of [
+  { name: '390x844', width: 390, height: 844, shot: 'test-results/mobile-bug34hint-390x844.png' },
+  { name: '844x390', width: 844, height: 390, shot: 'test-results/mobile-bug34hint-844x390.png' },
+]) {
+  test.describe(`mobile bug34 hint ${cfg.name}`, () => {
+    test.use({ viewport: { width: cfg.width, height: cfg.height }, hasTouch: true, isMobile: true });
+
+    test(`mobile ${cfg.name}: node-start WT error shows capability hint, HUD clear`, async ({ page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+      page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+
+      await page.addInitScript(() => {
+        const g = globalThis as unknown as Record<string, unknown>;
+        delete g['WebTransport'];
+      });
+      await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+      await page.getByPlaceholder('Tank Commander').fill('HintTank');
+      await page.getByRole('button', { name: 'Start Game' }).tap();
+      await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+      await expect.poll(async () => page.evaluate(() =>
+        typeof (window as unknown as { __tank2tankInjectNetError?: unknown }).__tank2tankInjectNetError === 'function'),
+        { timeout: 30_000 }).toBe(true);
+
+      const wtStartErr =
+        'UnsupportedListenAddressesError: Some configured addresses failed to be listened on: [/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiBAbidjW3wXQjK7ih4wZ7bKcl/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ/p2p-circuit]';
+      let hintText = '';
+      await expect.poll(async () => {
+        await page.evaluate((m) => {
+          const w = window as unknown as { __tank2tankInjectNetError?: (x: string | null) => boolean };
+          w.__tank2tankInjectNetError?.(m);
+        }, wtStartErr);
+        hintText = (await page.evaluate(() =>
+          document.querySelector('[data-testid="p2p-error-hint"]')?.textContent ?? '')) ?? '';
+        return hintText.length;
+      }, { timeout: 30_000, message: () => 'p2p-error-hint never rendered on touch with WebTransport absent' }).toBeGreaterThan(0);
+      expect(hintText).toContain('WebTransport');
+      expect(hintText).toContain('Safari');
+      expect(hintText).not.toContain('brave://');
+
+      // Let the 3D scene actually render BEFORE the geometry/screenshot
+      // reads (the Suspense 'Loading 3D Scene...' fallback passes DOM
+      // asserts while showing a white page — #29953652 lesson; the first
+      // 390x844 capture here caught exactly that).
+      await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+      await page.waitForTimeout(1200);
+      // Geometry: hinted pill fits the viewport + HUD non-overlap, read
+      // in the same moment as a fresh inject (the live poll clears the
+      // error state within ~a second).
+      await page.evaluate((m) => {
+        const w = window as unknown as { __tank2tankInjectNetError?: (x: string | null) => boolean };
+        w.__tank2tankInjectNetError?.(m);
+      }, wtStartErr);
+      const fit = await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="p2p-pill"]')?.getBoundingClientRect() ?? null;
+        return el ? { left: el.left, right: el.right, width: el.width } : null;
+      });
+      expect(fit, 'p2p pill missing under hint').not.toBeNull();
+      expect(fit!.left, `hinted pill left ${fit!.left.toFixed(0)} off-viewport (${cfg.width})`).toBeGreaterThanOrEqual(0);
+      expect(fit!.right, `hinted pill right ${fit!.right.toFixed(0)} off-viewport (${cfg.width})`).toBeLessThanOrEqual(cfg.width);
+      await expectNonOverlappingHud(page, cfg.width, cfg.height);
+      await page.screenshot({ path: cfg.shot });
+      const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+      expect(real, real.join('\n')).toEqual([]);
+    });
+  });
+}

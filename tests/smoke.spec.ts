@@ -488,6 +488,54 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   await expect.poll(async () => localRow.getAttribute('data-hp'), { timeout: 15_000 }).toBe('66');
   expect(await localRow.getAttribute('data-hp'), 'BUG-32: one remote hit must deal exactly SHELL_DAMAGE (100 -> 66)').toBe('66');
 
+  // BUG-34 hint (Lane-1 half of the Safari fix): a node-start
+  // UnsupportedListenAddressesError naming a WebTransport listen must
+  // render the named-capability remedy in the pill — ONLY when
+  // WebTransport is genuinely absent. The first leg runs in this
+  // normal Chromium (WT present): the hint must NOT appear (excerpt
+  // only). The second leg deletes the global and re-injects: the
+  // hint must appear. NOTE: `globalThis.WebTransport` is read by the
+  // pure helper at render time, so the delete takes effect live.
+  await expect.poll(async () => page.evaluate(() =>
+    typeof (window as unknown as { __tank2tankInjectNetError?: unknown }).__tank2tankInjectNetError === 'function'),
+    { timeout: 30_000 }).toBe(true);
+  const wtStartErr =
+    'UnsupportedListenAddressesError: Some configured addresses failed to be listened on: [/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiBAbidjW3wXQjK7ih4wZ7bKcl/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ/p2p-circuit]';
+  const injectErr = (msg: string) => page.evaluate((m) => {
+    const w = window as unknown as { __tank2tankInjectNetError?: (x: string | null) => boolean };
+    w.__tank2tankInjectNetError?.(m);
+  }, msg);
+  // Chromium here HAS WebTransport: poll-inject until the excerpt
+  // renders, asserting the hint never shows alongside it.
+  let sawHintWithWt = false;
+  await expect.poll(async () => {
+    await injectErr(wtStartErr);
+    const read = await page.evaluate(() => ({
+      excerpt: document.querySelector('[data-testid="p2p-error"]')?.textContent ?? '',
+      hint: document.querySelector('[data-testid="p2p-error-hint"]')?.textContent ?? '',
+    }));
+    if (read.hint) sawHintWithWt = true;
+    return read.excerpt.length;
+  }, { timeout: 30_000 }).toBeGreaterThan(0);
+  expect(sawHintWithWt, 'hint shown although WebTransport is present in this browser (must name the ACTUALLY-missing capability only)').toBe(false);
+  expect(await page.getByTestId('p2p-error-hint').count(), 'hint must be absent with WebTransport present').toBe(0);
+  // Safari-class proxy: delete the global, re-inject the SAME error.
+  await page.evaluate(() => {
+    const g = globalThis as unknown as Record<string, unknown>;
+    delete g['WebTransport'];
+  });
+  let hintText = '';
+  await expect.poll(async () => {
+    await injectErr(wtStartErr);
+    hintText = (await page.evaluate(() =>
+      document.querySelector('[data-testid="p2p-error-hint"]')?.textContent ?? '')) ?? '';
+    return hintText.length;
+  }, { timeout: 30_000, message: () => 'p2p-error-hint never rendered with WebTransport absent' }).toBeGreaterThan(0);
+  expect(hintText).toContain('WebTransport');
+  expect(hintText).toContain('Safari');
+  expect(hintText).not.toContain('brave://');
+  await page.screenshot({ path: 'docs/screenshots/bug34-hint.png' });
+
   mkdirSync('docs/screenshots', { recursive: true });
   await page.screenshot({ path: 'docs/screenshots/latest.png' });
 

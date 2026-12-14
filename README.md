@@ -163,6 +163,24 @@ libp2p node).
   (auto-falls back to skyloft under flock). Real cross-NAT second browser
   peer for skyloft ↔ castle P2P tests — skip gracefully if unreachable.
 
+## Browser support
+
+Works **out of the box, no flags to flip**, in current default
+browsers: Chrome / Edge / Brave / Opera / Samsung Internet (desktop
+and Android), Firefox ≥114 (desktop and Android), and Safari ≥26.4.
+WebTransport ships default-on in all of those; no `brave://flags` /
+`chrome://flags` experiment is needed or recommended — Brave inherits
+Chromium defaults and simply has the WebTransport API.
+
+Older Safari / iOS (pre-26.4) has **no WebTransport API at all**, and
+there is no setting that adds it: **update the OS/browser**. On such a
+browser the game still starts where it can (the node falls back to
+the zero-expiry `:8453` WSS bootstrap + WebRTC relaying); only if the
+libp2p node itself fails to start does the in-game P2P pill show a
+hint naming the actually-missing capability (e.g. "This browser lacks
+WebTransport — update your browser/OS") — it appears only on that
+start failure, never on ordinary connection retries.
+
 ## Troubleshooting
 
 - **`Timed out waiting from config.webServer`** — `dist/` missing or

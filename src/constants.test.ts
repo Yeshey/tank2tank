@@ -1550,6 +1550,54 @@ describe('netErrorTouchText (tight touch cap, measured 844x390 overlap at 80 #29
   });
 });
 
+describe('netErrorHintText (BUG-34 node-start capability hint, Lane-1 half)', () => {
+  const START_WT =
+    'UnsupportedListenAddressesError: Some configured addresses failed to be listened on: [/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiBAbidjW3wXQjK7ih4wZ7bKcl/src/components/ui/Hud.tsx, /ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiBAbidjW3wXQjK7ih4wZ7bKcl/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ/p2p-circuit]';
+  const START_RTC =
+    'UnsupportedListenAddressesError: Some configured addresses failed to be listened on: [/webrtc]';
+  it('names the actually-missing capability only on the node-start listen failure, with the update remedy and no flag recipe', async () => {
+    const { netErrorHintText, NET_ERROR_UNSUPPORTED_HINT } = await import('./constants');
+    // WT absent + WT listen failure -> the named-capability remedy
+    const hint = netErrorHintText(START_WT, { webTransport: false, rtcPeerConnection: true });
+    expect(hint).toBe(NET_ERROR_UNSUPPORTED_HINT);
+    expect(hint).toContain('WebTransport');
+    expect(hint).toContain('Safari');
+    expect(hint).toContain('flag');
+    expect(hint).not.toContain('brave://');
+    expect(hint).not.toContain('chrome://');
+    // same error, capability PRESENT (Chromium transient) -> plain capped excerpt, no remedy
+    expect(netErrorHintText(START_WT, { webTransport: true, rtcPeerConnection: true })).not.toBe(NET_ERROR_UNSUPPORTED_HINT);
+    expect(netErrorHintText(START_WT, { webTransport: true, rtcPeerConnection: true })).toBe(netErrorHintText(START_WT, { webTransport: true, rtcPeerConnection: true }, false));
+    // RTC absent + RTC-only listen failure -> WebRTC remedy
+    expect(netErrorHintText(START_RTC, { webTransport: true, rtcPeerConnection: false })).toContain('WebRTC');
+    expect(netErrorHintText(START_RTC, { webTransport: true, rtcPeerConnection: false })).toContain('RTCPeerConnection');
+    // omitted caps read real globals: vitest/Node has no WebTransport global -> Safari-class hint
+    expect(netErrorHintText(START_WT)).toBe(NET_ERROR_UNSUPPORTED_HINT);
+  });
+  it('non-start errors always fall back to the capped excerpt (80 desktop / 18 touch); invalid reads empty', async () => {
+    const { netErrorHintText, netErrorDisplayText, netErrorTouchText } = await import('./constants');
+    const dial = 'bootstrap dial failed: ' + '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ '.repeat(3);
+    expect(netErrorHintText(dial, { webTransport: false })).toBe(netErrorDisplayText(dial));
+    expect(netErrorHintText(dial, { webTransport: false }).length).toBeLessThanOrEqual(80);
+    expect(netErrorHintText(dial, { webTransport: false }, true)).toBe(netErrorTouchText(dial));
+    expect(netErrorHintText(dial, { webTransport: false }, true).length).toBeLessThanOrEqual(18);
+    // even a WebTransport-mentioning DIAL error is not a start failure
+    expect(netErrorHintText('bootstrap dial failed: /webtransport/certhash/x', { webTransport: false })).toContain('bootstrap dial failed');
+    for (const bad of [undefined, null, '', '   ']) expect(netErrorHintText(bad, { webTransport: false })).toBe('');
+  });
+  it('source guard: Hud renders the hint span only when it differs from the excerpt; README carries the browser matrix', async () => {
+    const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
+    expect(hud).toContain('netErrorHintText');
+    expect(hud).toContain('data-testid="p2p-error-hint"');
+    expect(hud).toContain('errorHint !== errorExcerpt');
+    const readme = readFileSync(resolve(process.cwd(), 'README.md'), 'utf8');
+    expect(readme).toContain('Browser support');
+    expect(readme).toContain('Safari');
+    expect(readme).toContain('26.4');
+    expect(readme).toContain('no flags to flip'); // works-by-default; the only flags mention is the negation
+  });
+});
+
 describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () => {
   it('hold is on iff at least one pointer is held; releasing one of two keeps firing', () => {
     const held = new Set<number>();

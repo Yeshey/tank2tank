@@ -1796,6 +1796,56 @@ export function netErrorTouchText(error: string | null | undefined): string {
   return `${trimmed.slice(0, NET_ERROR_TOUCH_MAX_CHARS - 1)}…`;
 }
 
+/** Node-start failure hint for the P2P pill (human directive
+ *  2026-12-14 ~20:25 CET, Lane-1 half of the BUG-34 fix — L0 made the
+ *  node start WSS-only on no-WebTransport browsers; this names the
+ *  detected gap when a start error still reaches the pill).
+ *  `client.start().catch` surfaces libp2p node-start failures as the
+ *  raw transport-manager message (e.g. `UnsupportedListenAddressesError:
+ *  … /webtransport/…/p2p-circuit`), which tells a phone player
+ *  nothing actionable. Rules:
+ *  - the hint fires ONLY when the error names the unsupported-listen
+ *    failure (the node-never-started shape) AND the corresponding
+ *    capability global is actually absent in THIS browser — it names
+ *    that missing capability (`WebTransport` / `RTCPeerConnection`)
+ *    and the remedy (update the browser/OS; on older Safari/iOS no
+ *    flag adds WebTransport) — never a generic flag recipe;
+ *  - if the capability is present (e.g. the error is a transient
+ *    listen failure on Chromium with WebTransport), or any other
+ *    error (bootstrap dial, webrtc upgrade) arrives, the hint is a
+ *    plain excerpt of the capped error text — the 80/18-char caps
+ *    above are reused so the pill can never grow past its measured
+ *    geometry via this path.
+ *  Pure: invalid input reads as '' (never renders 'undefined').
+ *  `caps` mirrors netClient's capability probe shape; omitting it
+ *  reads the real globals (Node/vitest: no WebTransport global). */
+export interface NetErrorCaps { webTransport?: boolean; rtcPeerConnection?: boolean }
+export const NET_ERROR_UNSUPPORTED_HINT =
+  'This browser lacks WebTransport — update your browser/OS (older Safari/iOS has no flag for it).';
+export function netErrorHintText(
+  error: string | null | undefined,
+  caps?: NetErrorCaps,
+  touch = false,
+): string {
+  if (typeof error !== 'string' || error.trim().length === 0) return '';
+  const c = caps ?? {
+    webTransport: (globalThis as { WebTransport?: unknown }).WebTransport != null,
+    rtcPeerConnection: (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection != null,
+  };
+  const mentionsListenFail = /UnsupportedListenAddressesError/i.test(error);
+  const mentionsWebTransport = /webtransport/i.test(error);
+  const mentionsWebRtc = /webrtc/i.test(error);
+  // Node-start failed because the only configured listen needs a
+  // capability this browser does not have: name THAT capability.
+  if (mentionsListenFail && mentionsWebTransport && c.webTransport === false) {
+    return NET_ERROR_UNSUPPORTED_HINT;
+  }
+  if (mentionsListenFail && mentionsWebRtc && !mentionsWebTransport && c.rtcPeerConnection === false) {
+    return 'This browser lacks WebRTC (RTCPeerConnection) — update your browser/OS.';
+  }
+  return touch ? netErrorTouchText(error) : netErrorDisplayText(error);
+}
+
 interface IpfsHudSummary {
   /** full desktop wording, e.g. `IPFS seeding · served 12 · fetched 3 · bafybeig5t…9f3a` */
   text: string;

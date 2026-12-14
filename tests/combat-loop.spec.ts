@@ -199,25 +199,55 @@ test('hit -> kill -> respawn against the training dummy, zero page errors', asyn
   await expect(dummyRow).toHaveAttribute('data-alive', '1');
 
   // ---- Kill: keep firing until the dummy dies ----
-  // 90s: under host load the aim converges slowly (camera pan chase +
-  // turret swing at SwiftShader rates); the loop is the retry.
+  // Race (proven by failure @load-13): RESPAWN_DELAY=2.5s is SHORTER
+  // than one full fireAtDummy cycle (~4s), so a kill can land and the
+  // dummy respawn UNSEEN between loop-top checks — worst case we then
+  // observe alive=0, poll data-hp with the 5s default, and read 100
+  // (already respawned). Aim is converged by now (tank, camera pan and
+  // turret all settled; dummy parked), so quick shots + 250ms polls of
+  // alive/kills between bursts catch the 2.5s dead window. The kills
+  // counter increment is the persistent backstop record of the kill.
+  const localRow = page.locator('[data-testid="scoreboard"] [data-player="QA Tank"]');
+  const killsBefore = Number(await localRow.getAttribute('data-kills'));
+  const quickFireAtDummy = async () => {
+    const px = await projectDummy();
+    if (!px) return false;
+    await page.mouse.move(px.x, px.y);
+    await page.waitForTimeout(400);
+    const steady = await projectDummy();
+    if (steady) await page.mouse.move(steady.x, steady.y);
+    await page.waitForTimeout(150);
+    await page.mouse.down();
+    await page.waitForTimeout(100);
+    await page.mouse.up();
+    return true;
+  };
+  let observedDead = false;
   const killDeadline = Date.now() + 90_000;
-  while (Date.now() < killDeadline) {
-    if ((await dummyRow.getAttribute('data-alive')) === '0') break;
-    await fireAtDummy();
-    await page.waitForTimeout(700);
+  while (!observedDead && Date.now() < killDeadline) {
+    await quickFireAtDummy();
+    for (let i = 0; i < 6 && !observedDead; i++) {
+      if ((await dummyRow.getAttribute('data-alive')) === '0') observedDead = true;
+      else if (Number(await localRow.getAttribute('data-kills')) > killsBefore) observedDead = true;
+      else await page.waitForTimeout(250);
+    }
   }
-  await expect(dummyRow, 'dummy never died after repeated aimed hits').toHaveAttribute('data-alive', '0', { timeout: 10_000 });
-  await expect(dummyRow).toHaveAttribute('data-hp', '0');
+  expect(observedDead, 'dummy never died after repeated aimed hits').toBe(true);
+  // data-hp=0 only holds inside the 2.5s dead window (same state
+  // transition as alive=0 in damageFighter); if detection lagged past
+  // respawn the kills-counter path above already proved the kill and
+  // the respawn assertions below cover the rest.
+  if ((await dummyRow.getAttribute('data-alive')) === '0') {
+    await expect(dummyRow).toHaveAttribute('data-hp', '0', { timeout: 2_000 });
+  }
   // Kill-feed line lives KILL_FEED_LIFE_SECONDS=5s only — assert NOW
   // before any respawn wait eats it (first green-ish run lost it).
   await expect(page.getByTestId('kill-feed-line').first()).toContainText('destroyed', { timeout: 5_000 });
-  const localRow = page.locator('[data-testid="scoreboard"] [data-player="QA Tank"]');
-  // ≥1, not exactly 1: burst fire at the weapon cadence can land the
-  // killing shell after the respawn tick if the loop was mid-burst.
+  // ≥ killsBefore+1, not exactly 1: burst fire at the weapon cadence
+  // can land a further killing shell on the respawned dummy.
   await expect
     .poll(async () => Number(await localRow.getAttribute('data-kills')), { timeout: 10_000 })
-    .toBeGreaterThanOrEqual(1);
+    .toBeGreaterThanOrEqual(killsBefore + 1);
 
   // ---- Respawn: alive again at full HP under the same identity ----
   await expect(dummyRow, 'dummy never respawned at full HP').toHaveAttribute('data-alive', '1', { timeout: 15_000 });

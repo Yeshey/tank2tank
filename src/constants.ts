@@ -10,6 +10,19 @@ export const USE_ASPECT_RATIO_FOR_PAN = true; // NEW: Set to false to ignore asp
 export const PHYSICS_GROUND_SIDE_LENGTH = 10000; // e.g., 10km
 export const RAYCAST_PLANE_SIDE_LENGTH = 10000; // e.g., 10km, can be same or larger than physics
 
+// Floor grid (InfiniteGridHelper sizes): maze CELLs are 6u wide
+// (src/lib/maze.ts), so the REAL cell edges must be the major lines
+// (size2 = 6u) and the minor grid subdivides each cell into 4 tiles
+// (size1 = 1.5u) — the reference floor's fine light tiles. The old
+// (2u, 12u) pairing put major lines every TWO cells and left the fine
+// grid near-invisible (QA P3 @0c27431). Kept as literals here (not an
+// import of CELL) so constants stays dependency-free; the unit test
+// pins the 4-tiles-per-cell relationship against maze.CELL directly.
+export const GRID_MINOR_SIZE = 1.5; // world units between fine floor-tile lines
+export const GRID_MAJOR_SIZE = 6; // world units between major lines (= one maze cell)
+export const GRID_COLOR = 0xd3d8de; // faint light-gray (QA BUG-7)
+export const GRID_FADE_DISTANCE = 140; // shader fade-to-transparent range
+
 // =====================================================================
 // Tank Visual Dimensions
 // =====================================================================

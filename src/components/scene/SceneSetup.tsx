@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import * as THREE from 'three';
 import { InfiniteGridHelper } from '../../helpers/InfiniteGridHelper'; // ADJUST PATH AS NEEDED
-import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect, cameraOffsetForAspect } from '../../constants';
+import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect, cameraOffsetForAspect, GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE } from '../../constants';
 import type { TankRef } from '../game/Tank';
 
 // --- tankRef is optional: when wired, the studio sun follows the tank ---
@@ -55,8 +55,11 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
             // ... Grid helper creation ...
             // QA BUG-7: reference grid is faint light-gray — lighter colour
             // (#d3d8de vs bluer/heavier #c4c9d1) so lines recede under walls/tank.
+            // Finer cell-aligned tiles (#29953606): 1.5u minor lines (4 per
+            // 6u maze cell) under 6u major cell-edge lines — replaces the
+            // coarse (2u, 12u) pairing QA flagged as too sparse (P3).
             const helper = new InfiniteGridHelper(
-                2, 12, 0xd3d8de, 140
+                GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE
             );
             const material = helper.material as THREE.ShaderMaterial;
             material.transparent = true;

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import { CELL } from './lib/maze';
+import { InfiniteGridHelper } from './helpers/InfiniteGridHelper';
 import {
   BURST_DEFAULT_COLOR,
   BURST_TANK_COLOR,
@@ -30,6 +32,10 @@ import {
   touchFireHeld,
   touchFiring,
   keysAreStuck,
+  GRID_MINOR_SIZE,
+  GRID_MAJOR_SIZE,
+  GRID_COLOR,
+  GRID_FADE_DISTANCE,
   SUN_OFFSET,
   SUN_SHADOW_HALF_EXTENT,
   SUN_SHADOW_MAX_ASPECT,
@@ -1080,6 +1086,36 @@ describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () 
     expect(touchFiring(true, false)).toBe(true);
     expect(touchFiring(false, true)).toBe(true);
     expect(touchFiring(true, true)).toBe(true);
+  });
+});
+
+describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
+  it('major lines sit on maze cell edges; 4 minor tiles per cell', () => {
+    // QA P3 @0c27431: the old (2u, 12u) pairing put majors every TWO
+    // cells and the fine grid was near-invisible at gameplay zoom.
+    expect(GRID_MAJOR_SIZE).toBe(CELL);
+    expect(GRID_MINOR_SIZE).toBe(CELL / 4);
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(4);
+  });
+  it('InfiniteGridHelper carries the configured sizes/colour/fade', () => {
+    const helper = new InfiniteGridHelper(GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE);
+    const u = (helper.material as THREE.ShaderMaterial).uniforms;
+    expect(u.uSize1.value).toBe(GRID_MINOR_SIZE);
+    expect(u.uSize2.value).toBe(GRID_MAJOR_SIZE);
+    expect(u.uDistance.value).toBe(GRID_FADE_DISTANCE);
+    expect(u.uColor.value.getHex()).toBe(GRID_COLOR);
+    helper.geometry.dispose();
+    (helper.material as THREE.ShaderMaterial).dispose();
+  });
+  it('invalid sizes fall back in the helper instead of vanishing/blowing up', () => {
+    // size 0 would divide by zero in the shader's getGrid(); the helper
+    // must substitute its defaults (10/100) for any non-positive size.
+    const helper = new InfiniteGridHelper(0, -12, GRID_COLOR, GRID_FADE_DISTANCE);
+    const u = (helper.material as THREE.ShaderMaterial).uniforms;
+    expect(u.uSize1.value).toBe(10);
+    expect(u.uSize2.value).toBe(100);
+    helper.geometry.dispose();
+    (helper.material as THREE.ShaderMaterial).dispose();
   });
 });
 

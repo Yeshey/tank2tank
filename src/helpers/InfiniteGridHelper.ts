@@ -6,8 +6,10 @@ export class InfiniteGridHelper extends THREE.Mesh {
     constructor ( size1?: number, size2?: number, color?: THREE.Color | string | number, distance?: number, axes = 'xzy' ) {
         // ... (constructor setup code: color, size, distance, planeAxes, geometry) ...
         color = new THREE.Color( color !== undefined ? color : 'white' );
-        size1 = size1 !== undefined ? size1 : 10;
-        size2 = size2 !== undefined ? size2 : 100;
+        // Sizes <= 0 / NaN would divide by zero in getGrid() (uniform NaN ->
+        // the whole floor vanishes); fall back to the classic sizes.
+        size1 = size1 !== undefined && size1 > 0 ? size1 : 10;
+        size2 = size2 !== undefined && size2 > 0 ? size2 : 100;
         distance = distance !== undefined ? distance : 8000;
 
         const planeAxes = axes.substring( 0, 2 );
@@ -71,8 +73,8 @@ export class InfiniteGridHelper extends THREE.Mesh {
     // ... (updateUniforms method if you kept it) ...
      updateUniforms(options: { size1?: number; size2?: number; color?: THREE.Color | string | number; distance?: number }) {
         const material = this.material as THREE.ShaderMaterial;
-        if (options.size1 !== undefined) material.uniforms.uSize1.value = options.size1;
-        if (options.size2 !== undefined) material.uniforms.uSize2.value = options.size2;
+        if (options.size1 !== undefined && options.size1 > 0) material.uniforms.uSize1.value = options.size1;
+        if (options.size2 !== undefined && options.size2 > 0) material.uniforms.uSize2.value = options.size2;
         if (options.color !== undefined) material.uniforms.uColor.value.set(options.color);
         if (options.distance !== undefined) material.uniforms.uDistance.value = options.distance;
     }

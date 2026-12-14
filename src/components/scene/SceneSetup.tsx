@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import * as THREE from 'three';
 import { InfiniteGridHelper } from '../../helpers/InfiniteGridHelper'; // ADJUST PATH AS NEEDED
-import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, SUN_SHADOW_HALF_EXTENT, sunRigForTarget } from '../../constants';
+import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect } from '../../constants';
 import type { TankRef } from '../game/Tank';
 
 // --- tankRef is optional: when wired, the studio sun follows the tank ---
@@ -30,6 +30,10 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
         // generated locally, zero network requests.
         const gl = useThree((st) => st.gl);
         const scene = useThree((st) => st.scene);
+        // Shadow box sized to the ACTUAL viewport aspect: the static ±30u
+        // extent covers 16:9, but a 32:9 ultrawide frame's ground footprint
+        // reaches ~38.7u horizontally, so corner shadows clipped there.
+        const shadowHalfExtent = sunShadowHalfExtentForAspect(useThree((st) => st.size.width / Math.max(st.size.height, 1)));
         const envMap = useMemo(() => {
             const pmrem = new THREE.PMREMGenerator(gl);
             const tex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -132,10 +136,10 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
                     shadow-mapSize-width={2048}
                     shadow-mapSize-height={2048}
                     shadow-camera-far={SUN_SHADOW_FAR}
-                    shadow-camera-left={-SUN_SHADOW_HALF_EXTENT}
-                    shadow-camera-right={SUN_SHADOW_HALF_EXTENT}
-                    shadow-camera-top={SUN_SHADOW_HALF_EXTENT}
-                    shadow-camera-bottom={-SUN_SHADOW_HALF_EXTENT}
+                    shadow-camera-left={-shadowHalfExtent}
+                    shadow-camera-right={shadowHalfExtent}
+                    shadow-camera-top={shadowHalfExtent}
+                    shadow-camera-bottom={-shadowHalfExtent}
                     shadow-bias={-0.0004}
                 />
                 {/* sun target object, moved with the light by the rig above */}

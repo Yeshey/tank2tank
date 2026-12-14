@@ -22,6 +22,8 @@ import {
   touchStickVector,
   SUN_OFFSET,
   SUN_SHADOW_HALF_EXTENT,
+  SUN_SHADOW_MAX_ASPECT,
+  sunShadowHalfExtentForAspect,
   SUN_SHADOW_FAR,
   SUN_SNAP,
   sunRigForTarget,
@@ -111,6 +113,24 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     const { horizontal, groundVertical } = cameraViewHalfExtents();
     expect(SUN_SHADOW_HALF_EXTENT).toBeGreaterThan(horizontal + 5);
     expect(SUN_SHADOW_HALF_EXTENT).toBeGreaterThan(groundVertical + 5);
+    // QA @4157c6b residual: the static ±30u box clipped shadows on
+    // ultrawide frames (32:9 horizontal half-extent ≈38.7u). The
+    // aspect-aware extent must cover every aspect up to the 32:9 cap
+    // (+ pan margin), never shrink below the design box, and stop
+    // growing past the cap.
+    expect(SUN_SHADOW_MAX_ASPECT).toBeCloseTo(32 / 9);
+    for (const aspect of [16 / 9, 21 / 9, 32 / 9]) {
+      const { horizontal: h, groundVertical: v } = cameraViewHalfExtents(aspect);
+      const extent = sunShadowHalfExtentForAspect(aspect);
+      expect(extent).toBeGreaterThanOrEqual(Math.max(h, v) + 5);
+      expect(extent).toBeGreaterThanOrEqual(SUN_SHADOW_HALF_EXTENT);
+    }
+    expect(sunShadowHalfExtentForAspect(32 / 9)).toBeGreaterThan(SUN_SHADOW_HALF_EXTENT);
+    expect(sunShadowHalfExtentForAspect(64 / 9)).toBe(sunShadowHalfExtentForAspect(32 / 9));
+    expect(sunShadowHalfExtentForAspect(4 / 3)).toBe(SUN_SHADOW_HALF_EXTENT);
+    for (const bad of [0, -1, NaN, Infinity, -Infinity]) {
+      expect(sunShadowHalfExtentForAspect(bad)).toBe(sunShadowHalfExtentForAspect(16 / 9));
+    }
   });
 
   it('camera is a spacious 45° diagonal isometric overview (reference framing)', () => {

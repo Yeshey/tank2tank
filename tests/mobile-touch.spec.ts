@@ -97,13 +97,23 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   await touch([{ id: 1, x: dcx, y: dcy - 48 }, { id: 2, x: acx + 34, y: acy - 34 }], 'touchMove');
   await page.waitForTimeout(2500);
   const firedBySticks = await page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true);
-  // FIRE button tap as the second shot path (also covers pointer capture path)
-  await page.getByTestId('fire-button').tap();
-  await page.waitForTimeout(800);
-  const firedByButton = await page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true);
+  // QA @4157c6b caveat split: the paths are asserted ISOLATED, never
+  // `sticks || button` — the aim-stick push alone must have fired.
+  expect(firedBySticks, 'aim-stick push-to-fire did not fire a shell').toBe(true);
+  // Isolated FIRE-button path: release both thumbs, wait out cooldown
+  // (0.38s) + shell life (2.2s) so no in-flight shell can trip the spy,
+  // reset it, then hold FIRE alone via CDP touch.
   await touch([{ id: 1, x: dcx, y: dcy - 48 }, { id: 2, x: acx + 34, y: acy - 34 }], 'touchEnd');
-
-  expect(firedBySticks || firedByButton, 'no shell fired from touch sticks/FIRE').toBe(true);
+  await page.waitForTimeout(3000);
+  await page.evaluate(() => { (window as unknown as { __shellSeen: boolean }).__shellSeen = false; });
+  const fcx = fireBtn!.x + fireBtn!.width / 2, fcy = fireBtn!.y + fireBtn!.height / 2;
+  await touch([{ id: 3, x: fcx, y: fcy }], 'touchStart');
+  await page.waitForTimeout(900);
+  await touch([{ id: 3, x: fcx, y: fcy }], 'touchEnd');
+  await expect.poll(
+    () => page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true),
+    { timeout: 10_000 },
+  ).toBe(true);
 
   // Tank actually moved off spawn under the drive stick (sun rig follows).
   const moved = await page.evaluate(async () => {
@@ -134,8 +144,13 @@ test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD 
   await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
   await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
   await expectNonOverlappingHud(page, 390, 844);
-  const portraitRadar = await page.getByTestId('radar').boundingBox();
-  expect(portraitRadar).toBeTruthy();
+  // boundingBox() returns null (no wait) while the radar box settles on
+  // a loaded SwiftShader host — poll for a real box like the rotate poll.
+  let portraitRadar: { width: number } | null = null;
+  await expect.poll(async () => {
+    portraitRadar = await page.getByTestId('radar').boundingBox();
+    return portraitRadar !== null;
+  }, { timeout: 15_000 }).toBe(true);
   // Rotate: resize + orientationchange (Playwright setViewportSize fires resize).
   await page.setViewportSize({ width: 844, height: 390 });
   await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
@@ -208,11 +223,23 @@ test.describe('mobile landscape 844x390', () => {
     await touch([{ id: 1, x: dcx, y: dcy - push }, { id: 2, x: acx + push * 0.7, y: acy - push * 0.7 }], 'touchMove');
     await page.waitForTimeout(2500);
     const firedBySticks = await page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true);
-    await page.getByTestId('fire-button').tap();
-    await page.waitForTimeout(800);
-    const firedByButton = await page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true);
+    // QA @4157c6b caveat split: asserted ISOLATED, never `sticks || button`.
+    expect(firedBySticks, 'aim-stick push-to-fire did not fire a shell').toBe(true);
+    // Isolated FIRE-button path: release both thumbs, wait out cooldown
+    // (0.38s) + shell life (2.2s), reset the spy, hold FIRE alone.
     await touch([{ id: 1, x: dcx, y: dcy - push }, { id: 2, x: acx + push * 0.7, y: acy - push * 0.7 }], 'touchEnd');
-    expect(firedBySticks || firedByButton, 'no shell fired from touch sticks/FIRE').toBe(true);
+    await page.waitForTimeout(3000);
+    await page.evaluate(() => { (window as unknown as { __shellSeen: boolean }).__shellSeen = false; });
+    const fireBtn = await page.getByTestId('fire-button').boundingBox();
+    expect(fireBtn).toBeTruthy();
+    const fcx = fireBtn!.x + fireBtn!.width / 2, fcy = fireBtn!.y + fireBtn!.height / 2;
+    await touch([{ id: 3, x: fcx, y: fcy }], 'touchStart');
+    await page.waitForTimeout(900);
+    await touch([{ id: 3, x: fcx, y: fcy }], 'touchEnd');
+    await expect.poll(
+      () => page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true),
+      { timeout: 10_000 },
+    ).toBe(true);
 
     const moved = await page.evaluate(async () => {
       const w = window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } };

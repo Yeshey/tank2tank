@@ -453,6 +453,25 @@ export function dampingFactor(ratePerSecond: number, deltaSeconds: number): numb
 export const SUN_OFFSET: [number, number, number] = [10, 18, 6];
 export const SUN_SHADOW_HALF_EXTENT = 30; // covers the pulled-back 45° overview: ground footprint half-extents ≈19.5u (horiz @16:9) / ≈15.7u (vertical) + pan + wall-shadow throw + margin (see cameraViewHalfExtents)
 export const SUN_SHADOW_FAR = 80;
+/** Widest viewport aspect the shadow box is grown for (32:9 super-
+ *  ultrawide). Beyond this the box stops growing — shadows at the
+ *  extreme frame edge are an accepted clip, not a reason to keep
+ *  diluting shadow-map resolution for every aspect. */
+export const SUN_SHADOW_MAX_ASPECT = 32 / 9;
+/** Shadow half-extent the visible frame needs at `aspectRatio`:
+ *  `SUN_SHADOW_HALF_EXTENT` at ordinary aspects, grown for wider
+ *  viewports so wall/tank shadows still cover the frame corners
+ *  (the horizontal ground half-extent at 32:9 is ~38.7u — past the
+ *  static ±30u box, which silently clipped shadows there). Capped
+ *  at SUN_SHADOW_MAX_ASPECT; an invalid aspect (≤0 / NaN / ±∞) falls
+ *  back to the 16:9 design aspect. Always ≥ SUN_SHADOW_HALF_EXTENT. */
+export function sunShadowHalfExtentForAspect(aspectRatio: number): number {
+  const designAspect = 16 / 9;
+  const safeAspect = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : designAspect;
+  const capped = Math.min(safeAspect, SUN_SHADOW_MAX_ASPECT);
+  const { horizontal, groundVertical } = cameraViewHalfExtents(capped);
+  return Math.max(SUN_SHADOW_HALF_EXTENT, Math.ceil(Math.max(horizontal, groundVertical) + 5));
+}
 export const SUN_SNAP = 1; // world-unit grid the sun rig snaps to
 export function sunRigForTarget(x: number, z: number): {
   lightPosition: [number, number, number];

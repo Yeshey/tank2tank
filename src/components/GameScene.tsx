@@ -317,16 +317,22 @@ export function GameScene({ playerName }: GameSceneProps) {
       const n = Math.min(64, Math.floor(count));
       const t = nowMs();
       for (let i = 0; i < n; i++) {
+        // #29953653: index 0 reuses the LOCAL callsign at a distinct hp
+        // (66) so E2E can prove duplicate-callsign rows coexist keyed by
+        // fighter id (the old name key dropped one) — hp 66 also keeps it
+        // distinguishable from the local row's 100 through every React
+        // reconciliation path.
+        const dupName = i === 0 ? (playerName || 'Player') : null;
         handleRemoteMessage({
           kind: 'state', peerId: `e2e-remote-${i}`, seq: seqRef.current++, t,
-          name: `E2E-${i}`, color: '#888888', x: 50 + i * 3, z: 50 + i * 3,
-          hullYaw: 0, turretYaw: 0, speed: 0, hp: MAX_HP, alive: true,
+          name: dupName ?? `E2E-${i}`, color: '#888888', x: 50 + i * 3, z: 50 + i * 3,
+          hullYaw: 0, turretYaw: 0, speed: 0, hp: dupName ? 66 : MAX_HP, alive: true,
         }, `e2e-remote-${i}`);
       }
       return n;
     };
     return () => { delete w.__tank2tankInjectRemotes; };
-  }, [handleRemoteMessage]);
+  }, [handleRemoteMessage, playerName]);
 
   // Kill-feed-burst diagnostic (same class as __tank2tankInjectRemotes):
   // push N feed lines through the REAL pushFeed path so E2E can prove
@@ -713,6 +719,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   const scores: ScoreEntry[] = useMemo(
     () => [
       ...Object.values(fighters).map((f) => ({
+        id: f.key,
         name: f.name,
         color: f.color,
         kills: f.key === localKey ? (killsRef.current[localKey] ?? 0) : 0,
@@ -720,6 +727,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         alive: f.alive,
       })),
       ...remoteWorld.list().map((t) => ({
+        id: t.peerId,
         name: t.name,
         color: t.color,
         kills: killsRef.current[t.peerId] ?? 0,

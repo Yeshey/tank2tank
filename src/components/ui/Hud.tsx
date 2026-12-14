@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
+  /** unique fighter identity (`local` / `dummy-*` / canonical peerId):
+   *  the React key AND the touch-cap local-always-visible anchor.
+   *  Names are display text only — callsigns are NOT unique. */
+  id?: string;
   name: string;
   color: string;
   kills: number;
@@ -138,17 +142,19 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
           would rebuild the box 23px taller (bottom ~134) and breach
           both clearances, reintroducing the overlap by construction.
           Desktop keeps every row (space is not scarce there).
-          The local player is always shown (scores[0] by construction:
-          fighters then remotes), so a truncated lobby still names me. */}
+          The local player is always shown — by CONTRACT, not by
+          construction order: scoreboardVisibleRows anchors the
+          `local` row first at any list position, and rows key by
+          fighter id (callsigns collide; ids don't, #29953653). */}
       <div data-testid="scoreboard" style={{ ...pill, position: 'absolute', top: 'max(14px, env(safe-area-inset-top))', right: 'max(14px, env(safe-area-inset-right))', borderRadius: 18, minWidth: touchLayout ? css.scoreboardMinWidthPx : 168, ...(touchLayout ? { padding: '5px 10px' } : {}) }}>
         <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, opacity: 0.55, marginBottom: 4, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
           <span>SCOREBOARD</span>
-          {touchLayout && scores.length > css.scoreboardMaxRows && (
-            <span data-testid="scoreboard-more">+{scores.length - css.scoreboardMaxRows}</span>
+          {touchLayout && Number.isFinite(css.scoreboardMaxRows) && css.scoreboardMaxRows > 0 && scores.length > css.scoreboardMaxRows && (
+            <span data-testid="scoreboard-more">+{scores.length - Math.floor(css.scoreboardMaxRows)}</span>
           )}
         </div>
-        {(touchLayout ? scores.slice(0, Number.isFinite(css.scoreboardMaxRows) && css.scoreboardMaxRows > 0 ? css.scoreboardMaxRows : scores.length) : scores).map((s) => (
-          <div key={s.name} data-player={s.name} data-hp={s.hp} data-alive={s.alive ? '1' : '0'} data-kills={s.kills} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13, padding: '1px 0' }}>
+        {(touchLayout ? scoreboardVisibleRows(scores, css.scoreboardMaxRows) : scores).map((s) => (
+          <div key={s.id ?? s.name} data-player={s.name} data-player-id={s.id ?? ''} data-hp={s.hp} data-alive={s.alive ? '1' : '0'} data-kills={s.kills} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13, padding: '1px 0' }}>
             <span>
               <span style={{ display: 'inline-block', width: 9, height: 9, borderRadius: 3, background: s.color, marginRight: 7 }} />
               {s.name}

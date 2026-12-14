@@ -1683,6 +1683,45 @@ export function touchLayoutCss(probe?: {
   };
 }
 
+/** Touch scoreboard visibility (#29953653 Lane 1): WHICH rows render
+ *  under `scoreboardMaxRows`, and whether the local player is among
+ *  them. Two defects in the shipped plain slice: (1) rows were keyed
+ *  by NAME (`key={s.name}`) but callsigns are not unique (entry
+ *  maxLength=20, no uniqueness check; two phones both named `Alex`)
+ *  — React drops/mismatches the duplicate-key row, so one player's
+ *  hp/kills/alive never render and the other flickers between them.
+ *  Identity must be the FIGHTER KEY (`local` / `dummy-*` / canonical
+ *  peerId), never the display name. (2) The slice kept rows[0..cap)
+ *  and the local row survived only because GameScene built fighters
+ *  first — an ordering accident, not a contract: any construction
+ *  reorder (remotes listed first) silently hid MY row behind `+N`
+ *  while the HP pill still showed my hp. Contract: the local row
+ *  ALWAYS renders (first), then the next rows in list order up to
+ *  the cap; desktop (no finite positive cap) renders all rows.
+ *  Pure + total: invalid cap -> unlimited, missing local -> plain
+ *  slice (never invents a row), input never mutated. */
+export interface ScoreboardRowLike {
+  /** unique fighter identity: `local`, `dummy-*`, or canonical peerId */
+  id?: string;
+  name: string;
+}
+
+export function scoreboardVisibleRows<T extends ScoreboardRowLike>(
+  rows: readonly T[],
+  cap: number,
+): T[] {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!Number.isFinite(cap) || cap <= 0) return [...list];
+  const n = Math.floor(cap);
+  const sliced = list.slice(0, n);
+  const localIdx = list.findIndex((r) => r.id === 'local');
+  if (localIdx < 0 || localIdx < n) return sliced;
+  // Local player fell past the cap: keep the FIRST n-1 shown rows and
+  // always slot the local row in at the front — the box height (and
+  // therefore every HUD clearance) is unchanged at any player count.
+  return [list[localIdx], ...sliced.slice(0, Math.max(0, n - 1))];
+}
+
 /** Visible IPFS diagnostics for the P2P pill (QA @4157c6b: the seeding
  *  counters existed only in the hidden `p2p-status` diagnostics span —
  *  the visible pill showed state/players/relay/transport only, so a

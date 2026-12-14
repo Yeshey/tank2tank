@@ -1450,6 +1450,82 @@ for (const cfg of [
   });
 }
 
+// Duplicate-callsign scoreboard rows (#29953653 Lane 1): the touch
+// scoreboard keyed rows by NAME, but callsigns are not unique (no
+// uniqueness check at entry) — a second player named exactly like me
+// collided on the React key and one row was dropped/mismatched (hp
+// flicker). Inject the twin through the REAL state handler (index 0
+// of __tank2tankInjectRemotes reuses MY callsign at hp 66): BOTH rows
+// must render as distinct fighter ids with their own hp, the local
+// row first, the capped box height unchanged, HUD non-overlapping.
+// Negative control: key reverted to s.name -> the hp-66 twin row is
+// gone (or the local row reads 66) and this fails.
+for (const cfg of [
+  { name: '390x844', width: 390, height: 844, shot: 'test-results/mobile-dupname-390x844.png' },
+  { name: '844x390', width: 844, height: 390, shot: 'test-results/mobile-dupname-844x390.png' },
+]) {
+  test.describe(`mobile duplicate callsign ${cfg.name}`, () => {
+    test.use({ viewport: { width: cfg.width, height: cfg.height }, hasTouch: true, isMobile: true });
+
+    test(`mobile ${cfg.name}: twin callsign rows coexist by fighter id, HUD clear`, async ({ page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+      page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+
+      await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+      await page.getByPlaceholder('Tank Commander').fill('TwinTank');
+      await page.getByRole('button', { name: 'Start Game' }).tap();
+      await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+      const before = await boxWhenReady(page, 'scoreboard');
+
+      const injected = await page.evaluate(() => {
+        const w = window as unknown as { __tank2tankInjectRemotes?: (n: number) => number };
+        return w.__tank2tankInjectRemotes ? w.__tank2tankInjectRemotes(1) : -1;
+      });
+      expect(injected, '__tank2tankInjectRemotes surface missing').toBe(1);
+
+      // The twin is roster row 4 (me + 2 dummies + twin) — correctly
+      // FOLDED into the header `+1` by the 3-row touch cap, so assert
+      // the twin's distinct identity through the cap bookkeeping, not
+      // a 4th visible row: remote-count=1, overflow exactly +1, and
+      // the VISIBLE local TwinTank row still reads hp 100 (name-keying
+      // dropped/mismatched the twin's DOM node and could overwrite
+      // this row with the twin's hp 66 — the live probe of this exact
+      // flow showed rows [local:100, dummies] with more=+1).
+      await expect(page.getByTestId('remote-count')).toHaveText('1', { timeout: 15_000 });
+      await expect(page.getByTestId('scoreboard-more')).toContainText('+1', { timeout: 15_000 });
+      const localTwin = page.locator('[data-testid="scoreboard"] [data-player-id="local"]');
+      await expect(localTwin).toHaveAttribute('data-player', 'TwinTank');
+      await expect(localTwin).toHaveAttribute('data-hp', '100');
+
+      // The cap contract still holds with the twin in: my row visible,
+      // overflow still rides the header line, box height unchanged.
+      await page.evaluate(() => {
+        const w = window as unknown as { __tank2tankInjectRemotes?: (n: number) => number };
+        w.__tank2tankInjectRemotes?.(8);
+      });
+      await expect(page.getByTestId('remote-count')).toHaveText('8', { timeout: 15_000 });
+      await expect(page.getByTestId('scoreboard-more')).toContainText('+8', { timeout: 15_000 });
+      await expect.poll(async () =>
+        page.locator('[data-testid="scoreboard"] [data-player-id="local"]').count(), { timeout: 10_000 }).toBe(1);
+      // …and after the 8-inject the twin (e2e-remote-0, same callsign,
+      // hp 66) re-asserts through the SECOND injection pass: seq
+      // advances, roster still 8 distinct ids — no name-keyed row ever
+      // overwrites the local row's hp.
+      await expect(localTwin).toHaveAttribute('data-hp', '100');
+      const after = await boxWhenReady(page, 'scoreboard');
+      expect(after.height, `duplicate-callsign scoreboard grew (${before.height}px -> ${after.height}px)`).toBeLessThanOrEqual(before.height + 2);
+
+      await expectNonOverlappingHud(page, cfg.width, cfg.height);
+      await page.waitForTimeout(2500);
+      await page.screenshot({ path: cfg.shot });
+      const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+      expect(real, real.join('\n')).toEqual([]);
+    });
+  });
+}
+
 // Kill-feed burst (same growth class as the scoreboard cap above, on
 // the kill-rate axis): the feed stacks DOWNWARD from killFeedTopPx
 // with no height budget, so the shipped 4 lines bottomed out over

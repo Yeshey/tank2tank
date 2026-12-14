@@ -93,6 +93,7 @@ import {
   touchLayoutSignature,
   isShortLandscapePhone,
   touchLayoutCss,
+  scoreboardVisibleRows,
   TOUCH_FLOAT_ZONE_PX,
   TOUCH_FLOAT_ZONE_LANDSCAPE_PX,
   TOUCH_STICK_BASE_PX,
@@ -1319,6 +1320,61 @@ describe('short landscape phone touch layout (844x390)', () => {
     expect(hud).toContain('css.killFeedMaxLines');
     const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
     expect(scene).toContain('__tank2tankInjectKillFeed');
+  });
+});
+
+describe('scoreboardVisibleRows (touch cap: local always visible, identity by fighter id #29953653)', () => {
+  const R = (id: string, name: string) => ({ id, name });
+  it('caps in list order when local already fits; local past the cap is anchored first', () => {
+    const rows = [R('local', 'Me'), R('dummy-orange', 'Range Orange'), R('p2', 'Bravo'), R('p3', 'Charlie')];
+    expect(scoreboardVisibleRows(rows, 3).map((r) => r.id)).toEqual(['local', 'dummy-orange', 'p2']);
+    // Construction-reorder negative: remotes listed before fighters —
+    // the legacy plain slice hid MY row behind the cap.
+    const reordered = [R('p2', 'Bravo'), R('p3', 'Charlie'), R('p4', 'Delta'), R('local', 'Me')];
+    expect(scoreboardVisibleRows(reordered, 3).map((r) => r.id)).toEqual(['local', 'p2', 'p3']);
+    // cap = 1: only me renders (never an empty box, never dummies over me)
+    expect(scoreboardVisibleRows(reordered, 1).map((r) => r.id)).toEqual(['local']);
+    // under cap: untouched order; missing local: plain slice (no invented row)
+    expect(scoreboardVisibleRows(rows, 99).map((r) => r.id)).toEqual(rows.map((r) => r.id));
+    expect(scoreboardVisibleRows([R('p2', 'Bravo'), R('p3', 'Charlie')], 1).map((r) => r.id)).toEqual(['p2']);
+    // height contract: rendered count never exceeds the cap (box rebuilds
+    // the shipped 3-row height at ANY player count)
+    for (const total of [1, 4, 11, 25]) {
+      const many = Array.from({ length: total }, (_, i) => R(`p${i}`, `P${i}`));
+      many.push(R('local', 'Me'));
+      // under the cap every row renders; at/over it exactly the cap
+      expect(scoreboardVisibleRows(many, 3), `${total + 1} players`).toHaveLength(Math.min(total + 1, 3));
+      // past the cap the local row anchors first; under it order is untouched
+      if (total + 1 > 3) expect(scoreboardVisibleRows(many, 3)[0].id).toBe('local');
+    }
+  });
+  it('duplicate callsigns stay distinct rows (identity is the fighter id, never the name)', () => {
+    // Two phones both entered the callsign "Alex": names collide, ids do
+    // not. The shipped `key={s.name}` dropped/mismatched one of them.
+    const rows = [R('local', 'Alex'), R('p2', 'Alex'), R('p3', 'Bravo')];
+    const vis = scoreboardVisibleRows(rows, 3);
+    expect(vis.map((r) => r.id)).toEqual(['local', 'p2', 'p3']);
+    expect(new Set(vis.map((r) => r.id)).size).toBe(3);
+    // invalid caps -> unlimited (desktop contract); fractional floors;
+    // input never mutated; non-array reads as empty, never throws
+    expect(scoreboardVisibleRows(rows, Number.NaN)).toHaveLength(3);
+    expect(scoreboardVisibleRows(rows, 0)).toHaveLength(3);
+    expect(scoreboardVisibleRows(rows, Number.POSITIVE_INFINITY)).toHaveLength(3);
+    expect(scoreboardVisibleRows(rows, 2.9).map((r) => r.id)).toEqual(['local', 'p2']);
+    const before = rows.map((r) => r.id);
+    scoreboardVisibleRows(rows, 1);
+    expect(rows.map((r) => r.id)).toEqual(before);
+    expect(scoreboardVisibleRows(undefined as never, 3)).toEqual([]);
+  });
+  it('source guard: Hud keys by fighter id, GameScene stamps local/peer ids (#29953653)', () => {
+    const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
+    expect(hud).toContain('scoreboardVisibleRows(scores, css.scoreboardMaxRows)');
+    expect(hud).toContain('key={s.id ?? s.name}');
+    expect(hud).not.toContain('key={s.name}');
+    expect(hud).toContain('data-player-id={s.id ?? \'\'}');
+    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(scene).toContain('id: f.key');
+    expect(scene).toContain('id: t.peerId');
   });
 });
 

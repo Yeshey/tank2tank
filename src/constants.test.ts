@@ -15,6 +15,13 @@ import {
   STATUS_ERROR_COLOR,
   STATUS_ERROR_TEXT_COLOR,
   STATUS_OK_COLOR,
+  SCENE_CLEAR_COLOR,
+  HUD_PILL_TEXT_COLOR,
+  HUD_HP_TRACK_COLOR,
+  HUD_RELOAD_TRACK_COLOR,
+  HUD_HINT_TEXT_COLOR,
+  TOUCH_STICK_LABEL_COLOR,
+  FIRE_BUTTON_TEXT_COLOR,
   SHELL_COLOR,
   SHELL_EMISSIVE_COLOR,
   BARREL_COLOR,
@@ -1544,6 +1551,33 @@ describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
       ['src/components/game/TankModel.tsx', ['BARREL_COLOR', 'MUZZLE_BORE_COLOR'], ["'#3c434c'", '"#3c434c"', '"#0b0d10"']],
       ['src/components/game/Effects.tsx', ['TREAD_MARK_COLOR'], ["'#9aa0a6'", '"#9aa0a6"']],
       ['src/components/ui/Hud.tsx', ['AMBER_COLOR', 'STATUS_ERROR_COLOR', 'STATUS_OK_COLOR', 'STATUS_ERROR_TEXT_COLOR'], ["'#f5c542'", '"#f5c542"', "'#e74c3c'", "'#2ecc71'", "'#c0392b'"]],
+    ];
+    for (const [rel, imports, literals] of guards) {
+      const src = read(rel);
+      for (const name of imports) expect(src, `${rel} must consume ${name}`).toContain(name);
+      for (const lit of literals) expect(src, `${rel} must not hardcode ${lit}`).not.toContain(lit);
+    }
+  });
+});
+
+describe('scene-clear/Hud-ink/touch-label colours single-source (#29953636 Lane 1)', () => {
+  it('published literals are byte-identical to the retired private ones (zero visual change)', () => {
+    expect(SCENE_CLEAR_COLOR).toBe('#ffffff');
+    expect(HUD_PILL_TEXT_COLOR).toBe('#2b3440');
+    expect(HUD_HP_TRACK_COLOR).toBe('#e4e8ee');
+    expect(HUD_RELOAD_TRACK_COLOR).toBe('#eef1f5');
+    expect(HUD_HINT_TEXT_COLOR).toBe('#7a8494');
+    expect(TOUCH_STICK_LABEL_COLOR).toBe('#5a6575');
+    // deliberately same hex as NAME_TAG_TEXT_COLOR, kept independent
+    expect(TOUCH_STICK_LABEL_COLOR).toBe(NAME_TAG_TEXT_COLOR);
+    expect(FIRE_BUTTON_TEXT_COLOR).toBe('#fff');
+  });
+  it('consumers read the constants, never private literals (drift guard)', () => {
+    const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    const guards: [string, string[], string[]][] = [
+      ['src/components/GameScene.tsx', ['SCENE_CLEAR_COLOR'], ["'#ffffff'", '"#ffffff"']],
+      ['src/components/ui/Hud.tsx', ['HUD_PILL_TEXT_COLOR', 'HUD_HP_TRACK_COLOR', 'HUD_RELOAD_TRACK_COLOR', 'HUD_HINT_TEXT_COLOR'], ["'#2b3440'", "'#e4e8ee'", "'#eef1f5'", "'#7a8494'"]],
+      ['src/components/ui/TouchControls.tsx', ['TOUCH_STICK_LABEL_COLOR', 'FIRE_BUTTON_TEXT_COLOR'], ["'#5a6575'", "'#fff'"]],
     ];
     for (const [rel, imports, literals] of guards) {
       const src = read(rel);

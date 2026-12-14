@@ -97,6 +97,22 @@ export const SHELL_EMISSIVE_COLOR = '#f39c12';
 export const STATUS_ERROR_COLOR = '#e74c3c';
 export const STATUS_OK_COLOR = '#2ecc71';
 export const STATUS_ERROR_TEXT_COLOR = '#c0392b';
+/** Last private hex literals in Lane-1 components, single-sourced
+ *  (#29953636 Lane 1, continuation of #29953622-24): the arena clear
+ *  colour (was restated as Canvas style background AND gl clear colour
+ *  in GameScene — the two must never drift or the page shows a white
+ *  flash frame around a differently-tinted canvas), the Hud pill ink +
+ *  HP/reload bar tracks + hint-pill text, the floating-stick label ink
+ *  (deliberately same hex as NAME_TAG_TEXT_COLOR, kept independent so
+ *  either can restyle), and the FIRE button text. Byte-identical to
+ *  the retired literals (zero visual change). */
+export const SCENE_CLEAR_COLOR = '#ffffff';
+export const HUD_PILL_TEXT_COLOR = '#2b3440';
+export const HUD_HP_TRACK_COLOR = '#e4e8ee';
+export const HUD_RELOAD_TRACK_COLOR = '#eef1f5';
+export const HUD_HINT_TEXT_COLOR = '#7a8494';
+export const TOUCH_STICK_LABEL_COLOR = '#5a6575';
+export const FIRE_BUTTON_TEXT_COLOR = '#fff';
 export const SHELL_DAMAGE = 34;
 export const SHELL_SPEED = 32;
 export const SHELL_LIFE = 2.2;

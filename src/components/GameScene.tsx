@@ -22,7 +22,7 @@ import type { NetMessage } from '../lib/protocol';
 import type { WallBox } from '../lib/maze';
 import {
   USE_ORTHOGRAPHIC_CAMERA, ORTHO_CAMERA_ZOOM, BASE_CAMERA_OFFSET, CAMERA_FOV, ORTHO_NEAR_CLIP, ORTHO_FAR_CLIP,
-  SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, TANK_GROUND_Y,
+  SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds,
   pruneKillFeed, pushKillFeedEntry, type KillFeedEntry,
@@ -688,11 +688,11 @@ export function GameScene({ playerName }: GameSceneProps) {
         {...(USE_ORTHOGRAPHIC_CAMERA
           ? { orthographic: true, camera: orthographicCameraProps }
           : { camera: perspectiveCameraProps })}
-        style={{ background: '#ffffff' }}
+        style={{ background: SCENE_CLEAR_COLOR }}
         gl={{ antialias: true }}
         dpr={[1, 2]}
         onCreated={({ gl }) => {
-          gl.setClearColor('#ffffff');
+          gl.setClearColor(SCENE_CLEAR_COLOR);
         }}
       >
         {SHOW_FPS_STATS && <Stats />}

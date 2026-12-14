@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -45,7 +45,7 @@ const pill: React.CSSProperties = {
   borderRadius: 999,
   padding: '7px 14px',
   fontFamily: 'system-ui, sans-serif',
-  color: '#2b3440',
+  color: HUD_PILL_TEXT_COLOR,
   boxShadow: '0 3px 12px rgba(60,70,90,0.14)',
   backdropFilter: 'blur(6px)',
 };
@@ -149,10 +149,10 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
           <span>HP {Math.round(hp)}/{MAX_HP}</span>
           <span style={{ opacity: 0.6 }}>{cooldownLeft > 0.02 ? 'RELOADING…' : 'READY'}</span>
         </div>
-        <div style={{ height: 8, borderRadius: 999, background: '#e4e8ee', marginTop: 6, overflow: 'hidden' }}>
+        <div style={{ height: 8, borderRadius: 999, background: HUD_HP_TRACK_COLOR, marginTop: 6, overflow: 'hidden' }}>
           <div style={{ width: `${(hp / MAX_HP) * 100}%`, height: '100%', background: hp > 35 ? TANK_HULL_COLOR : STATUS_ERROR_COLOR, borderRadius: 999 }} />
         </div>
-        <div style={{ height: 5, borderRadius: 999, background: '#eef1f5', marginTop: 5, overflow: 'hidden' }}>
+        <div style={{ height: 5, borderRadius: 999, background: HUD_RELOAD_TRACK_COLOR, marginTop: 5, overflow: 'hidden' }}>
           <div style={{ width: `${reloadPct * 100}%`, height: '100%', background: AMBER_COLOR, borderRadius: 999 }} />
         </div>
       </div>
@@ -213,7 +213,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
       )}
 
       {/* controls hint */}
-      <div data-testid="controls-hint-pill" style={{ position: 'absolute', bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14, left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: '#7a8494', background: 'rgba(255,255,255,0.65)', padding: '4px 12px', borderRadius: 999, maxWidth: '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+      <div data-testid="controls-hint-pill" style={{ position: 'absolute', bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14, left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: HUD_HINT_TEXT_COLOR, background: 'rgba(255,255,255,0.65)', padding: '4px 12px', borderRadius: 999, maxWidth: '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {touchLayout ? 'Drag anywhere on your half: left drives · right aims · FIRE shoots' : 'WASD drive · mouse aim · click / Space fire'}
       </div>
     </div>

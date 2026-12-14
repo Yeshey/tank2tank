@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { touchInput, resetTouchInput } from '../../helpers/touchInput';
-import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX } from '../../constants';
+import { touchStickVector, touchFireHeld, touchFiring, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_LABEL_COLOR, FIRE_BUTTON_TEXT_COLOR } from '../../constants';
 
 /**
  * Floating multi-touch twin thumbsticks + FIRE button (human playtest
@@ -210,7 +210,7 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
             fontSize: 11,
             fontWeight: 700,
             letterSpacing: 1,
-            color: '#5a6575',
+            color: TOUCH_STICK_LABEL_COLOR,
             textShadow: '0 1px 0 rgba(255,255,255,0.7)',
             pointerEvents: 'none',
             whiteSpace: 'nowrap',
@@ -363,7 +363,7 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
           background: 'rgba(231,76,60,0.88)',
           border: '2px solid rgba(255,255,255,0.75)',
           boxShadow: '0 4px 16px rgba(160,40,30,0.35)',
-          color: '#fff',
+          color: FIRE_BUTTON_TEXT_COLOR,
           fontSize: 17,
           fontWeight: 800,
           letterSpacing: 1,

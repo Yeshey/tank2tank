@@ -307,3 +307,51 @@ test('browser comes online via :8453 WSS-only bootstrap (zero-expiry fallback)',
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);
 });
+
+// Safari/WebKit-class UnsupportedListenAddressesError (human mobile
+// report 2026-12-14 ~20:15 CET): on browsers with NO WebTransport
+// global, circuitListenAddrs() appended /p2p-circuit to the
+// WebTransport bootstrap too, producing a …/webtransport/…/p2p-…/
+// p2p-circuit listen addr whose circuit-relay reservation can never
+// complete (no WT underlay), and libp2p's default FATAL_ALL fault
+// tolerance then threw when the remaining listens also failed — the
+// node never started (error state, never online). This spec
+// reproduces the Safari capability surface in Chromium (delete the
+// WebTransport global before any page script runs) and loads the
+// DEFAULT bootstrap shape (WT addr FIRST + :8453 WSS second) via
+// ?bootstrap=: the peer must come online via wss with ZERO errors.
+// Pre-fix negative control: the WT circuit listen timed out (5s
+// reservation budget) and the node threw UnsupportedListenAddresses-
+// Error → state error forever, never online.
+test('Safari-class browser (no WebTransport global) comes online via :8453 WSS alone', async ({ browser }) => {
+  test.setTimeout(180_000);
+  const WT = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const WSS = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const bootstrap = [WT, WSS].map(encodeURIComponent).join(',');
+  const ctx = await browser.newContext();
+  await ctx.addInitScript(() => {
+    // Safari has no WebTransport global; mimic that surface exactly.
+    try { delete (window as unknown as Record<string, unknown>).WebTransport; } catch { /* fall through */ }
+    try {
+      Object.defineProperty(window, 'WebTransport', { value: undefined, configurable: true });
+    } catch { /* already undefined */ }
+  });
+  const page = await ctx.newPage();
+  const errs: string[] = [];
+  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
+  await page.goto(`/?bootstrap=${bootstrap}`);
+  // Sanity: the capability deletion actually landed before app code.
+  expect(await page.evaluate(() => typeof (globalThis as { WebTransport?: unknown }).WebTransport)).toBe('undefined');
+  await page.getByPlaceholder('Tank Commander').fill('SafariAlpha');
+  await page.getByRole('button', { name: 'Start Game' }).click();
+  await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => {
+    const t = await page.getByTestId('p2p-status').innerText();
+    return /^online:/.test(t) && t.includes('wss');
+  }, { timeout: 90_000, message: 'Safari-class peer (no WebTransport) never came online via :8453 WSS' }).toBe(true);
+  expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
+  const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+  expect(real, real.join('\n')).toEqual([]);
+  await ctx.close().catch(() => undefined);
+});

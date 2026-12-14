@@ -19,6 +19,7 @@
 // Kubo in ~6s.
 
 import { createLibp2p } from 'libp2p';
+import { FaultTolerance } from '@libp2p/interface';
 import { announceToBitswapPeers, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedWithRetries, startIpfsSeed, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
 import type { Libp2p, Libp2pInit } from 'libp2p';
 import { webSockets } from '@libp2p/websockets';
@@ -632,16 +633,100 @@ export function canAttemptUpgrade(ownAddrs: readonly string[]): boolean {
  * circuit addr per usable bootstrap relay (browser-dialable +
  * not insecure-ws on https: — the same gates as the dial list).
  * Pure (list + protocol in, addr strings out) + unit-tested.
+ *
+ * Human mobile report 2026-12-14 ~20:15 CET — `UnsupportedListen-
+ * AddressesError` on Safari/WebKit-class browsers (no `WebTransport`
+ * global): this builder used to append `/p2p-circuit` to the
+ * WebTransport bootstrap too, producing a
+ * `…/webtransport/certhash…/p2p/<relay>/p2p-circuit` listen addr.
+ * Verified in installed sources (@libp2p/circuit-relay-v2@4.2.20
+ * `CircuitListen` = trailing `[/p2p/<id>, /p2p-circuit]`;
+ * `@libp2p/webtransport` browser `listenFilter() = []` by design):
+ * the circuit-relay listener decapsulates to the WT relay addr and
+ * tries to open a reservation connection over a WebTransport
+ * underlay that cannot exist on Safari (no global → WT
+ * `dialFilter = []`), so that listen always fails after its 5s
+ * budget — and on a WT-less browser the surviving listens
+ * (`/webrtc`, bare `/p2p-circuit`, the doomed WT circuit) can ALL
+ * fail, at which point libp2p@3.5.6's transport-manager THROWS
+ * `UnsupportedListenAddressesError` (default `FATAL_ALL`) and the
+ * node never starts. Fix: only emit circuit listens for relay
+ * addrs whose UNDERLAY is dialable in this browser — ws/wss always
+ * (incl. plain ws on http origins); webtransport / webrtc-direct
+ * ONLY when their capability global exists (`WebTransport` /
+ * `RTCPeerConnection`). Pure: capability passed in, unit-tested
+ * for https × {WT present, WT absent} × bootstrap mixes.
  */
-export function circuitListenAddrs(bootstrapList: readonly string[], protocol: string | undefined): string[] {
+export function circuitListenAddrs(
+  bootstrapList: readonly string[],
+  protocol: string | undefined,
+  caps: { webTransport: boolean; rtcPeerConnection: boolean } = defaultBrowserCapabilities(),
+): string[] {
   const out: string[] = [];
   for (const ma of bootstrapList) {
     if (!isBrowserDialableBootstrapAddr(ma)) continue;
     if (protocol === 'https:' && isInsecureWsAddr(ma)) continue;
+    if (!isCircuitListenUnderlayDialable(ma, caps)) continue;
     if (!/\/p2p\/[^/]+\s*$/.test(ma)) continue; // trailing relay /p2p/<id> required
     const listen = `${ma}/p2p-circuit`;
     if (!out.includes(listen)) out.push(listen);
   }
+  return out;
+}
+
+/** Capability flags for transports that are browser-optional. Pure
+ *  shape (booleans in) so `circuitListenAddrs` stays unit-testable;
+ *  `defaultBrowserCapabilities` reads the real globals. */
+export interface BrowserCapabilities {
+  webTransport: boolean;
+  rtcPeerConnection: boolean;
+}
+
+export function defaultBrowserCapabilities(): BrowserCapabilities {
+  const g = globalThis as { WebTransport?: unknown; RTCPeerConnection?: unknown };
+  return { webTransport: g.WebTransport != null, rtcPeerConnection: g.RTCPeerConnection != null };
+}
+
+/**
+ * Is the transport UNDER a relay bootstrap addr dialable in this
+ * browser? The relay addr's own carries — `/wss//ws/` → websockets
+ * (always); `/webtransport/` → needs the `WebTransport` global;
+ * `/webrtc-direct/` → needs `RTCPeerConnection`. A circuit listen
+ * over an undialable underlay can never complete its reservation,
+ * so it must never be emitted (see `circuitListenAddrs`). Pure +
+ * unit-tested.
+ */
+export function isCircuitListenUnderlayDialable(addr: string, caps: BrowserCapabilities): boolean {
+  if (/\/webtransport(\/|$)/.test(addr)) return caps.webTransport;
+  if (/\/webrtc-direct(\/|$)/.test(addr)) return caps.rtcPeerConnection;
+  if (/\/(wss|ws)(\/|$)/.test(addr)) return true;
+  return false;
+}
+
+/**
+ * Transports to register for THIS browser (human mobile report
+ * 2026-12-14: Safari has no `WebTransport` global). `@libp2p/
+ * webtransport`'s `dialFilter` already returns [] without the
+ * global, so registering it is harmless for DIALS — but its
+ * presence invites the circuit-listen-underlay trap above and any
+ * future WT-listen path; gate registration on the capability so a
+ * WT-less browser's node only ever carries transports it can use.
+ * WebRTC-Direct register-on-capability too: its browser build's
+ * `createListener` throws `UnimplementedError` and `listenFilter`
+ * is [] by design, so it can only ever DIAL — which needs
+ * `RTCPeerConnection`. `webSockets`/`webRTC` (private-to-private,
+ * the DCUtR upgrade leg) and `circuitRelayTransport` are
+ * unconditional: gameplay depends on them in every browser.
+ * Pure (caps in, factory list out) + unit-tested; the caller
+ * passes the factories so tests need no libp2p browser imports.
+ */
+export function browserTransports<T>(
+  factories: { webSockets: () => T; webRTC: () => T; webRTCDirect: () => T; webTransport: () => T; circuitRelay: () => T },
+  caps: BrowserCapabilities,
+): T[] {
+  const out: T[] = [factories.webSockets(), factories.webRTC(), factories.circuitRelay()];
+  if (caps.rtcPeerConnection) out.push(factories.webRTCDirect());
+  if (caps.webTransport) out.push(factories.webTransport());
   return out;
 }
 
@@ -995,9 +1080,35 @@ export function createNetClient(
           // and every direct-WebRTC upgrade bailed at the gate.
           // Keep bare '/p2p-circuit' as a fallback for bootstrap-free
           // (test-relay peerstore-discovery) topologies.
+          // Human mobile report 2026-12-14 (~20:15 CET): the specific
+          // listens are capability-gated (circuitListenAddrs drops
+          // relay underlays this browser cannot dial — e.g. a
+          // WebTransport relay on Safari, which has no WebTransport
+          // global) so a WT-less browser reserves over :8453 WSS alone.
           listen: ['/webrtc', '/p2p-circuit', ...circuitListenAddrs(bootstrapList, pageProtocol)],
         },
-        transports: [webSockets(), webRTC({ rtcConfiguration: { iceServers: RTC_ICE_SERVERS } }), webRTCDirect(), webTransport(), circuitRelayTransport()],
+        // Human mobile report 2026-12-14: never let a failed listen
+        // kill the node. libp2p@3.5.6's transport-manager defaults to
+        // FATAL_ALL and THROWS UnsupportedListenAddressesError when
+        // ≥1 configured listen fails and none succeeded (the Safari
+        // failure mode). NO_FATAL = a dial-only node is legal — one
+        // bad listen (dead relay, no reservation yet, no IPv6) can
+        // never strand the game in the error state. (FaultTolerance
+        // is exported by @libp2p/interface@3.4.0, NOT re-exported by
+        // published `libp2p` — verified in installed sources.)
+        transportManager: { faultTolerance: FaultTolerance.NO_FATAL },
+        // Capability-gated registration: webTransport only with the
+        // WebTransport global, webRTCDirect only with
+        // RTCPeerConnection (see browserTransports). On Safari the
+        // node therefore carries ws/wss + webrtc(DCUtR) + circuit-
+        // relay only, and comes online over :8453 WSS alone.
+        transports: browserTransports({
+          webSockets: () => webSockets(),
+          webRTC: () => webRTC({ rtcConfiguration: { iceServers: RTC_ICE_SERVERS } }),
+          webRTCDirect: () => webRTCDirect() as never,
+          webTransport: () => webTransport() as never,
+          circuitRelay: () => circuitRelayTransport() as never,
+        }, defaultBrowserCapabilities()),
         connectionEncrypters: [noise()],
         streamMuxers: [yamux()],
         // BUG-12 (#29953638, code-verified in installed libp2p@3.5.6

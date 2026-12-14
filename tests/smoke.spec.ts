@@ -137,6 +137,24 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   expect(blurTravel, `tank kept driving after lost-focus keyup (travel=${blurTravel.toFixed(1)}u)`).toBeLessThan(6);
   await page.keyboard.up('w'); // in case the blur never cleared it, don't leak into later phases
 
+  // pagehide fail-safe (#29953595): pagehide is the LAST event before a
+  // bfcache freeze/discard — blur + visibility-hidden do NOT reliably
+  // precede it and the JS heap survives the freeze, so a held W with no
+  // keyup would restore as phantom throttle. Dispatch ONLY pagehide
+  // (faithful: no blur, no visibilitychange) and assert the latch
+  // surface itself cleared, with fingers-equivalent still "down".
+  await page.keyboard.down('w');
+  await expect.poll(() => page.evaluate(() => {
+    const w = window as unknown as { __tank2tankKeys?: Record<string, boolean> };
+    return w.__tank2tankKeys?.['w'] === true;
+  }), { timeout: 10_000 }).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await expect.poll(() => page.evaluate(() => {
+    const w = window as unknown as { __tank2tankKeys?: Record<string, boolean> };
+    return w.__tank2tankKeys?.['w'] === true;
+  }), { timeout: 10_000 }).toBe(false);
+  await page.keyboard.up('w');
+
   // Death-cycle latch (#29953594): keys latched while alive must not
   // survive the destroyed->respawn gate. Hold W, kill the local tank
   // through the REAL victim-authoritative hit handler

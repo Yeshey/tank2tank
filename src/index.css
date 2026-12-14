@@ -19,6 +19,10 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden; /* Prevent scroll bars on the body/root */
+  /* Long-press must not raise the iOS callout (or start a text
+     selection) over the thumbsticks mid-battle — same fail-safe
+     class as user-select above. */
+  -webkit-touch-callout: none;
   /* Mobile playability: the touch thumbsticks own every gesture in the
      arena — never scroll, pinch-zoom or pull-to-refresh mid-battle. */
   touch-action: none;

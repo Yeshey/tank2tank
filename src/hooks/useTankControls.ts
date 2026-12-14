@@ -51,14 +51,22 @@ export function useTankControls(
     // focused play and the correct fail-safe: no input seen, no drive.
     const clearAll = () => { keysPressed.current = {}; syncKeysSurface(); };
     const onVisibility = () => { if (document.visibilityState === 'hidden') clearAll(); };
+    // pagehide is the LAST event a bfcache-frozen/discarded page gets:
+    // blur + visibility-hidden do NOT reliably precede it (the page is
+    // frozen with its JS heap intact), so without this a held W rides
+    // the freeze and resurrects as phantom throttle on restore
+    // (#29953595, fifth leg of #29953591-94). Clearing on pagehide is
+    // a no-op for a normal unload — the correct fail-safe either way.
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
     window.addEventListener('blur', clearAll);
+    window.addEventListener('pagehide', clearAll);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', clearAll);
+      window.removeEventListener('pagehide', clearAll);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [enabled, syncKeysSurface]);

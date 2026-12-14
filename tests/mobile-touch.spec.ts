@@ -229,6 +229,32 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   ).toBe(true);
   await touch([{ id: 30, x: dcx, y: dcy - 48 }, { id: 31, x: fcx, y: fcy }], 'touchEnd');
 
+  // pagehide fail-safe (#29953595): a bfcache freeze/discarding browser
+  // fires pagehide as the LAST event — blur/visibility-hidden do not
+  // reliably precede it, and the JS heap (pointer owners + singleton)
+  // survives the freeze. Hold drive+FIRE, dispatch pagehide with NO
+  // touchEnd/blur/visibilitychange, and the singleton must read
+  // released (or it resurrects as phantom drive/fire on restore).
+  await page.waitForTimeout(3000); // drain shells/cooldown first
+  await touch([{ id: 40, x: dcx, y: dcy }, { id: 41, x: fcx, y: fcy }], 'touchStart');
+  await touch([{ id: 40, x: dcx, y: dcy - 48 }, { id: 41, x: fcx, y: fcy }], 'touchMove');
+  await expect.poll(
+    () => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
+      return t ? (t.drive.active && t.firing) : false;
+    }),
+    { timeout: 5_000 },
+  ).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await expect.poll(
+    () => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
+      return t ? (t.drive.active === false && t.firing === false) : false;
+    }),
+    { timeout: 5_000 },
+  ).toBe(true);
+  await touch([{ id: 40, x: dcx, y: dcy - 48 }, { id: 41, x: fcx, y: fcy }], 'touchEnd');
+
   // Tank actually moved off spawn under the drive stick (sun rig follows).
   const moved = await page.evaluate(async () => {
     const w = window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } };

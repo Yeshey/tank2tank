@@ -100,9 +100,15 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   useEffect(() => {
     const onVisibility = () => { if (document.visibilityState === 'hidden') release(); };
     window.addEventListener('blur', release);
+    // pagehide: the last event before a bfcache freeze/discard —
+    // blur/visibility-hidden do NOT reliably precede it, and the heap
+    // (pointer owner + singleton) survives the freeze, so a held stick
+    // would resurrect on restore (#29953595).
+    window.addEventListener('pagehide', release);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('blur', release);
+      window.removeEventListener('pagehide', release);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [release]);
@@ -257,9 +263,14 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
     };
     const onVisibility = () => { if (document.visibilityState === 'hidden') clearHeld(); };
     window.addEventListener('blur', clearHeld);
+    // pagehide (bfcache freeze/discard): same gap as the sticks above —
+    // FIRE ids + the singleton would survive frozen and re-fire on
+    // restore with no finger down (#29953595).
+    window.addEventListener('pagehide', clearHeld);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('blur', clearHeld);
+      window.removeEventListener('pagehide', clearHeld);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);

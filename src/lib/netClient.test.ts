@@ -268,20 +268,43 @@ describe('usableBootstrap', () => {
   const WT = '/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiA/p2p/12D3KooW';
   const WS = '/ip6/2603::1/tcp/4002/ws/p2p/12D3KooW';
   const WSS = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooW';
+  const WRD = '/ip6/2603::1/udp/4001/webrtc-direct/certhash/uEiX/p2p/12D3KooW';
+  // Explicit WT-present caps: the historical expectations below were
+  // written against the pre-capability 2-arg signature; pin them so
+  // the matrix is deterministic under Node (no WebTransport global).
+  const FULL = { webTransport: true, rtcPeerConnection: true };
+  const NO_WT = { webTransport: false, rtcPeerConnection: true };
+  const NO_RTC = { webTransport: true, rtcPeerConnection: false };
 
   it('drops ws:// addrs on https origins, keeps webtransport/wss', () => {
-    expect(usableBootstrap([WT, WS, WSS], 'https:')).toEqual([WT, WSS]);
+    expect(usableBootstrap([WT, WS, WSS], 'https:', FULL)).toEqual([WT, WSS]);
   });
   it('keeps ws:// addrs on http origins (loopback/preview)', () => {
-    expect(usableBootstrap([WT, WS], 'http:')).toEqual([WT, WS]);
+    expect(usableBootstrap([WT, WS], 'http:', FULL)).toEqual([WT, WS]);
   });
-  it('keeps everything when protocol unknown (SSR/unit)', () => {
-    expect(usableBootstrap([WT, WS], undefined)).toEqual([WT, WS]);
+  it('keeps everything when protocol unknown and WT present (SSR/unit)', () => {
+    expect(usableBootstrap([WT, WS], undefined, FULL)).toEqual([WT, WS]);
   });
   it('never leaves an https page with no usable bootstrap when WT present', () => {
-    const out = usableBootstrap([WS, WT], 'https:');
+    const out = usableBootstrap([WS, WT], 'https:', FULL);
     expect(out).toContain(WT);
     expect(out.some((m) => m.includes('/ws/p2p/'))).toBe(false);
+  });
+  // #29953668: WT-absent browsers must never DIAL the WT bootstrap
+  // (no transport registered → guaranteed failed dials + error state
+  // flicker while :8453 WSS carries the node online).
+  it('Safari-class (no WebTransport): WT bootstrap dropped on https AND http; :8453 WSS alone remains', () => {
+    expect(usableBootstrap([WT, WSS], 'https:', NO_WT)).toEqual([WSS]);
+    expect(usableBootstrap(DEFAULT_BOOTSTRAP, 'https:', NO_WT)).toEqual([DEFAULT_BOOTSTRAP[1]]);
+    expect(usableBootstrap([WT, WS], 'http:', NO_WT)).toEqual([WS]);
+    expect(usableBootstrap([WT, WSS], 'https:', FULL)).toEqual([WT, WSS]); // WT present: unchanged
+  });
+  it('webrtc-direct dropped without RTCPeerConnection; ws/wss unaffected', () => {
+    expect(usableBootstrap([WRD, WSS], 'https:', NO_RTC)).toEqual([WSS]);
+    expect(usableBootstrap([WRD], 'https:', { webTransport: false, rtcPeerConnection: false })).toEqual([]);
+  });
+  it('omitted caps default to real globals (Node: WT dropped, like circuitListenAddrs)', () => {
+    expect(usableBootstrap([WT, WSS], 'https:')).toEqual([WSS]);
   });
 });
 
@@ -311,19 +334,37 @@ describe('isInsecureWsAddr / shouldDenyDial (BUG-19)', () => {
     expect(isInsecureWsAddr('/ip4/1.2.3.4/tcp/4001')).toBe(false);
     expect(isInsecureWsAddr('')).toBe(false);
   });
+  const FULL = { webTransport: true, rtcPeerConnection: true };
+  const NO_WT = { webTransport: false, rtcPeerConnection: true };
   it('shouldDenyDial denies insecure ws ONLY on https origins', () => {
-    expect(shouldDenyDial(WS4, 'https:')).toBe(true);
-    expect(shouldDenyDial(WS6, 'https:')).toBe(true);
-    expect(shouldDenyDial(RTC, 'https:')).toBe(true);
-    expect(shouldDenyDial(WSS, 'https:')).toBe(false);
-    expect(shouldDenyDial(WT, 'https:')).toBe(false);
+    expect(shouldDenyDial(WS4, 'https:', FULL)).toBe(true);
+    expect(shouldDenyDial(WS6, 'https:', FULL)).toBe(true);
+    expect(shouldDenyDial(RTC, 'https:', FULL)).toBe(true);
+    expect(shouldDenyDial(WSS, 'https:', FULL)).toBe(false);
+    expect(shouldDenyDial(WT, 'https:', FULL)).toBe(false);
   });
   it('shouldDenyDial allows everything on http / unknown origins (preview + tests)', () => {
-    expect(shouldDenyDial(RELAY_WS, 'http:')).toBe(false);
-    expect(shouldDenyDial(WS4, undefined)).toBe(false);
+    expect(shouldDenyDial(RELAY_WS, 'http:', FULL)).toBe(false);
+    expect(shouldDenyDial(WS4, undefined, FULL)).toBe(false);
+  });
+  // #29953668: peerstore WT addrs on WT-less browsers are undialable
+  // — deny at the gater (every origin) so no dial path burns a round.
+  // /webrtc + /p2p-circuit stay ALLOWED: those transports register
+  // unconditionally and the DCUtR upgrade depends on them.
+  it('shouldDenyDial denies WT addrs iff no WebTransport capability; webrtc/circuit stay allowed', () => {
+    expect(shouldDenyDial(WT, 'https:', NO_WT)).toBe(true);
+    expect(shouldDenyDial(WT, 'http:', NO_WT)).toBe(true);
+    expect(shouldDenyDial(WT, 'https:', FULL)).toBe(false);
+    expect(shouldDenyDial('/webrtc', 'https:', NO_WT)).toBe(false);
+    expect(shouldDenyDial(`${WSS}/p2p-circuit/webrtc/p2p/12D3KooWpeer`, 'https:', NO_WT)).toBe(false);
+    const WRD = '/ip6/2603::1/udp/4001/webrtc-direct/certhash/uEiX/p2p/12D3KooW';
+    expect(shouldDenyDial(WRD, 'https:', { webTransport: true, rtcPeerConnection: false })).toBe(true);
+    expect(shouldDenyDial(WRD, 'https:', FULL)).toBe(false);
+    // omitted caps = real globals (Node: no WT global → denied)
+    expect(shouldDenyDial(WT, 'https:')).toBe(true);
   });
   it('usableBootstrap keeps the same /ws boundary (trailing /ws dropped, /wss kept)', () => {
-    expect(usableBootstrap(['/ip4/1.2.3.4/tcp/4002/ws', WSS], 'https:')).toEqual([WSS]);
+    expect(usableBootstrap(['/ip4/1.2.3.4/tcp/4002/ws', WSS], 'https:', FULL)).toEqual([WSS]);
   });
 });
 
@@ -360,8 +401,10 @@ describe('parseBootstrapJson (dynamic discovery, directive P1-4)', () => {
   it('DEFAULT_BOOTSTRAP carries :8453 WSS second (zero-expiry WT fallback, live-probed)', () => {
     expect(DEFAULT_BOOTSTRAP[1]).toBe('/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ');
     expect(DEFAULT_BOOTSTRAP[0]).toContain('/webtransport/');
-    // survives on HTTPS origins (unlike the plain-ws fallback)
-    expect(usableBootstrap(DEFAULT_BOOTSTRAP, 'https:')).toContain(DEFAULT_BOOTSTRAP[1]);
+    // survives on HTTPS origins (unlike the plain-ws fallback); pin
+    // WT-present caps — the 2-arg default (real globals) is WT-less
+    // under Node and drops the WT addr (see usableBootstrap matrix).
+    expect(usableBootstrap(DEFAULT_BOOTSTRAP, 'https:', { webTransport: true, rtcPeerConnection: true })).toContain(DEFAULT_BOOTSTRAP[1]);
   });
   it('honours the same WSS addr when it arrives via an authoritative list', () => {
     expect(parseBootstrapJson({ bootstrap: [WSS] })).toEqual([WSS]);
@@ -429,7 +472,7 @@ describe('public/bootstrap.json (BUG-13: shipped discovery file)', () => {
   it('parses through the same path the client uses, https-usable addrs survive', () => {
     const parsed = parseBootstrapJson(shipped);
     expect(parsed).toEqual(DEFAULT_BOOTSTRAP);
-    const usable = usableBootstrap(parsed, 'https:');
+    const usable = usableBootstrap(parsed, 'https:', { webTransport: true, rtcPeerConnection: true });
     expect(usable.some((m) => m.includes('/webtransport/'))).toBe(true);
     expect(usable.some((m) => m.includes('/ws/p2p/'))).toBe(false);
   });

@@ -253,10 +253,32 @@ export function isInsecureWsAddr(addr: string): boolean {
  * noise and a stuck-forever 'connecting' state next to a working
  * transport. WSS/WebTransport/WebRTC addrs always pass. Pure (origin
  * passed in) so it is unit-testable.
+ *
+ * WT-capability too (#29953668, closes the #29953664 residual):
+ * `circuitListenAddrs` and `browserTransports` already gate on the
+ * `WebTransport` global, but a WT-less browser (Safari/iOS <26.4)
+ * still DIALED the WT bootstrap addr every round — transport
+ * absent, DialQueue errors, `bootstrap dial failed` error state in
+ * the pill while :8453 WSS carries it online. When `caps` says no
+ * WebTransport, drop `/webtransport/` addrs alongside the https-ws
+ * filter; when caps absent, read the real globals (Node/unit =
+ * WT-absent, matching `circuitListenAddrs`' default convention).
+ * webrtc-direct addrs need RTCPeerConnection similarly. The ws/wss
+ * https filter only applies on https:; the capability filter
+ * applies on every origin (no transport registered = undialable
+ * anywhere). Two-arg calls read real globals.
  */
-export function usableBootstrap(list: string[], protocol: string | undefined): string[] {
-  if (protocol !== 'https:') return list;
-  return list.filter((ma) => !isInsecureWsAddr(ma));
+export function usableBootstrap(
+  list: string[],
+  protocol: string | undefined,
+  caps: BrowserCapabilities = defaultBrowserCapabilities(),
+): string[] {
+  return list.filter((ma) => {
+    if (protocol === 'https:' && isInsecureWsAddr(ma)) return false;
+    if (/\/webtransport(\/|$)/.test(ma) && !caps.webTransport) return false;
+    if (/\/webrtc-direct(\/|$)/.test(ma) && !caps.rtcPeerConnection) return false;
+    return true;
+  });
 }
 
 /**
@@ -273,8 +295,22 @@ export function usableBootstrap(list: string[], protocol: string | undefined): s
  * and logged Mixed Content console errors every session even though
  * the filtered bootstrap list never contained them. Pure + tested.
  */
-export function shouldDenyDial(addr: string, protocol: string | undefined): boolean {
-  return protocol === 'https:' && isInsecureWsAddr(addr);
+export function shouldDenyDial(
+  addr: string,
+  protocol: string | undefined,
+  caps: BrowserCapabilities = defaultBrowserCapabilities(),
+): boolean {
+  if (protocol === 'https:' && isInsecureWsAddr(addr)) return true;
+  // #29953668: a peerstore/bootstrap addr whose underlay transport
+  // this browser cannot dial (no WebTransport / RTCPC global) can
+  // only fail — deny it at the gater so no dial path burns a round
+  // or flashes `bootstrap dial failed` in the pill. Deliberately
+  // narrow: `/webrtc` and `/p2p-circuit` addrs stay allowed (those
+  // transports register unconditionally; a deny there would break
+  // the DCUtR upgrade on WT-less browsers).
+  if (/\/webtransport(\/|$)/.test(addr) && !caps.webTransport) return true;
+  if (/\/webrtc-direct(\/|$)/.test(addr) && !caps.rtcPeerConnection) return true;
+  return false;
 }
 
 /** Kubo peer id — connections to it are 'relay', everyone else is a player. */
@@ -877,7 +913,8 @@ export function createNetClient(
         : DEFAULT_BOOTSTRAP;
   const pageProtocol = typeof window !== 'undefined' ? window.location.protocol : undefined;
   const explicitBootstrap = (options.bootstrapList && options.bootstrapList.length > 0) || queryBootstrap.length > 0;
-  let bootstrapList = usableBootstrap(rawBootstrap, pageProtocol);
+  const browserCaps = defaultBrowserCapabilities();
+  let bootstrapList = usableBootstrap(rawBootstrap, pageProtocol, browserCaps);
 
   let node: Libp2p | null = null;
   const ipfsHandleRef: { current: IpfsSeedHandle | null } = { current: null };
@@ -1172,7 +1209,7 @@ export function createNetClient(
       if (!explicitBootstrap) {
         const dyn = await fetchDynamicBootstrap();
         if (dyn.length > 0 && !stopped) {
-          bootstrapList = usableBootstrap([...new Set([...dyn, ...bootstrapList])], pageProtocol);
+          bootstrapList = usableBootstrap([...new Set([...dyn, ...bootstrapList])], pageProtocol, browserCaps);
           collectBootstrapIds(bootstrapList);
         }
       }
@@ -1195,7 +1232,7 @@ export function createNetClient(
           // relay underlays this browser cannot dial — e.g. a
           // WebTransport relay on Safari, which has no WebTransport
           // global) so a WT-less browser reserves over :8453 WSS alone.
-          listen: ['/webrtc', '/p2p-circuit', ...circuitListenAddrs(bootstrapList, pageProtocol)],
+          listen: ['/webrtc', '/p2p-circuit', ...circuitListenAddrs(bootstrapList, pageProtocol, browserCaps)],
         },
         // Human mobile report 2026-12-14: never let a failed listen
         // kill the node. libp2p@3.5.6's transport-manager defaults to
@@ -1218,7 +1255,7 @@ export function createNetClient(
           webRTCDirect: () => webRTCDirect() as never,
           webTransport: () => webTransport() as never,
           circuitRelay: () => circuitRelayTransport() as never,
-        }, defaultBrowserCapabilities()),
+        }, browserCaps),
         connectionEncrypters: [noise()],
         streamMuxers: [yamux()],
         // BUG-12 (#29953638, code-verified in installed libp2p@3.5.6
@@ -1238,7 +1275,7 @@ export function createNetClient(
         // path, not just the filtered bootstrap list, so no Mixed
         // Content console errors from peerstore/identify redials.
         connectionGater: {
-          denyDialMultiaddr: (ma) => shouldDenyDial(ma.toString(), pageProtocol),
+          denyDialMultiaddr: (ma) => shouldDenyDial(ma.toString(), pageProtocol, browserCaps),
           denyDialPeer: () => false,
         },
         peerDiscovery: [

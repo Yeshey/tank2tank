@@ -1,0 +1,47 @@
+/**
+ * Pure helpers for the BUG-2 live Bitswap proof
+ * (`tests/prod-kubo-bitswap.spec.ts`), extracted so the spec's
+ * fail-fast classification is unit-testable without importing the
+ * Playwright spec (which registers tests on import).
+ *
+ * QA @002970d BUG-2 detail: peer B's page-load fetches were SEEN
+ * (27 URL hits) but `abortedBlocks` stayed 0 and B's walk logs were
+ * empty for the full 300s seeded poll — the gateway-cut abort route
+ * never engaged on the fetches that matter, so the run burned its
+ * whole budget proving nothing. B's walk starts on page load
+ * (independent of mesh), so its first bare-CID block fetch must hit
+ * the abort route within seconds; the generous window below leaves
+ * ample room for a heavily loaded host before classifying the run
+ * as fail-fast with a trace.
+ */
+export const BITSWAP_ABORT_FAILFAST_MS = 120_000;
+
+/**
+ * True when the gateway-cut has provably not engaged: no aborted
+ * block fetch after more than the fail-fast window since B joined.
+ * Invalid elapsed inputs (NaN / ±Infinity) never classify as
+ * stalled — a broken clock must not fail a run that may be healthy.
+ */
+export function bitswapAbortStalled(elapsedMs: number, abortedBlocks: number): boolean {
+  return abortedBlocks === 0 && Number.isFinite(elapsedMs) && elapsedMs > BITSWAP_ABORT_FAILFAST_MS;
+}
+
+/**
+ * QA @002970d residual nit: the bitswap spec hard-coded gateway
+ * `http://127.0.0.1:8181` with no override. Normalises an env-provided
+ * gateway: trims whitespace + trailing slashes (route patterns and
+ * URL joins stay exact), falls back to the Kubo :8181 default for
+ * empty/invalid input.
+ */
+export function normalizeKuboGateway(raw: string | undefined): string {
+  const fallback = 'http://127.0.0.1:8181';
+  const v = (raw ?? '').trim().replace(/\/+$/, '');
+  if (!v) return fallback;
+  try {
+    const u = new URL(v);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return fallback;
+  } catch {
+    return fallback;
+  }
+  return v;
+}

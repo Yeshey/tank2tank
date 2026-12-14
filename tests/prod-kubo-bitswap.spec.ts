@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
+import { bitswapAbortStalled, normalizeKuboGateway } from '../src/lib/bitswapProbe';
 import type { Page } from '@playwright/test';
 
 // BUG-2 live proof (QA @b425b33 P0 #2: `served>0` still unproven): two
@@ -29,7 +30,18 @@ import type { Page } from '@playwright/test';
 // relay-dial failure / mesh delay / walk stall / CPU starvation
 // without burning a run per hypothesis.
 
-const GATEWAY = 'http://127.0.0.1:8181';
+// QA @002970d residual nit: gateway const had no env override (forced
+// :8181 even when testing the :8452 HTTPS gateway / an alternate Kubo
+// port). Default unchanged; TANK2TANK_KUBO_GATEWAY overrides (normalised
+// by the pure helper in src/lib/bitswapProbe.ts, unit-tested).
+const GATEWAY = normalizeKuboGateway(process.env.TANK2TANK_KUBO_GATEWAY);
+// QA P0 #1 (continued): a pin/gateway failure must be a FAILURE, not a
+// silent skip, when the operator explicitly demands the live proof
+// (TANK2TANK_REQUIRE_KUBO=1, e.g. CI/QA runs of this spec).
+const REQUIRE_KUBO = process.env.TANK2TANK_REQUIRE_KUBO === '1';
+// QA BUG-2 @002970d detail (fail-fast semantics + window live in
+// src/lib/bitswapProbe.ts, unit-tested there): the B-seeded poll below
+// aborts early when bitswapAbortStalled() fires.
 let relay: TestRelay | null = null;
 let cid = '';
 let gatewayUp = false;
@@ -62,18 +74,24 @@ const fields = (s: string) => s.split(':');
 const statusOf = async (p: Page) => p.getByTestId('p2p-status').innerText().catch(() => '?');
 
 /** Manual poll with a diagnostic trace. Returns true when predicate
- *  holds; on timeout throws with the last trace snapshots embedded. */
+ *  holds; on timeout throws with the last trace snapshots embedded.
+ *  `failFast`, when given, is checked each tick: returning a reason
+ *  string aborts immediately with that reason + trace (used for the
+ *  BUG-2 gateway-cut-never-engaged classification — see above). */
 async function waitFor(
   label: string,
   predicate: () => Promise<boolean>,
   trace: () => Promise<string>,
   timeoutMs: number,
+  failFast?: () => Promise<string | null>,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let last = '(no snapshot yet)';
   while (Date.now() < deadline) {
     if (await predicate().catch(() => false)) return;
     last = await trace().catch(() => '(trace failed)');
+    const reason = failFast ? await failFast().catch(() => null) : null;
+    if (reason) throw new Error(`${label} — FAIL-FAST: ${reason}. Last trace: ${last}`);
     await new Promise((r) => setTimeout(r, 10_000));
   }
   if (await predicate().catch(() => false)) return;
@@ -92,7 +110,10 @@ async function join(p: Page, name: string): Promise<string[]> {
 
 test('peer B adopts game blocks from peer A over Bitswap (A blocksServed>0, B seeded)', async ({ browser }) => {
   test.setTimeout(900_000);
-  test.skip(!cid || !gatewayUp, `Kubo gateway/CID unavailable (cid=${cid || 'none'}, gatewayUp=${gatewayUp})`);
+  if ((!cid || !gatewayUp) && REQUIRE_KUBO) {
+    throw new Error(`TANK2TANK_REQUIRE_KUBO=1 but Kubo gateway/CID unavailable (cid=${cid || 'none'}, gateway=${GATEWAY}, gatewayUp=${gatewayUp}) — failing instead of skipping the BUG-2 proof`);
+  }
+  test.skip(!cid || !gatewayUp, `Kubo gateway/CID unavailable (cid=${cid || 'none'}, gateway=${GATEWAY}, gatewayUp=${gatewayUp})`);
 
   // Live log capture for BOTH peers (all console, capped in trace).
   const logsA: string[] = [];
@@ -129,18 +150,26 @@ test('peer B adopts game blocks from peer A over Bitswap (A blocksServed>0, B se
   });
   const pageB = await ctxB.newPage();
   pageB.on('console', (m) => { const t = m.text(); if (t.includes('[ipfsSeed]') || m.type() === 'error') logsB.push(`[${m.type()}] ${t.slice(0, 180)}`); });
+  const bJoinedAt = Date.now();
   const errsB = await join(pageB, 'SeedBravo');
   const bothTrace = async () =>
-    `B=${await statusOf(pageB)} | A=${await statusOf(pageA)} | Bremote=${await pageB.getByTestId('remote-count').innerText().catch(() => '?')} | aborted=${abortedBlocks} seen=${seenIpfs} sample=${sampleUrls.join(',')} | logsB(${logsB.length}): ${tail(logsB, 10)} | logsA(${logsA.length}): ${tail(logsA, 6)}`;
+    `t+${Math.round((Date.now() - bJoinedAt) / 1000)}s B=${await statusOf(pageB)} | A=${await statusOf(pageA)} | Bremote=${await pageB.getByTestId('remote-count').innerText().catch(() => '?')} | aborted=${abortedBlocks} seen=${seenIpfs} sample=${sampleUrls.join(',')} | logsB(${logsB.length}): ${tail(logsB, 10)} | logsA(${logsA.length}): ${tail(logsA, 6)}`;
 
   // B must mesh with A (Bitswap runs over the relayed connection)...
   await waitFor('B never saw A (remote-count stayed 0)',
     async () => (await pageB.getByTestId('remote-count').innerText()) === '1',
     bothTrace, 180_000);
   // ...and complete its DAG walk to seeded=1 with the gateway cut off.
+  // Fail-fast (QA @002970d): if the abort route never engaged 120s after
+  // B joined, B is not actually cut off from the gateway and this run
+  // can prove nothing either way — say so now, with the trace, instead
+  // of reporting a bare 300s timeout.
   await waitFor('B never seeded from A alone',
     async () => fields(await statusOf(pageB))[7] === '1',
-    bothTrace, 300_000);
+    bothTrace, 300_000,
+    async () => bitswapAbortStalled(Date.now() - bJoinedAt, abortedBlocks)
+      ? `gateway-cut never engaged: abortedBlocks=0 after ${Math.round((Date.now() - bJoinedAt) / 1000)}s (seenIpfs=${seenIpfs}) — B's bare-CID fetches bypassed the abort route, so seeded=0 would prove nothing; instrument the want/send path instead of waiting 300s`
+      : null);
   expect(abortedBlocks, 'B must actually have been cut off from gateway block fetches').toBeGreaterThan(0);
 
   // THE proof: A served blocks on the wire (honest _updateSentStats tap).

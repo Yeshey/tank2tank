@@ -128,6 +128,11 @@ test('two HTTPS-origin browsers mesh through real Kubo (webtransport bootstrap)'
       return players !== undefined && Number(players) >= 1;
     }, { timeout: 30_000, message: `${n} player count stuck at 0 in live match (BUG-8)` }).toBe(true);
   }
+  // QA BUG-19: NO Mixed Content / insecure-ws dial attempts at all on
+  // HTTPS (the client gates them in the connection gater — see
+  // shouldDenyDial). Deliberately NOT excluded by the filter below:
+  // masking them here would hide the product bug QA found.
+  expect(errs.filter((e) => /Mixed Content|insecure.*[Ww]ebSocket|ws:\/\//i.test(e)), errs.join('\n')).toEqual([]);
   const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
   expect(real, real.join('\n')).toEqual([]);
   await ctxA.close().catch(() => undefined);
@@ -195,6 +200,8 @@ test('bootstrap.json ships in the build — joined peer has zero console errors 
       const t = await page.getByTestId('p2p-status').innerText();
       return /^online:/.test(t) && t.includes('webtransport');
     }, { timeout: 90_000, message: 'peer never came online via webtransport' }).toBe(true);
+    // QA BUG-19: same no-Mixed-Content assert as the two-peer HTTPS test.
+    expect(errs.filter((e) => /Mixed Content|insecure.*[Ww]ebSocket|ws:\/\//i.test(e)), errs.join('\n')).toEqual([]);
     const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
     expect(real, real.join('\n')).toEqual([]);
     await ctx.close().catch(() => undefined);

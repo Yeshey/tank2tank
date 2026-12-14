@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, fetchDynamicBootstrap, isDirectUpgradeAddr, parseBootstrapJson, scrubMessagePeerIds, shouldInitiateUpgrade, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, fetchDynamicBootstrap, isDirectUpgradeAddr, isInsecureWsAddr, parseBootstrapJson, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -56,6 +56,48 @@ describe('usableBootstrap', () => {
     const out = usableBootstrap([WS, WT], 'https:');
     expect(out).toContain(WT);
     expect(out.some((m) => m.includes('/ws/p2p/'))).toBe(false);
+  });
+});
+
+// QA BUG-19 (@23f5bdc): usableBootstrap only filtered the BOOTSTRAP list;
+// Kubo's plain-ws swarm addrs still reached the dial queue via the
+// peerstore/identify on HTTPS gateway pages → Mixed Content console
+// errors every session. The fix gates EVERY dial (component gater in
+// netClient.start) via shouldDenyDial/isInsecureWsAddr.
+describe('isInsecureWsAddr / shouldDenyDial (BUG-19)', () => {
+  const WS4 = '/ip4/143.47.53.175/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const WS6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const WSS = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const WT = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const RELAY_WS = '/ip4/127.0.0.1/tcp/14001/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const RTC = `${RELAY_WS}/p2p-circuit/webrtc/p2p/12D3KooWpeer`;
+
+  it('matches plain ws:// addrs (v4, v6, trailing /ws, via-relay forms)', () => {
+    expect(isInsecureWsAddr(WS4)).toBe(true);
+    expect(isInsecureWsAddr(WS6)).toBe(true);
+    expect(isInsecureWsAddr('/ip4/1.2.3.4/tcp/4002/ws')).toBe(true);
+    expect(isInsecureWsAddr(RTC)).toBe(true); // relay itself reached over ws://
+  });
+  it('never matches wss / webtransport / webrtc / bare addrs', () => {
+    expect(isInsecureWsAddr(WSS)).toBe(false);
+    expect(isInsecureWsAddr(WT)).toBe(false);
+    expect(isInsecureWsAddr('/webrtc')).toBe(false);
+    expect(isInsecureWsAddr('/ip4/1.2.3.4/tcp/4001')).toBe(false);
+    expect(isInsecureWsAddr('')).toBe(false);
+  });
+  it('shouldDenyDial denies insecure ws ONLY on https origins', () => {
+    expect(shouldDenyDial(WS4, 'https:')).toBe(true);
+    expect(shouldDenyDial(WS6, 'https:')).toBe(true);
+    expect(shouldDenyDial(RTC, 'https:')).toBe(true);
+    expect(shouldDenyDial(WSS, 'https:')).toBe(false);
+    expect(shouldDenyDial(WT, 'https:')).toBe(false);
+  });
+  it('shouldDenyDial allows everything on http / unknown origins (preview + tests)', () => {
+    expect(shouldDenyDial(RELAY_WS, 'http:')).toBe(false);
+    expect(shouldDenyDial(WS4, undefined)).toBe(false);
+  });
+  it('usableBootstrap keeps the same /ws boundary (trailing /ws dropped, /wss kept)', () => {
+    expect(usableBootstrap(['/ip4/1.2.3.4/tcp/4002/ws', WSS], 'https:')).toEqual([WSS]);
   });
 });
 

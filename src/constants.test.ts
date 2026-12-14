@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { CELL } from './lib/maze';
@@ -8,6 +10,8 @@ import {
   BURST_WALL_COLOR,
   WALL_COLOR,
   WALL_CORNER_RADIUS,
+  TANK_HULL_COLOR,
+  WHEEL_ZS,
   wallCornerRadius,
   CAMERA_X_OFFSET,
   CAMERA_Y_OFFSET,
@@ -1402,5 +1406,31 @@ describe('desktop P2P pill anchor (QA P3 @ca83ceb: bottom-centre pills crowded)'
     expect(DESKTOP_P2P_TOP_PX).toBe(14);
     expect(DESKTOP_P2P_TOP_PX).toBeLessThan(86); // above kill-feed top (Hud desktop)
     expect(DESKTOP_P2P_TOP_PX + 38).toBeLessThan(86); // pill height ~38px clears it fully
+  });
+});
+
+describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
+  it('TANK_HULL_COLOR is the sky-blue literal Tank/TankModel/Hud shared', () => {
+    expect(TANK_HULL_COLOR).toBe('#5dade2');
+    // Drift guard (same class as the bootstrap.json mirror guards): the
+    // three consumers read the constant, never a private literal.
+    const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    for (const rel of ['src/components/game/Tank.tsx', 'src/components/game/TankModel.tsx', 'src/components/ui/Hud.tsx']) {
+      const src = read(rel);
+      expect(src, `${rel} must consume TANK_HULL_COLOR`).toContain('TANK_HULL_COLOR');
+      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#5dade2'");
+    }
+  });
+  it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
+    expect(WHEEL_ZS).toEqual([-0.82, -0.41, 0, 0.41, 0.82]);
+    const pitch = WHEEL_ZS[1] - WHEEL_ZS[0];
+    expect(pitch).toBeCloseTo(0.41);
+    expect(WHEEL_ZS[4] - WHEEL_ZS[3]).toBeCloseTo(pitch);
+  });
+  it('deleted dead exports stay deleted (no resurrection)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/constants.ts'), 'utf8');
+    for (const dead of ['MINIMAP_ENABLED', 'MINIMAP_UPDATE_INTERVAL', 'MAX_PAN_DISTANCE_HORIZONTAL', 'MAX_PAN_DISTANCE_VERTICAL_FORWARD', 'MAX_PAN_DISTANCE_VERTICAL_BACKWARD', 'REFERENCE_ASPECT_RATIO', 'WHEEL_SPACING ', 'MOUSE_PAN_FACTOR =']) {
+      expect(src, `${dead} must stay deleted`).not.toContain(dead);
+    }
   });
 });

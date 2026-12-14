@@ -6,6 +6,7 @@ import {
   TURRET_RADIUS, TURRET_HEIGHT, BARREL_RADIUS, BARREL_LENGTH,
   TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET, BARREL_Z_OFFSET,
   WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_ZS, WHEEL_Y_OFFSET, WHEEL_X_OFFSET,
+  TANK_HULL_COLOR,
   TREAD_LENGTH, TREAD_HEIGHT, TREAD_THICKNESS,
   TREAD_COLOR, WHEEL_COLOR, WHEEL_HUB_COLOR, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS,
 } from '../../constants';
@@ -20,7 +21,7 @@ interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
  *  rounded hull, charcoal treads with 5 road wheels/side, rounded turret,
  *  cylindrical barrel with hollow muzzle. */
 export const TankModel = forwardRef<THREE.Group, TankModelProps>(
-  ({ turretRef, muzzleRef, color = '#5dade2', ...props }, ref) => (
+  ({ turretRef, muzzleRef, color = TANK_HULL_COLOR, ...props }, ref) => (
     <group ref={ref} {...props}>
       <RoundedBox
         args={[BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH]}

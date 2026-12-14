@@ -34,7 +34,10 @@ export const BODY_HEIGHT = 0.6; // Keep base height
 export const BODY_DEPTH = 2.2;
 export const BODY_EDGE_RADIUS = 0.15; // Added: How much to round the body edges
 export const BODY_SMOOTHNESS = 4;
-export const TANK_HULL_COLOR = '#5dade2'; // sky-blue local player (reference)
+/** Sky-blue local-player hull colour (reference) — single source for
+ *  Tank/TankModel defaults and the HUD HP bar (was a dead export while
+ *  all three hardcoded '#5dade2'; #29953622 Lane 1). */
+export const TANK_HULL_COLOR = '#5dade2';
 
 export const TURRET_RADIUS = 0.5;
 export const TURRET_HEIGHT = 0.5;
@@ -47,8 +50,10 @@ export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - 0.12);
 // --- Wheel Dimensions (New) ---
 export const WHEEL_RADIUS = 0.25;
 export const WHEEL_THICKNESS = 0.15; // How wide the wheel is
-export const WHEEL_SPACING = 0.41;
-export const WHEEL_ZS = [-0.82, -0.41, 0, 0.41, 0.82]; // 5 road wheels per side
+// 5 road wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
+// (the old unused spacing export was deleted — the array is the
+// geometry source TankModel consumes, #29953622 Lane 1).
+export const WHEEL_ZS = [-0.82, -0.41, 0, 0.41, 0.82];
 export const WHEEL_Y_OFFSET = -(BODY_HEIGHT / 2) + WHEEL_RADIUS * 0.8; // Position wheels slightly below the body center
 export const WHEEL_X_OFFSET = BODY_WIDTH / 2; // Position wheels at the edge of the body width
 export const TREAD_LENGTH = 1.95;
@@ -493,7 +498,8 @@ export function tankFrameFraction(offset: THREE.Vector3 = BASE_CAMERA_OFFSET, fo
 export const MIN_CAMERA_Z_OFFSET_FOR_FULL_PAN = 8.0; // Below this CZO, Z-pan will be scaled down.
 export const Z_PAN_SCALING_AT_MIN_CZO = 0.5;     // At CZO=0 (or very small), Z-pan is scaled by this (e.g., 50%)
 
-// export const MOUSE_PAN_FACTOR = 8.0; // We'll replace this simple factor
+// (The commented-out MOUSE_PAN_FACTOR was deleted — dead since the
+// cameraPanBasis-based mouse pan replaced it, #29953622 Lane 1.)
 export const MAX_WORLD_PAN_DISTANCE = 3.0; // NEW: Max distance (world units) mouse pan can shift the view center. Scaled up with the pulled-back overview (~14% of the 21.8u vertical span).
 
 // Frame-rate-independent camera damping. The rig used to lerp by a fixed
@@ -578,11 +584,9 @@ export const ORTHO_FAR_CLIP = 1000;
 
 // ... (rest of constants)
 
-// NEW PANNING CONSTANTS
-export const MAX_PAN_DISTANCE_HORIZONTAL = 12.0;      // Max world units to pan left/right
-export const MAX_PAN_DISTANCE_VERTICAL_FORWARD = 18.0; // Max world units to pan "forward" (mouse down)
-export const MAX_PAN_DISTANCE_VERTICAL_BACKWARD = 6.0; // Max world units to pan "backward" (mouse up)
-export const REFERENCE_ASPECT_RATIO = 16 / 9;        // e.g., 1920x1080
+// (Deleted #29953622 Lane 1: the pre-pan-basis per-axis pan caps
+// and reference-aspect leftover — zero consumers; the live pan clamp is
+// MAX_WORLD_PAN_DISTANCE above.)
 
 // =====================================================================
 // Visual Offsets (Relative Positioning)
@@ -822,7 +826,6 @@ export function wallCornerRadius(size: readonly [number, number, number]): numbe
 // =====================================================================
 // Mini-map (NEW)
 // =====================================================================
-export const MINIMAP_ENABLED = true;
 export const MINIMAP_SIZE_PX = 160; // Diameter of the mini-map in pixels
 export const MINIMAP_VIEW_RANGE_RADIUS = 55; // Radar range in world units
 // Radar palette — wired into MiniMap.tsx (QA P3 @002970d: these were dead
@@ -839,7 +842,8 @@ export const MINIMAP_BORDER_COLOR = '#8f9bb0';
 export const MINIMAP_RING_COLOR = 'rgba(120,130,140,0.35)';
 export const MINIMAP_HEADING_COLOR = 'rgba(93,173,226,0.55)';
 export const MINIMAP_DEAD_BLIP_COLOR = '#9aa0a6';
-export const MINIMAP_UPDATE_INTERVAL = 100; // ms, how often to update map positions (for performance)
+// (Deleted #29953622 Lane 1: the minimap enable/update-interval
+// leftovers — zero consumers; MiniMap renders unconditionally each frame.)
 
 /** Backing-store supersample for the radar canvas: the <canvas> is
  *  width/height = MINIMAP_SIZE_PX * MINIMAP_CANVAS_SCALE displayed at

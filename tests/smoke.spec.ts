@@ -60,7 +60,16 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     const b = await readPillBoxes();
     return b.p2p !== null && b.hint !== null && b.score !== null;
   }, { timeout: 30_000, message: 'HUD pills never laid out (p2p/hint/scoreboard boundingBox)' }).toBe(true);
-  const { p2p: p2pBox, hint: hintBox, score: scoreBox } = await readPillBoxes();
+  // Re-read until the SAME boxes the poll just saw are still present:
+  // a detach between the poll and this read returned null in the QA
+  // @4cf8f10 BUG-30 frame, so poll the triple again (#29953622 sweep)
+  // instead of asserting dead on one transient read.
+  let pillBoxes: Awaited<ReturnType<typeof readPillBoxes>> | null = null;
+  await expect.poll(async () => {
+    pillBoxes = await readPillBoxes();
+    return pillBoxes.p2p !== null && pillBoxes.hint !== null && pillBoxes.score !== null;
+  }, { timeout: 30_000, message: 'HUD pill boxes vanished between poll and read (BUG-30 sweep)' }).toBe(true);
+  const { p2p: p2pBox, hint: hintBox, score: scoreBox } = pillBoxes!;
   expect(p2pBox, 'p2p pill has no box').not.toBeNull();
   expect(hintBox, 'hint pill has no box').not.toBeNull();
   expect(scoreBox, 'scoreboard has no box').not.toBeNull();

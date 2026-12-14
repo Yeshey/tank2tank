@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, MAX_HP, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, MAX_HP, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -146,7 +146,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
           <span style={{ opacity: 0.6 }}>{cooldownLeft > 0.02 ? 'RELOADING…' : 'READY'}</span>
         </div>
         <div style={{ height: 8, borderRadius: 999, background: '#e4e8ee', marginTop: 6, overflow: 'hidden' }}>
-          <div style={{ width: `${(hp / MAX_HP) * 100}%`, height: '100%', background: hp > 35 ? '#5dade2' : '#e74c3c', borderRadius: 999 }} />
+          <div style={{ width: `${(hp / MAX_HP) * 100}%`, height: '100%', background: hp > 35 ? TANK_HULL_COLOR : '#e74c3c', borderRadius: 999 }} />
         </div>
         <div style={{ height: 5, borderRadius: 999, background: '#eef1f5', marginTop: 5, overflow: 'hidden' }}>
           <div style={{ width: `${reloadPct * 100}%`, height: '100%', background: '#f5c542', borderRadius: 999 }} />

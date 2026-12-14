@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
 import { useTurretAiming } from '../../hooks/useTurretAiming';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, destroyedScaleAt, nowSeconds } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, destroyedScaleAt, nowSeconds } from '../../constants';
 
 export interface TankRef {
   rigidBody: RapierRigidBody | null;
@@ -41,7 +41,7 @@ const _q = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export const Tank = forwardRef<TankRef, TankProps>(
-  ({ name = 'Tank', color = '#5dade2', position = [0, 0.5, 0], groundPlaneRef, dummy = false, turretSpeed = 0.35, dead = false }, ref) => {
+  ({ name = 'Tank', color = TANK_HULL_COLOR, position = [0, 0.5, 0], groundPlaneRef, dummy = false, turretSpeed = 0.35, dead = false }, ref) => {
     const rigidBodyRef = useRef<RapierRigidBody>(null);
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);

@@ -775,7 +775,11 @@ test.describe('mobile 844x390 entry screen', () => {
     // landscape scale.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
-    await expect.poll(async () => Math.round((await box.boundingBox())?.height ?? -1), { timeout: 15_000 }).toBeGreaterThan(Math.round(landH));
+    // Poll the HEIGHT via boxWhenReady too: a one-shot boundingBox()
+    // can return null mid-rescale and the old `?? -1` silently failed
+    // (BUG-30 class, swept #29953622) — poll boxWhenReady and compare
+    // heights; the >landH assert is unchanged, only the read waits.
+    await expect.poll(async () => Math.round((await boxWhenReady(page, 'home-screen-box', 2_000)).height), { timeout: 15_000 }).toBeGreaterThan(Math.round(landH));
     await assertFits(390, 844);
     await page.screenshot({ path: 'test-results/mobile-home-390x844.png' });
     const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));

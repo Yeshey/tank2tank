@@ -3,7 +3,9 @@ import {
   SnapshotBuffer,
   decodeMessage,
   encodeMessage,
+  isNetMessage,
   lerpAngle,
+  type NetMessage,
   type StateMessage,
 } from './protocol';
 
@@ -39,6 +41,61 @@ describe('message codec', () => {
     expect(decodeMessage(new TextEncoder().encode('not json'))).toBeNull();
     expect(decodeMessage(new TextEncoder().encode('{"kind":"bogus"}'))).toBeNull();
     expect(decodeMessage(new TextEncoder().encode('42'))).toBeNull();
+  });
+
+  // Wire-validation (#29953659 Lane 0): gossipsub is untrusted — a bare
+  // kind check admitted payloads that poisoned consumers (NaN/heal hp,
+  // Infinity poses, missing fire vectors). Every field consumers read
+  // must be present and finite; hit damage must be a sane positive.
+  it('rejects malformed hit claims (missing/zero/negative/huge/string damage, missing ids)', () => {
+    const hit = (over: Record<string, unknown>) =>
+      decodeMessage(new TextEncoder().encode(JSON.stringify({ kind: 'hit', victim: 'v', shooter: 's', shooterName: 'S', damage: 34, ...over })));
+    expect(hit({})).not.toBeNull();
+    expect(hit({ damage: undefined })).toBeNull(); // JSON drops the key -> missing damage
+    expect(hit({ damage: 0 })).toBeNull();
+    expect(hit({ damage: -50 })).toBeNull(); // negative damage healed past MAX_HP
+    expect(hit({ damage: 1001 })).toBeNull(); // insta-kill spoof cap
+    expect(hit({ damage: '34' })).toBeNull();
+    expect(hit({ victim: '' })).toBeNull();
+    expect(hit({ victim: 123 })).toBeNull();
+    expect(hit({ shooter: undefined })).toBeNull();
+    expect(hit({ shooterName: 7 })).toBeNull();
+    // Infinity damage arrives as 1e999 in JSON text (JSON.stringify would null it)
+    expect(decodeMessage(new TextEncoder().encode('{"kind":"hit","victim":"v","shooter":"s","shooterName":"S","damage":1e999}'))).toBeNull();
+    expect(isNetMessage({ kind: 'hit', victim: 'v', shooter: 's', shooterName: 'S' })).toBe(false);
+  });
+
+  it('rejects malformed state (Infinity pose, string hp, non-boolean alive, empty peerId)', () => {
+    expect(decodeMessage(encodeMessage(state({})))).not.toBeNull();
+    expect(decodeMessage(new TextEncoder().encode('{"kind":"state","peerId":"p","seq":1,"t":0,"name":"A","color":"#fff","x":1e999,"z":0,"hullYaw":0,"turretYaw":0,"speed":0,"hp":100,"alive":true}'))).toBeNull();
+    expect(isNetMessage(state({ hp: 'full' as unknown as number }))).toBe(false);
+    expect(isNetMessage(state({ alive: 1 as unknown as boolean }))).toBe(false);
+    expect(isNetMessage(state({ peerId: '' }))).toBe(false);
+    expect(isNetMessage(state({ x: NaN }))).toBe(false);
+    expect(isNetMessage(state({ speed: Infinity }))).toBe(false);
+    // extra unknown fields stay tolerated (forward-compatible)
+    expect(isNetMessage({ ...state({}), futureField: 1 })).toBe(true);
+  });
+
+  it('rejects malformed fire (missing/partial from, zero dir, empty peerId)', () => {
+    const fire = { kind: 'fire' as const, peerId: 'p', name: 'A', seq: 1, t: 0, from: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: -1 } };
+    expect(isNetMessage(fire)).toBe(true);
+    expect(isNetMessage({ ...fire, from: undefined })).toBe(false);
+    expect(isNetMessage({ ...fire, from: { x: 0, y: 0 } })).toBe(false);
+    expect(isNetMessage({ ...fire, dir: { x: 0, y: 0, z: 0 } })).toBe(false); // zero dir never fires
+    expect(isNetMessage({ ...fire, peerId: '' })).toBe(false);
+    expect(isNetMessage({ ...fire, dir: { x: Infinity, y: 0, z: 0 } })).toBe(false);
+  });
+
+  it('rejects malformed bye (missing/non-string peerId); accepts valid kinds', () => {
+    expect(isNetMessage({ kind: 'bye', peerId: 'p' })).toBe(true);
+    expect(isNetMessage({ kind: 'bye' })).toBe(false);
+    expect(isNetMessage({ kind: 'bye', peerId: 42 })).toBe(false);
+    const valid: NetMessage[] = [
+      state({}),
+      { kind: 'hit', victim: 'v', shooter: 's', shooterName: 'S', damage: 34 },
+    ];
+    for (const m of valid) expect(isNetMessage(m)).toBe(true);
   });
 });
 

@@ -1,9 +1,21 @@
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { segmentBoxT, segmentPointT, type BoxXZ } from '../../lib/combat';
 import type { WallBox } from '../../lib/maze';
-import { SHELL_DAMAGE } from '../../constants';
+import { IMPACT_BURST_MAX, SHELL_DAMAGE, pruneBursts } from '../../constants';
+
+/** Warm amber reads on both the grey maze walls and the white floor;
+ *  the old wall colour (#d9dde2 on #d9dde2 walls) was invisible. */
+export const BURST_WALL_COLOR = '#f5a623';
+export const BURST_TANK_COLOR = '#e74c3c';
+
+export interface Burst {
+  id: number;
+  at: THREE.Vector3;
+  color: string;
+  bornAt: number;
+}
 import { ImpactBurst } from './Effects';
 
 export interface Shell {
@@ -40,7 +52,11 @@ const _hit = new THREE.Vector3();
  *  pure swept-segment tests in src/lib/combat.ts. */
 export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: ShellsProps) {
   const meshRefs = useRef(new Map<number, THREE.Mesh>());
-  const burstsRef = useRef<{ id: number; at: THREE.Vector3; color: string }[]>([]);
+  // Bursts are React state (not a ref): they must unmount when they expire,
+  // otherwise every shot leaves permanent sphere+ring litter in the arena.
+  const [bursts, setBursts] = useState<Burst[]>([]);
+  const burstsRef = useRef<Burst[]>(bursts);
+  burstsRef.current = bursts;
   const burstId = useRef(1);
   const wallBoxes = useMemo<BoxXZ[]>(
     () => walls.map((w) => ({
@@ -52,7 +68,12 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
   const boxesRef = useRef(wallBoxes);
   boxesRef.current = wallBoxes;
 
-  useFrame((_, delta) => {
+  useFrame(({ clock }, delta) => {
+    // Expire impact bursts even when no shells are in flight (the old code
+    // early-returned here and never pruned: burstsRef only ever grew, capped
+    // at the last 13 — permanent litter either way).
+    const live = pruneBursts(burstsRef.current, clock.elapsedTime);
+    if (live.length !== burstsRef.current.length) setBursts(live);
     if (!shells.length) return;
     const expired: number[] = [];
     const list = targets.current ?? [];
@@ -83,11 +104,11 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
       }
       if (bestT !== Infinity) {
         _hit.copy(_prev).lerp(_next, bestT);
-        const color = hitTarget ? '#e74c3c' : '#d9dde2';
-        burstsRef.current = [
-          ...burstsRef.current.slice(-12),
-          { id: burstId.current++, at: _hit.clone(), color },
-        ];
+        const color = hitTarget ? BURST_TANK_COLOR : BURST_WALL_COLOR;
+        setBursts((prev) => [
+          ...prev.slice(-(IMPACT_BURST_MAX - 1)),
+          { id: burstId.current++, at: _hit.clone(), color, bornAt: clock.elapsedTime },
+        ]);
         if (hitTarget) {
           const died = hitTarget.applyHit(shell.owner, SHELL_DAMAGE);
           onImpact({ at: _hit.clone(), color, victim: hitTarget.key, shooter: shell.owner });
@@ -125,8 +146,8 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
           <meshStandardMaterial color="#f5c542" emissive="#f39c12" emissiveIntensity={0.7} roughness={0.4} />
         </mesh>
       ))}
-      {burstsRef.current.map((b) => (
-        <ImpactBurst key={b.id} position={b.at.toArray() as [number, number, number]} color={b.color} />
+      {bursts.map((b) => (
+        <ImpactBurst key={b.id} position={b.at.toArray() as [number, number, number]} color={b.color} bornAt={b.bornAt} />
       ))}
     </>
   );

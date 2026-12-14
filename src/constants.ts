@@ -52,6 +52,43 @@ export const SHELL_LIFE = 2.2;
 export const FIRE_COOLDOWN = 0.38;
 export const RESPAWN_DELAY = 2.5;
 
+// Impact bursts (Effects.ImpactBurst): a flash that EXPANDS + fades over
+// IMPACT_BURST_LIFE, then is pruned. Previously bursts were pushed into a
+// ref-capped array and never removed — every wall/tank hit left a permanent
+// orange/red sphere+ring littering the arena (and the wall-hit colour
+// #d9dde2 on a #d9dde2 wall was invisible to boot).
+export const IMPACT_BURST_LIFE_SECONDS = 0.45;
+export const IMPACT_BURST_MAX = 16;
+
+export interface BurstLifetime { bornAt: number }
+
+/** Bursts still alive at `nowSeconds` (age < life). Pure; invalid ages kept out. */
+export function pruneBursts<T extends BurstLifetime>(
+  bursts: readonly T[],
+  nowSeconds: number,
+  lifeSeconds: number = IMPACT_BURST_LIFE_SECONDS,
+): T[] {
+  if (!(lifeSeconds > 0)) return [];
+  return bursts.filter((b) => nowSeconds - b.bornAt < lifeSeconds);
+}
+
+/** Pose of a burst at `ageSeconds`: ring expands ease-out while the flash
+ *  sphere shrinks and both fade to 0 at end-of-life. NaN/negative age -> t=0. */
+export function burstVisual(
+  ageSeconds: number,
+  lifeSeconds: number = IMPACT_BURST_LIFE_SECONDS,
+): { t: number; opacity: number; ringScale: number; sphereScale: number } {
+  const life = lifeSeconds > 0 ? lifeSeconds : IMPACT_BURST_LIFE_SECONDS;
+  const t = Number.isFinite(ageSeconds) ? Math.min(1, Math.max(0, ageSeconds / life)) : 0;
+  const easeOut = 1 - (1 - t) * (1 - t);
+  return {
+    t,
+    opacity: 1 - t,
+    ringScale: 0.6 + 2.2 * easeOut,
+    sphereScale: 1 - 0.85 * easeOut,
+  };
+}
+
 
 // =====================================================================
 // Tank Movement Physics (Tweaked for "Fun")

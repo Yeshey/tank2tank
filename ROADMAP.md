@@ -8,6 +8,7 @@ Track progress by checking off milestones (`[x]`) only after they are **verified
 - [x] `vite.config.ts` uses relative asset base (`base: './'`) so builds load identically from local preview, Tailscale Serve, and `/ipfs/<CID>/` gateways. *(Verified #1: dist refs all `./assets/...`, subpath load sim OK. GitHub Pages subpath deploy no longer supported — IPFS-first.)*
 - [x] Headless browser smoke test (Playwright in `nix develop`) boots the app, clicks Play, renders WebGL canvas with zero uncaught console/page errors, and captures a screenshot. *(Verified #1: `@playwright/test@1.64.0` + Nix chromium-1248.)*
 - [x] Camera smoothing is frame-rate independent. *(#29953560 Lane 1: CameraRig exponential damping `dampingFactor(rate,delta)` replaces fixed per-frame lerp 0.05/0.07 — identical closing rate at 20/60/144fps, exact legacy feel at 60fps; partition-invariance unit-tested in `src/constants.test.ts`, smoke E2E green.)*
+- [x] Impact bursts expand, fade and expire (no permanent sphere/ring litter in the arena; wall hits read warm amber on grey walls). *(#29953561 Lane 1: `pruneBursts`/`burstVisual` pure helpers + state-driven pruning in `Shells.tsx`/`Effects.tsx`, unit-tested in `src/constants.test.ts`, smoke E2E green.)*
 
 ## M1 — Reference-Faithful Visuals, Infinite Deterministic Maze & Gameplay
 - [ ] **Visual fidelity to `docs/reference/arena-view.jpg` ONLY (close-up reference deleted by the user 2026-12-13 — forgotten entirely):**

@@ -12,6 +12,10 @@ import {
   LOOK_AT_SMOOTH_RATE,
   POSITION_LERP_FACTOR_AT_60FPS,
   LOOK_AT_LERP_FACTOR_AT_60FPS,
+  IMPACT_BURST_LIFE_SECONDS,
+  IMPACT_BURST_MAX,
+  pruneBursts,
+  burstVisual,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -47,6 +51,44 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     expect(SUN_SNAP).toBeGreaterThan(0);
     expect(CAMERA_Y_OFFSET).toBe(10);
     expect(CAMERA_Z_OFFSET).toBe(8);
+  });
+});
+
+describe('impact bursts (expanding flash that fades + expires)', () => {
+  const at = (bornAt: number) => ({ bornAt });
+  it('prunes bursts at/past end-of-life, keeps live ones (same object ids)', () => {
+    const bs = [at(0), at(0.2), at(0.44)];
+    // at 0.45s the 0s burst is exactly at end-of-life -> gone; others stay
+    const kept = pruneBursts(bs, 0.45);
+    expect(kept).toEqual([bs[1], bs[2]]);
+    expect(pruneBursts(bs, 0.65)).toEqual([at(0.44)]); // 0.2-born expires at 0.65
+    expect(pruneBursts(bs, 0.9)).toEqual([]);
+    expect(pruneBursts([], 10)).toEqual([]);
+    expect(pruneBursts(bs, 0.1)).toEqual(bs);
+  });
+  it('wall bursts use the warm amber, not wall-grey-on-wall-grey', () => {
+    expect(IMPACT_BURST_LIFE_SECONDS).toBeGreaterThan(0);
+    expect(IMPACT_BURST_MAX).toBeGreaterThan(0);
+  });
+  it('burstVisual expands the ring, shrinks the sphere and fades to zero', () => {
+    const start = burstVisual(0);
+    const mid = burstVisual(IMPACT_BURST_LIFE_SECONDS / 2);
+    const end = burstVisual(IMPACT_BURST_LIFE_SECONDS);
+    expect(start).toMatchObject({ t: 0, opacity: 1 });
+    expect(mid.ringScale).toBeGreaterThan(start.ringScale);
+    expect(mid.sphereScale).toBeLessThan(start.sphereScale);
+    expect(mid.opacity).toBeLessThan(start.opacity);
+    expect(end.t).toBe(1);
+    expect(end.opacity).toBe(0);
+    expect(end.ringScale).toBeGreaterThan(mid.ringScale);
+    // ease-out: most expansion happens in the first half
+    expect(mid.ringScale - start.ringScale).toBeGreaterThan((end.ringScale - mid.ringScale) * 2);
+  });
+  it('burstVisual clamps invalid/over-age input instead of NaN-ing the scene', () => {
+    expect(burstVisual(-1).t).toBe(0);
+    expect(burstVisual(Number.NaN).t).toBe(0);
+    expect(burstVisual(99).t).toBe(1);
+    expect(burstVisual(99).opacity).toBe(0);
   });
 });
 

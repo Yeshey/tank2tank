@@ -299,6 +299,55 @@ test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD 
   expect(radar.y, 'radar must clear the scoreboard after live rotate').toBeGreaterThanOrEqual(scoreboard.y + scoreboard.height);
   await expect(page.getByTestId('drive-stick')).toBeVisible();
   await expect(page.getByTestId('fire-button')).toBeVisible();
+
+  // Rotate-with-thumbs-down fail-safe (#29953598, sixth leg of
+  // #29953591-95): hold drive+FIRE in LANDSCAPE, rotate back to
+  // PORTRAIT mid-hold (no touchEnd — fingers physically still down,
+  // as on a real rotate). The layout-signature flip remounts
+  // TouchControls (key=signature), so the singleton must read
+  // released even though no pointerup/cancel ever fires; without the
+  // remount the old stick owner/id set survives and the finger's next
+  // move re-latches phantom drive/fire.
+  const land = await boxWhenReady(page, 'drive-stick');
+  const landFire = await boxWhenReady(page, 'fire-button');
+  const lcdx = land.x + land.width / 2, ldcy = land.y + land.height / 2;
+  const lfcx = landFire.x + landFire.width / 2, lfcy = landFire.y + landFire.height / 2;
+  const cdp2 = await page.context().newCDPSession(page);
+  const touch2 = (pts: { id: number; x: number; y: number }[], type: string) =>
+    cdp2.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+  const lcdPush = Math.min(land.width, 96) / 2 - 4;
+  await touch2([{ id: 50, x: lcdx, y: ldcy }, { id: 51, x: lfcx, y: lfcy }], 'touchStart');
+  await touch2([{ id: 50, x: lcdx, y: ldcy - lcdPush }, { id: 51, x: lfcx, y: lfcy }], 'touchMove');
+  await expect.poll(
+    () => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
+      return t ? (t.drive.active && t.firing) : false;
+    }),
+    { timeout: 5_000 },
+  ).toBe(true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
+  await expect.poll(
+    () => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
+      return t ? (t.drive.active === false && t.firing === false) : false;
+    }),
+    { timeout: 5_000 },
+  ).toBe(true);
+  // Negative control inside the test: the same physical finger still
+  // down must NOT re-acquire after the flip (its moves fail the
+  // pointerId check against the remounted null owner). CDP touchMove
+  // at the (now portrait) drive stick with finger 50 still active.
+  const port = await boxWhenReady(page, 'drive-stick');
+  const pcx = port.x + port.width / 2, pcy = port.y + port.height / 2;
+  await touch2([{ id: 50, x: pcx, y: pcy - 48 }, { id: 51, x: lfcx, y: lfcy }], 'touchMove');
+  await page.waitForTimeout(800);
+  const stillReleased = await page.evaluate(() => {
+    const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
+    return t ? (t.drive.active === false && t.firing === false) : false;
+  });
+  expect(stillReleased, 'still-down finger re-acquired a stick after rotate flip').toBe(true);
+  await touch2([{ id: 50, x: pcx, y: pcy - 48 }, { id: 51, x: lfcx, y: lfcy }], 'touchEnd');
   await page.screenshot({ path: 'test-results/mobile-rotated-844x390.png' });
   const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
   expect(real, real.join('\n')).toEqual([]);

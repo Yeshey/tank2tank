@@ -42,6 +42,26 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   await expect(ipfsStatus).toBeVisible({ timeout: 30_000 });
   await expect(ipfsStatus).toHaveText('IPFS idle', { timeout: 30_000 });
 
+  // Decluttered desktop HUD (QA P3 @ca83ceb): the P2P pill anchors
+  // top-centre in the name/scoreboard row — NOT bottom-centre stacked
+  // over the hint pill (bottom:52 over bottom:14 read crowded). Live
+  // boxes must not overlap: p2p vs hint, and p2p vs scoreboard.
+  const p2pBox = await page.getByTestId('p2p-pill').boundingBox();
+  const hintBox = await page.getByTestId('controls-hint-pill').boundingBox();
+  const scoreBox = await page.getByTestId('scoreboard').boundingBox();
+  expect(p2pBox, 'p2p pill has no box').not.toBeNull();
+  expect(hintBox, 'hint pill has no box').not.toBeNull();
+  expect(scoreBox, 'scoreboard has no box').not.toBeNull();
+  const overlaps = (a: NonNullable<typeof p2pBox>, b: NonNullable<typeof hintBox>) =>
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  expect(overlaps(p2pBox!, hintBox!), 'p2p pill overlaps the hint pill').toBe(false);
+  expect(overlaps(p2pBox!, scoreBox!), 'p2p pill overlaps the scoreboard').toBe(false);
+  // Top-centre anchor: pill centre sits on the viewport centre line and
+  // its top is in the name/scoreboard row (top inset 14px), far from the
+  // old bottom:52 slot (~700px down at 800px-tall viewport).
+  expect(Math.abs(p2pBox!.x + p2pBox!.width / 2 - 1280 / 2)).toBeLessThan(30);
+  expect(p2pBox!.y).toBeLessThan(40);
+
   // Let physics + maze stream in; aim east-ish (training avenue) and fire.
   // Retry a few times: under software-WebGL load a shell can live <0.5s
   // before hitting a wall, so a single poll can miss it.

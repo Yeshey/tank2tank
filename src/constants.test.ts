@@ -104,6 +104,7 @@ import {
   NAME_TAG_MAX_OPACITY,
   NAME_TAG_MAX_TEXT_WIDTH_FRACTION,
   fitNameTagFontPx,
+  DESKTOP_P2P_TOP_PX,
   nameTagOpacity,
   nameTagOpacityAt,
   DESTROYED_FADE_SECONDS,
@@ -1229,5 +1230,20 @@ describe('quieter nameplates (QA P3 @ca83ceb)', () => {
     expect(fitNameTagFontPx(Infinity)).toBe(NAME_TAG_FONT_PX);
     expect(fitNameTagFontPx(9999, 0)).toBe(NAME_TAG_FONT_PX);
     expect(fitNameTagFontPx(9999, Number.NaN)).toBe(NAME_TAG_FONT_PX);
+  });
+});
+
+describe('desktop P2P pill anchor (QA P3 @ca83ceb: bottom-centre pills crowded)', () => {
+  it('anchors top-centre in the name/scoreboard row, clear of the kill feed', () => {
+    // The old desktop anchor stacked the p2p pill at bottom:52 directly
+    // above the hint pill at bottom:14 (two centred pills ~38px apart).
+    // DESKTOP_P2P_TOP_PX is the shared top inset (14px) of the name and
+    // scoreboard pills, so all three share one visual row; the centred
+    // pill (~510px at 1280px wide) clears the name pill (~330px right
+    // edge) and scoreboard (~1098px left edge) horizontally, and its
+    // ~52px bottom edge clears the desktop kill feed (top:86, right).
+    expect(DESKTOP_P2P_TOP_PX).toBe(14);
+    expect(DESKTOP_P2P_TOP_PX).toBeLessThan(86); // above kill-feed top (Hud desktop)
+    expect(DESKTOP_P2P_TOP_PX + 38).toBeLessThan(86); // pill height ~38px clears it fully
   });
 });

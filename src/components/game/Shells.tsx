@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { segmentBoxT, segmentPointT, type BoxXZ } from '../../lib/combat';
 import type { WallBox } from '../../lib/maze';
 import { BURST_TANK_COLOR, BURST_WALL_COLOR, IMPACT_BURST_MAX, SHELL_COLOR, SHELL_DAMAGE, SHELL_EMISSIVE_COLOR, SHELL_HIT_RADIUS, SHELL_RADIUS, SHELL_SPHERE_WIDTH_SEGMENTS, SHELL_SPHERE_HEIGHT_SEGMENTS, SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, pruneBursts } from '../../constants';
+import { pooledSphereGeometry, pooledStandardMaterial } from '../../helpers/pooledGeometry';
 
 export interface Burst {
   id: number;
@@ -126,6 +127,10 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
     if (expired.length) onExpire(expired);
   });
 
+  // Pooled shell geometry/material (#29953664 Lane 1) — identical params,
+  // shared across every shell instead of minting per shot; never disposed.
+  const shellGeo = pooledSphereGeometry(SHELL_RADIUS, SHELL_SPHERE_WIDTH_SEGMENTS, SHELL_SPHERE_HEIGHT_SEGMENTS);
+  const shellMat = pooledStandardMaterial({ color: SHELL_COLOR, emissive: SHELL_EMISSIVE_COLOR, emissiveIntensity: SHELL_EMISSIVE_INTENSITY, roughness: SHELL_ROUGHNESS });
   return (
     <>
       {shells.map((s) => (
@@ -135,11 +140,10 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
             if (m) meshRefs.current.set(s.id, m);
             else meshRefs.current.delete(s.id);
           }}
+          geometry={shellGeo}
+          material={shellMat}
           position={s.from.toArray()}
-        >
-          <sphereGeometry args={[SHELL_RADIUS, SHELL_SPHERE_WIDTH_SEGMENTS, SHELL_SPHERE_HEIGHT_SEGMENTS]} />
-          <meshStandardMaterial color={SHELL_COLOR} emissive={SHELL_EMISSIVE_COLOR} emissiveIntensity={SHELL_EMISSIVE_INTENSITY} roughness={SHELL_ROUGHNESS} />
-        </mesh>
+        />
       ))}
       {bursts.map((b) => (
         <ImpactBurst key={b.id} position={b.at.toArray() as [number, number, number]} color={b.color} bornAt={b.bornAt} />

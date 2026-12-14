@@ -51,6 +51,17 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     (window as unknown as { __tank2tankWallInstances?: number }).__tank2tankWallInstances ?? -1,
   ), { timeout: 30_000 }).toBeGreaterThan(0);
 
+  // Pooled tank/shell geometry (#29953664 Lane 1): TankModel/Shells must
+  // serve meshes from the process-lifetime pool (7 tank geometries +
+  // materials after first render), not mint per mount — counts >0 proves
+  // the pool is live; the screenshot below proves the look is unchanged.
+  await expect.poll(async () => page.evaluate(() =>
+    (window as unknown as { __tank2tankPooledGeometries?: number }).__tank2tankPooledGeometries ?? -1,
+  ), { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(async () => page.evaluate(() =>
+    (window as unknown as { __tank2tankPooledMaterials?: number }).__tank2tankPooledMaterials ?? -1,
+  ), { timeout: 30_000 }).toBeGreaterThan(0);
+
   // Decluttered desktop HUD (QA P3 @ca83ceb): the P2P pill anchors
   // top-centre in the name/scoreboard row — NOT bottom-centre stacked
   // over the hint pill (bottom:52 over bottom:14 read crowded). Live

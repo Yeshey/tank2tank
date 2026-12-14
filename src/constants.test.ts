@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { CELL } from './lib/maze';
 import { InfiniteGridHelper } from './helpers/InfiniteGridHelper';
+import { pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledStandardMaterial, pooledBasicMaterial } from './helpers/pooledGeometry';
 import {
   BURST_DEFAULT_COLOR,
   BURST_TANK_COLOR,
@@ -2706,6 +2707,28 @@ describe('instanced maze walls (#29953663 Lane 1 — TOP MISSION B)', () => {
     expect(rw).toContain('wallGeometryBucketKey');
     expect(rw).toContain('WALL_SMOOTHNESS');
     expect(rw).toContain('__tank2tankWallInstances');
+  });
+});
+
+describe('pooled tank/shell geometry (#29953664 Lane 1 — TOP MISSION B)', () => {
+  it('pool returns identical instances per key and never disposes them', () => {
+    expect(pooledCylinderGeometry(0.1, 0.1, 0.2, 8)).toBe(pooledCylinderGeometry(0.1, 0.1, 0.2, 8));
+    expect(pooledSphereGeometry(0.16, 14, 10)).toBe(pooledSphereGeometry(0.16, 14, 10));
+    expect(pooledRoundedBoxGeometry(1, 1, 1, 2, 0.1)).toBe(pooledRoundedBoxGeometry(1, 1, 1, 2, 0.1));
+    expect(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5 })).toBe(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5 }));
+    expect(pooledBasicMaterial({ color: '#000' })).toBe(pooledBasicMaterial({ color: '#000' }));
+    const pool = readFileSync(resolve(process.cwd(), 'src/helpers/pooledGeometry.ts'), 'utf8');
+    expect(pool).not.toMatch(/\.dispose\(\)/);
+  });
+  it('TankModel/Shells consume the pool with the same single-sourced params, no per-mesh JSX geometry', () => {
+    const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    const sh = readFileSync(resolve(process.cwd(), 'src/components/game/Shells.tsx'), 'utf8');
+    for (const n of ['pooledRoundedBoxGeometry', 'pooledCylinderGeometry', 'pooledStandardMaterial', 'pooledBasicMaterial', 'BODY_SMOOTHNESS', 'BODY_EDGE_RADIUS', 'WHEEL_SEGMENTS', 'WHEEL_HUB_SEGMENTS', 'BARREL_SEGMENTS', 'MUZZLE_BORE_SEGMENTS', 'HULL_METALNESS', 'TURRET_METALNESS']) expect(tm, `TankModel must consume ${n}`).toContain(n);
+    expect(tm).not.toContain('<RoundedBox');
+    expect(tm).not.toContain('<cylinderGeometry');
+    expect(tm).not.toContain('<meshStandardMaterial');
+    for (const n of ['pooledSphereGeometry', 'SHELL_RADIUS', 'SHELL_SPHERE_WIDTH_SEGMENTS', 'SHELL_SPHERE_HEIGHT_SEGMENTS', 'SHELL_EMISSIVE_INTENSITY']) expect(sh, `Shells must consume ${n}`).toContain(n);
+    expect(sh).not.toContain('<sphereGeometry');
   });
 });
 

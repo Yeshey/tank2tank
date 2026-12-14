@@ -87,6 +87,40 @@ describe('message codec', () => {
     expect(isNetMessage({ ...fire, dir: { x: Infinity, y: 0, z: 0 } })).toBe(false);
   });
 
+  it('rejects semantically impossible state (hp/speed/pose/yaw ranges, oversized text; #29953660)', () => {
+    expect(isNetMessage(state({ hp: 0, speed: 0 }))).toBe(true); // dead tank snapshot
+    expect(isNetMessage(state({ hp: 1000, speed: 50, x: 1e6, z: -1e6, hullYaw: 100 }))).toBe(true); // cap edges
+    expect(isNetMessage(state({ hp: -1 }))).toBe(false);
+    expect(isNetMessage(state({ hp: 1001 }))).toBe(false); // >10x MAX_HP spoof (HUD/scoreboard)
+    expect(isNetMessage(state({ speed: -0.5 }))).toBe(false); // publisher sends hypot(linvel) >= 0
+    expect(isNetMessage(state({ speed: 51 }))).toBe(false); // 4x the drive clamp (12) — 1s extrapolation teleport
+    expect(isNetMessage(state({ x: 1e6 + 1 }))).toBe(false);
+    expect(isNetMessage(state({ z: -1e300 }))).toBe(false); // finite, but no tank drives 1e300 units
+    expect(isNetMessage(state({ hullYaw: 101 }))).toBe(false); // atan2 never exceeds PI
+    expect(isNetMessage(state({ turretYaw: -101 }))).toBe(false);
+    expect(isNetMessage(state({ seq: -1 }))).toBe(false);
+    expect(isNetMessage(state({ t: -1 }))).toBe(false);
+    expect(isNetMessage(state({ name: 'x'.repeat(65) }))).toBe(false); // entry cap is 20; 64 leaves headroom
+    expect(isNetMessage(state({ color: 'x'.repeat(65) }))).toBe(false);
+    expect(isNetMessage(state({ peerId: 'p'.repeat(257) }))).toBe(false);
+    expect(isNetMessage(state({ peerId: 'p'.repeat(256) }))).toBe(true); // id cap edge
+    // oversized hit/fire text + ids ride the same caps
+    expect(isNetMessage({ kind: 'hit', victim: 'v'.repeat(257), shooter: 's', shooterName: 'S', damage: 34 })).toBe(false);
+    expect(isNetMessage({ kind: 'hit', victim: 'v', shooter: 's', shooterName: 'S'.repeat(65), damage: 34 })).toBe(false);
+    expect(isNetMessage({ kind: 'bye', peerId: 'p'.repeat(257) })).toBe(false);
+  });
+
+  it('rejects non-unit fire momentum (dir magnitude is shell speed; #29953660)', () => {
+    const fire = { kind: 'fire' as const, peerId: 'p', name: 'A', seq: 1, t: 0, from: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: -1 } };
+    expect(isNetMessage({ ...fire, dir: { x: 0, y: 0, z: -0.5 } })).toBe(true); // magnitude edge 0.5
+    expect(isNetMessage({ ...fire, dir: { x: 0, y: 0, z: -2 } })).toBe(true); // magnitude edge 2
+    expect(isNetMessage({ ...fire, dir: { x: 0, y: 0, z: -0.49 } })).toBe(false);
+    expect(isNetMessage({ ...fire, dir: { x: 0, y: 0, z: -2.01 } })).toBe(false); // 2x shell speed spoof
+    expect(isNetMessage({ ...fire, dir: { x: 1e6, y: 0, z: 0 } })).toBe(false); // arena-crossing tunnel shot
+    expect(isNetMessage({ ...fire, from: { x: 1e6 + 1, y: 0, z: 0 } })).toBe(false);
+    expect(isNetMessage({ ...fire, name: 'n'.repeat(65) })).toBe(false);
+  });
+
   it('rejects malformed bye (missing/non-string peerId); accepts valid kinds', () => {
     expect(isNetMessage({ kind: 'bye', peerId: 'p' })).toBe(true);
     expect(isNetMessage({ kind: 'bye' })).toBe(false);

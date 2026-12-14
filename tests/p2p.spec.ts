@@ -45,7 +45,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   // handshake. Give the whole test 300s; the poll stays 120s.
   // #29953644: mesh poll is also 120s (load-starved graft) +
   // drive/fire phases — global budget covers mesh+upgrade+slack.
-  test.setTimeout(420_000);
+  test.setTimeout(600_000);
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const pageA = await ctxA.newPage();
@@ -165,6 +165,146 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     if (!fired) await pageA.waitForTimeout(600); // let cooldown elapse
   }
   expect(fired, 'expected a shell to be in flight after firing').toBe(true);
+
+  // QA @7138a09 "Remote-shell receipt/damage still not asserted by any
+  // spec": A asserts its OWN shell only. Close the gap: B (stationary
+  // victim) must observe A's shell in its sim (the `fire` leg — receipt
+  // via `__shellSeen` observer on B) AND B's own hp must drop by exactly
+  // one SHELL_DAMAGE (the victim-authoritative `hit` leg, applied by B
+  // from A's impact claim; hp-value is B's local fighter hp, no Lane-1
+  // change needed). Both spawn at the origin; first separate them by
+  // driving A east on the always-clear training avenue (isSpawnClear:
+  // x in (-4,26), z in (-1,7) — maze.ts) so A's shell (32u/s, 2.2s life)
+  // has a clean corridor to B and cannot self-hit. Hull facing is
+  // calibrated EMPIRICALLY (combat-loop.spec pattern): probe A/D, keep
+  // the larger |dyaw|, then rotate to east (yaw +pi/2) and drive ~6u.
+  // Aim is closed-loop: repeatedly project B's pose through A's camera
+  // (`__tank2tankProject`) and fire; the turret converges between shots
+  // (TURRET_ROTATE_SPEED pi/2 rad/s) so later bursts are on-target.
+  {
+    const poseOf = (pg: import('@playwright/test').Page) => () => pg.evaluate(() => {
+      const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null };
+      return w.__tank2tankPlayerPose?.() ?? null;
+    });
+    const poseA = poseOf(pageA); const poseB = poseOf(pageB);
+    const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+    const angleDeg = (a: number) => Math.round(((a * 180 / Math.PI) % 360 + 360) % 360);
+    const hpB = () => pageB.getByTestId('hp-value').innerText().then((t) => Number(t)).catch(() => NaN);
+    // Empirical steer calibration (same probe as combat-loop.spec):
+    // keep the key POS = a is the pos key if its |dyaw| wins.
+    let posKey = 'a';
+    {
+      let best = 0;
+      for (const k of ['a', 'd']) {
+        const before = await poseA();
+        await pageA.keyboard.down(k); await pageA.waitForTimeout(700); await pageA.keyboard.up(k);
+        await pageA.waitForTimeout(400);
+        const after = await poseA();
+        if (before && after) {
+          const dy = wrap(after.hullYaw - before.hullYaw);
+          if (Math.abs(dy) > Math.abs(best)) { best = dy; posKey = dy > 0 ? k : (k === 'a' ? 'd' : 'a'); }
+        }
+      }
+    }
+    const steerKey = (err: number) => Math.sign(err) > 0 ? posKey : (posKey === 'a' ? 'd' : 'a');
+    // Rotate in place to face EAST (yaw = +pi/2 in the remoteWorld
+    // convention forward=(sin yaw, cos yaw)=(+1,0) => east).
+    const turnDeadline = Date.now() + 25_000;
+    while (Date.now() < turnDeadline) {
+      const p = await poseA(); if (!p) break;
+      const err = wrap(Math.PI / 2 - p.hullYaw);
+      if (Math.abs(err) < 0.12) break;
+      const k = steerKey(err);
+      await pageA.keyboard.down(k); await pageA.waitForTimeout(300); await pageA.keyboard.up(k);
+      await pageA.waitForTimeout(200);
+    }
+    // Drive east ~6u off the shared spawn (straight avenue, no walls).
+    const startPos = await poseA();
+    await pageA.keyboard.down('w');
+    const driveDeadline = Date.now() + 20_000;
+    while (Date.now() < driveDeadline) {
+      const p = await poseA(); if (!p) break;
+      if (startPos && Math.abs(p.x - startPos.x) >= 6) break;
+      await pageA.waitForTimeout(200);
+    }
+    await pageA.keyboard.up('w');
+    await pageA.waitForTimeout(800);
+    const paS = await poseA(); const pbS = await poseB();
+    const sep = (paS && pbS) ? Math.hypot(paS.x - pbS.x, paS.z - pbS.z) : NaN;
+    expect(Number.isFinite(sep) && sep > 4, `separation after east drive = ${sep.toFixed(2)}u (need >4 for a clean shell corridor)`).toBe(true);
+
+    // B observes A's shells in its sim (fire leg). Observer installed
+    // BEFORE the firing loop; shells can live <0.5s, so -- the same
+    // MutationObserver discipline as A's own shell watch above.
+    await pageB.evaluate(() => {
+      const w = window as unknown as { __remoteShellSeen: boolean };
+      w.__remoteShellSeen = false;
+      const check = () => {
+        const el = document.querySelector('[data-testid="shell-count"]');
+        if (el && el.textContent !== '0') { w.__remoteShellSeen = true; observer.disconnect(); }
+      };
+      const observer = new MutationObserver(check);
+      observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+      check();
+    });
+    const projectBOnA = () => pageA.evaluate(async () => {
+      const w = window as unknown as {
+        __tank2tankProject?: (x: number, y: number, z: number) => { x: number; y: number; z: number };
+        __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+      };
+      // B's pose is read on A only as its remote roster entry; the test
+      // page B's own pose was already captured — re-read B below via a
+      // second evaluate is handled by the caller closure. Here we just
+      // project a stored point (see window.__p2pVictimPos set by caller).
+      const ww = window as unknown as { __p2pVictimPos?: { x: number; z: number } };
+      const pos = ww.__p2pVictimPos;
+      return pos ? (w.__tank2tankProject?.(pos.x, 0.5, pos.z) ?? null) : null;
+    });
+    // Fire bursts closed-loop at B until B's hp drops. Each burst:
+    // refresh B's live pose onto A (stationary anyway), project it,
+    // move the mouse there, let the turret converge (~180deg worst
+    // case = 2s at pi/2 rad/s), then fire. HP is authoritative: a hit
+    // costs exactly SHELL_DAMAGE=34; respawn restores 100 after 2.5s,
+    // so polls keep the window bounded and never weaken the assert.
+    let victimHp = await hpB();
+    expect(Number.isFinite(victimHp), 'B hp-value unreadable before firing').toBe(true);
+    const hitDeadline = Date.now() + 35_000;
+    let shots = 0;
+    while (Date.now() < hitDeadline && victimHp >= 100) {
+      const pb = await poseB();
+      if (!pb) { await pageB.waitForTimeout(500); continue; }
+      await pageA.evaluate((pos) => { (window as unknown as { __p2pVictimPos?: { x: number; z: number } }).__p2pVictimPos = pos; }, { x: pb.x, z: pb.z });
+      const px = await projectBOnA();
+      if (!px) { await pageA.waitForTimeout(500); continue; }
+      await pageA.mouse.move(px.x, px.y);
+      await pageA.waitForTimeout(1200);
+      const px2 = await projectBOnA();
+      if (px2) await pageA.mouse.move(px2.x, px2.y);
+      await pageA.waitForTimeout(800);
+      await pageA.mouse.down(); await pageA.waitForTimeout(120); await pageA.mouse.up();
+      shots++;
+      console.log(`[p2p remote-hit] shot=${shots} px=${px.x.toFixed(0)},${px.y.toFixed(0)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
+      await pageA.waitForTimeout(900);
+      victimHp = await hpB();
+    }
+    // Diagnostics (classified before any product fix): B's centre
+    // notice proves/denies B's local-sim hit registration (hit leg),
+    // A's scoreboard row for Bravo (data-kills / data-hp) mirrors the
+    // hp B publishes in `state`, and the live poses show geometry.
+    const diag = {
+      noticeB: await pageB.getByTestId('centre-notice').innerText().catch(() => '(none)'),
+      poseA: await poseA(), poseB: await poseB(),
+      shellB: await pageB.getByTestId('shell-count').innerText().catch(() => '?'),
+      bravoOnA: await pageA.locator('[data-testid="scoreboard"] [data-player="Bravo"]').evaluate((el) => ({ hp: el.getAttribute('data-hp'), alive: el.getAttribute('data-alive'), kills: el.getAttribute('data-kills') })).catch(() => null),
+      noticeA: await pageA.getByTestId('centre-notice').innerText().catch(() => '(none)'),
+    };
+    console.log('[p2p remote-hit diag]', JSON.stringify(diag));
+    const remoteShellSeen = await pageB.evaluate(() => (window as unknown as { __remoteShellSeen?: boolean }).__remoteShellSeen === true).catch(() => false);
+    expect(remoteShellSeen, 'B never observed a shell from A in its own sim (fire-leg receipt)').toBe(true);
+    expect(victimHp, `B hp never dropped after ${shots} aimed shots (hit-leg receipt; victimHp=${victimHp})`).toBeLessThan(100);
+    expect(victimHp, 'B hp drop must be exactly one SHELL_DAMAGE (100-34=66)').toBe(66);
+    void angleDeg;
+  }
 
   // P0-3: peers must upgrade beyond the relay to a DIRECT browser<->
   // browser WebRTC DataChannel (relay only signals the handshake).

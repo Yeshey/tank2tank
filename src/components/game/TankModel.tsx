@@ -7,6 +7,7 @@ import {
   TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET, BARREL_Z_OFFSET,
   WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_ZS, WHEEL_Y_OFFSET, WHEEL_X_OFFSET,
   TREAD_LENGTH, TREAD_HEIGHT, TREAD_THICKNESS,
+  TREAD_COLOR, WHEEL_COLOR, WHEEL_HUB_COLOR, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS,
 } from '../../constants';
 
 interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
@@ -39,18 +40,22 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             position={[side * (BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - 0.04), WHEEL_Y_OFFSET - 0.02, 0]}
             castShadow receiveShadow
           >
-            <meshStandardMaterial color="#2b2f36" metalness={0.1} roughness={0.9} />
+            <meshStandardMaterial color={TREAD_COLOR} metalness={0.1} roughness={0.9} />
           </RoundedBox>
           {WHEEL_ZS.map((z) => (
-            <mesh
-              key={`${side}-${z}`}
-              castShadow
-              position={[side * (WHEEL_X_OFFSET + TREAD_THICKNESS - 0.02), WHEEL_Y_OFFSET, z]}
-              rotation={[0, 0, Math.PI / 2]}
-            >
-              <cylinderGeometry args={[WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, 20]} />
-              <meshStandardMaterial color="#454b54" metalness={0.3} roughness={0.6} />
-            </mesh>
+            // Ref: pale disc + dark hub cap on the charcoal tread. Both
+            // cylinders share the wheel centre (hub thicker, so its cap
+            // protrudes past the disc face and reads at overview zoom).
+            <group key={`${side}-${z}`} position={[side * (WHEEL_X_OFFSET + TREAD_THICKNESS - 0.02), WHEEL_Y_OFFSET, z]} rotation={[0, 0, Math.PI / 2]}>
+              <mesh castShadow>
+                <cylinderGeometry args={[WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, 20]} />
+                <meshStandardMaterial color={WHEEL_COLOR} metalness={0.3} roughness={0.6} />
+              </mesh>
+              <mesh castShadow>
+                <cylinderGeometry args={[WHEEL_HUB_RADIUS, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS, 16]} />
+                <meshStandardMaterial color={WHEEL_HUB_COLOR} metalness={0.3} roughness={0.6} />
+              </mesh>
+            </group>
           ))}
         </group>
       ))}

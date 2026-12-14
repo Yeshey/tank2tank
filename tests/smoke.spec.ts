@@ -34,6 +34,13 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
   await expect(page.getByTestId('shell-count')).toBeAttached({ timeout: 30_000 });
+  // Visible IPFS diagnostics in the P2P pill (QA @4157c6b: seeding counters
+  // were hidden in the p2p-status span only). On this hermetic relay origin
+  // there is no /ipfs/ CID, so the pill must honestly read idle — and the
+  // readout must exist and be visible, not display:none like p2p-status.
+  const ipfsStatus = page.getByTestId('ipfs-status');
+  await expect(ipfsStatus).toBeVisible({ timeout: 30_000 });
+  await expect(ipfsStatus).toHaveText('IPFS idle', { timeout: 30_000 });
 
   // Let physics + maze stream in; aim east-ish (training avenue) and fire.
   // Retry a few times: under software-WebGL load a shell can live <0.5s

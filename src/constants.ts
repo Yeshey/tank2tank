@@ -948,3 +948,51 @@ export function touchLayoutCss(probe?: {
     p2pTopPx: 118,
   };
 }
+
+/** Visible IPFS diagnostics for the P2P pill (QA @4157c6b: the seeding
+ *  counters existed only in the hidden `p2p-status` diagnostics span —
+ *  the visible pill showed state/players/relay/transport only, so a
+ *  player could not tell whether their browser was seeding). Pure
+ *  formatter over the NetStatus IPFS fields; Hud renders `text` on
+ *  desktop and `compactText` on touch (the touch pill is top-centre and
+ *  width-constrained). Counts are blockstore traffic counters (see
+ *  ipfsSeed.ts), so the wording says served/fetched blocks, never a
+ *  network-bytes claim. Invalid counts (NaN/∞/negative/fractional)
+ *  sanitize to a non-negative integer; a blank/whitespace CID counts as
+ *  no CID (the local-relay/dev origin is not an /ipfs/ page, so the pill
+ *  honestly reads idle there instead of inventing a CID). */
+export interface IpfsHudSummary {
+  /** full desktop wording, e.g. `IPFS seeding · served 12 · fetched 3 · bafybeig5t…9f3a` */
+  text: string;
+  /** short touch wording, e.g. `IPFS 12↑/3↓` or `IPFS idle` */
+  compactText: string;
+  hasCid: boolean;
+  seeded: boolean;
+  served: number;
+  fetched: number;
+  /** `first10…last4` of a long CID, the CID itself when short, '' when none */
+  shortCid: string;
+}
+
+export function ipfsHudSummary(input?: {
+  ipfsCid?: string | null;
+  ipfsSeeded?: boolean;
+  blocksServed?: number;
+  blocksFetched?: number;
+} | null): IpfsHudSummary {
+  const clean = (v: number | undefined): number =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  const served = clean(input?.blocksServed);
+  const fetched = clean(input?.blocksFetched);
+  const cid = typeof input?.ipfsCid === 'string' ? input.ipfsCid.trim() : '';
+  const hasCid = cid.length > 0;
+  const seeded = input?.ipfsSeeded === true;
+  const shortCid = !hasCid ? '' : cid.length > 18 ? `${cid.slice(0, 10)}…${cid.slice(-4)}` : cid;
+  const text = !hasCid
+    ? 'IPFS idle'
+    : seeded
+      ? `IPFS seeding · served ${served} · fetched ${fetched} · ${shortCid}`
+      : `IPFS fetching · fetched ${fetched} · ${shortCid}`;
+  const compactText = !hasCid ? 'IPFS idle' : `IPFS ${served}↑/${fetched}↓`;
+  return { text, compactText, hasCid, seeded, served, fetched, shortCid };
+}

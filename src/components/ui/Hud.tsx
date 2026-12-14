@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FIRE_COOLDOWN, MAX_HP, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { FIRE_COOLDOWN, MAX_HP, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -191,6 +191,15 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
           </span>
           <span style={{ opacity: 0.65 }}>
             {netStatus.playerPeers} player{netStatus.playerPeers === 1 ? '' : 's'}{touchLayout ? '' : ` · ${netStatus.relayPeers} relay${netStatus.transports.length > 0 ? ` · ${netStatus.transports.join(' + ')}` : ''}`}
+          </span>
+          {/* Visible IPFS diagnostics (QA @4157c6b): seeded/CID/served/
+              fetched counts previously existed only in the hidden
+              p2p-status span, so BUG-2 seeding was invisible to players.
+              Desktop: full short-CID wording. Touch: compact ↑/↓ counts
+              (the centred pill is width-constrained). Honest idle when
+              the page is not an /ipfs/ origin (local relay / dev). */}
+          <span data-testid="ipfs-status" style={{ opacity: 0.65 }} title={ipfsHudSummary(netStatus).text}>
+            {touchLayout ? ipfsHudSummary(netStatus).compactText : ipfsHudSummary(netStatus).text}
           </span>
           {netStatus.state === 'error' && <span style={{ color: '#c0392b' }}>{netStatus.error}</span>}
         </div>

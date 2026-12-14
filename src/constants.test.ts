@@ -75,6 +75,7 @@ import {
   DESTROYED_FADE_SECONDS,
   destroyedScale,
   destroyedScaleAt,
+  ipfsHudSummary,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -920,5 +921,41 @@ describe('isTouchLayoutEnabled', () => {
     expect(touchLayoutSignature(portraitSlightlyBigger)).toBe(touchLayoutSignature(portrait));
     expect(touchLayoutSignature(desktop)).toBe('mouse:portrait');
     expect(touchLayoutSignature(desktopShort)).toBe('mouse:portrait');
+  });
+});
+
+describe('ipfsHudSummary (visible IPFS diagnostics in the P2P pill)', () => {
+  const CID = 'bafybeig54hnymrptjzscadwxop753mroe343g62abqt7eleqgjzz3f2zjy';
+  it('seeded peer: full wording with served/fetched + short CID, compact counts', () => {
+    const s = ipfsHudSummary({ ipfsCid: CID, ipfsSeeded: true, blocksServed: 12, blocksFetched: 3 });
+    expect(s).toMatchObject({ hasCid: true, seeded: true, served: 12, fetched: 3 });
+    expect(s.text).toBe(`IPFS seeding · served 12 · fetched 3 · ${CID.slice(0, 10)}…${CID.slice(-4)}`);
+    expect(s.compactText).toBe('IPFS 12↑/3↓');
+    expect(s.shortCid).toBe(`${CID.slice(0, 10)}…${CID.slice(-4)}`);
+  });
+  it('fetching peer (CID known, not yet seeded): honest fetching wording', () => {
+    const s = ipfsHudSummary({ ipfsCid: CID, ipfsSeeded: false, blocksServed: 0, blocksFetched: 2 });
+    expect(s.text).toContain('IPFS fetching · fetched 2 ·');
+    expect(s.text).not.toContain('seeding');
+    expect(s.compactText).toBe('IPFS 0↑/2↓');
+  });
+  it('no CID (local relay / dev origin): idle in both wordings, never an invented CID', () => {
+    for (const input of [null, undefined, {}, { ipfsCid: null }, { ipfsCid: '   ' }, { ipfsCid: '', ipfsSeeded: true, blocksServed: 9 }]) {
+      const s = ipfsHudSummary(input);
+      expect(s.text).toBe('IPFS idle');
+      expect(s.compactText).toBe('IPFS idle');
+      expect(s.hasCid).toBe(false);
+      expect(s.shortCid).toBe('');
+    }
+  });
+  it('short CID is shown whole; invalid counts sanitize to non-negative integers', () => {
+    const s = ipfsHudSummary({ ipfsCid: 'bafyabc', ipfsSeeded: true, blocksServed: Number.NaN, blocksFetched: -4 });
+    expect(s.shortCid).toBe('bafyabc');
+    expect(s.text).toBe('IPFS seeding · served 0 · fetched 0 · bafyabc');
+    const f = ipfsHudSummary({ ipfsCid: CID, ipfsSeeded: true, blocksServed: 7.9, blocksFetched: Number.POSITIVE_INFINITY });
+    expect(f.served).toBe(7);
+    expect(f.fetched).toBe(0);
+    expect(f.text).not.toContain('Infinity');
+    expect(f.text).not.toContain('NaN');
   });
 });

@@ -21,6 +21,7 @@ import {
   USE_ORTHOGRAPHIC_CAMERA, ORTHO_CAMERA_ZOOM, BASE_CAMERA_OFFSET, CAMERA_FOV, ORTHO_NEAR_CLIP, ORTHO_FAR_CLIP,
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, pruneTreads, shouldDropTread,
+  noticeLifeSeconds as noticeLifeFor, isNoticeExpired,
 } from '../constants';
 
 interface GameSceneProps {
@@ -74,6 +75,18 @@ export function GameScene({ playerName }: GameSceneProps) {
   const [cooldownUi, setCooldownUi] = useState(0);
   const [feed, setFeed] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  // Centre notice lifetime (Hud pill): clock time the pill was raised +
+  // which kind it is. The pill used to have NO expiry — one hit left it
+  // on screen for the rest of the session. FrameDriver clears it once
+  // its kind's life elapses (noticeLifeFor); Hud fades it in its last
+  // HIT_NOTICE_FADE_SECONDS via noticeOpacity.
+  const noticeRaisedAt = useRef<number | null>(null);
+  const noticeDestroyed = useRef(false);
+  const showNotice = useCallback((text: string, destroyed = false, nowSec?: number) => {
+    noticeDestroyed.current = destroyed;
+    noticeRaisedAt.current = nowSec ?? performance.now() / 1000;
+    setNotice(text);
+  }, []);
   const [treads, setTreads] = useState<Tread[]>([]);
   const treadsRef = useRef<Tread[]>(treads);
   treadsRef.current = treads;
@@ -138,15 +151,15 @@ export function GameScene({ playerName }: GameSceneProps) {
           if (r.died) {
             killsRef.current[msg.shooter] = (killsRef.current[msg.shooter] ?? 0) + 1;
             pushFeedRef.current(`🎯 ${msg.shooterName} destroyed ${cur.name}`);
-            setNotice('💀 Destroyed — respawning…');
+            showNotice('💀 Destroyed — respawning…', true, now);
           } else if (r.state.hp < cur.hp) {
-            setNotice(`💥 Hit by ${msg.shooterName}!`);
+            showNotice(`💥 Hit by ${msg.shooterName}!`, false, now);
           }
           return { ...prev, [localKey]: r.state };
         });
       }
     },
-    [remoteWorld, refreshRoster],
+    [remoteWorld, refreshRoster, showNotice],
   );
 
   // start/stop the libp2p node for the lifetime of the scene
@@ -314,7 +327,7 @@ export function GameScene({ playerName }: GameSceneProps) {
 
   const handleImpact = useCallback(
     (rec: { victim?: string; shooter?: string; at?: THREE.Vector3 }) => {
-      if (rec.victim === localKey) setNotice('💥 Hit! Hull damaged');
+      if (rec.victim === localKey) showNotice('💥 Hit! Hull damaged');
       // remote victim: victim-authoritative — send a hit claim
       if (rec.victim && rec.victim !== localKey && rec.shooter === localKey) {
         const net = netRef.current;
@@ -329,21 +342,21 @@ export function GameScene({ playerName }: GameSceneProps) {
         }
       }
     },
-    [playerName],
+    [playerName, showNotice],
   );
 
   const handleKill = useCallback(
     (victimKey: string) => {
       const victim = fightersRef.current[victimKey];
       if (victimKey === localKey) {
-        setNotice('💀 Destroyed — respawning…');
+        showNotice('💀 Destroyed — respawning…', true);
         pushFeed(`${victim?.name ?? 'You'} was destroyed`);
       } else {
         killsRef.current[localKey] = (killsRef.current[localKey] ?? 0) + 1;
         pushFeed(`🎯 ${playerName} destroyed ${victim?.name ?? victimKey}`);
       }
     },
-    [playerName, pushFeed],
+    [playerName, pushFeed, showNotice],
   );
 
   const targetsRef = useRef<Target[]>([]);
@@ -391,7 +404,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   }, [remoteWorld, remoteRoster]);
 
   // per-frame: cooldown, tread marks (distance-spaced, fading, pruned),
-  // hit-notice fade. Treads used to spawn on a 0.22s timer as a single
+  // centre-notice expiry. Treads used to spawn on a 0.22s timer as a single
   // centre dash and NEVER expire (up to 260 permanent planes); now paired
   // strips drop every TREAD_MARK_SPACING of travel and fade via
   // pruneTreads/treadOpacity (see constants.ts + Effects.TreadMark).
@@ -401,6 +414,16 @@ export function GameScene({ playerName }: GameSceneProps) {
       if (cooldownRef.current > 0) {
         cooldownRef.current = Math.max(0, cooldownRef.current - delta);
         setCooldownUi(cooldownRef.current);
+      }
+      // Centre notice: clear once its kind's life elapses (hits ~2.2s;
+      // destroyed covers respawn + a beat). Without this the pill stuck
+      // forever — the comment here promised a fade that never existed.
+      if (noticeRaisedAt.current !== null) {
+        const age = state.clock.elapsedTime - noticeRaisedAt.current;
+        if (isNoticeExpired(age, noticeLifeFor(noticeDestroyed.current))) {
+          noticeRaisedAt.current = null;
+          setNotice(null);
+        }
       }
       // Expire faded treads even while parked (same lesson as bursts).
       const live = pruneTreads(treadsRef.current, state.clock.elapsedTime);
@@ -433,6 +456,7 @@ export function GameScene({ playerName }: GameSceneProps) {
     return null;
   }
 
+  const noticeLife = noticeLifeFor(noticeDestroyed.current);
   const hp = fighters[localKey]?.hp ?? MAX_HP;
   const alive = fighters[localKey]?.alive ?? true;
   const scores: ScoreEntry[] = useMemo(
@@ -520,7 +544,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           </Suspense>
         </Physics>
       </Canvas>
-      <Hud playerName={playerName} hp={hp} cooldownLeft={cooldownUi} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} netStatus={netStatus} />
+      <Hud playerName={playerName} hp={hp} cooldownLeft={cooldownUi} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? performance.now() / 1000 - noticeRaisedAt.current : 0} noticeLifeSeconds={noticeLife} netStatus={netStatus} />
       <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} />
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
       <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>

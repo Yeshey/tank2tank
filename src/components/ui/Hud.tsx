@@ -1,4 +1,4 @@
-import { FIRE_COOLDOWN, MAX_HP } from '../../constants';
+import { FIRE_COOLDOWN, MAX_HP, noticeOpacity } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -16,6 +16,10 @@ interface HudProps {
   scores: ScoreEntry[];
   feed: string[];
   notice: string | null;
+  /** seconds since the notice was raised (drives the expiry fade) */
+  noticeAgeSeconds?: number;
+  /** lifetime of the current notice kind (hit vs destroyed); see constants.noticeLifeSeconds */
+  noticeLifeSeconds?: number;
   netStatus?: NetStatus;
 }
 
@@ -32,7 +36,7 @@ const pill: React.CSSProperties = {
 
 /** Minimal pill HUD matching docs/reference/arena-view.jpg:
  *  name/status badge (TL), health+reload (BL), scoreboard (TR), kill feed. */
-export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netStatus }: HudProps) {
+export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeLifeSeconds: noticeLife }: HudProps) {
   const reloadPct = Math.max(0, Math.min(1, 1 - cooldownLeft / FIRE_COOLDOWN));
   return (
     <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 100, fontFamily: 'system-ui, sans-serif' }}>
@@ -80,7 +84,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
 
       {/* centre notice (respawn etc.) */}
       {notice && (
-        <div style={{ position: 'absolute', top: '38%', left: '50%', transform: 'translateX(-50%)', ...pill, fontSize: 17, fontWeight: 700 }}>
+        <div style={{ position: 'absolute', top: '38%', left: '50%', transform: 'translateX(-50%)', ...pill, fontSize: 17, fontWeight: 700, opacity: noticeOpacity(noticeAgeSeconds, noticeLife) }}>
           {notice}
         </div>
       )}

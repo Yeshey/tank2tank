@@ -31,6 +31,12 @@ import {
   MINIMAP_VIEW_RANGE_RADIUS,
   minimapBackingSizePx,
   minimapPoint,
+  HIT_NOTICE_LIFE_SECONDS,
+  HIT_NOTICE_FADE_SECONDS,
+  RESPAWN_DELAY,
+  noticeLifeSeconds,
+  noticeOpacity,
+  isNoticeExpired,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -268,5 +274,41 @@ describe('radar minimap mapping (full-circle, backing-scale aware)', () => {
     expect(minimapPoint(Number.NaN, 0)).toEqual(c);
     expect(minimapPoint(0, 0, MINIMAP_SIZE_PX, 0)).toEqual(c);
     expect(minimapPoint(0, Infinity)).toEqual(c);
+  });
+});
+
+describe('centre hit-notice expiry + fade (no permanent pill)', () => {
+  it('stays fully opaque, then fades linearly to zero at end-of-life', () => {
+    const life = HIT_NOTICE_LIFE_SECONDS;
+    const fadeStart = life - HIT_NOTICE_FADE_SECONDS;
+    expect(noticeOpacity(0, life)).toBe(1);
+    expect(noticeOpacity(fadeStart, life)).toBe(1);
+    expect(noticeOpacity(fadeStart + HIT_NOTICE_FADE_SECONDS / 2, life)).toBeCloseTo(0.5);
+    expect(noticeOpacity(life, life)).toBe(0);
+    expect(noticeOpacity(life * 3, life)).toBe(0);
+  });
+
+  it('expires exactly at end-of-life (the old notice had NO expiry at all)', () => {
+    const life = HIT_NOTICE_LIFE_SECONDS;
+    expect(isNoticeExpired(0, life)).toBe(false);
+    expect(isNoticeExpired(life - 0.01, life)).toBe(false);
+    expect(isNoticeExpired(life, life)).toBe(true);
+    expect(isNoticeExpired(life + 100, life)).toBe(true);
+  });
+
+  it('destroyed notice outlives the respawn delay, hit notice is brief', () => {
+    expect(noticeLifeSeconds(true)).toBeGreaterThan(RESPAWN_DELAY);
+    expect(noticeLifeSeconds(false)).toBe(HIT_NOTICE_LIFE_SECONDS);
+    expect(isNoticeExpired(RESPAWN_DELAY, noticeLifeSeconds(true))).toBe(false);
+    expect(isNoticeExpired(RESPAWN_DELAY + 1, noticeLifeSeconds(true))).toBe(true);
+  });
+
+  it('never NaN/negative; invalid age reads as a fresh notice', () => {
+    expect(noticeOpacity(Number.NaN)).toBe(1);
+    expect(noticeOpacity(-5)).toBe(1);
+    expect(isNoticeExpired(Number.NaN)).toBe(false);
+    expect(isNoticeExpired(-5)).toBe(false);
+    expect(noticeOpacity(0.1, 0)).toBeGreaterThanOrEqual(0);
+    expect(isNoticeExpired(999, 0)).toBe(true); // invalid life -> default, still expires
   });
 });

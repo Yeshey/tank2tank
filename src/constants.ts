@@ -62,6 +62,50 @@ export const IMPACT_BURST_MAX = 16;
 
 export interface BurstLifetime { bornAt: number }
 
+// Centre hit-notice pill (Hud): a non-fatal hit flashes for a couple of
+// seconds; the destroyed pill must outlive the respawn wait so the player
+// learns WHY they respawned, then fade instead of sticking on screen
+// forever (it previously had NO expiry at all — one hit left the pill up
+// for the rest of the session). Pure helpers, unit-tested below.
+export const HIT_NOTICE_LIFE_SECONDS = 2.2;
+export const HIT_NOTICE_FADE_SECONDS = 0.6;
+
+/** How long a centre notice stays up: hits are brief; the destroyed
+ *  notice covers the whole respawn delay plus a read-back beat. */
+export function noticeLifeSeconds(destroyed: boolean): number {
+  return destroyed ? RESPAWN_DELAY + 1 : HIT_NOTICE_LIFE_SECONDS;
+}
+
+/** Notice opacity at `ageSeconds`: 1 until the fade window, then a linear
+ *  ramp to 0 at end-of-life (and 0 past it). Invalid age -> 1 (a fresh
+ *  notice must never render invisible); invalid life/fade fall back to
+ *  the defaults, fade clamped into [0, life]. */
+export function noticeOpacity(
+  ageSeconds: number,
+  lifeSeconds: number = HIT_NOTICE_LIFE_SECONDS,
+  fadeSeconds: number = HIT_NOTICE_FADE_SECONDS,
+): number {
+  if (!Number.isFinite(ageSeconds) || ageSeconds < 0) return 1;
+  const life = lifeSeconds > 0 ? lifeSeconds : HIT_NOTICE_LIFE_SECONDS;
+  const fade = Math.min(life, Math.max(0, Number.isFinite(fadeSeconds) ? fadeSeconds : HIT_NOTICE_FADE_SECONDS));
+  if (ageSeconds >= life) return 0;
+  const fadeStart = life - fade;
+  if (ageSeconds <= fadeStart) return 1;
+  return Math.max(0, 1 - (ageSeconds - fadeStart) / fade);
+}
+
+/** True once a notice of this kind has lived out its life and should be
+ *  unmounted. Invalid age -> false (keep showing; never blank the pill
+ *  on a clock glitch); invalid life falls back to the default. */
+export function isNoticeExpired(
+  ageSeconds: number,
+  lifeSeconds: number = HIT_NOTICE_LIFE_SECONDS,
+): boolean {
+  if (!Number.isFinite(ageSeconds) || ageSeconds < 0) return false;
+  const life = lifeSeconds > 0 ? lifeSeconds : HIT_NOTICE_LIFE_SECONDS;
+  return ageSeconds >= life;
+}
+
 /** Bursts still alive at `nowSeconds` (age < life). Pure; invalid ages kept out. */
 export function pruneBursts<T extends BurstLifetime>(
   bursts: readonly T[],

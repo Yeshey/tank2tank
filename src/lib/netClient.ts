@@ -131,20 +131,42 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
 
+/** Pure: is this addr something a BROWSER libp2p node can actually dial?
+ *  Only WebTransport / WebRTC-Direct / WSS carry a browser transport
+ *  (@libp2p/webtransport, webrtc-direct, websockets-wss); plain `ws://`
+ *  passes for HTTP/loopback origins (filtered on https: by
+ *  usableBootstrap). Kubo's raw TCP (`/tcp/4001/p2p/…`) and plain QUIC
+ *  (`/udp/4001/quic-v1/p2p/…`) swarm addrs are NOT browser-dialable —
+ *  js-libp2p has no TCP/QUIC transport registered in the browser build,
+ *  so admitting them only burns dial attempts (BUG-23 IPv4/plain-QUIC
+ *  console-noise class). Also require a trailing `/p2p/<peerId>` — a
+ *  bootstrap addr without a destination peer cannot be dialled.
+ *  Exported for tests. */
+export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
+  if (typeof v !== 'string' || !v.startsWith('/')) return false;
+  if (!/\/(webtransport|webrtc-direct|wss|ws)(\/|$)/.test(v)) return false;
+  return /\/p2p\/[^/]+/.test(v);
+}
+
 /** Pure: extract bootstrap multiaddrs from a fetched bootstrap.json payload
- *  (live dashboard format: kuboMultiaddrs[] + tailscaleWssMultiaddr, or the
- *  docs/deploy format: bootstrap[]). Keeps browser-dialable transports only. */
+ *  (live dashboard format: kuboMultiaddrs[], or the docs/deploy format:
+ *  bootstrap[]). Keeps browser-dialable transports only (see
+ *  isBrowserDialableBootstrapAddr). The legacy dashboard
+ *  `tailscaleWssMultiaddr` field is deliberately NOT read: the host
+ *  still publishes it pointing at the dead :8453 WSS addr (Tailscale
+ *  Serve 404s it — QA BUG-21/24/27), and honouring it resurrected that
+ *  dead addr into every session's dial queue even after all three
+ *  repo sources dropped it (#29953649). The explicit bootstrap[] /
+ *  kuboMultiaddrs[] lists stay authoritative — when the host actually
+ *  serves :8453 again it re-enters via those lists (all three repo
+ *  sources together) and will be honoured. */
 export function parseBootstrapJson(data: unknown): string[] {
   if (!data || typeof data !== 'object') return [];
   const o = data as Record<string, unknown>;
   const out: string[] = [];
-  const push = (v: unknown) => {
-    if (typeof v !== 'string' || !v.startsWith('/')) return;
-    if (/(webtransport|webrtc-direct|\/wss\/|\/ws\/p2p\/|\/quic-v1\/p2p\/|\/tcp\/4001\/p2p\/)/.test(v)) out.push(v);
-  };
+  const push = (v: unknown) => { if (isBrowserDialableBootstrapAddr(v)) out.push(v as string); };
   if (Array.isArray(o.bootstrap)) o.bootstrap.forEach(push);
   if (Array.isArray(o.kuboMultiaddrs)) o.kuboMultiaddrs.forEach(push);
-  push(o.tailscaleWssMultiaddr);
   return [...new Set(out)];
 }
 

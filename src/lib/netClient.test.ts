@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -106,11 +106,46 @@ describe('parseBootstrapJson (dynamic discovery, directive P1-4)', () => {
   const WSS = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooW';
   const WRD = '/ip6/2603::1/udp/4001/webrtc-direct/certhash/uEiX/p2p/12D3KooW';
 
-  it('parses live dashboard format (kuboMultiaddrs + tailscaleWssMultiaddr)', () => {
-    const out = parseBootstrapJson({ kuboMultiaddrs: [WT, WRD, '/ip6/2603::1/tcp/4001/p2p/12D3KooW'], tailscaleWssMultiaddr: WSS });
-    expect(out).toContain(WT);
-    expect(out).toContain(WSS);
-    expect(out).toContain(WRD);
+  it('parses live dashboard format (kuboMultiaddrs only — raw TCP swarm addr dropped)', () => {
+    const out = parseBootstrapJson({ kuboMultiaddrs: [WT, WRD, '/ip6/2603::1/tcp/4001/p2p/12D3KooW'] });
+    expect(out).toEqual([WT, WRD]);
+  });
+  // #29953649 (QA BUG-21/24/27): the live :8451 dashboard still publishes a
+  // legacy `tailscaleWssMultiaddr` pointing at the dead :8453 WSS addr
+  // (Serve 404s it). Reading that field resurrected :8453 into every
+  // session even after all three repo sources dropped it. It is NOT read
+  // anymore; the same addr arriving via bootstrap[]/kuboMultiaddrs[] IS
+  // honoured (so a host-revived :8453 re-enters via the authoritative lists).
+  it('does NOT resurrect the dead :8453 addr from legacy tailscaleWssMultiaddr field', () => {
+    const live8451Shape = {
+      kuboMultiaddrs: [WT, '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooW', '/ip6/2603::1/udp/4001/quic-v1/p2p/12D3KooW'],
+      tailscaleWssMultiaddr: WSS,
+    };
+    expect(parseBootstrapJson(live8451Shape)).toEqual([WT]);
+    expect(parseBootstrapJson({ tailscaleWssMultiaddr: WSS })).toEqual([]);
+  });
+  it('honours the same WSS addr when it arrives via an authoritative list', () => {
+    expect(parseBootstrapJson({ bootstrap: [WSS] })).toEqual([WSS]);
+    expect(parseBootstrapJson({ kuboMultiaddrs: [WSS] })).toEqual([WSS]);
+  });
+  it('drops plain QUIC / raw TCP / destination-less addrs (BUG-23 undialable class)', () => {
+    expect(parseBootstrapJson({ kuboMultiaddrs: [
+      '/ip4/143.47.53.175/udp/4001/quic-v1/p2p/12D3KooW',
+      '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooW',
+      '/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiX', // no /p2p/<id>
+    ] })).toEqual([]);
+  });
+  it('isBrowserDialableBootstrapAddr: browser transports yes, swarm-only no', () => {
+    const yes = [WT, WRD, WSS,
+      '/ip6/2603::1/tcp/4002/ws/p2p/12D3KooW',
+      '/ip4/143.47.53.175/tcp/4002/ws/p2p/12D3KooW'];
+    for (const a of yes) expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+    const no = ['/ip6/2603::1/tcp/4001/p2p/12D3KooW',
+      '/ip4/143.47.53.175/udp/4001/quic-v1/p2p/12D3KooW',
+      '/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiX',
+      '/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/',
+      'not-an-addr', '', 42, null];
+    for (const a of no) expect(isBrowserDialableBootstrapAddr(a), String(a)).toBe(false);
   });
   it('parses docs/deploy format (bootstrap[]) and dedupes', () => {
     expect(parseBootstrapJson({ bootstrap: [WT, WT] })).toEqual([WT]);

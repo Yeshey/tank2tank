@@ -594,7 +594,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   }, []);
 
   const handleImpact = useCallback(
-    (rec: { victim?: string; shooter?: string; at?: THREE.Vector3 }) => {
+    (rec: { victim?: string; shooter?: string; at?: THREE.Vector3; shellId?: number }) => {
       if (rec.victim === localKey) {
         showNotice('💥 Hit! Hull damaged');
         tankRef.current?.kickVisual?.('impact');
@@ -609,6 +609,12 @@ export function GameScene({ playerName }: GameSceneProps) {
             shooter: localPeerIdRef.current,
             shooterName: playerName || 'Player',
             damage: SHELL_DAMAGE,
+            // Shot identity for exact hit-claim dedup (#29953665 Lane 0,
+            // stamped here per its request): same shellId counter value
+            // already sent as fire.seq, so (shooter, victim, seq) matches
+            // the fire leg. Absent only if Shells failed to pass it —
+            // receiver then falls back to the legacy windowed claim.
+            ...(rec.shellId !== undefined ? { seq: rec.shellId } : {}),
           });
         }
       }

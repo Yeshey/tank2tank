@@ -2681,3 +2681,16 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
     expect(hud).not.toContain('cooldownLeft: number');
   });
 });
+
+describe('hit-claim seq stamp (#29953662 Lane 1 — Lane 0 exact dedup handoff)', () => {
+  it('Shells passes the shell id, GameScene publishes it as hit.seq from the impacting record', () => {
+    const shells = readFileSync(resolve(process.cwd(), 'src/components/game/Shells.tsx'), 'utf8');
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(shells).toContain('shellId: shell.id');
+    expect(shells).toContain('shellId?: number');
+    expect(gs).toContain('shellId?: number');
+    expect(gs).toContain("...(rec.shellId !== undefined ? { seq: rec.shellId } : {})");
+    // the value must be the SAME counter as fire.seq (shell.id), not a fresh stamp
+    expect(gs).toContain('seq: shell.id');
+  });
+});

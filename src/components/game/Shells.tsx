@@ -35,7 +35,7 @@ interface ShellsProps {
   walls: WallBox[];
   targets: React.RefObject<Target[]>;
   onExpire: (ids: number[]) => void;
-  onImpact: (record: { at: THREE.Vector3; color: string; victim?: string; shooter?: string }) => void;
+  onImpact: (record: { at: THREE.Vector3; color: string; victim?: string; shooter?: string; shellId?: number }) => void;
   onKill: (victimKey: string) => void;
 }
 
@@ -106,7 +106,7 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
         ]);
         if (hitTarget) {
           const died = hitTarget.applyHit(shell.owner, SHELL_DAMAGE);
-          onImpact({ at: _hit.clone(), color, victim: hitTarget.key, shooter: shell.owner });
+          onImpact({ at: _hit.clone(), color, victim: hitTarget.key, shooter: shell.owner, shellId: shell.id });
           if (died) onKill(hitTarget.key);
         } else {
           onImpact({ at: _hit.clone(), color });

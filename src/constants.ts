@@ -706,6 +706,29 @@ export function dampingFactor(ratePerSecond: number, deltaSeconds: number): numb
 // soft studio shadows everywhere). The rig snaps to a 1u grid so the shadow
 // map does not shimmer/crawl as the tank moves smoothly.
 export const SUN_OFFSET: [number, number, number] = [10, 18, 6];
+/** First-frame sun placement in `SceneSetup` (byte-identical to the
+ *  former private `[10, 18, 6]` restatement — the constant matches
+ *  `SUN_OFFSET` at spawn (0,0), so the rig's first snap is a no-op and
+ *  a `SUN_OFFSET` re-tune cannot drift the initial light away from it). */
+export const SUN_INITIAL_POSITION = SUN_OFFSET;
+export const SUN_LIGHT_INTENSITY = 2.2;
+export const AMBIENT_LIGHT_INTENSITY = 1;
+export const SUN_SHADOW_MAP_SIZE = 2048;
+export const SUN_SHADOW_BIAS = -0.0004;
+/** Blur passed to `pmrem.fromScene(new RoomEnvironment(), blur)` when
+ *  building the bundled studio environment map in `SceneSetup`. */
+export const ENVIRONMENT_BLUR = 0.04;
+/** Physics ground slab position/thickness (`SceneSetup`): the
+ *  collider half-extents are `[side/2, halfThickness, side/2]` at
+ *  `PHYSICS_GROUND_Y` — a 0.2u slab whose top face sits at y=0. */
+export const PHYSICS_GROUND_HALF_THICKNESS = 0.1;
+export const PHYSICS_GROUND_Y = -0.1;
+/** Raycast-plane Y in `SceneSetup` — sits just under the physics top
+ *  face so mouse-pan raycasts read the ground the tank drives on. */
+export const RAYCAST_PLANE_Y = -0.05;
+/** Grid-helper vertical offset in `SceneSetup` — just under the
+ *  physics top face so the fine tile lines never z-fight the floor. */
+export const GRID_HELPER_Y = -0.01;
 export const SUN_SHADOW_HALF_EXTENT = 30; // covers the pulled-back 45° overview: ground footprint half-extents ≈19.5u (horiz @16:9) / ≈15.7u (vertical) + pan + wall-shadow throw + margin (see cameraViewHalfExtents)
 export const SUN_SHADOW_FAR = 80;
 /** Widest viewport aspect the shadow box is grown for (32:9 super-

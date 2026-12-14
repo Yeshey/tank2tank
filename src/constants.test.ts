@@ -77,6 +77,8 @@ import {
   WHEEL_ZS,
   WHEEL_PITCH,
   WALL_CAP_CURVE_SEGMENTS,
+  WALL_BEVEL_SIZE,
+  WALL_BEVEL_SEGMENTS,
   TURRET_DOME_FACTOR,
   TURRET_DOME_SQUASH,
   TURRET_DOME_Y_OFFSET,
@@ -1832,20 +1834,21 @@ describe('quieter nameplates (QA P3 @ca83ceb)', () => {
   });
 });
 
-describe('rounded maze wall corners (QA P3 @002970d: slab-like at radius 0.32)', () => {
-  it('canonical wall gets the chunky bullnose cap, not the squarer old 0.32', () => {
-    // lane-owned maze geometry: CELL-tall runs, WALL_THICKNESS thick, WALL_HEIGHT tall
-    expect(WALL_CORNER_RADIUS).toBe(0.16); // #29953670: lightly pillowed vertical corners only
-    expect(WALL_CORNER_RADIUS).toBeLessThan(0.32); // slim slab: lightly rounded, flat top (reference)
+describe('rounded maze wall corners (bulkhead bullnose vs arena-view.jpg, #29953672 follow-up)', () => {
+  it('canonical wall gets the chunky bullnose footprint radius, not the squarer 0.16 slab', () => {
+    // lane-owned maze geometry: CELL-tall runs, WALL_THICKNESS thick, WALL_HEIGHT tall.
+    // Side-by-side vs arena-view.jpg: reference corners span ~40% of the 1.4u
+    // thickness; the #29953670 0.16 read as sharp-cut boxes (QA nit @131155d).
+    expect(WALL_CORNER_RADIUS).toBe(0.55);
+    expect(WALL_CORNER_RADIUS / 1.4).toBeGreaterThanOrEqual(0.35); // chunky bullnose share of thickness
+    expect(WALL_CORNER_RADIUS).toBeLessThan(1.4 / 2); // < half-thickness: straight flanks survive between arcs
     expect(wallCornerRadius([6, 2.2, 1.4])).toBe(WALL_CORNER_RADIUS);
     expect(wallCornerRadius([1.4, 2.2, 6])).toBe(WALL_CORNER_RADIUS);
-    // cap stays a valid RoundedBox radius on the canonical thickness
-    expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(1.4 / 2);
   });
   it('clamps to half the smallest side so thin/short walls stay valid geometry', () => {
-    expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(WALL_CORNER_RADIUS); // cap binds before half-thickness 0.2
-    expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(WALL_CORNER_RADIUS); // cap 0.16 < half-height 0.25
-    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.16); // cap binds before half-thickness
+    expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(0.2); // half-thickness binds before the 0.55 cap
+    expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(0.25); // half-height binds
+    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.4); // half-thickness binds
   });
   it('degenerate dimensions render sharp (0) instead of propagating NaN', () => {
     expect(wallCornerRadius([0, 2.2, 1.4])).toBe(0);
@@ -2508,7 +2511,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     const tankH = BODY_HEIGHT + TURRET_HEIGHT;
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.8);
-    expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.3);
+    expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(1.4 / 2);
     expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBe(WALL_CORNER_RADIUS);
   });
   it('chunky saturated toy tank: wider/shorter hull, short thick barrel, dome turret', () => {
@@ -2767,31 +2770,47 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(fx).toMatch(/mat\.dispose\(\)/);
   });
   it('reference wall remodel (#29953670 Lane 1): flat-top extruded slabs, slim 1.65u, pooled, floor-seated', () => {
-    // Geometry contract: floor-based flat top at exactly the presentation
-    // height, footprint preserved, top face FLAT (extrude, no bevel) with
-    // only the vertical corners pillowed — the reference slab read.
-    const slab = pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS);
+    // Geometry contract (bullnose follow-up, #29953672): floor-based, flat
+    // top at exactly the presentation height, footprint PRESERVED despite
+    // the bevel (shape inset by WALL_BEVEL_SIZE compensates three.js's
+    // contour expansion) — shells stop at the visible face. The flat top
+    // face sits inset by the bevel; verts at max y span exactly that inset.
+    const slab = pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE);
     slab.computeBoundingBox();
     const bb = slab.boundingBox!;
     expect(bb.min.y).toBeCloseTo(0, 5);
     expect(bb.max.y).toBeCloseTo(WALL_PRESENTATION_HEIGHT, 5);
     expect(bb.max.x - bb.min.x).toBeCloseTo(6, 5);
     expect(bb.max.z - bb.min.z).toBeCloseTo(1.4, 5);
-    // pooled identity per key; degenerate footprints never share a bucket
-    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS)).toBe(slab);
+    const slabPos = slab.attributes.position;
+    let topMinX = Infinity, topMaxX = -Infinity, topMinZ = Infinity, topMaxZ = -Infinity;
+    for (let vi = 0; vi < slabPos.count; vi++) {
+      if (Math.abs(slabPos.getY(vi) - WALL_PRESENTATION_HEIGHT) < 1e-4) {
+        topMinX = Math.min(topMinX, slabPos.getX(vi)); topMaxX = Math.max(topMaxX, slabPos.getX(vi));
+        topMinZ = Math.min(topMinZ, slabPos.getZ(vi)); topMaxZ = Math.max(topMaxZ, slabPos.getZ(vi));
+      }
+    }
+    expect(topMaxX - topMinX).toBeCloseTo(6 - 2 * WALL_BEVEL_SIZE, 3); // flat top inset by the bevel rim
+    expect(topMaxZ - topMinZ).toBeCloseTo(1.4 - 2 * WALL_BEVEL_SIZE, 3);
+    // no-bevel call stays available (sharp slab) and distinct; pooled identity per key
+    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE)).toBe(slab);
+    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS)).not.toBe(slab);
     expect(pooledWallSlabGeometry(0, WALL_PRESENTATION_HEIGHT, 1.4, 0, WALL_CAP_CURVE_SEGMENTS)).not.toBe(slab);
     // height = ~1.5x the real tank silhouette (brief: upright slabs 1.2-1.6x)
     const tankH = BODY_HEIGHT + TURRET_HEIGHT;
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.6);
-    expect(WALL_CAP_CURVE_SEGMENTS).toBe(4);
-    expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.2);
+    expect(WALL_CAP_CURVE_SEGMENTS).toBe(6);
+    expect(WALL_BEVEL_SIZE).toBe(0.12);
+    expect(WALL_BEVEL_SEGMENTS).toBe(3);
+    expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.7);
     expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 1.4]);
     // wiring: flat-top slab geometry serves both the single wall and the
     // instances; RoundedBox/WALL_SMOOTHNESS blobby look is gone from walls.
     const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
     expect(rw).toContain('pooledWallSlabGeometry');
     expect(rw).toContain('WALL_CAP_CURVE_SEGMENTS');
+    expect(rw).toContain('WALL_BEVEL_SIZE'); // bullnose bevel wired into both slab consumers
     expect(rw).not.toContain('pooledRoundedBoxGeometry');
     expect(rw).not.toContain('WALL_SMOOTHNESS');
     expect(rw).toContain("__tank2tankWallInstances");

@@ -61,21 +61,35 @@ export function pooledRingGeometry(innerRadius: number, outerRadius: number, seg
     () => new THREE.RingGeometry(innerRadius, outerRadius, segments)) as THREE.RingGeometry;
 }
 
-/** Flat-top upright wall slab (#29953670 Lane 1, reference remodel): a
- *  rounded-rect FOOTPRINT (radius = the wall corner radius, pillowed
- *  vertical corners only) extruded straight up to `height` — no bevel, so
- *  the top face stays perfectly FLAT like the reference slabs instead of
- *  the uniform RoundedBox's blobby every-edge rounding. Floor-based:
- *  geometry spans y ∈ [0, height], so instance matrices seat it at y=0
- *  (MazeField presets each wall RigidBody at the generator-box centre;
- *  the visual is NOT centred on it). ExtrudeGeometry builds in XY and
- *  extrudes along +Z, so we rotateX(-90°) to stand it Y-up with the
- *  footprint in XZ (shape Y → world -Z... footprint symmetric, so the
- *  sign is invisible). Degenerate (zero-size) footprints fall back to a
- *  plain BoxGeometry — same sharp-fallback policy as wallCornerRadius.
- *  Pooled/process-lifetime like every entry here; never disposed. */
-export function pooledWallSlabGeometry(width: number, height: number, depth: number, radius: number, curveSegments = 4): THREE.BufferGeometry {
-  return pooled(geometryCache, `ws:${width},${height},${depth},${radius},${curveSegments}`, () => {
+/** Flat-top upright wall slab (#29953670 Lane 1, reference remodel;
+ *  bullnose follow-up): a rounded-rect FOOTPRINT (radius = the wall corner
+ *  radius — chunky bullnose vertical corners like the reference slabs)
+ *  extruded up to `height` with a SMALL top/bottom bevel (WALL_BEVEL_*),
+ *  so the top face stays FLAT (reading paler than the sides from the sun)
+ *  inside a softened rim — NOT the old uniform RoundedBox's blobby
+ *  every-edge rounding. Floor-based: geometry spans y ∈ [0, height], so
+ *  instance matrices seat it at y=0 (MazeField presets each wall RigidBody
+ *  at the generator-box centre; the visual is NOT centred on it).
+ *  ExtrudeGeometry builds in XY and extrudes along +Z, so we rotateX(-90°)
+ *  to stand it Y-up with the footprint in XZ (shape Y → world -Z...
+ *  footprint symmetric, so the sign is invisible).
+ *
+ *  Footprint/height compensation (verified against the pinned three.js
+ *  ExtrudeGeometry): with a bevel, three expands the contour outward by
+ *  bevelSize and extends z by bevelThickness at BOTH ends (z from
+ *  −bevelThickness to depth+bevelThickness). To keep the rendered wall on
+ *  the EXACT requested footprint/height — shells stop at the visible wall
+ *  face and the radar honest — the shape is inset by bevelSize on every
+ *  side (its corner radius shrinks by the same amount, so the bevelled
+ *  silhouette lands back on the requested rounded rect), depth is reduced
+ *  by 2×bevelThickness, and the solid is translated +bevelThickness in z
+ *  before standing it up. The bevel amount is clamped so degenerate thin
+ *  walls keep a positive core (falls back to a sharp slab, then a box).
+ *  Degenerate (zero-size) footprints fall back to a plain BoxGeometry —
+ *  same sharp-fallback policy as wallCornerRadius. Pooled/process-lifetime
+ *  like every entry here; never disposed. */
+export function pooledWallSlabGeometry(width: number, height: number, depth: number, radius: number, curveSegments = 6, bevelSize = 0): THREE.BufferGeometry {
+  return pooled(geometryCache, `ws:${width},${height},${depth},${radius},${curveSegments},${bevelSize}`, () => {
     const w = Number.isFinite(width) && width > 0 ? width : 0;
     const d = Number.isFinite(depth) && depth > 0 ? depth : 0;
     const h = Number.isFinite(height) && height > 0 ? height : 0;
@@ -84,9 +98,15 @@ export function pooledWallSlabGeometry(width: number, height: number, depth: num
       box.translate(0, Math.max(h, 0.01) / 2, 0);
       return box;
     }
-    const r = Math.min(Math.max(radius, 0), w / 2, d / 2);
-    const hw = w / 2;
-    const hd = d / 2;
+    const safeBevel = Number.isFinite(bevelSize) && bevelSize > 0 ? bevelSize : 0;
+    // Keep a positive core: the bevel cannot eat the whole footprint or
+    // height. Thin/degenerate walls degrade to a sharp slab (bevel 0).
+    const bev = Math.min(safeBevel, Math.min(w, d, h) / 4);
+    const core = bev > 0 && h - 2 * bev > 0 ? bev : 0;
+    const rOuter = Math.min(Math.max(radius, 0), w / 2, d / 2);
+    const r = Math.max(0, rOuter - core);
+    const hw = w / 2 - core;
+    const hd = d / 2 - core;
     const s = new THREE.Shape();
     s.moveTo(-hw + r, -hd);
     s.lineTo(hw - r, -hd);
@@ -97,7 +117,10 @@ export function pooledWallSlabGeometry(width: number, height: number, depth: num
     s.absarc(-hw + r, hd - r, r, Math.PI / 2, Math.PI, false);
     s.lineTo(-hw, -hd + r);
     s.absarc(-hw + r, -hd + r, r, Math.PI, Math.PI * 1.5, false);
-    const geo = new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments });
+    const geo = core > 0
+      ? new THREE.ExtrudeGeometry(s, { depth: h - 2 * core, bevelEnabled: true, bevelThickness: core, bevelSize: core, bevelSegments: 3, curveSegments })
+      : new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments });
+    if (core > 0) geo.translate(0, 0, core); // bevel extends z to −core…depth+core → now 0…h
     geo.rotateX(-Math.PI / 2); // extrusion +Z → +Y; shape plane → XZ ground
     geo.computeVertexNormals();
     return geo;

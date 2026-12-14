@@ -1407,13 +1407,20 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // shipped 45° overview the reference proportion is the pale slab.
 export const WALL_COLOR = '#a9b2bd';
 
-/** Corner radius cap for maze walls (world units). QA P3 @002970d: the old
- *  hardcoded 0.32 in RoundedWall read slab-like / squarer than the reference's
- *  chunky bullnose walls. 0.55 on the canonical 1.4u-thick, 2.2u-tall wall is
- *  ~39% of thickness (and below the 0.7 half-thickness a RoundedBox allows),
- *  so walls get a visibly rounded top/end profile without becoming capsules.
- *  Single-sourced here like WALL_COLOR so the look is unit-pinnable. */
-export const WALL_CORNER_RADIUS = 0.16;
+/** Footprint corner radius of maze walls (world units). Side-by-side vs
+ *  `docs/reference/arena-view.jpg` (#29953670 follow-up, Lane 1): the
+ *  reference slabs have CHUNKY bullnose vertical corners — on a 1.4u-thick
+ *  wall the corner arc spans roughly 40% of the thickness, ends fully
+ *  pillowed. The #29953670 flat-top extrude shipped at 0.16 and read as
+ *  sharp-cut boxes next to the reference's soft studio blocks (QA nit @
+ *  `131155d`: "wall corners slightly squarer than ref's pillowy slabs").
+ *  0.55 restores the bullnose footprint INSIDE the new extruded slab: it
+ *  applies to the XZ footprint corners only (the top stays flat — see
+ *  WALL_BEVEL_SIZE for the small top-edge softening). 0.55 < 0.7
+ *  (half-thickness) so the canonical wall keeps straight flank runs
+ *  between the corner arcs. Single-sourced here like WALL_COLOR so the
+ *  look is unit-pinnable. */
+export const WALL_CORNER_RADIUS = 0.55;
 
 /** PRESENTATION height of rendered maze walls (world units). QA P3
  *  @002970d (screenshot vs docs/reference/arena-view.jpg): the walls
@@ -1447,7 +1454,22 @@ export const WALL_PRESENTATION_HEIGHT = 1.65;
  *  4 per corner = the mint reference pillow read without mesh blow-up.
  *  Geometry Y-up from the floor (see pooledWallSlabGeometry); callers seat
  *  it at y=0. Colliders untouched (full generator box in MazeField). */
-export const WALL_CAP_CURVE_SEGMENTS = 4;
+export const WALL_CAP_CURVE_SEGMENTS = 6;
+
+/** Top/bottom edge softening of the extruded wall slab (#29953670 follow-up,
+ *  Lane 1). The reference slabs' top edges catch a bright rim highlight —
+ *  a small bevel, NOT the old uniform RoundedBox's every-edge blob. The
+ *  bevel is footprint-compensated inside `pooledWallSlabGeometry`: the
+ *  extrude shape is inset by WALL_BEVEL_SIZE and its corner radius reduced
+ *  by the same amount (three.js ExtrudeGeometry expands the contour by
+ *  bevelSize and extends z by bevelThickness at both ends — verified
+ *  against the pinned three build), so the rendered wall keeps the EXACT
+ *  generator footprint (`wallPresentationSize`) and presentation height:
+ *  the flat top face sits at y=WALL_PRESENTATION_HEIGHT inset by
+ *  WALL_BEVEL_SIZE from the silhouette, exactly like the reference's flat
+ *  top inside a softened rim. Colliders untouched (full generator box). */
+export const WALL_BEVEL_SIZE = 0.12;
+export const WALL_BEVEL_SEGMENTS = 3;
 
 /** Rendered size for a generator wall `size` [sx, sy, sz]: footprint
  *  unchanged, height replaced by WALL_PRESENTATION_HEIGHT. Pure — any

@@ -10,6 +10,13 @@ import { touchInput } from '../helpers/touchInput';
 
 const _worldQuat = new THREE.Quaternion();
 const _forwardDir = new THREE.Vector3(0, 0, -1);
+// World-space hull forward, for the screen-relative touch-stick
+// projection ONLY (QA BUG-29): 221511b mutated the shared _forwardDir
+// into world space, then the W/S/touch impulses below rotated it by the
+// hull quaternion a SECOND time — the tank drove along 2×yaw instead of
+// its nose (invisible at spawn yaw 0, deterministic in combat-loop).
+// _forwardDir must stay LOCAL (0,0,-1); world forward lives here.
+const _worldForwardDir = new THREE.Vector3(0, 0, -1);
 const _velocity = new THREE.Vector3();
 const _angVel = new THREE.Vector3();
 const _impulse = new THREE.Vector3();
@@ -115,11 +122,12 @@ export function useTankControls(
     // Desired ground direction comes from the stick through the camera
     // pan basis; throttle/turn are its projection onto the live hull
     // forward (see screenRelativeDriveAxes). Hull forward from the body
-    // quaternion, same _forwardDir basis the impulse below uses.
-    _forwardDir.set(0, 0, -1).applyQuaternion(_worldQuat);
+    // quaternion — kept in _worldForwardDir so _forwardDir stays local
+    // for the impulse applications below (BUG-29 double-rotation).
+    _worldForwardDir.set(0, 0, -1).applyQuaternion(_worldQuat);
     const stick = screenRelativeDriveAxes(
       touchInput.drive,
-      { x: _forwardDir.x, z: _forwardDir.z },
+      { x: _worldForwardDir.x, z: _worldForwardDir.z },
     );
     if (touchInput.drive.active && Math.abs(stick.throttle) > 0.001) {
       _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(MOVE_FORCE * delta * stick.throttle);

@@ -78,6 +78,86 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   // Retry a few times: under software-WebGL load a shell can live <0.5s
   // before hitting a wall, so a single poll can miss it.
   await page.waitForTimeout(3500);
+  // QA BUG-29 guard (2026-12-15): heading DIRECTION of keyboard drive.
+  // The impulses in useTankControls rotated the hull forward by the
+  // hull quaternion TWICE (a world-space forward temp was written into
+  // the shared local-forward vector), so W drove along 2×yaw — the
+  // tank turned correctly but travelled sideways/backwards relative to
+  // its nose. Invisible at spawn (yaw≈0 ⇒ 2×yaw≈yaw) and missed by
+  // every magnitude-only drive assert above; combat-loop caught it.
+  // Pin: turn in place to a NONZERO yaw (~90°), then hold W and assert
+  // the displacement is along hull forward (sin yaw, cos yaw) — under
+  // the bug the dot with forward is ≈cos(yaw)≈0 and fails hard.
+  {
+    const readYawPose = () => page.evaluate(() => {
+      const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null };
+      return w.__tank2tankPlayerPose?.() ?? null;
+    });
+    const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+    // Wait for the pose surface to be LIVE (non-null) before probing:
+    // Tank.getHullYaw returns a flat 0 while its visual group ref is
+    // unset, which would make the key calibration read Δyaw=0 and the
+    // turn loop spin forever chasing a target the surface never shows.
+    await expect.poll(async () => (await readYawPose()) !== null, { timeout: 30_000 }).toBe(true);
+    await page.waitForTimeout(1200); // let physics settle near spawn (~3.5s in)
+    // Calibrate which key increases hullYaw (same empirical probe as
+    // combat-loop: the torque→yaw sign is Rapier-convention dependent).
+    let posKey = 'a';
+    {
+      let bestDy = 0;
+      for (const probeKey of ['a', 'd']) {
+        const before = await readYawPose();
+        await page.keyboard.down(probeKey);
+        await page.waitForTimeout(700);
+        await page.keyboard.up(probeKey);
+        await page.waitForTimeout(400);
+        const after = await readYawPose();
+        if (before && after) {
+          const dyaw = wrap(after.hullYaw - before.hullYaw);
+          if (Math.abs(dyaw) > Math.abs(bestDy)) {
+            bestDy = dyaw;
+            posKey = dyaw > 0 ? probeKey : probeKey === 'a' ? 'd' : 'a';
+          }
+        }
+      }
+    }
+    const negKey = posKey === 'a' ? 'd' : 'a';
+    const turnDeadline = Date.now() + 25_000;
+    let turned = false;
+    while (Date.now() < turnDeadline) {
+      const p = await readYawPose();
+      if (!p) break;
+      const err = wrap(Math.PI / 2 - p.hullYaw);
+      if (Math.abs(err) < 0.15) { turned = true; break; }
+      const key = err > 0 ? posKey : negKey;
+      await page.keyboard.down(key);
+      await page.waitForTimeout(300);
+      await page.keyboard.up(key);
+      await page.waitForTimeout(200);
+    }
+    expect(turned, 'tank never turned to yaw≈π/2 for the BUG-29 direction phase').toBe(true);
+    const before = await readYawPose();
+    expect(before, 'player pose missing before BUG-29 direction drive').not.toBeNull();
+    await page.keyboard.down('w');
+    await page.waitForTimeout(1200);
+    await page.keyboard.up('w');
+    await page.waitForTimeout(600); // coast-out so the full displacement is on the pose
+    const after = await readYawPose();
+    expect(after, 'player pose missing after BUG-29 direction drive').not.toBeNull();
+    const dx = after!.x - before!.x;
+    const dz = after!.z - before!.z;
+    const travel = Math.hypot(dx, dz);
+    expect(travel, `BUG-29 phase: W drive produced no travel (yaw=${before!.hullYaw.toFixed(2)})`).toBeGreaterThan(3);
+    // hullYaw = atan2(fwd.x, fwd.z) ⇒ world forward = (sin yaw, cos yaw).
+    const along = (dx * Math.sin(before!.hullYaw) + dz * Math.cos(before!.hullYaw)) / travel;
+    expect(
+      along,
+      `BUG-29: W travel not along hull forward (along=${along.toFixed(2)}, yaw=${before!.hullYaw.toFixed(2)}, dx=${dx.toFixed(1)}, dz=${dz.toFixed(1)})`,
+    ).toBeGreaterThan(0.8);
+  }
+
+
+
   // Watch shell-count with a MutationObserver: a shell can live <0.5s
   // before hitting a wall, which polling misses under software-WebGL load.
   // shell-count is asserted attached above, but the observer still

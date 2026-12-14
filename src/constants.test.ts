@@ -164,7 +164,7 @@ import {
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
-  springStep, springKick, hullAccelFromVelocity, springTargets, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE,
+  springStep, springStepInto, springKick, springKickInto, hullAccelFromVelocity, hullAccelInto, springTargets, springTargetsInto, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
   STATE_PUBLISH_INTERVAL_MS,
   REMOTE_PRUNE_INTERVAL_MS,
@@ -2656,12 +2656,65 @@ describe('cosmetic spring juice (#29953660 Lane 1 — giggly feel, visual only)'
     const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
     const rem = readFileSync(resolve(process.cwd(), 'src/components/game/RemoteTanks.tsx'), 'utf8');
     const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
-    for (const n of ['springStep', 'springKick', 'hullAccelFromVelocity', 'springTargets']) {
+    for (const n of ['springStepInto', 'springKickInto', 'hullAccelInto', 'springTargetsInto']) {
       expect(tank, `Tank must consume ${n}`).toContain(n);
       expect(rem, `RemoteTanks must consume ${n}`).toContain(n);
     }
     expect(tm).toContain('barrelRef');
     expect(tm).toContain('wheelRefs');
+  });
+
+  it('springStepInto/springKickInto/hullAccelInto/springTargetsInto are value-identical to the allocating forms (#29953676 zero-alloc juice)', () => {
+    // Matrix over valid + poisoned inputs: the in-place forms must
+    // produce byte-identical values (same math, no fresh objects).
+    const states = [{ x: 0, v: 0 }, { x: 0.5, v: 1 }, { x: -0.3, v: -2 }, { x: Number.NaN, v: Infinity } as never];
+    for (const s of states) {
+      for (const [tgt, dt, k, z] of [[1, 1 / 60, SPRING_STIFFNESS, SPRING_DAMPING_ZETA], [0, 0, 90, 0.35], [0.2, 0, 90, 0.35], [Number.NaN, 1 / 60, Number.NaN, -1], [-1, 10, 0, 0]] as const) {
+        const out = { x: 99, v: 99 };
+        const got = springStepInto(out, s, tgt, dt, k, z);
+        expect(got).toBe(out); // truly in-place: same object back
+        expect(got).toEqual(springStep(s, tgt, dt, k, z));
+      }
+      const ko = { x: 99, v: 99 };
+      expect(springKickInto(ko, s, 3.5)).toBe(ko);
+      expect(ko).toEqual(springKick(s, 3.5));
+    }
+    const ao = { fwdAcc: 99, latAcc: 99 };
+    expect(hullAccelInto(ao, 0, 0, 0, -10, Math.PI, 0.5)).toBe(ao);
+    expect(ao).toEqual(hullAccelFromVelocity(0, 0, 0, -10, Math.PI, 0.5));
+    expect(hullAccelInto(ao, 0, 0, 1, 2, 0.7, 0)).toEqual({ fwdAcc: 0, latAcc: 0 });
+    const to = { pitch: 99, roll: 99, bob: 99 };
+    expect(springTargetsInto(to, 10, -4, 8)).toBe(to);
+    expect(to).toEqual(springTargets(10, -4, 8));
+    expect(springTargetsInto(to, Number.NaN, Number.NaN, Number.NaN)).toEqual({ pitch: 0, roll: 0, bob: 0 });
+    // A long in-place chain matches the allocating chain step-for-step.
+    let a: { x: number; v: number } = { x: 0, v: 0 };
+    const b = { x: 0, v: 0 };
+    for (let i = 0; i < 120; i++) { a = springStep(a, 1, 1 / 60); springStepInto(b, b, 1, 1 / 60); expect(b).toEqual(a); }
+  });
+
+  it('60Hz juice + shell-target paths allocate nothing per frame (#29953676)', () => {
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    const rem = readFileSync(resolve(process.cwd(), 'src/components/game/RemoteTanks.tsx'), 'utf8');
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    const sh = readFileSync(resolve(process.cwd(), 'src/components/game/Shells.tsx'), 'utf8');
+    for (const [name, src] of [['Tank', tank], ['RemoteTanks', rem]] as const) {
+      // The allocating wrappers must not appear on the per-frame path
+      // (word-boundary: springStepInto must not trip the springStep check).
+      expect(src, `${name} must not call allocating springStep`).not.toMatch(/(?<![A-Za-z])springStep\(/);
+      expect(src, `${name} must not call allocating springKick`).not.toMatch(/(?<![A-Za-z])springKick\(/);
+      expect(src, `${name} must not call allocating hullAccelFromVelocity`).not.toContain('hullAccelFromVelocity(');
+      expect(src, `${name} must not call allocating springTargets`).not.toMatch(/(?<![A-Za-z])springTargets\(/);
+    }
+    // Shell targets: caller-owned temp in, no minted Vector3 in getPos.
+    expect(sh).toContain('getPos(_targetPos)');
+    expect(gs).not.toContain('getPos: () =>');
+    const getPosBlocks = [...gs.matchAll(/getPos: \(out\) => \{[\s\S]*?\n {6}\},/g)].map((m) => m[0]).join('\n');
+    expect(getPosBlocks.length).toBeGreaterThan(0);
+    expect(getPosBlocks, 'getPos bodies must not mint Vector3s').not.toContain('new THREE.Vector3');
+    // State-publish interval reuses the module temps (no mp2/md2 minting).
+    expect(gs).not.toContain('const mp2');
+    expect(gs).toContain('tank.getMuzzleWorld(_mp, _md)');
   });
 
   it('juice never writes the Rapier body (visual-only proof)', () => {

@@ -4,10 +4,48 @@
 # Usage: scripts/pin.sh [dist-dir]     (default: dist)
 # Requires Kubo API reachable (local socket / 127.0.0.1:5001 on skyloft, or
 # IPFS_API=/dns4/127.0.0.1/tcp/5001). Prints the root CID on stdout (last line).
+#
+# QA BUG-27 (@002970d): two pins of the SAME committed source reached
+# different CIDs (index-ClpvKszF.js vs index-B0SdQ_S4.js across
+# 002970d..f525c6f, a range whose committed diff touches zero src/).
+# Same-tree rebuilds are byte-identical (proven #29953647: two builds,
+# same dir AND a differently-named dir, sha256-identical dists), so the
+# divergence was build INPUTS the commit graph cannot see: uncommitted
+# src/ edits in the pinning worktree. Guard below refuses to pin a
+# dirty-on-build-inputs tree (or a dist/ older than the newest input),
+# so a CID always names the committed tree that produced it.
+# Override (deliberate dirty pin, e.g. local experiment): PIN_ALLOW_DIRTY=1.
 set -eu
 DIR="${1:-dist}"
 API="${IPFS_API:-/dns4/127.0.0.1/tcp/5001}"   # multiaddr form for `ipfs --api`
 [ -d "$DIR" ] || { echo "pin.sh: $DIR not found — run npm run build first" >&2; exit 1; }
+if [ -z "${PIN_ALLOW_DIRTY:-}" ]; then
+  # Build inputs = everything that can change dist bytes. public/ is not
+  # gateable via .gitignore (tracked files), and dist/ itself is ignored
+  # so `git status --porcelain` never reports it.
+  DIRTY=$(git status --porcelain -- src index.html public package.json package-lock.json vite.config.ts tsconfig.json tsconfig.app.json tsconfig.node.json 2>/dev/null || true)
+  if [ -n "$DIRTY" ]; then
+    echo "pin.sh: REFUSING to pin — build inputs are dirty (CID would not name the committed tree):" >&2
+    echo "$DIRTY" >&2
+    echo "pin.sh: commit/stash the changes and rebuild, or PIN_ALLOW_DIRTY=1 to override." >&2
+    exit 1
+  fi
+  # Stale-dist guard: any build input newer than dist/index.html means
+  # the bytes in dist/ predate the current sources.
+  DISTIDX=$(find "$DIR" -maxdepth 1 -name 'index.html' | head -1 || true)
+  if [ -n "$DISTIDX" ]; then
+    NEWEST=$(find src index.html public package.json package-lock.json vite.config.ts tsconfig.json tsconfig.app.json tsconfig.node.json -type f -newer "$DISTIDX" -print -quit 2>/dev/null || true)
+    # git checkout stamps every file newer than an old dist even when
+    # contents are untouched — only refuse when that file ALSO differs
+    # from HEAD (a committed change made after the build).
+    if [ -n "$NEWEST" ] && git diff --quiet HEAD -- "$NEWEST" 2>/dev/null; then
+      : # re-stamped by checkout, content == HEAD: dist is still honest
+    elif [ -n "$NEWEST" ]; then
+      echo "pin.sh: REFUSING to pin — $NEWEST is newer than $DISTIDX (dist/ predates current sources); rebuild first (or PIN_ALLOW_DIRTY=1)." >&2
+      exit 1
+    fi
+  fi
+fi
 CID=$(ipfs --api "$API" add -r -q --cid-version=1 --quieter "$DIR" | tail -1)
 ipfs --api "$API" pin add --progress=false "$CID" >/dev/null
 ipfs --api "$API" pin ls --type=recursive >/dev/null

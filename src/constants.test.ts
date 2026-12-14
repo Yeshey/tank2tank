@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { CELL } from './lib/maze';
+import { CELL, getChunksAround, getChunkWalls } from './lib/maze';
 import { InfiniteGridHelper } from './helpers/InfiniteGridHelper';
 import { pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledPlaneGeometry, pooledRingGeometry, pooledStandardMaterial, pooledBasicMaterial, pooledWallSlabGeometry } from './helpers/pooledGeometry';
 import {
@@ -162,7 +162,7 @@ import {
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
-  springStep, springKick, hullAccelFromVelocity, springTargets, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX,
+  springStep, springKick, hullAccelFromVelocity, springTargets, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
   STATE_PUBLISH_INTERVAL_MS,
   REMOTE_PRUNE_INTERVAL_MS,
@@ -2996,5 +2996,85 @@ describe('zero-alloc 60Hz camera path (#29953669 Lane 1, TOP MISSION B tail)', (
     const mf = readFileSync(resolve(process.cwd(), 'src/components/game/MazeField.tsx'), 'utf8');
     expect(mf).toContain('g.getWorldPosition(_streamPos)');
     expect(mf).not.toMatch(/setInterval[\s\S]*?new THREE\.Vector3\(\)/);
+  });
+});
+
+describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake class)', () => {
+  const wallsAt = (x: number, z: number) => getChunksAround(x, z, 1).flatMap(([cx, cz]) => getChunkWalls(cx, cz));
+
+  it('spawn: old yaw-0 reset heading is wall-blocked ~9.9u, east avenue ~21.9u, chosen heading ≥2x the old nose run', () => {
+    const at = { x: SPAWN_POSITION[0], z: SPAWN_POSITION[2] };
+    const ws = wallsAt(at.x, at.z);
+    const north = headingBlockedDistance(0, ws, at);
+    const east = headingBlockedDistance(Math.PI / 2, ws, at);
+    expect(north).toBeGreaterThan(8);
+    expect(north).toBeLessThan(12);
+    expect(east).toBeGreaterThan(20);
+    const chosen = spawnClearHeading(at, ws);
+    expect(chosen.blockedDistance).toBeGreaterThanOrEqual(2 * north);
+    expect(chosen.blockedDistance).toBeGreaterThan(east);
+    // hull forward convention: (sin yaw, cos yaw) ~ east-ish (+X dominant)
+    expect(Math.sin(chosen.yaw)).toBeGreaterThan(0.9);
+    expect(Math.abs(Math.cos(chosen.yaw))).toBeLessThan(0.45);
+    // Deterministic: same pose in → same heading out (both reset legs agree).
+    expect(spawnClearHeading(at, ws)).toEqual(chosen);
+    // Default-walls call (the wiring the components use) matches injected walls.
+    expect(spawnClearHeading(at)).toEqual(chosen);
+    // A second pose inside the east avenue also resolves to a long clear run.
+    const ave = spawnClearHeading({ x: 12, z: 3 }, wallsAt(12, 3));
+    expect(ave.blockedDistance).toBeGreaterThan(10);
+  });
+
+  it('headingBlockedDistance: slab math, inside-box = 0, invalid = Infinity, no-walls = Infinity', () => {
+    const box = [{ id: 'w:0,0:h:6:-6', position: [0, 1.1, -6] as [number, number, number], size: [12, 2.2, 1.4] as [number, number, number] }];
+    // yaw π faces −Z (forward=(sin,cos)): face at z=-6+0.7=-5.3,
+    // expanded by 1.4 → entry 3.9.
+    expect(headingBlockedDistance(Math.PI, box, { x: 0, z: 0 })).toBeCloseTo(3.9, 5);
+    // Facing away (yaw 0 → +Z): never meets it.
+    expect(headingBlockedDistance(0, box, { x: 0, z: 0 })).toBe(Infinity);
+    expect(headingBlockedDistance(0.3, box, { x: 0, z: -6 })).toBe(0); // inside
+    expect(headingBlockedDistance(Number.NaN, box, { x: 0, z: 0 })).toBe(Infinity);
+    expect(headingBlockedDistance(0, [], { x: 0, z: 0 })).toBe(Infinity);
+    expect(headingBlockedDistance(0, box, { x: Number.NaN, z: 0 })).toBe(Infinity);
+  });
+
+  it('spawnClearHeading: degenerate at falls back to preferred yaw; empty walls tie-break east', () => {
+    expect(spawnClearHeading({ x: Number.NaN, z: 0 }, [])).toEqual({ yaw: SPAWN_HEADING_PREFERRED_YAW, blockedDistance: Infinity });
+    const open = spawnClearHeading({ x: 0, z: 0 }, []);
+    expect(open.yaw).toBeCloseTo(SPAWN_HEADING_PREFERRED_YAW, 5);
+    expect(open.blockedDistance).toBe(Infinity);
+    expect(SPAWN_HEADING_CLEARANCE).toBeGreaterThan(1); // nose margin over hull half-depth 1.025
+  });
+
+  it('hullYawQuaternion: rotY(yaw+π) maps −Z to (sin yaw, cos yaw); out identity-returning', () => {
+    const out = { x: 9, y: 9, z: 9, w: 9 };
+    const q = hullYawQuaternion(Math.PI / 2, out);
+    expect(q).toBe(out);
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(out.x, out.y, out.z, out.w));
+    expect(fwd.x).toBeCloseTo(1, 5); // east
+    expect(fwd.z).toBeCloseTo(0, 5);
+    hullYawQuaternion(0, out);
+    const fwd2 = new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(out.x, out.y, out.z, out.w));
+    expect(fwd2.x).toBeCloseTo(0, 5);
+    expect(fwd2.z).toBeCloseTo(1, 5); // +Z (yaw-0 convention), the old reset default
+    expect(fwd2.y).toBeCloseTo(0, 5);
+    // Non-finite yaw falls back to the yaw-0 quaternion, never NaN.
+    const q3 = hullYawQuaternion(Number.NaN, out);
+    expect(Number.isFinite(q3.y)).toBe(true);
+    expect(Number.isFinite(q3.w)).toBe(true);
+  });
+
+  it('wiring: Tank dead→alive + GameScene.respawn both consume spawnClearHeading/hullYawQuaternion (local only)', () => {
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    const leg = tank.slice(tank.indexOf('} else if (!dead && parkedRef.current)'));
+    expect(leg).toContain('spawnClearHeading({ x: px ?? 0, z: pz ?? 0 })');
+    expect(leg).toContain('hullYawQuaternion(');
+    expect(leg).toContain('if (!dummy)');
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    const rs = gs.slice(gs.indexOf('const respawn = useCallback'));
+    const body = rs.slice(0, rs.indexOf('true,', rs.indexOf('hullYawQuaternion')) + 5);
+    expect(body).toContain('key === localKey');
+    expect(body).toContain('spawnClearHeading({ x: spawn[0], z: spawn[2] })');
+    expect(body).toContain('hullYawQuaternion(');
   });
 });

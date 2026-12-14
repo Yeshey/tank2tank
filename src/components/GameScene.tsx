@@ -13,6 +13,8 @@ import { TreadMark } from './game/Effects';
 import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
+import { TouchControls } from './ui/TouchControls';
+import { touchInput } from '../helpers/touchInput';
 import { createNetClient, type NetStatus } from '../lib/netClient';
 import { RemoteWorld } from '../lib/remoteWorld';
 import type { NetMessage } from '../lib/protocol';
@@ -22,7 +24,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds,
-  pruneKillFeed, pushKillFeedEntry, type KillFeedEntry,
+  pruneKillFeed, pushKillFeedEntry, isTouchLayoutEnabled, type KillFeedEntry,
 } from '../constants';
 
 interface GameSceneProps {
@@ -311,9 +313,34 @@ export function GameScene({ playerName }: GameSceneProps) {
   const fireRef = useRef(fire);
   fireRef.current = fire;
 
+  // Mobile touch layout: coarse-pointer / touch devices (or narrow
+  // viewports) get the twin thumbsticks + FIRE button. Evaluated once
+  // per mount (orientation changes keep the same sticks; the CSS layout
+  // adapts). Desktop keeps pointerEvents untouched.
+  const [touchLayout] = useState(() => isTouchLayoutEnabled());
+
+  // Touch FIRE poll: while the FIRE button (or a full-power aim-stick
+  // push) is held, fire at the weapon's own cadence — `fire()` already
+  // enforces cooldown + alive, so a plain rAF poll is safe and needs no
+  // edge detection. Runs only on touch layouts.
+  useEffect(() => {
+    if (!touchLayout) return;
+    let raf = 0;
+    const poll = () => {
+      raf = requestAnimationFrame(poll);
+      if (touchInput.firing) fireRef.current();
+    };
+    raf = requestAnimationFrame(poll);
+    return () => cancelAnimationFrame(raf);
+  }, [touchLayout]);
+
   useEffect(() => {
     const down = (e: MouseEvent) => {
-      if (e.button === 0) fireRef.current();
+      // On touch layouts a tap that reaches the window as a synthesized
+      // mouse event must not double-fire alongside the FIRE button /
+      // aim-stick push-to-fire (fire() cooldown would dedupe anyway,
+      // but a stray tap on the arena is not a shot command).
+      if (e.button === 0 && !touchLayout) fireRef.current();
     };
     const key = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
@@ -327,7 +354,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       window.removeEventListener('mousedown', down);
       window.removeEventListener('keydown', key);
     };
-  }, []);
+  }, [touchLayout]);
 
   const expireShells = useCallback((ids: number[]) => {
     setShells((s) => s.filter((sh) => !ids.includes(sh.id)));
@@ -513,7 +540,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   );
 
   return (
-    <div style={{ position: 'relative', width: '100%', height: '100%' }} data-testid="game-root">
+    <div style={{ position: 'relative', width: '100%', height: '100%', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' }} data-testid="game-root">
       <Canvas
         shadows
         {...(USE_ORTHOGRAPHIC_CAMERA
@@ -564,8 +591,9 @@ export function GameScene({ playerName }: GameSceneProps) {
           </Suspense>
         </Physics>
       </Canvas>
-      <Hud playerName={playerName} hp={hp} cooldownLeft={cooldownUi} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} netStatus={netStatus} />
-      <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} />
+      <Hud playerName={playerName} hp={hp} cooldownLeft={cooldownUi} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} netStatus={netStatus} touchLayout={touchLayout} />
+      <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} compact={touchLayout} />
+      {touchLayout && <TouchControls enabled={alive} />}
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
       <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>
       <span data-testid="p2p-status" style={{ display: 'none' }}>{netStatus.state}:{netStatus.peers}:{netStatus.transports.join(',')}:{netStatus.peerId}:{netStatus.relayPeers}:{netStatus.playerPeers}:{netStatus.topicPeers}:{netStatus.ipfsSeeded ? 1 : 0}:{netStatus.blocksServed}:{netStatus.blocksFetched}</span>

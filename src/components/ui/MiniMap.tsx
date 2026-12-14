@@ -16,13 +16,17 @@ interface MiniMapProps {
   tankRef: React.RefObject<TankRef | null>;
   walls: WallBox[];
   blipsRef: React.RefObject<RadarBlip[]>;
+  /** touch layout: smaller radar lifted above the aim stick + FIRE
+   *  button so thumbs never cover it (see TouchControls) */
+  compact?: boolean;
 }
 
 const _p = new THREE.Vector3();
 
 /** Circular radar: light walls, player heading wedge at centre, coloured
  *  remote/dummy blips within MINIMAP_VIEW_RANGE_RADIUS. North-up. */
-export function MiniMap({ tankRef, walls, blipsRef }: MiniMapProps) {
+export function MiniMap({ tankRef, walls, blipsRef, compact = false }: MiniMapProps) {
+  const cssSize = compact ? 104 : MINIMAP_SIZE_PX;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wallsRef = useRef(walls);
   wallsRef.current = walls;
@@ -44,7 +48,7 @@ export function MiniMap({ tankRef, walls, blipsRef }: MiniMapProps) {
       // (Previously no transform: everything landed in the top-left
       // quadrant at half scale — player dot at (40,40) not (80,80).)
       ctx.setTransform(MINIMAP_CANVAS_SCALE, 0, 0, MINIMAP_CANVAS_SCALE, 0, 0);
-      const S = MINIMAP_SIZE_PX;
+      const S = cssSize;
       const c = S / 2;
       const R = MINIMAP_VIEW_RANGE_RADIUS;
       g.getWorldPosition(_p);
@@ -119,16 +123,19 @@ export function MiniMap({ tankRef, walls, blipsRef }: MiniMapProps) {
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [tankRef, blipsRef]);
+  }, [tankRef, blipsRef, cssSize]);
 
   return (
     <canvas
       ref={canvasRef}
       data-testid="radar"
-      width={minimapBackingSizePx(MINIMAP_SIZE_PX)}
-      height={minimapBackingSizePx(MINIMAP_SIZE_PX)}
+      width={minimapBackingSizePx(cssSize)}
+      height={minimapBackingSizePx(cssSize)}
       style={{
-        position: 'absolute', right: 16, bottom: 16, width: MINIMAP_SIZE_PX, height: MINIMAP_SIZE_PX,
+        position: 'absolute',
+        right: 'max(16px, env(safe-area-inset-right))',
+        bottom: compact ? 'max(158px, calc(env(safe-area-inset-bottom) + 150px))' : 16,
+        width: cssSize, height: cssSize,
         borderRadius: '50%', pointerEvents: 'none', zIndex: 100,
         filter: 'drop-shadow(0 4px 14px rgba(60,70,90,0.25))',
       }}

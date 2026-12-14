@@ -4,7 +4,9 @@ import * as THREE from 'three';
 import {
   MOVE_FORCE, BRAKE_FORCE_MULTIPLIER, MAX_LINEAR_VELOCITY,
   TURN_TORQUE, BRAKE_TORQUE_MULTIPLIER, MAX_ANGULAR_VELOCITY,
+  touchDriveAxes,
 } from '../constants';
+import { touchInput } from '../helpers/touchInput';
 
 const _worldQuat = new THREE.Quaternion();
 const _forwardDir = new THREE.Vector3(0, 0, -1);
@@ -42,6 +44,22 @@ export function useTankControls(
     _worldQuat.copy(rb.rotation());
     let applyingForce = false;
     let applyingTorque = false;
+
+    // Touch drive stick (mobile): analog axes onto the same impulses as
+    // WASD — throttle scales the forward impulse, turn scales the steer
+    // torque, so a soft push creeps and full push = full key. The stick
+    // is additive with keys (either input drives).
+    const stick = touchDriveAxes(touchInput.drive);
+    if (touchInput.drive.active && Math.abs(stick.throttle) > 0.001) {
+      _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(MOVE_FORCE * delta * stick.throttle);
+      rb.applyImpulse(_impulse, true);
+      applyingForce = true;
+    }
+    if (touchInput.drive.active && Math.abs(stick.turn) > 0.001) {
+      _torque.set(0, TURN_TORQUE * delta * stick.turn, 0);
+      rb.applyTorqueImpulse(_torque, true);
+      applyingTorque = true;
+    }
 
     if (keys['w'] || keys['arrowup']) {
       _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(MOVE_FORCE * delta);

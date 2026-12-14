@@ -2,7 +2,8 @@ import { useCallback } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 // Import constant
-import { TURRET_ROTATE_SPEED } from '../constants'; // Adjust path if needed
+import { TURRET_ROTATE_SPEED, touchAimDirection } from '../constants'; // Adjust path if needed
+import { touchInput } from '../helpers/touchInput';
 
 // Helper vectors/quaternions (keep these)
 const targetPoint = new THREE.Vector3();
@@ -21,9 +22,46 @@ export function useTurretAiming(
 ) {
     const { camera, raycaster, pointer } = useThree();
 
+    // Rotate the turret toward a world-space ground direction (dx,dz).
+    // Shared by mouse aim (raycast point -> direction) and the touch aim
+    // stick (direction straight from the stick) so both paths turn the
+    // turret with identical speed/epsilon behaviour.
+    const rotateTowardDirection = useCallback((dx: number, dz: number, delta: number) => {
+        if (!turretRef.current || !tankVisualRef.current) return;
+        turretRef.current.getWorldPosition(turretWorldPos);
+        tankVisualRef.current.getWorldQuaternion(tankWorldQuat);
+
+        // --- Correction: Add Math.PI for 180-degree offset ---
+        // This assumes the barrel points down local -Z when turret rotation is 0
+        const targetWorldAngleY = Math.atan2(dx, dz) + Math.PI;
+
+        targetWorldQuat.setFromAxisAngle(yAxis, targetWorldAngleY);
+        parentInverseQuat.copy(tankWorldQuat).invert();
+        targetLocalQuat.copy(parentInverseQuat).multiply(targetWorldQuat);
+
+        const step = TURRET_ROTATE_SPEED * delta;
+        const currentQuat = turretRef.current.quaternion;
+        const angleDiff = currentQuat.angleTo(targetLocalQuat);
+
+        if (angleDiff > epsilon) {
+            const rotateStep = Math.min(step, angleDiff); // Prevent overshooting
+            currentQuat.rotateTowards(targetLocalQuat, rotateStep);
+        }
+    }, [turretRef, tankVisualRef]);
+
     const updateAiming = useCallback((delta: number) => {
         if (!turretRef.current || !tankVisualRef.current || !groundPlaneRef.current) {
             return; // Exit if refs aren't ready
+        }
+
+        // Touch aim stick (mobile): the right thumbstick aims directly.
+        // While it is held, it owns the turret — the mouse pointer does
+        // not fight it (and on touch devices there is no hover pointer
+        // anyway). Stick released -> mouse aim resumes unchanged.
+        if (touchInput.aim.active) {
+            const dir = touchAimDirection(touchInput.aim);
+            if (dir) rotateTowardDirection(dir.x, dir.z, delta);
+            return;
         }
 
         raycaster.setFromCamera(pointer, camera);
@@ -32,29 +70,13 @@ export function useTurretAiming(
         if (intersects.length > 0) {
             targetPoint.copy(intersects[0].point);
             turretRef.current.getWorldPosition(turretWorldPos);
-            tankVisualRef.current.getWorldQuaternion(tankWorldQuat);
-
-            const dx = targetPoint.x - turretWorldPos.x;
-            const dz = targetPoint.z - turretWorldPos.z;
-
-            // --- Correction: Add Math.PI for 180-degree offset ---
-            // This assumes the barrel points down local -Z when turret rotation is 0
-            const targetWorldAngleY = Math.atan2(dx, dz) + Math.PI;
-
-            targetWorldQuat.setFromAxisAngle(yAxis, targetWorldAngleY);
-            parentInverseQuat.copy(tankWorldQuat).invert();
-            targetLocalQuat.copy(parentInverseQuat).multiply(targetWorldQuat);
-
-            const step = TURRET_ROTATE_SPEED * delta;
-            const currentQuat = turretRef.current.quaternion;
-            const angleDiff = currentQuat.angleTo(targetLocalQuat);
-
-            if (angleDiff > epsilon) {
-                const rotateStep = Math.min(step, angleDiff); // Prevent overshooting
-                currentQuat.rotateTowards(targetLocalQuat, rotateStep);
-            }
+            rotateTowardDirection(
+                targetPoint.x - turretWorldPos.x,
+                targetPoint.z - turretWorldPos.z,
+                delta,
+            );
         }
-    }, [turretRef, tankVisualRef, groundPlaneRef, camera, raycaster, pointer]); // Dependencies
+    }, [turretRef, tankVisualRef, groundPlaneRef, camera, raycaster, pointer, rotateTowardDirection]); // Dependencies
 
     return { updateAiming };
 }

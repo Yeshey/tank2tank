@@ -1,0 +1,241 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { touchInput, resetTouchInput } from '../../helpers/touchInput';
+import { touchStickVector, TOUCH_AIM_FIRE_MAGNITUDE } from '../../constants';
+
+/**
+ * Multi-touch twin thumbsticks + FIRE button for phones/tablets.
+ *
+ * - LEFT stick: drive (up = forward, down = reverse, left/right = steer).
+ * - RIGHT stick: aim the turret in the pushed direction; pushing it most
+ *   of the way fires repeatedly while held (hold-to-fire, like holding the
+ *   mouse button), and the big FIRE button fires on press/hold — either
+ *   can be used while the other thumb drives (multi-touch).
+ * - Each stick captures its own pointerId, so both thumbs work at once.
+ *
+ * Sticks write the shared `touchInput` singleton (60fps, no React
+ * re-renders in the scene); only the knob offset is local React state.
+ * `touch-action: none` on the whole overlay stops scroll / pinch-zoom /
+ * pull-to-refresh mid-battle. Mounted only on touch layouts (see
+ * isTouchLayoutEnabled in GameScene) and only while its `enabled` gate
+ * (tank alive) — `enabled=false` force-releases both sticks.
+ */
+
+const STICK_RADIUS_PX = 52; // knob travel radius (from centre to rim, inset by knob r)
+const KNOB_PX = 54; // thumb knob diameter
+const BASE_PX = 128; // stick base diameter
+
+interface StickProps {
+  testId: string;
+  label: string;
+  side: 'left' | 'right';
+  onVector: (x: number, y: number, magnitude: number, active: boolean) => void;
+}
+
+function ThumbStick({ testId, label, side, onVector }: StickProps) {
+  const [knob, setKnob] = useState({ x: 0, y: 0 });
+  const [active, setActive] = useState(false);
+  const baseRef = useRef<HTMLDivElement>(null);
+  const pointerIdRef = useRef<number | null>(null);
+
+  const apply = useCallback(
+    (clientX: number, clientY: number) => {
+      const el = baseRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const v = touchStickVector(clientX - cx, clientY - cy, STICK_RADIUS_PX);
+      setKnob({ x: v.x * STICK_RADIUS_PX, y: v.y * STICK_RADIUS_PX });
+      onVector(v.x, v.y, v.magnitude, true);
+    },
+    [onVector],
+  );
+
+  const release = useCallback(() => {
+    pointerIdRef.current = null;
+    setKnob({ x: 0, y: 0 });
+    setActive(false);
+    onVector(0, 0, 0, false);
+  }, [onVector]);
+
+  const handleDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pointerIdRef.current !== null) return; // already owned by another finger
+    pointerIdRef.current = e.pointerId;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setActive(true);
+    e.preventDefault();
+    apply(e.clientX, e.clientY);
+  };
+  const handleMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerId !== pointerIdRef.current) return;
+    e.preventDefault();
+    apply(e.clientX, e.clientY);
+  };
+  const handleUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerId !== pointerIdRef.current) return;
+    release();
+  };
+
+  return (
+    <div
+      ref={baseRef}
+      data-testid={testId}
+      role="application"
+      aria-label={label}
+      onPointerDown={handleDown}
+      onPointerMove={handleMove}
+      onPointerUp={handleUp}
+      onPointerCancel={handleUp}
+      onContextMenu={(e) => e.preventDefault()}
+      style={{
+        position: 'absolute',
+        bottom: 'max(18px, env(safe-area-inset-bottom))',
+        [side]: 'max(18px, env(safe-area-inset-left))',
+        width: BASE_PX,
+        height: BASE_PX,
+        borderRadius: '50%',
+        background: active ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.28)',
+        border: '1.5px solid rgba(140,150,165,0.55)',
+        boxShadow: '0 4px 16px rgba(60,70,90,0.18)',
+        backdropFilter: 'blur(6px)',
+        touchAction: 'none',
+        userSelect: 'none',
+        WebkitUserSelect: 'none',
+        WebkitTapHighlightColor: 'transparent',
+        pointerEvents: 'auto',
+        zIndex: 110,
+      }}
+    >
+      <div
+        data-testid={`${testId}-knob`}
+        style={{
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          width: KNOB_PX,
+          height: KNOB_PX,
+          borderRadius: '50%',
+          background: 'rgba(93,173,226,0.85)',
+          border: '1.5px solid rgba(70,130,180,0.7)',
+          transform: `translate(-50%, -50%) translate(${knob.x}px, ${knob.y}px)`,
+          pointerEvents: 'none',
+        }}
+      />
+      <span
+        style={{
+          position: 'absolute',
+          left: '50%',
+          bottom: side === 'left' ? -20 : -20,
+          transform: 'translateX(-50%)',
+          fontSize: 11,
+          fontWeight: 700,
+          letterSpacing: 1,
+          color: '#5a6575',
+          textShadow: '0 1px 0 rgba(255,255,255,0.7)',
+          pointerEvents: 'none',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {label}
+      </span>
+    </div>
+  );
+}
+
+export function TouchControls({ enabled }: { enabled: boolean }) {
+  const fireHeldRef = useRef(false);
+  const aimFullPushRef = useRef(false);
+
+  const syncFiring = useCallback(() => {
+    touchInput.firing = fireHeldRef.current || aimFullPushRef.current;
+  }, []);
+
+  const onDrive = useCallback((x: number, y: number, _magnitude: number, active: boolean) => {
+    touchInput.drive.x = x;
+    touchInput.drive.y = y;
+    touchInput.drive.active = active;
+  }, []);
+
+  const onAim = useCallback(
+    (x: number, y: number, magnitude: number, active: boolean) => {
+      touchInput.aim.x = x;
+      touchInput.aim.y = y;
+      touchInput.aim.active = active;
+      const was = aimFullPushRef.current;
+      aimFullPushRef.current = active && magnitude >= TOUCH_AIM_FIRE_MAGNITUDE;
+      if (was !== aimFullPushRef.current) syncFiring();
+    },
+    [syncFiring],
+  );
+
+  const fireDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    fireHeldRef.current = true;
+    syncFiring();
+  };
+  const fireUp = () => {
+    fireHeldRef.current = false;
+    syncFiring();
+  };
+
+  // Tank died / component unmounts: never leave a stick stuck on.
+  useEffect(() => {
+    if (!enabled) resetTouchInput();
+  }, [enabled]);
+  useEffect(() => resetTouchInput, []);
+
+  if (!enabled) return null;
+
+  return (
+    <div
+      data-testid="touch-controls"
+      style={{
+        position: 'absolute',
+        inset: 0,
+        pointerEvents: 'none',
+        touchAction: 'none',
+        userSelect: 'none',
+        WebkitUserSelect: 'none',
+        zIndex: 110,
+        fontFamily: 'system-ui, sans-serif',
+      }}
+    >
+      <ThumbStick testId="drive-stick" label="DRIVE" side="left" onVector={onDrive} />
+      <ThumbStick testId="aim-stick" label="AIM · PUSH TO FIRE" side="right" onVector={onAim} />
+      <button
+        type="button"
+        data-testid="fire-button"
+        aria-label="Fire"
+        onPointerDown={fireDown}
+        onPointerUp={fireUp}
+        onPointerCancel={fireUp}
+        onPointerLeave={fireUp}
+        onContextMenu={(e) => e.preventDefault()}
+        style={{
+          position: 'absolute',
+          right: 'max(162px, calc(env(safe-area-inset-right) + 150px))',
+          bottom: 'max(30px, env(safe-area-inset-bottom))',
+          width: 84,
+          height: 84,
+          borderRadius: '50%',
+          background: 'rgba(231,76,60,0.88)',
+          border: '2px solid rgba(255,255,255,0.75)',
+          boxShadow: '0 4px 16px rgba(160,40,30,0.35)',
+          color: '#fff',
+          fontSize: 17,
+          fontWeight: 800,
+          letterSpacing: 1,
+          touchAction: 'none',
+          userSelect: 'none',
+          WebkitUserSelect: 'none',
+          WebkitTapHighlightColor: 'transparent',
+          pointerEvents: 'auto',
+          cursor: 'pointer',
+        }}
+      >
+        FIRE
+      </button>
+    </div>
+  );
+}

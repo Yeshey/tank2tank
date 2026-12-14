@@ -730,3 +730,97 @@ export function minimapPoint(
   const rim = Math.max(0, c - 2);
   return { x: c + (dx / dist) * rim, y: c + (dz / dist) * rim };
 }
+
+// --- Mobile twin-stick touch controls (Lane 1, 2026-12-14) -----------------
+// Multi-touch thumbsticks over the arena: LEFT stick drives, RIGHT stick
+// aims. Drive maps onto the same turn/drive axes as WASD (horizontal stick
+// = steer, vertical = throttle); aim maps the stick direction through the
+// camera pan basis so it reads as ON-SCREEN aim at the 45° diagonal view
+// (screen-up = ground behind the tank on screen, etc.). All pure + tested
+// here; the DOM/React side lives in src/helpers/touchInput.ts +
+// src/components/ui/TouchControls.tsx.
+
+/** Dead-zone fraction of full stick travel (0..1 of the stick radius).
+ *  Below this the stick reads as centred — thumbs rest with a small tremor
+ *  and a held tank must not creep or spin. */
+export const TOUCH_STICK_DEADZONE = 0.12;
+
+/** Aim-stick magnitude at/above which holding the stick fires (the
+ *  push-to-fire zone at the rim); below it the stick only aims. */
+export const TOUCH_AIM_FIRE_MAGNITUDE = 0.85;
+
+/** Radial clamp + dead-zone for a raw stick offset in px. Returns the
+ *  deflection clamped to unit length (over-travel past the rim saturates
+ *  at magnitude 1, never beyond) and zeroed inside the dead-zone so a
+ *  resting thumb reads exactly (0,0). Invalid/non-finite input -> (0,0).
+ *  The dead-zone RESCALES the surviving travel (magnitude ramps 0->1 from
+ *  the dead-zone edge to the rim) so full throw still reaches full. */
+export function touchStickVector(
+  dxPx: number,
+  dyPx: number,
+  radiusPx: number,
+  deadzone: number = TOUCH_STICK_DEADZONE,
+): { x: number; y: number; magnitude: number } {
+  const zero = { x: 0, y: 0, magnitude: 0 };
+  if (!Number.isFinite(dxPx) || !Number.isFinite(dyPx)) return zero;
+  if (!Number.isFinite(radiusPx) || radiusPx <= 0) return zero;
+  const dz = Number.isFinite(deadzone) ? Math.min(Math.max(deadzone, 0), 0.95) : TOUCH_STICK_DEADZONE;
+  const len = Math.hypot(dxPx, dyPx);
+  if (!(len > 0)) return zero;
+  const raw = Math.min(len / radiusPx, 1);
+  if (raw <= dz) return zero;
+  const mag = (raw - dz) / (1 - dz);
+  const scale = mag / len;
+  return { x: dxPx * scale, y: dyPx * scale, magnitude: mag };
+}
+
+/** Drive-stick deflection -> tank axes: `throttle` forward(+)/reverse(-)
+ *  as the full WASD W/S impulse, `turn` steer left(+)/right(-) as the full
+ *  WASD A/D torque (sign conventions match useTankControls: A = +torque,
+ *  D = -torque). Analog magnitude scales the impulse the same way holding
+ *  the key part-way would if keys were analog, so a soft push creeps. */
+export function touchDriveAxes(stick: { x: number; y: number }): { throttle: number; turn: number } {
+  const x = Number.isFinite(stick?.x) ? stick.x : 0;
+  const y = Number.isFinite(stick?.y) ? stick.y : 0;
+  return { throttle: Math.max(-1, Math.min(1, -y)), turn: Math.max(-1, Math.min(1, -x)) };
+}
+
+/** Aim-stick deflection (screen space: +x right, +y DOWN on screen) -> a
+ *  ground-plane aim DIRECTION through the camera pan basis, so pushing the
+ *  right stick up aims away from the camera on screen at any azimuth.
+ *  Returns null when the stick is centred (turret holds its heading).
+ *  `basis` defaults to the live 45° diagonal camera. */
+export function touchAimDirection(
+  stick: { x: number; y: number },
+  basis: { right: [number, number]; screenUp: [number, number] } = cameraPanBasis(),
+): { x: number; z: number } | null {
+  const sx = Number.isFinite(stick?.x) ? stick.x : 0;
+  const sy = Number.isFinite(stick?.y) ? stick.y : 0;
+  if (Math.hypot(sx, sy) < 1e-6) return null;
+  const up = -sy; // screen-up is -y in DOM coordinates
+  const gx = sx * basis.right[0] + up * basis.screenUp[0];
+  const gz = sx * basis.right[1] + up * basis.screenUp[1];
+  const len = Math.hypot(gx, gz);
+  if (!(len > 1e-9) || !Number.isFinite(len)) return null;
+  return { x: gx / len, z: gz / len };
+}
+
+/** Touch-capable / coarse-pointer detection for showing the sticks.
+ *  Pure over an injected probe so tests can pass fake matchMedia/navigator;
+ *  the no-arg call reads the real environment. Narrow viewports count too
+ *  (small windows on touch laptops) via the injected width. */
+export function isTouchLayoutEnabled(probe?: {
+  coarsePointer?: boolean;
+  maxTouchPoints?: number;
+  viewportWidthPx?: number;
+}): boolean {
+  const p = probe ?? {};
+  const coarse = p.coarsePointer ?? (typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(pointer: coarse)').matches
+    : false);
+  if (coarse) return true;
+  const points = p.maxTouchPoints ?? (typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0);
+  if (points > 0) return true;
+  const width = p.viewportWidthPx ?? (typeof window !== 'undefined' ? window.innerWidth : Infinity);
+  return Number.isFinite(width) && width <= 640;
+}

@@ -19,6 +19,10 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden; /* Prevent scroll bars on the body/root */
+  /* Mobile playability: the touch thumbsticks own every gesture in the
+     arena — never scroll, pinch-zoom or pull-to-refresh mid-battle. */
+  touch-action: none;
+  overscroll-behavior: none;
 }
 /* -------------------------------------- */
 
@@ -79,4 +83,5 @@ button:focus-visible {
 /* Ensure canvas itself doesn't have fixed size overrides */
 canvas {
   display: block; /* Good practice */
+  touch-action: none; /* thumbsticks over the canvas must not scroll/zoom */
 }

@@ -225,6 +225,67 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   expect(fired, 'expected a shell to be in flight after firing').toBe(true);
   await page.waitForTimeout(1500);
 
+  // QA BUG-33 mouse-slew guard: TURRET_ROTATE_SPEED was pi/2 (90 deg/s),
+  // so a 180deg turret swing took 2s and fixed-dwell aim loops fired
+  // before the barrel arrived. The slew is now pi rad/s (180 deg/s):
+  // aim the turret at a ground point, then flick the mouse to the
+  // diametrically opposite screen point and time the barrel's arrival
+  // on __tank2tankTurretYaw (world yaw of the barrel, atan2 convention).
+  // The target is self-calibrating: project the tank pose to screen,
+  // mirror that point through the tank centre, and require the turret
+  // yaw to land within ~0.55 rad of the initial yaw + pi. At the old
+  // 90 deg/s the same swing needs ~2s; the poll budget (2.5s incl.
+  // input latency under load) separates 180 deg/s from 90 deg/s by the
+  // arrival TIME, asserted from the measured elapsed, not just arrival.
+  {
+    const yawOf = () => page.evaluate(() => {
+      const w = window as unknown as { __tank2tankTurretYaw?: () => number | null };
+      return w.__tank2tankTurretYaw?.() ?? null;
+    });
+    const project = () => page.evaluate(() => {
+      const w = window as unknown as {
+        __tank2tankProject?: (x: number, y: number, z: number) => { x: number; y: number; z: number };
+        __tank2tankPlayerPose?: () => { x: number; z: number } | null;
+      };
+      const p = w.__tank2tankPlayerPose?.();
+      return p && w.__tank2tankProject ? w.__tank2tankProject(p.x, 0.5, p.z) : null;
+    });
+    const wrapT = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+    await expect.poll(yawOf, { timeout: 30_000, message: 'turret yaw surface never went live' }).not.toBeNull();
+    const centre = await project();
+    expect(centre, 'project surface missing for mouse-slew phase').not.toBeNull();
+    const pivotX = centre!.x; const pivotY = centre!.y;
+    const span = 260; // px each side of the tank: a long, unambiguous swing
+    // Settle the turret at the LEFT point, then flick to the RIGHT point.
+    await page.mouse.move(pivotX - span, pivotY);
+    await page.waitForTimeout(1500); // barrel arrives left (~1s at 180 deg/s)
+    const yawLeft = await yawOf();
+    expect(yawLeft, 'turret yaw unreadable before flick').not.toBeNull();
+    const t0 = Date.now();
+    await page.mouse.move(pivotX + span, pivotY);
+    const targetYaw = wrapT(yawLeft! + Math.PI);
+    const arrived = await page.waitForFunction(
+      (expected: number) => {
+        const w = window as unknown as { __tank2tankTurretYaw?: () => number | null };
+        const y = w.__tank2tankTurretYaw?.();
+        if (y === null || y === undefined) return false;
+        return Math.abs(Math.atan2(Math.sin(y - expected), Math.cos(y - expected))) < 0.55;
+      },
+      targetYaw,
+      { timeout: 6000, polling: 100 },
+    ).then(() => true).catch(() => false);
+    const elapsedMs = Date.now() - t0;
+    expect(arrived, `mouse turret never swung ~180deg to the opposite point (yawLeft=${yawLeft!.toFixed(2)})`).toBe(true);
+    // 180deg at the old pi/2 (90 deg/s) needs ~2000ms of pure slew plus
+    // input latency; at pi rad/s (180 deg/s) it is ~1000ms. The 1750ms
+    // bound sits between the two with headroom for loaded-host jitter
+    // on the fast path only — the old speed cannot beat it.
+    expect(elapsedMs, `180deg mouse turret swing took ${elapsedMs}ms (pi/2=90deg/s needs ~2000ms; pi=180deg/s ~1000ms)`).toBeLessThan(1750);
+    console.log(`[mouse-slew] 180deg swing in ${elapsedMs}ms (yawLeft=${yawLeft!.toFixed(2)})`);
+    // Restore a sane aim point for the phases below.
+    await page.mouse.move(1000, 380);
+  }
+
   // QA BUG-14 integration check: drive well off spawn, then the studio sun
   // rig (window.__tank2tankSunRig, set by SceneSetup from the tank's WORLD
   // position) must have followed — pre-fix it stayed pinned at the origin

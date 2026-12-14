@@ -396,14 +396,20 @@ export const MAX_LINEAR_VELOCITY = 12; // Increased from 11
 export const MAX_ANGULAR_VELOCITY = 2.5; // Increased from 2.0
 
 // =====================================================================
-// Turret Aiming - No changes needed here
+// Turret Aiming
 // =====================================================================
-export const TURRET_ROTATE_SPEED = Math.PI * 0.5;
+/** Mouse-aim turret slew (rad/s): 180 deg/s. Was pi/2 (90 deg/s) — QA
+ *  @eb795a2 BUG-33 measured the fallout: a near-180deg re-aim needs the
+ *  full 2s dwell at 90 deg/s, so fixed-dwell aim loops (and real players
+ *  flicking across the arena) fired before the barrel arrived. 180 deg/s
+ *  halves the worst-case swing to ~1s while staying calmer than touch. */
+export const TURRET_ROTATE_SPEED = Math.PI;
 
-/** Touch-aim turret speed (rad/s): ~300 deg/s. The shared 90 deg/s above
- *  crawls on mobile (a 180 deg flick took 2s — human playtest 2026-12-14
- *  called touch aiming broken). Mouse aim keeps the calm shared speed;
- *  the touch path passes this instead (see useTurretAiming). */
+/** Touch-aim turret speed (rad/s): ~300 deg/s. The old shared 90 deg/s
+ *  crawled on mobile (a 180 deg flick took 2s — human playtest
+ *  2026-12-14 called touch aiming broken). Touch stays faster than the
+ *  180 deg/s mouse slew above: thumb flicks are blunt compared with a
+ *  fine mouse point (see useTurretAiming). */
 export const TOUCH_TURRET_ROTATE_SPEED = (Math.PI * 300) / 180;
 
 // =====================================================================

@@ -993,7 +993,14 @@ describe('screenRelativeDriveAxes (2026-12-14 mobile fix: stick-up = up-screen)'
   it('touch turret speed ~300 deg/s, roughly 3x the shared mouse speed (human playtest)', () => {
     expect(TOUCH_TURRET_ROTATE_SPEED).toBeGreaterThan((Math.PI * 270) / 180);
     expect(TOUCH_TURRET_ROTATE_SPEED).toBeLessThanOrEqual((Math.PI * 360) / 180);
-    expect(TOUCH_TURRET_ROTATE_SPEED).toBeGreaterThan(TURRET_ROTATE_SPEED * 2.5);
+    expect(TOUCH_TURRET_ROTATE_SPEED).toBeGreaterThan(TURRET_ROTATE_SPEED * 1.4);
+  });
+  it('mouse turret slew is 180 deg/s (BUG-33: 90 deg/s made 180deg re-aims take 2s)', () => {
+    expect(TURRET_ROTATE_SPEED).toBeCloseTo(Math.PI, 12);
+    // Worst-case 180deg swing resolves in ~1s, not 2s.
+    expect(Math.PI / TURRET_ROTATE_SPEED).toBeLessThanOrEqual(1.01);
+    // Touch stays the fast path; mouse stays calmer than touch.
+    expect(TURRET_ROTATE_SPEED).toBeLessThan(TOUCH_TURRET_ROTATE_SPEED);
   });
 });
 

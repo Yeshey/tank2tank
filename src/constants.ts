@@ -82,9 +82,12 @@ export const TURRET_ROTATE_SPEED = Math.PI * 0.5;
 // =====================================================================
 // Camera Settings
 // =====================================================================
-export const CAMERA_Y_OFFSET = 18; // elevated-isometric (QA BUG-7): ~52° elevation, cf. docs/reference/arena-view.jpg
-// (was 25/7 ≈ 74° near-top-down: tank, treads & tread marks were illegible)
-export const CAMERA_Z_OFFSET = 14;
+export const CAMERA_Y_OFFSET = 10; // elevated-isometric (QA BUG-7): atan(10/8) ≈ 51° elevation, cf. docs/reference/arena-view.jpg
+// (was 25/7 ≈ 74° near-top-down, then 18/14 ≈ 52° at 22.8u distance left the tank ~7% of frame
+// height in headless screenshots, and 12.5/10 ≈ 16u still ~10% vs ~15-18% in the reference;
+// 10/8 = 12.8u distance, ~9-10u vertical span at the tank, keeps treads/wheels/tread-marks legible
+// while the mouse-pan (MAX_WORLD_PAN_DISTANCE) previews corridors ahead)
+export const CAMERA_Z_OFFSET = 8;
 export const CAMERA_FOV = 42; // narrower than the old 50° — closer, less perspective stretch
 export const BASE_CAMERA_OFFSET = new THREE.Vector3(0, CAMERA_Y_OFFSET, CAMERA_Z_OFFSET);
 export const LOOK_AT_OFFSET = new THREE.Vector3(0, 0.2, 0); // Vertical offset for look-at target from tank base

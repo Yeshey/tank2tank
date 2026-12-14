@@ -493,6 +493,36 @@ export function canAttemptUpgrade(ownAddrs: readonly string[]): boolean {
 }
 
 /**
+ * GAP-1 / BUG-31 (#29953656, @libp2p/circuit-relay-v2@4.2.20 source +
+ * live probes): bare `/p2p-circuit` listen only starts RELAY
+ * DISCOVERY (random walk) — with no peer routing it finds 0 relays
+ * forever (NoPeerRoutersError), so getMultiaddrs stays EMPTY and
+ * the canAttemptUpgrade gate above silently bails every direct
+ * WebRTC upgrade on the prod-Kubo path: zero `[netClient] upgrade
+ * dial` lines ever fired (QA BUG-31). A SPECIFIC listen addr
+ * `<relay-addr>/p2p/<relayId>/p2p-circuit` instead makes a direct
+ * reservation (openConnection + reserve) and yields
+ * `…/p2p-circuit/webrtc/p2p/<us>` addrs — probe-proven against
+ * both the local test relay and real Kubo over :8453 WSS (200ms),
+ * and this is the form p2p.spec's local-relay path already used
+ * implicitly via peerstore discovery. So LISTEN on one specific
+ * circuit addr per usable bootstrap relay (browser-dialable +
+ * not insecure-ws on https: — the same gates as the dial list).
+ * Pure (list + protocol in, addr strings out) + unit-tested.
+ */
+export function circuitListenAddrs(bootstrapList: readonly string[], protocol: string | undefined): string[] {
+  const out: string[] = [];
+  for (const ma of bootstrapList) {
+    if (!isBrowserDialableBootstrapAddr(ma)) continue;
+    if (protocol === 'https:' && isInsecureWsAddr(ma)) continue;
+    if (!/\/p2p\/[^/]+\s*$/.test(ma)) continue; // trailing relay /p2p/<id> required
+    const listen = `${ma}/p2p-circuit`;
+    if (!out.includes(listen)) out.push(listen);
+  }
+  return out;
+}
+
+/**
  * BUG-12 glare tie-break (#29953638): when BOTH peers run
  * tryUpgradeToWebRTC on each other's `state`, both initiate
  * simultaneous DCUtR handshakes (glare) — each receiver must then
@@ -697,7 +727,16 @@ export function createNetClient(
     // canAttemptUpgrade). Without it splitAddr re-dials the relay
     // inside the dial signal and the handshake starves. NOT stamped
     // — the retry timer / self:peer:update re-fires once reserved.
-    if (!canAttemptUpgrade(node.getMultiaddrs().map((ma) => ma.toString()))) return;
+    if (!canAttemptUpgrade(node.getMultiaddrs().map((ma) => ma.toString()))) {
+      // GAP-1/BUG-31 (#29953656): log the bail once per peer per
+      // cooldown so prod traces show WHY no upgrade dial fires
+      // instead of an empty upgrade trace (QA BUG-31). Rate-limited
+      // via the same claim map; NOT stamped by the gate itself.
+      if (claimUpgradeAttempt(upgradeAttempts, peerIdStr, Date.now())) {
+        console.info('[netClient] upgrade waiting for relay reservation (no /p2p-circuit listen addr yet)');
+      }
+      return;
+    }
     // BUG-12 glare: only the smaller canonical PeerId initiates
     // (see shouldInitiateUpgrade). The larger side accepts inbound
     // signaling; if the initiator never produces a direct conn
@@ -821,7 +860,15 @@ export function createNetClient(
       } as Parameters<typeof pubsubPeerDiscovery>[0]);
       const libp2pOptions: Libp2pInit = {
         addresses: {
-          listen: ['/webrtc', '/p2p-circuit'],
+          // GAP-1/BUG-31 (#29953656): specific relay listen addrs (one
+          // per browser-dialable bootstrap relay) make a DIRECT
+          // circuit reservation — bare '/p2p-circuit' only starts
+          // DHT random-walk discovery, which finds 0 relays without
+          // peer routing, so no reservation ever landed on prod Kubo
+          // and every direct-WebRTC upgrade bailed at the gate.
+          // Keep bare '/p2p-circuit' as a fallback for bootstrap-free
+          // (test-relay peerstore-discovery) topologies.
+          listen: ['/webrtc', '/p2p-circuit', ...circuitListenAddrs(bootstrapList, pageProtocol)],
         },
         transports: [webSockets(), webRTC({ rtcConfiguration: { iceServers: RTC_ICE_SERVERS } }), webRTCDirect(), webTransport(), circuitRelayTransport()],
         connectionEncrypters: [noise()],

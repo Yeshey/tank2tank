@@ -121,21 +121,46 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
         }
       }
     }
-    const negKey = posKey === 'a' ? 'd' : 'a';
-    const turnDeadline = Date.now() + 25_000;
+    let negKey = posKey === 'a' ? 'd' : 'a';
+    // Continuous-hold steering (combat-loop's pulse-turn flaked here:
+    // 300ms pulses + 200ms releases at low fps never accumulate enough
+    // yaw, and a mis-calibrated sign pulses the wrong way forever).
+    // Hold the correcting key down and re-read yaw every 250ms, flipping
+    // to the other key whenever the wrapped error crosses zero; flip
+    // the calibration (posKey<->negKey) if |error| grows for 3 straight
+    // reads — i.e. the probe's sign was wrong. Stops in the ±0.15 band.
+    const turnDeadline = Date.now() + 30_000;
     let turned = false;
+    let heldKey: string | null = null;
+    let prevAbsErr = Infinity;
+    let growingReads = 0;
+    let lastErr = 0;
     while (Date.now() < turnDeadline) {
       const p = await readYawPose();
       if (!p) break;
       const err = wrap(Math.PI / 2 - p.hullYaw);
+      lastErr = err;
       if (Math.abs(err) < 0.15) { turned = true; break; }
-      const key = err > 0 ? posKey : negKey;
-      await page.keyboard.down(key);
-      await page.waitForTimeout(300);
-      await page.keyboard.up(key);
-      await page.waitForTimeout(200);
+      if (Math.abs(err) > prevAbsErr + 0.05) {
+        growingReads++;
+        if (growingReads >= 3) {
+          [posKey, negKey] = [negKey, posKey];
+          growingReads = 0;
+        }
+      } else {
+        growingReads = 0;
+      }
+      prevAbsErr = Math.abs(err);
+      const wantKey = err > 0 ? posKey : negKey;
+      if (heldKey !== wantKey) {
+        if (heldKey) await page.keyboard.up(heldKey);
+        await page.keyboard.down(wantKey);
+        heldKey = wantKey;
+      }
+      await page.waitForTimeout(250);
     }
-    expect(turned, 'tank never turned to yaw≈π/2 for the BUG-29 direction phase').toBe(true);
+    if (heldKey) await page.keyboard.up(heldKey);
+    expect(turned, `tank never turned to yaw≈π/2 for the BUG-29 direction phase (lastErr=${lastErr.toFixed(2)}, posKey=${posKey})`).toBe(true);
     const before = await readYawPose();
     expect(before, 'player pose missing before BUG-29 direction drive').not.toBeNull();
     await page.keyboard.down('w');

@@ -754,12 +754,14 @@ test.describe('mobile 844x390 entry screen', () => {
     const box = page.getByTestId('home-screen-box');
     await expect(box).toBeVisible({ timeout: 30_000 });
     const assertFits = async (w: number, h: number) => {
-      const r = await box.boundingBox();
-      expect(r, 'home box must have a box').not.toBeNull();
-      expect(r!.x, 'home box off left edge').toBeGreaterThanOrEqual(-1);
-      expect(r!.y, 'home box off top edge (title clipped)').toBeGreaterThanOrEqual(-1);
-      expect(r!.x + r!.width, 'home box off right edge').toBeLessThanOrEqual(w + 1);
-      expect(r!.y + r!.height, 'home box off bottom edge (hint clipped)').toBeLessThanOrEqual(h + 1);
+      // boxWhenReady polls: boundingBox() is a one-shot read that returns
+      // null while the rescaled box settles after a rotate (BUG-30 class,
+      // QA @4cf8f10) — only the wait is polled, the fit asserts unchanged.
+      const r = await boxWhenReady(page, 'home-screen-box', 30_000);
+      expect(r.x, 'home box off left edge').toBeGreaterThanOrEqual(-1);
+      expect(r.y, 'home box off top edge (title clipped)').toBeGreaterThanOrEqual(-1);
+      expect(r.x + r.width, 'home box off right edge').toBeLessThanOrEqual(w + 1);
+      expect(r.y + r.height, 'home box off bottom edge (hint clipped)').toBeLessThanOrEqual(h + 1);
       // title + input + Start Game all actually visible, not just in the page flow
       await expect(page.getByRole('heading', { name: 'Tank2Tank' })).toBeVisible();
       await expect(page.getByPlaceholder('Tank Commander')).toBeVisible();
@@ -767,7 +769,7 @@ test.describe('mobile 844x390 entry screen', () => {
       await expect(page.getByTestId('controls-hint')).toBeVisible();
     };
     await assertFits(844, 390);
-    const landH = (await box.boundingBox())!.height;
+    const landH = (await boxWhenReady(page, 'home-screen-box', 30_000)).height;
     // Rotate on the entry screen: box must rescale back up (taller in
     // portrait, still fully on-screen) instead of keeping the compact
     // landscape scale.

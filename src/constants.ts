@@ -317,3 +317,43 @@ export const MINIMAP_WALL_DOT_MIN_SIZE_PX = 3;
 export const MINIMAP_BACKGROUND_COLOR = 'rgba(220, 220, 220, 0.75)'; // Semi-transparent light grey
 export const MINIMAP_BORDER_COLOR = '#495057';
 export const MINIMAP_UPDATE_INTERVAL = 100; // ms, how often to update map positions (for performance)
+
+/** Backing-store supersample for the radar canvas: the <canvas> is
+ *  width/height = MINIMAP_SIZE_PX * MINIMAP_CANVAS_SCALE displayed at
+ *  MINIMAP_SIZE_PX CSS px, so drawing must scale ALL coordinates by this
+ *  factor (ctx.setTransform). Without it every wall/blip/heading was drawn
+ *  in the top-left QUADRANT of the circle at half scale — in QA screenshots
+ *  the blue player dot sits at ~(40,40) CSS px instead of the centre
+ *  (80,80), and the radar's lower/right half is blank white. Pure helper,
+ *  unit-tested below. */
+export const MINIMAP_CANVAS_SCALE = 2;
+
+/** Radar backing-store size for a CSS size + scale (pure). Invalid -> CSS size. */
+export function minimapBackingSizePx(cssSizePx: number, scale: number = MINIMAP_CANVAS_SCALE): number {
+  if (!Number.isFinite(cssSizePx) || cssSizePx <= 0) return MINIMAP_SIZE_PX * MINIMAP_CANVAS_SCALE;
+  const s = Number.isFinite(scale) && scale > 0 ? scale : MINIMAP_CANVAS_SCALE;
+  return Math.max(1, Math.round(cssSizePx * s));
+}
+
+/** Map a world offset (relative to the player) to radar CSS-pixel
+ *  coordinates centred on the circle. `rangeRadius` is the world distance
+ *  shown at the circle edge; points beyond it clamp onto the rim so a
+ *  just-out-of-range blip still reads as "that direction, far" instead of
+ *  vanishing — callers that want hard culling check range themselves.
+ *  Pure; invalid range -> centre. */
+export function minimapPoint(
+  dx: number,
+  dz: number,
+  cssSizePx: number = MINIMAP_SIZE_PX,
+  rangeRadius: number = MINIMAP_VIEW_RANGE_RADIUS,
+): { x: number; y: number } {
+  const c = cssSizePx / 2;
+  if (!Number.isFinite(rangeRadius) || rangeRadius <= 0 || !Number.isFinite(dx) || !Number.isFinite(dz)) {
+    return { x: c, y: c };
+  }
+  const dist = Math.hypot(dx, dz);
+  // On/inside range: (d/R)*c. Beyond: clamp direction onto the rim circle.
+  if (dist <= rangeRadius) return { x: c + (dx / rangeRadius) * c, y: c + (dz / rangeRadius) * c };
+  const rim = Math.max(0, c - 2);
+  return { x: c + (dx / dist) * rim, y: c + (dz / dist) * rim };
+}

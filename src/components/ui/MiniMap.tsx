@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import type { WallBox } from '../../lib/maze';
 import type { TankRef } from '../game/Tank';
-import { MINIMAP_SIZE_PX, MINIMAP_VIEW_RANGE_RADIUS } from '../../constants';
+import { MINIMAP_CANVAS_SCALE, MINIMAP_SIZE_PX, MINIMAP_VIEW_RANGE_RADIUS, minimapBackingSizePx } from '../../constants';
 
 export interface RadarBlip {
   x: number;
@@ -39,6 +39,11 @@ export function MiniMap({ tankRef, walls, blipsRef }: MiniMapProps) {
       if (!canvas || !g) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
+      // Backing store is MINIMAP_CANVAS_SCALE x the CSS size: draw in CSS
+      // coordinates via setTransform so content fills the whole circle.
+      // (Previously no transform: everything landed in the top-left
+      // quadrant at half scale — player dot at (40,40) not (80,80).)
+      ctx.setTransform(MINIMAP_CANVAS_SCALE, 0, 0, MINIMAP_CANVAS_SCALE, 0, 0);
       const S = MINIMAP_SIZE_PX;
       const c = S / 2;
       const R = MINIMAP_VIEW_RANGE_RADIUS;
@@ -118,8 +123,8 @@ export function MiniMap({ tankRef, walls, blipsRef }: MiniMapProps) {
     <canvas
       ref={canvasRef}
       data-testid="radar"
-      width={MINIMAP_SIZE_PX * 2}
-      height={MINIMAP_SIZE_PX * 2}
+      width={minimapBackingSizePx(MINIMAP_SIZE_PX)}
+      height={minimapBackingSizePx(MINIMAP_SIZE_PX)}
       style={{
         position: 'absolute', right: 16, bottom: 16, width: MINIMAP_SIZE_PX, height: MINIMAP_SIZE_PX,
         borderRadius: '50%', pointerEvents: 'none', zIndex: 100,

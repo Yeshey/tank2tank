@@ -26,6 +26,11 @@ import {
   treadPairPositions,
   treadStripQuaternion,
   shouldDropTread,
+  MINIMAP_CANVAS_SCALE,
+  MINIMAP_SIZE_PX,
+  MINIMAP_VIEW_RANGE_RADIUS,
+  minimapBackingSizePx,
+  minimapPoint,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -223,5 +228,45 @@ describe('dampingFactor (frame-rate-independent camera smoothing)', () => {
 
   it('look-at still settles faster than camera position (legacy 0.07 > 0.05)', () => {
     expect(LOOK_AT_SMOOTH_RATE).toBeGreaterThan(POSITION_SMOOTH_RATE);
+  });
+});
+
+
+describe('radar minimap mapping (full-circle, backing-scale aware)', () => {
+  it('backing store is CSS size x scale, invalid input falls back safely', () => {
+    expect(MINIMAP_CANVAS_SCALE).toBe(2);
+    expect(minimapBackingSizePx(MINIMAP_SIZE_PX)).toBe(MINIMAP_SIZE_PX * MINIMAP_CANVAS_SCALE);
+    expect(minimapBackingSizePx(100, 3)).toBe(300);
+    expect(minimapBackingSizePx(Number.NaN)).toBe(MINIMAP_SIZE_PX * 2);
+    expect(minimapBackingSizePx(0, 0)).toBe(MINIMAP_SIZE_PX * 2);
+  });
+
+  it('player (zero offset) maps to the centre, NOT the top-left quadrant (40,40) regression', () => {
+    // Regression: canvas backing was 2x but drawing never scaled, so the
+    // centre dot rendered at CSS (40,40) instead of (80,80) for a 160px radar.
+    expect(minimapPoint(0, 0)).toEqual({ x: MINIMAP_SIZE_PX / 2, y: MINIMAP_SIZE_PX / 2 });
+  });
+
+  it('range edge maps to the rim and beyond-range points clamp onto the rim (direction kept)', () => {
+    const R = MINIMAP_VIEW_RANGE_RADIUS;
+    const edge = minimapPoint(R, 0);
+    expect(edge.x).toBeCloseTo(MINIMAP_SIZE_PX);
+    expect(edge.y).toBeCloseTo(MINIMAP_SIZE_PX / 2);
+    const far = minimapPoint(R * 10, 0);
+    expect(far.x).toBeLessThan(MINIMAP_SIZE_PX);
+    expect(far.x).toBeGreaterThan(edge.x - 4); // just inside rim
+    expect(far.y).toBeCloseTo(MINIMAP_SIZE_PX / 2);
+    // opposite direction clamps opposite
+    expect(minimapPoint(-R * 5, 0).x).toBeLessThan(4);
+    // diagonal beyond range keeps 45deg direction on the rim
+    const diag = minimapPoint(R * 2, R * 2);
+    expect(diag.x - MINIMAP_SIZE_PX / 2).toBeCloseTo(diag.y - MINIMAP_SIZE_PX / 2);
+  });
+
+  it('invalid input maps to centre instead of NaN-ing the canvas', () => {
+    const c = { x: MINIMAP_SIZE_PX / 2, y: MINIMAP_SIZE_PX / 2 };
+    expect(minimapPoint(Number.NaN, 0)).toEqual(c);
+    expect(minimapPoint(0, 0, MINIMAP_SIZE_PX, 0)).toEqual(c);
+    expect(minimapPoint(0, Infinity)).toEqual(c);
   });
 });

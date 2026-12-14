@@ -33,6 +33,7 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+  await expect(page.getByTestId('shell-count')).toBeAttached({ timeout: 30_000 });
 
   // Let physics + maze stream in; aim east-ish (training avenue) and fire.
   // Retry a few times: under software-WebGL load a shell can live <0.5s
@@ -40,16 +41,23 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   await page.waitForTimeout(3500);
   // Watch shell-count with a MutationObserver: a shell can live <0.5s
   // before hitting a wall, which polling misses under software-WebGL load.
+  // shell-count is asserted attached above, but the observer still
+  // re-resolves the element on every DOM mutation until it sees a shell:
+  // a silently-early return when the HUD mounts late would make the fire
+  // loop poll a flag that can never flip (BUG-10 sibling flake).
   await page.evaluate(() => {
     const w = window as unknown as { __shellSeen: boolean };
     w.__shellSeen = false;
-    const el = document.querySelector('[data-testid="shell-count"]');
-    if (!el) return;
     const check = () => {
-      if (el.textContent !== '0') w.__shellSeen = true;
+      const el = document.querySelector('[data-testid="shell-count"]');
+      if (el && el.textContent !== '0') {
+        w.__shellSeen = true;
+        observer.disconnect();
+      }
     };
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, characterData: true, subtree: true });
     check();
-    new MutationObserver(check).observe(el, { childList: true, characterData: true, subtree: true });
   });
   let fired = false;
   for (let attempt = 0; attempt < 6 && !fired; attempt++) {

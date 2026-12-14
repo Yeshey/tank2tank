@@ -328,6 +328,25 @@ export function GameScene({ playerName }: GameSceneProps) {
     return () => { delete w.__tank2tankInjectRemotes; };
   }, [handleRemoteMessage]);
 
+  // Kill-feed-burst diagnostic (same class as __tank2tankInjectRemotes):
+  // push N feed lines through the REAL pushFeed path so E2E can prove
+  // the touch HUD stays non-overlapping when kills stream in fast
+  // (the feed stacks downward over the HP pill landscape-side).
+  // Texts carry a per-call tag so successive bursts stay distinct;
+  // lines expire via their own bornAt stamps like real kills.
+  useEffect(() => {
+    const w = window as unknown as {
+      __tank2tankInjectKillFeed?: (count: number) => number;
+    };
+    w.__tank2tankInjectKillFeed = (count: number): number => {
+      if (!Number.isFinite(count) || count <= 0) return 0;
+      const n = Math.min(64, Math.floor(count));
+      for (let i = 0; i < n; i++) pushFeedRef.current(`E2E kill ${i}`);
+      return n;
+    };
+    return () => { delete w.__tank2tankInjectKillFeed; };
+  }, []);
+
   // start/stop the libp2p node for the lifetime of the scene
   useEffect(() => {
     const client = createNetClient(handleRemoteMessage, {});

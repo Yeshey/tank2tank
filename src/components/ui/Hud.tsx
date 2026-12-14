@@ -175,8 +175,14 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
       </div>
 
       {/* kill feed */}
+      {/* Touch line cap (css.killFeedMaxLines): the feed stacks
+          downward from killFeedTopPx with no height budget, so the
+          shipped 4 lines bottomed out over the landscape HP pill
+          (60+4*31=184 > HP top ~138). State still holds all lines
+          (pushKillFeedEntry caps at KILL_FEED_MAX); only the touch
+          RENDER slices, newest-first (feed is newest-first). */}
       <div data-testid="kill-feed" style={{ position: 'absolute', top: touchLayout ? css.killFeedTopPx : 86, ...(touchLayout && css.killFeedOnLeft ? { left: 'max(14px, env(safe-area-inset-left))', alignItems: 'flex-start' } : { right: 'max(14px, env(safe-area-inset-right))', alignItems: 'flex-end' }), display: 'flex', flexDirection: 'column', gap: 5 }}>
-        {feed.map((f) => (
+        {(touchLayout ? feed.slice(0, Number.isFinite(css.killFeedMaxLines) && css.killFeedMaxLines > 0 ? Math.floor(css.killFeedMaxLines) : feed.length) : feed).map((f) => (
           <div key={f.id} data-testid="kill-feed-line" data-born-at={f.bornAt} style={{ ...pill, fontSize: 12, padding: '4px 11px', opacity: killFeedOpacity(noticeAgeFromStamp(f.bornAt, feedNow)) }}>{f.text}</div>
         ))}
       </div>

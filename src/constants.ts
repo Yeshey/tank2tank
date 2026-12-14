@@ -891,6 +891,42 @@ export const TANK_FRAMING_HEIGHT = BODY_DEPTH + BODY_HEIGHT + TURRET_HEIGHT;
  *  the floor stays 1 so low-end GPUs never upscale. */
 export const CANVAS_DPR_MAX = 1.5;
 export const CANVAS_DPR: [number, number] = [1, CANVAS_DPR_MAX];
+
+/** Adaptive step-down (#29953667 Lane 1, TOP MISSION B tail): the static
+ *  [1,1.5] cap still renders 1.5x on a weak iGPU/phone — the human 'very
+ *  slow/laggy' report's other half. drei's upstream `PerformanceMonitor`
+ *  (verified against pmndrs/drei source: 250ms x 10-iteration averages,
+ *  threshold 0.75, bounds refreshrate-aware) watches the real fps and we
+ *  step the Canvas dpr between the floor and the cap. Bounds are tighter
+ *  than drei's [40,60] default @60Hz: decline below ADAPTIVE_DPR_LOWER_FPS
+ *  (the acceptance gate is median >=55), incline only above
+ *  ADAPTIVE_DPR_UPPER_FPS (sustained headroom, no ping-pong at a steady
+ *  60). flipflops cap 3 then onFallback pins the floor and the monitor
+ *  shuts itself down upstream. `adaptiveDprBounds` clamps any degenerate
+ *  refreshrate to the shipped [50,55]..[58,60] bands. Pure; unit-tested. */
+export const ADAPTIVE_DPR_FLOOR = 1;
+export const ADAPTIVE_DPR_LOWER_FPS = 50;
+export const ADAPTIVE_DPR_UPPER_FPS = 58;
+export const ADAPTIVE_DPR_FLIPFLOPS = 3;
+export function adaptiveDprBounds(refreshrate: number): [number, number] {
+  const rr = Number.isFinite(refreshrate) && refreshrate > 0 ? refreshrate : 60;
+  // Decline below 80% of the panel rate (capped at the 50fps gate) so a
+  // 30Hz panel declines at 24fps, not at an unreachable 50. Incline only
+  // above the 58fps acceptance headroom (and always below the rate).
+  const lower = Math.min(ADAPTIVE_DPR_LOWER_FPS, rr * 0.8);
+  const upper = Math.max(lower + 1, Math.min(ADAPTIVE_DPR_UPPER_FPS, rr - 2));
+  return [lower, upper];
+}
+/** Next adaptive dpr after an incline/decline/fallback event: step by
+ *  `step` inside [floor, CANVAS_DPR_MAX], never outside it (a poisoned /
+ *  NaN input reads as the floor). Pure; unit-tested. */
+export function steppedAdaptiveDpr(current: number, direction: 'incline' | 'decline' | 'fallback', step = 0.25): number {
+  const cur = Number.isFinite(current) ? current : ADAPTIVE_DPR_FLOOR;
+  if (direction === 'fallback') return ADAPTIVE_DPR_FLOOR;
+  const s = Number.isFinite(step) && step > 0 ? step : 0.25;
+  const next = cur + (direction === 'incline' ? s : -s);
+  return Math.max(ADAPTIVE_DPR_FLOOR, Math.min(CANVAS_DPR_MAX, next));
+}
 /** Tank height as a fraction of the visible vertical span at the tank
  *  for a camera `offset` at `fovDegrees` — the reference's ~8-10%
  *  readability band, usable at any aspect via cameraOffsetForAspect. */

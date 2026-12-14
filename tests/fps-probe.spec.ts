@@ -48,7 +48,8 @@ test('fps probe logs median/p95 frame time (RTX 2060 acceptance sampler)', async
       const ext = gl.getExtension('WEBGL_debug_renderer_info');
       renderer = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : 'masked';
     }
-    return { n: s.length, medianMs: +med.toFixed(2), fps: +(1000 / Math.max(med, 0.01)).toFixed(1), p95Ms: +p95.toFixed(2), renderer };
+    const w = window as unknown as { __tank2tankDpr?: () => number };
+    return { n: s.length, medianMs: +med.toFixed(2), fps: +(1000 / Math.max(med, 0.01)).toFixed(1), p95Ms: +p95.toFixed(2), renderer, dpr: w.__tank2tankDpr?.() ?? -1 };
   });
   console.log(`[fps-probe] ${JSON.stringify(stats)}`);
   mkdirSync('docs/screenshots', { recursive: true });
@@ -57,6 +58,10 @@ test('fps probe logs median/p95 frame time (RTX 2060 acceptance sampler)', async
   expect(real, real.join('\n')).toEqual([]);
   test.skip(stats.n < 20, `only ${stats.n} frames in 8s — software renderer? sampler inconclusive (${stats.renderer})`);
   expect(stats.renderer).not.toContain('SwiftShader');
+  // #29953667: adaptive DPR rung must be a legal [1, 1.5] value and
+  // logged with the numbers (on this GPU it stays at the 1.5 cap).
+  expect(stats.dpr, `adaptive dpr ${stats.dpr} outside [1, 1.5]`).toBeGreaterThanOrEqual(1);
+  expect(stats.dpr).toBeLessThanOrEqual(1.5);
 });
 
 test('fps probe @390x844 (phone viewport, touch context, driving)', async ({ browser }) => {
@@ -95,7 +100,8 @@ test('fps probe @390x844 (phone viewport, touch context, driving)', async ({ bro
       const ext = gl.getExtension('WEBGL_debug_renderer_info');
       renderer = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : 'masked';
     }
-    return { n: s.length, medianMs: +med.toFixed(2), fps: +(1000 / Math.max(med, 0.01)).toFixed(1), p95Ms: +p95.toFixed(2), renderer };
+    const w = window as unknown as { __tank2tankDpr?: () => number };
+    return { n: s.length, medianMs: +med.toFixed(2), fps: +(1000 / Math.max(med, 0.01)).toFixed(1), p95Ms: +p95.toFixed(2), renderer, dpr: w.__tank2tankDpr?.() ?? -1 };
   });
   await page.keyboard.up('w');
   console.log(`[fps-probe 390x844] ${JSON.stringify(stats)}`);

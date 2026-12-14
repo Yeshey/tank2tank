@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Stats } from '@react-three/drei';
+import { PerformanceMonitor, Stats } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { Physics } from '@react-three/rapier';
@@ -25,7 +25,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, TREAD_MARK_Y, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
-  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR, type KillFeedEntry,
+  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, type KillFeedEntry,
 } from '../constants';
 
 interface GameSceneProps {
@@ -61,6 +61,15 @@ const _md = new THREE.Vector3();
 const _dp = new THREE.Vector3();
 
 export function GameScene({ playerName }: GameSceneProps) {
+  // Adaptive DPR (#29953667 Lane 1, TOP MISSION B tail): starts at the
+  // shipped cap CANVAS_DPR_MAX on fast hardware; drei's upstream
+  // PerformanceMonitor steps it down toward ADAPTIVE_DPR_FLOOR=1 when the
+  // measured fps sits below adaptiveDprBounds for 10x250ms averages, and
+  // back up only on sustained headroom — flipflops cap pins the floor.
+  // State changes only on those rare events, never per-frame.
+  const [dpr, setDpr] = useState(CANVAS_DPR_MAX);
+  const dprRef = useRef(dpr);
+  dprRef.current = dpr;
   const tankRef = useRef<TankRef>(null);
   const dummyRefs = useRef(new Map<string, TankRef | null>());
   const groundPlaneRef = useRef<THREE.Mesh>(null);
@@ -161,6 +170,15 @@ export function GameScene({ playerName }: GameSceneProps) {
     };
     w.__tank2tankJuice = () => tankRef.current?.getJuice?.() ?? null;
     return () => { delete w.__tank2tankJuice; };
+  }, []);
+
+  // Same diagnostic class (#29953667): live adaptive-dpr value so E2E can
+  // prove the monitor is wired (starts at the cap, never above it) and
+  // the fps-probe can log the rung the scene actually rendered at.
+  useEffect(() => {
+    const w = window as unknown as { __tank2tankDpr?: () => number };
+    w.__tank2tankDpr = () => dprRef.current;
+    return () => { delete w.__tank2tankDpr; };
   }, []);
 
   useEffect(() => {
@@ -809,12 +827,19 @@ export function GameScene({ playerName }: GameSceneProps) {
           : { camera: perspectiveCameraProps })}
         style={{ background: SCENE_CLEAR_COLOR }}
         gl={{ antialias: true }}
-        dpr={CANVAS_DPR}
+        dpr={dpr}
         onCreated={({ gl }) => {
           gl.setClearColor(SCENE_CLEAR_COLOR);
         }}
       >
         {SHOW_FPS_STATS && <Stats />}
+        <PerformanceMonitor
+          bounds={adaptiveDprBounds}
+          flipflops={ADAPTIVE_DPR_FLIPFLOPS}
+          onIncline={() => setDpr((d) => steppedAdaptiveDpr(d, 'incline'))}
+          onDecline={() => setDpr((d) => steppedAdaptiveDpr(d, 'decline'))}
+          onFallback={() => setDpr((d) => steppedAdaptiveDpr(d, 'fallback'))}
+        />
         <Physics gravity={[0, -9.81, 0]}>
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />

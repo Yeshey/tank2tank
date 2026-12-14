@@ -257,6 +257,28 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
 
 
 
+  // Adaptive DPR (#29953667 Lane 1, TOP MISSION B tail): the Canvas
+  // starts at the shipped cap 1.5 and drei's PerformanceMonitor may
+  // only ever step it DOWN toward 1 (never above the cap). On the RTX
+  // runner it stays 1.5; on SwiftShader it is allowed to decline —
+  // either way the value must be a finite rung in [1, 1.5] and the
+  // surface itself must exist (proves the monitor is mounted).
+  {
+    const readDpr = () => page.evaluate(() => {
+      const w = window as unknown as { __tank2tankDpr?: () => number };
+      return w.__tank2tankDpr?.() ?? -1;
+    });
+    await expect.poll(async () => (await readDpr()) > 0, { timeout: 30_000, message: '__tank2tankDpr surface never appeared (PerformanceMonitor not mounted?)' }).toBe(true);
+    const d0 = await readDpr();
+    expect(Number.isFinite(d0), `adaptive dpr not finite (${d0})`).toBe(true);
+    expect(d0, `adaptive dpr ${d0} above the shipped 1.5 cap`).toBeLessThanOrEqual(1.5);
+    expect(d0, `adaptive dpr ${d0} below the floor 1`).toBeGreaterThanOrEqual(1);
+    // Sample again after the juice drive above: still on a legal rung.
+    const d1 = await readDpr();
+    expect(d1).toBeGreaterThanOrEqual(1);
+    expect(d1).toBeLessThanOrEqual(1.5);
+  }
+
   // Watch shell-count with a MutationObserver: a shell can live <0.5s
   // before hitting a wall, which polling misses under software-WebGL load.
   // shell-count is asserted attached above, but the observer still

@@ -2446,3 +2446,34 @@ describe('decideTurretAim (aim-release hold: no stale-raycast fall-through)', ()
     expect(hook).not.toMatch(/if \(touchInput\.aim\.active\) \{/);
   });
 });
+
+describe('aim-side radar clearance for floating spawns (#29953658 Lane 1)', () => {
+  it('landscape aim clearance derives from the radar bottom edge, portrait from the hint row', () => {
+    const l = touchLayoutCss({ viewportWidthPx: 844, viewportHeightPx: 390 });
+    const p = touchLayoutCss({ viewportWidthPx: 390, viewportHeightPx: 844 });
+    // Landscape: radar bottom edge y = 390-190 = 200 is the LOWEST
+    // bottom edge on the right side (HP row 194 is higher on screen).
+    // The aim clearance must equal radarBottomPx so the clamped spawn
+    // base top (centre - base/2 = H-clear+4) clears the radar bottom.
+    expect(l.aimHudClearBottomPx).toBe(l.radarBottomPx);
+    expect(l.aimHudClearBottomPx).toBeLessThan(l.hudClearBottomPx); // 190 < 196: the graze
+    const lMinY = floatingStickMinOriginY({ viewportHeightPx: 390, hudClearBottomPx: l.aimHudClearBottomPx });
+    for (const y of [10, 120, 300]) {
+      const o = clampFloatingStickOrigin({ clientX: 760, clientY: y, viewportWidthPx: 844, viewportHeightPx: 390, basePx: l.stickBasePx, minOriginY: lMinY });
+      expect(o.y - l.stickBasePx / 2, `landscape aim origin y=${y}: base top must clear radar bottom (200)`).toBeGreaterThanOrEqual(390 - l.radarBottomPx - 1);
+    }
+    // Portrait: hint row (240) is lowest; radar bottom (280 ->
+    // y=564) already sits 40px above the spawn line (604), so the aim
+    // clearance equals the shared one and no spawn moves.
+    expect(p.aimHudClearBottomPx).toBe(p.hudClearBottomPx);
+    expect(p.aimHudClearBottomPx).toBe(p.hintBottomPx);
+    expect(844 - p.radarBottomPx).toBeLessThan(floatingStickMinOriginY({ viewportHeightPx: 844, hudClearBottomPx: p.aimHudClearBottomPx }));
+  });
+  it('TouchControls + GameScene wire the aim clearance to the right stick only (source guard)', () => {
+    const controls = readFileSync(resolve(process.cwd(), 'src/components/ui/TouchControls.tsx'), 'utf8');
+    expect(controls).toContain('aimHudClearBottomPx');
+    expect(controls).toContain("side === 'right'");
+    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(scene).toContain('touchCss.aimHudClearBottomPx');
+  });
+});

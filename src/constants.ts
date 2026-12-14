@@ -1601,6 +1601,16 @@ export interface TouchLayoutCss {
    *  viewportHeight - this (+ basePx/2 inset) so a deflected base
    *  never covers HP/radar/hint. Unit + E2E invariant. */
   hudClearBottomPx: number;
+  /** AIM-side (right half) floating-origin clearance: the radar sits
+   *  on the right, so the aim stick must ALSO clear the radar's
+   *  bottom edge. Sharing `hudClearBottomPx` grazed it in landscape
+   *  (radar bottom 390-190=200 vs spawn base top 198 — 2px over the
+   *  radar, #29953658) because the radar offset (190) is smaller than
+   *  the HP row (196); a blanket max() would break portrait, where
+   *  the hint (240) is the lowest row and the radar (280) sits 40px
+   *  above the spawn line. Derived per-branch from the live layout
+   *  values, never restated. */
+  aimHudClearBottomPx: number;
   /** max player rows rendered in the touch scoreboard before it
     *  collapses the rest into a `+N more` line (invalid -> unlimited).
     *  The scoreboard is anchored top-right with NO max-height: without
@@ -1691,6 +1701,7 @@ export function touchLayoutCss(probe?: {
       p2pTopPx: 66,
       floatZonePx: TOUCH_FLOAT_ZONE_LANDSCAPE_PX,
       hudClearBottomPx: 196, // HP/hint row bottom edge (390-196=194)
+      aimHudClearBottomPx: 190, // radar bottom edge (390-190=200) — the aim side must clear the radar too
       // 3 rows + header (the shipped 3-row box: bottom 111) and the
       // `+N more` line rides INSIDE the header (same line, #29953650):
       // 4+ players rebuild this exact height instead of covering the
@@ -1717,6 +1728,7 @@ export function touchLayoutCss(probe?: {
     p2pTopPx: 118,
     floatZonePx: TOUCH_FLOAT_ZONE_PX,
     hudClearBottomPx: 240, // hint row bottom edge (844-240=604)
+    aimHudClearBottomPx: 240, // hint is the lowest row portrait; radar bottom (844-280=564) is already 40px above the spawn line
     // 3 rows + header (bottom 111, the shipped height p2pTopPx:118
     // was clearanced against); the `+N more` count rides inside the
     // header line so 4+ players fold without adding a row.

@@ -474,6 +474,42 @@ export const MINIMAP_UPDATE_INTERVAL = 100; // ms, how often to update map posit
  *  unit-tested below. */
 export const MINIMAP_CANVAS_SCALE = 2;
 
+// Kill-feed entries (Hud): each line lives KILL_FEED_LIFE_SECONDS, then is
+// pruned — age-based like bursts/treads/notices. The old implementation
+// kept plain strings and scheduled `setTimeout(() => filter(x => x !== msg))`
+// per line: a REPEATED identical message (the same victim destroyed twice)
+// was wiped when the FIRST line's timer fired instead of living a full
+// life of its own, identical lines shared one React key (`${f}-${i}`),
+// and a timer firing after unmount called setState on a dead component.
+// Entries now carry a unique id + raise stamp; pruning is stamp-driven.
+export const KILL_FEED_LIFE_SECONDS = 5;
+export const KILL_FEED_MAX = 4; // HUD shows at most the 4 newest lines
+export interface KillFeedEntry { id: number; text: string; bornAt: number }
+
+/** Newest-first feed with `entry` prepended, capped at KILL_FEED_MAX. Pure. */
+export function pushKillFeedEntry(
+  feed: readonly KillFeedEntry[],
+  entry: KillFeedEntry,
+  max: number = KILL_FEED_MAX,
+): KillFeedEntry[] {
+  const cap = Number.isFinite(max) && max > 0 ? Math.floor(max) : KILL_FEED_MAX;
+  return [entry, ...feed].slice(0, cap);
+}
+
+/** Entries still alive at `nowSeconds` (age < life). Unified invalid-input
+ *  policy with pruneBursts/pruneTreads: invalid life falls back to the
+ *  default; an invalid `now` (NaN/-Infinity) keeps everything this frame,
+ *  while now=+Infinity correctly expires all. */
+export function pruneKillFeed(
+  feed: readonly KillFeedEntry[],
+  nowSeconds: number,
+  lifeSeconds: number = KILL_FEED_LIFE_SECONDS,
+): KillFeedEntry[] {
+  const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : KILL_FEED_LIFE_SECONDS;
+  if (!Number.isFinite(nowSeconds) && nowSeconds !== Infinity) return [...feed];
+  return feed.filter((e) => nowSeconds - e.bornAt < life);
+}
+
 /** Radar backing-store size for a CSS size + scale (pure). Invalid -> CSS size. */
 export function minimapBackingSizePx(cssSizePx: number, scale: number = MINIMAP_CANVAS_SCALE): number {
   if (!Number.isFinite(cssSizePx) || cssSizePx <= 0) return MINIMAP_SIZE_PX * MINIMAP_CANVAS_SCALE;

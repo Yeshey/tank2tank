@@ -22,6 +22,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds,
+  pruneKillFeed, pushKillFeedEntry, type KillFeedEntry,
 } from '../constants';
 
 interface GameSceneProps {
@@ -73,7 +74,10 @@ export function GameScene({ playerName }: GameSceneProps) {
   const shellId = useRef(1);
   const cooldownRef = useRef(0);
   const [cooldownUi, setCooldownUi] = useState(0);
-  const [feed, setFeed] = useState<string[]>([]);
+  const [feed, setFeed] = useState<KillFeedEntry[]>([]);
+  const feedRef = useRef(feed);
+  feedRef.current = feed;
+  const feedId = useRef(1);
   const [notice, setNotice] = useState<string | null>(null);
   // Centre notice lifetime (Hud pill): clock time the pill was raised +
   // which kind it is. The pill used to have NO expiry — one hit left it
@@ -219,9 +223,13 @@ export function GameScene({ playerName }: GameSceneProps) {
     return () => window.clearInterval(id);
   }, [playerName]);
 
+  // Kill-feed lines are id-stamped entries (pruneKillFeed, driven by
+  // FrameDriver on the performance clock). The old per-line setTimeout
+  // filter removed by TEXT, so a repeated identical line (same victim
+  // destroyed twice) vanished when the first copy's timer fired.
   const pushFeed = useCallback((msg: string) => {
-    setFeed((f) => [msg, ...f].slice(0, 4));
-    window.setTimeout(() => setFeed((f) => f.filter((x) => x !== msg)), 5000);
+    const entry: KillFeedEntry = { id: feedId.current++, text: msg, bornAt: nowSeconds() };
+    setFeed((f) => pushKillFeedEntry(f, entry));
   }, []);
   const pushFeedRef = useRef(pushFeed);
   pushFeedRef.current = pushFeed;
@@ -428,6 +436,9 @@ export function GameScene({ playerName }: GameSceneProps) {
           setNotice(null);
         }
       }
+      // Kill-feed expiry (performance clock, same as the raise stamps).
+      const liveFeed = pruneKillFeed(feedRef.current, nowSeconds());
+      if (liveFeed.length !== feedRef.current.length) setFeed(liveFeed);
       // Expire faded treads even while parked (same lesson as bursts).
       const live = pruneTreads(treadsRef.current, state.clock.elapsedTime);
       if (live.length !== treadsRef.current.length) setTreads(live);

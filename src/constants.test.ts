@@ -43,6 +43,11 @@ import {
   noticeOpacityAt,
   noticeFadeStepMs,
   NOTICE_FADE_STEP_MS,
+  KILL_FEED_LIFE_SECONDS,
+  KILL_FEED_MAX,
+  pushKillFeedEntry,
+  pruneKillFeed,
+  type KillFeedEntry,
   isNoticeExpired,
   noticeAgeSeconds,
   nowSeconds,
@@ -445,5 +450,45 @@ describe('centre hit-notice expiry + fade (no permanent pill)', () => {
     expect(noticeFadeStepMs(-1, life)).toBe(NOTICE_FADE_STEP_MS);
     expect(noticeFadeStepMs(0, Number.NaN)).toBeCloseTo((HIT_NOTICE_LIFE_SECONDS - 0.6) * 1000, 6);
     expect(noticeFadeStepMs(life - 0.0001, life)).toBeGreaterThan(0);
+  });
+});
+
+describe('kill feed (id-stamped lines expire on their own stamp)', () => {
+  const entry = (id: number, text: string, bornAt: number): KillFeedEntry => ({ id, text, bornAt });
+
+  it('prepends newest-first and caps at KILL_FEED_MAX', () => {
+    let feed: KillFeedEntry[] = [];
+    for (let i = 1; i <= KILL_FEED_MAX + 2; i++) feed = pushKillFeedEntry(feed, entry(i, `kill ${i}`, i));
+    expect(feed).toHaveLength(KILL_FEED_MAX);
+    expect(feed.map((f) => f.id)).toEqual([6, 5, 4, 3]);
+  });
+
+  it('a repeated identical line lives a full life of its own (text-filter regression)', () => {
+    // Old bug: setTimeout(() => filter(x => x !== msg)) wiped BOTH copies
+    // of a repeated message when the first timer fired. Now each copy
+    // expires only on its own bornAt stamp.
+    const first = entry(1, '🎯 You destroyed Dummy', 0);
+    const second = entry(2, '🎯 You destroyed Dummy', 4);
+    const feed = [second, first];
+    // just before the first copy's 5s life ends, both are still up
+    expect(pruneKillFeed(feed, 4.99)).toHaveLength(2);
+    // at 5s the first copy expires; the identical repeat survives to 9s
+    expect(pruneKillFeed(feed, 5)).toEqual([second]);
+    expect(pruneKillFeed(feed, 8.99)).toEqual([second]);
+    expect(pruneKillFeed(feed, 9)).toEqual([]);
+  });
+
+  it('unified invalid-input policy matches pruneBursts/pruneTreads', () => {
+    const feed = [entry(1, 'a', 0)];
+    expect(pruneKillFeed(feed, Number.NaN)).toEqual(feed); // glitch frame keeps all
+    expect(pruneKillFeed(feed, -Infinity)).toEqual(feed);
+    expect(pruneKillFeed(feed, Infinity)).toEqual([]); // +Infinity now expires all
+    expect(pruneKillFeed(feed, 999, 0)).toEqual([]); // invalid life -> default 5s, not never-expire
+    expect(pruneKillFeed(feed, 999, Infinity)).toEqual([]);
+    expect(pruneKillFeed(feed, 4.99, Number.NaN)).toEqual(feed);
+    // invalid cap falls back to KILL_FEED_MAX instead of slice(0, NaN)=[]
+    const grown = pushKillFeedEntry(feed, entry(2, 'b', 1), Number.NaN);
+    expect(grown).toHaveLength(2);
+    expect(KILL_FEED_LIFE_SECONDS).toBe(5); // the 5s life the old setTimeout hard-coded
   });
 });

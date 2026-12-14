@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FIRE_COOLDOWN, MAX_HP, noticeFadeStepMs, noticeOpacity } from '../../constants';
+import { FIRE_COOLDOWN, MAX_HP, noticeFadeStepMs, noticeOpacity, type KillFeedEntry } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -15,7 +15,9 @@ interface HudProps {
   hp: number;
   cooldownLeft: number;
   scores: ScoreEntry[];
-  feed: string[];
+  /** kill-feed lines, newest first (id-keyed: repeated identical text
+   *  keeps a stable identity + its own expiry stamp, see pruneKillFeed) */
+  feed: KillFeedEntry[];
   notice: string | null;
   /** seconds since the notice was raised (drives the expiry fade) */
   noticeAgeSeconds?: number;
@@ -117,8 +119,8 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
 
       {/* kill feed */}
       <div style={{ position: 'absolute', top: 86, right: 14, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-end' }}>
-        {feed.map((f, i) => (
-          <div key={`${f}-${i}`} style={{ ...pill, fontSize: 12, padding: '4px 11px' }}>{f}</div>
+        {feed.map((f) => (
+          <div key={f.id} style={{ ...pill, fontSize: 12, padding: '4px 11px' }}>{f.text}</div>
         ))}
       </div>
 

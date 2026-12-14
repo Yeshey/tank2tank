@@ -382,6 +382,33 @@ describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswa
     const names2 = (empty.helia as { blockBrokers: Array<{ name?: string }> }).blockBrokers.map((b) => b.name);
     expect(names2).toContain('http');
   });
+
+  it('seedCurrentPage KEEPS the HTTP broker on a deadline-cut partial walk (QA @b425b33 nit)', async () => {
+    // Root lands (walked>0, seeded=true) but the deadline cuts the
+    // walk short with files unvisited. The old gate (walked>0)
+    // dropped the gateway broker here, stranding the unlanded file
+    // blocks for the whole session with no path to re-fetch them.
+    const root = cid(61);
+    const files = [62, 63, 64, 65, 66, 67].map(cid);
+    const http = { name: 'http', retrieve: vi.fn(async () => undefined) };
+    const { helia } = fakeHelia({
+      tree: new Map([[root.toString(), files.map((c) => ({ type: 'file', cid: c }))]]),
+      catCids: new Set(files.map((c) => c.toString())),
+    });
+    (helia as { blockBrokers: unknown[] }).blockBrokers.push(http);
+    // Slow every cat so the 30ms deadline expires with queued files
+    // unvisited (same deterministic shape as the deadline test above).
+    (helia as unknown as { __unixfs: { cat: unknown } }).__unixfs.cat = async function* () {
+      await new Promise((r) => setTimeout(r, 80));
+      yield new Uint8Array([1]);
+    };
+    const stats = freshStats();
+    await seedCurrentPage(helia, stats, root.toString(), { deadlineMs: 30 });
+    expect(stats.blocksSeeded).toBeGreaterThan(0); // partial walk landed something
+    expect(stats.walkIncomplete).toBe(true); // ...but did not complete
+    const names = (helia as { blockBrokers: Array<{ name?: string }> }).blockBrokers.map((b) => b.name);
+    expect(names).toContain('http'); // gateway kept for the unlanded remainder
+  });
 });
 
 describe('pageCidFromLocation', () => {

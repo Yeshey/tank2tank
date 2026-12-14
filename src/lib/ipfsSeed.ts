@@ -531,7 +531,11 @@ export async function seedCurrentPage(
     // Bitswap peers (see dropHttpBlockBrokers). Only when the walk
     // actually landed something: an empty walk keeps the gateway
     // broker so a later retry/seed can still use it.
-    if (walked.length > 0) {
+    // QA @b425b33 nit: gate on walk COMPLETION, not just landed>0 —
+    // a deadline-cut partial walk (walkIncomplete) still needs the
+    // gateway for the unlanded remainder, and dropping it early
+    // would strand those blocks for the whole session (no re-add).
+    if (walked.length > 0 && !stats.walkIncomplete) {
       const dropped = dropHttpBlockBrokers(h);
       if (dropped > 0) console.info('[ipfsSeed] dropped HTTP block broker(s) post-walk:', dropped);
     }

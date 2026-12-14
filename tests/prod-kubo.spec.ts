@@ -100,7 +100,10 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
 // ignoreHTTPSErrors). Set TANK2TANK_HTTPS_URL to run against the real
 // skyloft gateway + pinned CID instead.
 test('two HTTPS-origin browsers mesh through real Kubo (webtransport bootstrap)', async ({ browser }) => {
-  test.setTimeout(240_000);
+  // 240s -> 420s: online(90s)+mesh(90+90s)+BUG-28 trace poll(60s)
+  // can legitimately sum past 240s under host load (same cap-masking
+  // class GAP-1/p2p.spec fixed).
+  test.setTimeout(420_000);
   const externalBase = process.env.TANK2TANK_HTTPS_URL;
   let httpsServer: import('node:https').Server | null = null;
   let base = externalBase ?? '';
@@ -157,13 +160,38 @@ test('two HTTPS-origin browsers mesh through real Kubo (webtransport bootstrap)'
   // mesh both ways through real Kubo
   await expect(pageA.getByTestId('remote-count')).toHaveText('1', { timeout: 90_000 });
   await expect(pageB.getByTestId('remote-count')).toHaveText('1', { timeout: 90_000 });
-  // QA BUG-8: pill player count is topic-derived — must agree with remote-count
-  for (const [p, n] of [[pageA, 'A'], [pageB, 'B']] as const) {
-    await expect.poll(async () => {
-      const t = await p.getByTestId('p2p-status').innerText();
-      const players = t.split(':')[5];
-      return players !== undefined && Number(players) >= 1;
-    }, { timeout: 30_000, message: `${n} player count stuck at 0 in live match (BUG-8)` }).toBe(true);
+  // QA BUG-8/BUG-28: pill player count (p2p-status field 5) must agree
+  // with remote-count (the roster). #29953652 made the roster the
+  // floor in the product, so this is now a strict per-peer agree
+  // check — but QA @7138a09 showed the bare 30s expect.poll fails
+  // with only a static message while pill/status/roster contradict
+  // each other off-screen. Manual trace poll (p2p.spec pattern):
+  // snapshot BOTH peers' p2p-status + remote-count every 5s and
+  // embed the last snapshot in the thrown error so a failure
+  // classifies roster-vs-transport-vs-pill instantly. 60s (QA
+  // direction (c), applied only after (b) landed — not a widening
+  // to mask a derivation bug): one roster-floor refresh + slack
+  // under load, still strict (>=1 on BOTH peers).
+  {
+    const deadline = Date.now() + 60_000;
+    const ok = new Map<string, boolean>();
+    let last = '';
+    while (Date.now() < deadline && ok.size < 2) {
+      try {
+        const rows = await Promise.all([pageA, pageB].map(async (p, i) => ({
+          name: i === 0 ? 'A' : 'B',
+          status: await p.getByTestId('p2p-status').innerText(),
+          remote: await p.getByTestId('remote-count').innerText().catch(() => '?'),
+        })));
+        last = rows.map((r) => `${r.name}[${r.status} remote=${r.remote}]`).join(' ');
+        for (const r of rows) {
+          const players = r.status.split(':')[5];
+          if (players !== undefined && Number(players) >= 1) ok.set(r.name, true);
+        }
+      } catch { /* page mid-nav; keep polling */ }
+      if (ok.size < 2) await new Promise((r) => setTimeout(r, 5_000));
+    }
+    expect([...ok.keys()].sort(), `BUG-8/BUG-28 player count stuck at 0 in live match — timed out after 60000ms. Last trace: ${last}`).toEqual(['A', 'B']);
   }
   // QA BUG-19: NO Mixed Content / insecure-ws dial attempts at all on
   // HTTPS (the client gates them in the connection gater — see

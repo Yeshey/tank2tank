@@ -726,11 +726,13 @@ export function GameScene({ playerName }: GameSceneProps) {
         }
       }
       // Kill-feed expiry (performance clock, same as the raise stamps).
+      // #29953666: identity prune — unchanged array = no expiry, not even
+      // a throwaway allocation on this 60Hz path.
       const liveFeed = pruneKillFeed(feedRef.current, nowSeconds());
-      if (liveFeed.length !== feedRef.current.length) setFeed(liveFeed);
+      if (liveFeed !== feedRef.current) setFeed(liveFeed);
       // Expire faded treads even while parked (same lesson as bursts).
       const live = pruneTreads(treadsRef.current, state.clock.elapsedTime);
-      if (live.length !== treadsRef.current.length) setTreads(live);
+      if (live !== treadsRef.current) setTreads(live);
       const tank = tankRef.current;
       const me = fightersRef.current[localKey];
       if (tank?.rigidBody && me?.alive) {

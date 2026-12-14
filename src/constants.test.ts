@@ -2778,3 +2778,40 @@ describe('hit-claim seq stamp (#29953662 Lane 1 — Lane 0 exact dedup handoff)'
     expect(gs).toContain('seq: shell.id');
   });
 });
+
+describe('identity prune — zero throwaway copies on the 60Hz path (#29953666 Lane 1)', () => {
+  const at = (bornAt: number) => ({ bornAt });
+  it('pruneBursts/pruneTreads/pruneKillFeed return the SAME array when nothing expired (incl. glitch-now keep path)', () => {
+    const bs = [at(0), at(0.2)];
+    expect(pruneBursts(bs, 0.1)).toBe(bs); // all live -> identity
+    expect(pruneBursts(bs, Number.NaN)).toBe(bs); // glitch frame keeps all -> identity
+    expect(pruneBursts(bs, -Infinity)).toBe(bs);
+    expect(pruneBursts(bs, 0.45)).not.toBe(bs); // oldest hit EOL -> fresh filtered copy
+    expect(pruneBursts(bs, 0.45)).toEqual([bs[1]]);
+    const ts = [at(0), at(5)];
+    expect(pruneTreads(ts, 10)).toBe(ts);
+    expect(pruneTreads(ts, Number.NaN)).toBe(ts);
+    expect(pruneTreads(ts, TREAD_MARK_LIFE_SECONDS)).not.toBe(ts);
+    const feed = [
+      { id: 1, text: 'a', bornAt: 0 },
+      { id: 2, text: 'b', bornAt: 4 },
+    ];
+    expect(pruneKillFeed(feed, 1)).toBe(feed);
+    expect(pruneKillFeed(feed, Number.NaN)).toBe(feed);
+    expect(pruneKillFeed(feed, KILL_FEED_LIFE_SECONDS)).not.toBe(feed);
+    expect(pruneKillFeed(feed, KILL_FEED_LIFE_SECONDS)).toEqual([feed[1]]);
+    // fully-expired is also a fresh (empty) array, never the input identity
+    expect(pruneBursts(bs, Infinity)).not.toBe(bs);
+    expect(pruneBursts(bs, Infinity)).toEqual([]);
+  });
+  it('FrameDriver/Shells skip setState by identity, never by post-allocation length compare', () => {
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    const sh = readFileSync(resolve(process.cwd(), 'src/components/game/Shells.tsx'), 'utf8');
+    expect(gs).toContain('if (liveFeed !== feedRef.current) setFeed(liveFeed)');
+    expect(gs).toContain('if (live !== treadsRef.current) setTreads(live)');
+    expect(gs).not.toContain('liveFeed.length !== feedRef.current.length');
+    expect(gs).not.toContain('live.length !== treadsRef.current.length');
+    expect(sh).toContain('if (live !== burstsRef.current) setBursts(live)');
+    expect(sh).not.toContain('live.length !== burstsRef.current.length');
+  });
+});

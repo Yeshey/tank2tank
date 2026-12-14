@@ -68,8 +68,9 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
     // Expire impact bursts even when no shells are in flight (the old code
     // early-returned here and never pruned: burstsRef only ever grew, capped
     // at the last 13 — permanent litter either way).
+    // Identity prune (#29953666): no expiry = same array, no setState.
     const live = pruneBursts(burstsRef.current, clock.elapsedTime);
-    if (live.length !== burstsRef.current.length) setBursts(live);
+    if (live !== burstsRef.current) setBursts(live);
     if (!shells.length) return;
     const expired: number[] = [];
     const list = targets.current ?? [];

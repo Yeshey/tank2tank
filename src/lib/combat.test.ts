@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyDamage, boxOf, segmentBoxT, segmentPointT } from './combat';
+import { applyDamage, boxOf, localSimShouldApplyShellHit, segmentBoxT, segmentPointT } from './combat';
 
 const a = { x: 0, y: 1, z: 0 };
 describe('shell collision', () => {
@@ -24,6 +24,25 @@ describe('shell collision', () => {
     const wallT = segmentBoxT(a, { x: 20, y: 1, z: 0 }, boxOf(5, 0, 2, 4))!;
     const tankT = segmentPointT(a, { x: 20, y: 1, z: 0 }, 12, 0, 1.4)!;
     expect(Math.min(wallT, tankT)).toBe(wallT);
+  });
+});
+describe('BUG-32 local-sim single-damage guard', () => {
+  const localKeys = new Set(['local', 'dummy-orange', 'dummy-green']);
+  const localKey = 'local';
+  it('remote-owned shell does NOT damage the local fighter in the local sim (claim is the single path)', () => {
+    expect(localSimShouldApplyShellHit({ shooter: '12D3KooWRemotePeer', victimKey: localKey, localKey, localKeys })).toBe(false);
+  });
+  it('local-owned shell still damages local+dummies locally', () => {
+    expect(localSimShouldApplyShellHit({ shooter: 'local', victimKey: 'dummy-orange', localKey, localKeys })).toBe(true);
+    expect(localSimShouldApplyShellHit({ shooter: 'local', victimKey: localKey, localKey, localKeys })).toBe(true);
+    expect(localSimShouldApplyShellHit({ shooter: 'dummy-orange', victimKey: localKey, localKey, localKeys })).toBe(true);
+  });
+  it('remote shooter vs remote/dummy victim is not blocked by this guard (their applyHit owns it)', () => {
+    expect(localSimShouldApplyShellHit({ shooter: '12D3KooWRemotePeer', victimKey: 'dummy-green', localKey, localKeys })).toBe(true);
+    expect(localSimShouldApplyShellHit({ shooter: '12D3KooWRemotePeer', victimKey: '12D3KooWOther', localKey, localKeys })).toBe(true);
+  });
+  it('empty/garbage shooter never applies', () => {
+    expect(localSimShouldApplyShellHit({ shooter: '', victimKey: localKey, localKey, localKeys })).toBe(false);
   });
 });
 describe('damage', () => {

@@ -402,6 +402,31 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   await expect(page.getByTestId('centre-notice')).toContainText('Destroyed', { timeout: 10_000 });
   await expect.poll(async () => localRow.getAttribute('data-alive'), { timeout: 15_000 }).toBe('1');
 
+  // QA BUG-32 regression (remote hits dealt double damage, 100 -> 32):
+  // a remote-owned shell simulated against the local fighter must NOT
+  // damage it locally — the victim-authoritative 'hit' claim is the
+  // single damage path. The tank is at full HP after the respawn above.
+  // Drive the REAL local-sim leg (same guard applyHit uses) with a
+  // remote shooter, assert hp unchanged, THEN one __tank2tankInjectHit
+  // claim (SHELL_DAMAGE=34) must land exactly 100 -> 66, not 32.
+  // Negative control: reverting the guard in applyHit drops hp to 66
+  // at the first assert (or 32 after the claim).
+  await expect(localRow, 'BUG-32 phase needs a live full-HP local tank').toHaveAttribute('data-alive', '1', { timeout: 15_000 });
+  await expect.poll(async () => localRow.getAttribute('data-hp'), { timeout: 15_000 }).toBe('100');
+  await page.evaluate(() => {
+    const w = window as unknown as { __tank2tankRemoteShellHit?: () => boolean };
+    if (typeof w.__tank2tankRemoteShellHit !== 'function') throw new Error('BUG-32 surface missing');
+    w.__tank2tankRemoteShellHit();
+  });
+  await page.waitForTimeout(500);
+  expect(await localRow.getAttribute('data-hp'), 'BUG-32: remote-owned shell double-damaged the local fighter in the local sim (expected hp=100)').toBe('100');
+  await page.evaluate(() => {
+    const w = window as unknown as { __tank2tankInjectHit?: (d: number) => boolean };
+    if (!w.__tank2tankInjectHit?.(34)) throw new Error('BUG-32 claim surface missing');
+  });
+  await expect.poll(async () => localRow.getAttribute('data-hp'), { timeout: 15_000 }).toBe('66');
+  expect(await localRow.getAttribute('data-hp'), 'BUG-32: one remote hit must deal exactly SHELL_DAMAGE (100 -> 66)').toBe('66');
+
   mkdirSync('docs/screenshots', { recursive: true });
   await page.screenshot({ path: 'docs/screenshots/latest.png' });
 

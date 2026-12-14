@@ -72,6 +72,31 @@ export interface FighterState {
   respawnAt: number | null;
 }
 
+/** QA BUG-32 single-damage-path guard: a shell owned by a REMOTE peer
+ *  must never damage the local fighter in the local sim. The victim-
+ *  authoritative 'hit' claim (published by the shooter's peer on its
+ *  impact) is the ONE damage path for remote hits; applying the same
+ *  impact locally as well dealt 2xSHELL_DAMAGE per remote shot
+ *  (hp 100 -> 32). Local shells (owner === localKey) and dummy shells
+ *  (owner is a local dummy key) still apply normally.
+ *  `localKey` is the local fighter key ('local'); a remote owner is
+ *  any other peer id that is not a local/dummy key. Pure so the
+ *  membership is unit-tested (the wiring is in GameScene targets). */
+export function localSimShouldApplyShellHit(args: {
+  shooter: string;
+  victimKey: string;
+  localKey: string;
+  localKeys: ReadonlySet<string>;
+}): boolean {
+  const shooter = args?.shooter;
+  if (typeof shooter !== 'string' || shooter.length === 0) return false;
+  if (args.victimKey !== args.localKey) return true;
+  // Victim is the local fighter: only a local-owned shell (the local
+  // player or a local dummy) may damage it in the local sim. Remote
+  // peer ids are neither in localKeys nor equal to localKey.
+  return args.localKeys.has(shooter) || shooter === args.localKey;
+}
+
 /** Pure hp/respawn transition for local + dummy tanks. */
 export function damageFighter(
   state: FighterState, damage: number, now: number, respawnDelay: number,

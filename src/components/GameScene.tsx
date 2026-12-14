@@ -8,7 +8,7 @@ import { CameraRig } from './scene/CameraRig';
 import { SceneSetup } from './scene/SceneSetup';
 import { MazeField } from './game/MazeField';
 import { Shells, type Shell, type Target } from './game/Shells';
-import { damageFighter, type FighterState } from '../lib/combat';
+import { damageFighter, localSimShouldApplyShellHit, type FighterState } from '../lib/combat';
 import { TreadMark } from './game/Effects';
 import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
@@ -50,6 +50,11 @@ const DUMMIES: DummyDef[] = [
   { key: 'dummy-orange', name: 'Range Orange', color: PLAYER_COLORS[1], position: [18, 0.5, 3] },
   { key: 'dummy-green', name: 'Range Green', color: PLAYER_COLORS[2], position: [9, 0.5, -10] },
 ];
+
+// Keys whose shells are simulated LOCALLY on this peer (BUG-32 guard):
+// the local player + local dummies. Any other shooter id is a remote
+// peer, whose shells damage the local fighter only via the claim.
+const LOCAL_FIGHTER_KEYS: ReadonlySet<string> = new Set(['local', ...DUMMIES.map((d) => d.key)]);
 
 const _mp = new THREE.Vector3();
 const _md = new THREE.Vector3();
@@ -251,6 +256,32 @@ export function GameScene({ playerName }: GameSceneProps) {
       return true;
     };
     return () => { delete w.__tank2tankInjectHit; };
+  }, []);
+
+  // BUG-32 E2E surface (same class as __tank2tankInjectHit): hand the
+  // REAL local-sim applyHit a remote-owned shell hit against the local
+  // fighter — the exact victim-side leg that double-damaged (remote
+  // shell simulated locally + victim 'hit' claim). The targets memo is
+  // not exposed, so route through the same pure guard the target uses:
+  // apply iff localSimShouldApplyShellHit(remotePeerId, local) — the
+  // spec asserts hp stays 100 after this, then drops to exactly 66
+  // after ONE __tank2tankInjectHit(SHELL_DAMAGE) claim. Negative
+  // control: reverting the guard in applyHit drops hp to 66 here.
+  useEffect(() => {
+    const w = window as unknown as {
+      __tank2tankRemoteShellHit?: () => boolean;
+    };
+    w.__tank2tankRemoteShellHit = () => {
+      const applies = localSimShouldApplyShellHit({ shooter: 'remote-peer-e2e', victimKey: localKey, localKey, localKeys: LOCAL_FIGHTER_KEYS });
+      if (!applies) return false;
+      const cur = fightersRef.current[localKey];
+      if (!cur) return false;
+      const r = damageFighter(cur, SHELL_DAMAGE, nowSeconds(), RESPAWN_DELAY);
+      fightersRef.current = { ...fightersRef.current, [localKey]: r.state };
+      setFighters((prev) => (prev[localKey] === cur ? { ...prev, [localKey]: r.state } : prev));
+      return true;
+    };
+    return () => { delete w.__tank2tankRemoteShellHit; };
   }, []);
 
   // start/stop the libp2p node for the lifetime of the scene
@@ -509,7 +540,15 @@ export function GameScene({ playerName }: GameSceneProps) {
         return v;
       },
       getHp: () => fightersRef.current[key]?.hp ?? 0,
-      applyHit: (_shooter: string, damage: number) => {
+      applyHit: (shooter: string, damage: number) => {
+        // BUG-32: a remote-owned shell hitting the LOCAL fighter must
+        // not damage it here — the shooter's peer also publishes a
+        // victim-authoritative 'hit' claim (handleImpact) and the
+        // 'hit' handler above is the single damage path for remote
+        // hits. Applying both dealt 2xSHELL_DAMAGE (100 -> 32). The
+        // impact burst/onImpact still fire in Shells (visual + claim
+        // publication are in handleImpact, gated on shooter===local).
+        if (!localSimShouldApplyShellHit({ shooter, victimKey: key, localKey, localKeys: LOCAL_FIGHTER_KEYS })) return false;
         // Compute `died` SYNCHRONOUSLY from the ref, not inside the
         // setFighters updater: React does not run updaters before the
         // next line executes, so the old `died = r.died` inside the

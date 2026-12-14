@@ -126,6 +126,8 @@ import {
   WHEEL_HUB_THICKNESS,
   WHEEL_RADIUS,
   WHEEL_THICKNESS,
+  WHEEL_X_OFFSET,
+  TREAD_HEIGHT,
   GRID_COLOR,
   GRID_FADE_DISTANCE,
   SUN_OFFSET,
@@ -153,7 +155,7 @@ import {
   SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, WALL_METALNESS, WALL_ROUGHNESS, WALL_SMOOTHNESS,
   HULL_METALNESS, HULL_ROUGHNESS, TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_EDGE_RADIUS, TREAD_SMOOTHNESS,
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
-  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, TURRET_VISUAL_SCALE_Y,
+  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   springStep, springKick, hullAccelFromVelocity, springTargets, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
@@ -2855,5 +2857,45 @@ describe('adaptive DPR step-down (#29953667 Lane 1 — TOP MISSION B tail: below
     expect(gs).toContain('dpr={dpr}');
     expect(gs).not.toContain('dpr={CANVAS_DPR}');
     expect(gs).not.toContain('setDpr(2)');
+  });
+});
+
+describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => {
+  it('policy is false and NONE of the 20 wheel/hub casters in TankModel cast; primary casters still do', () => {
+    expect(WHEEL_OR_HUB_CASTS_SHADOW).toBe(false);
+    const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    const wheelMeshes = [...tm.matchAll(/<mesh[^>]*geos\.(wheel|hub)[^>]*>/g)];
+    expect(wheelMeshes.length, 'wheel+hub mesh JSX in TankModel').toBe(2);
+    for (const m of wheelMeshes) {
+      expect(m[0], `${m[1]} caster must consume the policy, not bare castShadow`).toContain('castShadow={WHEEL_OR_HUB_CASTS_SHADOW}');
+      expect(m[0]).not.toMatch(/\bcastShadow(?![={])/);
+    }
+    // Primary casters that carry the reference shadow silhouette stay on.
+    expect(tm).toMatch(/geos\.hull[^>]*castShadow receiveShadow/);
+    expect(tm).toMatch(/geos\.tread[^>]*castShadow receiveShadow/);
+    expect(tm).toMatch(/geos\.turret\} material=\{mats\.turret\} castShadow receiveShadow/);
+    expect(tm).toMatch(/geos\.barrel[^>]*castShadow/);
+    expect(tm).toContain('WHEEL_OR_HUB_CASTS_SHADOW');
+  });
+  it('the negligible-caster claim quantified: wheel/hub protrude only marginally past the pod face', () => {
+    // Measured geometry (this test REPLACED an earlier contained-
+    // inside-the-pod claim that was false: the pale wheel deliberately
+    // sits PROUD of the charcoal pod (WHEEL_X_OFFSET + full TREAD_THICKNESS
+    // vs pod centre) so it reads at overview zoom): wheel outer face pokes
+    // 0.075u past the pod face, hub cap 0.095u. Their shadow contribution
+    // is therefore a thin proud rim on the pod's existing shadow — the
+    // reference contact shadow is carried by hull+pods+turret+barrel ---
+    // while each tank still spent 20 casters on it per shadow-map render.
+    expect(WHEEL_ZS.length).toBe(5);
+    const wheelCentre = WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET;
+    const podOuterFace = BODY_WIDTH / 2 + TREAD_THICKNESS - TREAD_CENTER_INSET;
+    const wheelPoke = wheelCentre + WHEEL_THICKNESS / 2 - podOuterFace;
+    const hubPoke = wheelCentre + WHEEL_HUB_THICKNESS / 2 - podOuterFace;
+    expect(wheelPoke).toBeGreaterThan(0); // sits proud by design (see above)
+    expect(wheelPoke).toBeLessThan(0.1);
+    expect(hubPoke).toBeGreaterThan(wheelPoke);
+    expect(hubPoke).toBeLessThan(0.12);
+    // and vertically the wheel disc is inside the pod slab's span
+    expect(WHEEL_RADIUS).toBeLessThan(TREAD_HEIGHT / 2 + 0.02);
   });
 });

@@ -73,6 +73,18 @@ export const TREAD_CENTER_INSET = 0.04; // tread/wheel centre sits this far in f
 // reference read while the tread slab stays charcoal (contrast pinned
 // by unit test). Hub thickness > wheel thickness so the cap protrudes
 // past the wheel's outer face and stays visible head-on (45° view).
+/** Shadow-caster policy for the negligible sub-meshes (TankModel;
+ *  TOP MISSION B tail, #29953668 Lane 1): the 10 pale wheel discs +
+ *  10 hub caps per tank sit INSIDE the charcoal tread pods, so their
+ *  shadow-map contribution is fully occluded by the pod casters —
+ *  yet each one was a castShadow caster, i.e. 20 extra low-value
+ *  casters/tank re-rendered into the 2048px sun shadow map every
+ *  frame (local + every remote + dummies). They must NOT cast.
+ *  Primary casters (hull, tread pods, turret, barrel, instanced
+ *  walls) keep castShadow=true: the reference's soft directional
+ *  contact shadows around hull+pods are unchanged. Pure; unit-tested
+ *  against the live TankModel source. */
+export const WHEEL_OR_HUB_CASTS_SHADOW = false;
 export const TREAD_COLOR = '#2b2f36';
 export const WHEEL_COLOR = '#e8ecf0';
 export const WHEEL_HUB_COLOR = '#3a4048';

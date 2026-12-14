@@ -7,6 +7,11 @@ import {
   SUN_SHADOW_FAR,
   SUN_SNAP,
   sunRigForTarget,
+  dampingFactor,
+  POSITION_SMOOTH_RATE,
+  LOOK_AT_SMOOTH_RATE,
+  POSITION_LERP_FACTOR_AT_60FPS,
+  LOOK_AT_LERP_FACTOR_AT_60FPS,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -42,5 +47,47 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     expect(SUN_SNAP).toBeGreaterThan(0);
     expect(CAMERA_Y_OFFSET).toBe(10);
     expect(CAMERA_Z_OFFSET).toBe(8);
+  });
+});
+
+describe('dampingFactor (frame-rate-independent camera smoothing)', () => {
+  it('reproduces the legacy per-frame factors exactly at 60fps', () => {
+    // The old rig closed 5% / 7% of the remaining distance every frame;
+    // the converted rates must close exactly that much in one 1/60s frame
+    // so the tuned 60fps feel is unchanged.
+    expect(dampingFactor(POSITION_SMOOTH_RATE, 1 / 60)).toBeCloseTo(POSITION_LERP_FACTOR_AT_60FPS, 12);
+    expect(dampingFactor(LOOK_AT_SMOOTH_RATE, 1 / 60)).toBeCloseTo(LOOK_AT_LERP_FACTOR_AT_60FPS, 12);
+  });
+
+  it('composes identically over any frame partitioning (rate, not per-frame)', () => {
+    // Closing toward a fixed target for 1s total: 20fps, 60fps and 144fps
+    // must all end at the same remaining fraction. The old fixed-factor
+    // lerp failed this badly (0.95^20=0.36 left at 20fps vs 0.95^144≈0.0006).
+    const remaining = (fps: number) => {
+      let r = 1;
+      for (let i = 0; i < fps; i++) r *= 1 - dampingFactor(POSITION_SMOOTH_RATE, 1 / fps);
+      return r;
+    };
+    expect(remaining(20)).toBeCloseTo(remaining(60), 12);
+    expect(remaining(144)).toBeCloseTo(remaining(60), 12);
+    expect(remaining(60)).toBeCloseTo(Math.exp(-POSITION_SMOOTH_RATE), 12);
+  });
+
+  it('closes slower per frame at high fps but never overshoots in one frame', () => {
+    expect(dampingFactor(POSITION_SMOOTH_RATE, 1 / 144)).toBeLessThan(POSITION_LERP_FACTOR_AT_60FPS);
+    expect(dampingFactor(POSITION_SMOOTH_RATE, 1)).toBeLessThan(1);
+    expect(dampingFactor(POSITION_SMOOTH_RATE, 5)).toBeLessThan(1);
+  });
+
+  it('returns 0 for zero/negative/invalid delta or rate (no jump on first frame)', () => {
+    expect(dampingFactor(POSITION_SMOOTH_RATE, 0)).toBe(0);
+    expect(dampingFactor(POSITION_SMOOTH_RATE, -1 / 60)).toBe(0);
+    expect(dampingFactor(POSITION_SMOOTH_RATE, Number.NaN)).toBe(0);
+    expect(dampingFactor(0, 1 / 60)).toBe(0);
+    expect(dampingFactor(-3, 1 / 60)).toBe(0);
+  });
+
+  it('look-at still settles faster than camera position (legacy 0.07 > 0.05)', () => {
+    expect(LOOK_AT_SMOOTH_RATE).toBeGreaterThan(POSITION_SMOOTH_RATE);
   });
 });

@@ -98,8 +98,30 @@ export const Z_PAN_SCALING_AT_MIN_CZO = 0.5;     // At CZO=0 (or very small), Z-
 // export const MOUSE_PAN_FACTOR = 8.0; // We'll replace this simple factor
 export const MAX_WORLD_PAN_DISTANCE = 2.0; // NEW: Max distance (world units) mouse pan can shift the view center.
 
-export const POSITION_LERP_FACTOR = 0.05; // Smoothing for camera position
-export const LOOK_AT_LERP_FACTOR = 0.07;  // Smoothing for look-at target
+// Frame-rate-independent camera damping. The rig used to lerp by a fixed
+// per-frame factor (0.05 / 0.07): identical feel at 60fps, but at 20fps
+// (SwiftShader headless, weak iGPU) the camera lagged ~3x further behind
+// the tank and at 144Hz it tracked tighter — the same code looked broken
+// on slow machines. Exponential smoothing fixes the *rate* (1/s) instead:
+// dampingFactor(rate, delta) is the fraction to close this frame, which
+// composes correctly over any frame partitioning. Rates are derived from
+// the old per-frame factors at 60fps so the tuned 60fps feel is unchanged.
+export const POSITION_LERP_FACTOR_AT_60FPS = 0.05; // legacy per-frame factor @60fps
+export const LOOK_AT_LERP_FACTOR_AT_60FPS = 0.07;  // legacy per-frame factor @60fps
+export const CAMERA_REFERENCE_FPS = 60;
+export const POSITION_SMOOTH_RATE =
+  -Math.log(1 - POSITION_LERP_FACTOR_AT_60FPS) * CAMERA_REFERENCE_FPS; // ≈3.08 /s
+export const LOOK_AT_SMOOTH_RATE =
+  -Math.log(1 - LOOK_AT_LERP_FACTOR_AT_60FPS) * CAMERA_REFERENCE_FPS; // ≈4.35 /s
+
+/** Fraction of the remaining distance exponential damping closes in
+ *  `deltaSeconds`: 1 - exp(-rate * delta). Zero/invalid delta -> 0;
+ *  the result always stays in [0, 1), so a long hitch after a tab switch
+ *  eases toward the target instead of overshooting it. */
+export function dampingFactor(ratePerSecond: number, deltaSeconds: number): number {
+  if (!(deltaSeconds > 0) || !(ratePerSecond > 0)) return 0;
+  return 1 - Math.exp(-ratePerSecond * deltaSeconds);
+}
 
 // Studio sun (SceneSetup): the maze streams infinitely, so the directional
 // light + its shadow camera must FOLLOW the local tank. A light fixed at the

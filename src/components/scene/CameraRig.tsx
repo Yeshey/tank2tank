@@ -7,8 +7,9 @@ import {
     BASE_CAMERA_OFFSET,
     LOOK_AT_OFFSET,
     MAX_WORLD_PAN_DISTANCE, // This becomes the pan distance for the SHORTER screen dimension edge
-    POSITION_LERP_FACTOR,
-    LOOK_AT_LERP_FACTOR,
+    POSITION_SMOOTH_RATE,
+    LOOK_AT_SMOOTH_RATE,
+    dampingFactor,
     MIN_CAMERA_Z_OFFSET_FOR_FULL_PAN,
     Z_PAN_SCALING_AT_MIN_CZO,
     USE_ASPECT_RATIO_FOR_PAN,
@@ -47,7 +48,7 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
         return () => window.removeEventListener('mousemove', handleMouseMove);
     }, [size.width, size.height, tankRef, isInitialized, camera]);
 
-    useFrame(() => {
+    useFrame((_, delta) => {
         if (!isInitialized) {
             if (tankRef.current?.group) {
                 const tempTankPos = new THREE.Vector3();
@@ -124,8 +125,10 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
             .add(worldPanOffset)
             .setY(lookAtTargetY);
 
-        currentCameraPosition.current.lerp(finalDesiredCameraPosition, POSITION_LERP_FACTOR);
-        currentLookAt.current.lerp(desiredPanLookAtTargetOnPlane, LOOK_AT_LERP_FACTOR);
+        // Exponential damping (frame-rate independent): same closing rate
+        // at 20 / 60 / 144 fps instead of a fixed per-frame step.
+        currentCameraPosition.current.lerp(finalDesiredCameraPosition, dampingFactor(POSITION_SMOOTH_RATE, delta));
+        currentLookAt.current.lerp(desiredPanLookAtTargetOnPlane, dampingFactor(LOOK_AT_SMOOTH_RATE, delta));
 
         camera.position.copy(currentCameraPosition.current);
         camera.lookAt(currentLookAt.current);

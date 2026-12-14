@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isBrowserDialableBootstrapAddr, isDirectUpgradeAddr, isInsecureWsAddr, nextBootstrapDialTargets, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -409,6 +409,36 @@ describe('shouldInitiateUpgrade (BUG-12: glare tie-break)', () => {
     expect(shouldInitiateUpgrade(A, A)).toBe(false);
     expect(shouldInitiateUpgrade(A, '')).toBe(false);
     expect(shouldInitiateUpgrade('', B)).toBe(false);
+  });
+});
+
+// GAP-1/BUG-31 (#29953656): bare '/p2p-circuit' listen only starts
+// DHT random-walk relay discovery — without peer routing it finds
+// 0 relays forever, so prod-Kubo peers never held a reservation and
+// every direct-WebRTC upgrade bailed at the canAttemptUpgrade gate
+// (zero '[netClient] upgrade dial' lines, QA BUG-31). The fix is
+// specific listen addrs '<relay>/p2p/<id>/p2p-circuit' (direct
+// reservation, probe-proven vs local relay + real Kubo :8453).
+describe('circuitListenAddrs (GAP-1/BUG-31: specific relay reservations)', () => {
+  const RELAY_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const WSS = `/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/${RELAY_ID}`;
+  const WT6 = `/ip6/2603:c027:8700:c37e::1/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/${RELAY_ID}`;
+  it('appends /p2p-circuit to browser-dialable bootstrap relays (trailing /p2p/<id>)', () => {
+    expect(circuitListenAddrs([WSS], 'https:')).toEqual([`${WSS}/p2p-circuit`]);
+    expect(circuitListenAddrs([WT6], 'https:')).toEqual([`${WT6}/p2p-circuit`]);
+    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws/p2p/' + RELAY_ID], 'http:')).toEqual([`/ip4/127.0.0.1/tcp/14001/ws/p2p/${RELAY_ID}/p2p-circuit`]);
+  });
+  it('drops insecure ws:// relays on https: (mixed-content can never reserve there)', () => {
+    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws/p2p/' + RELAY_ID], 'https:')).toEqual([]);
+  });
+  it('drops addrs without a trailing relay PeerID and non-browser-dialable addrs', () => {
+    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/4001/p2p/' + RELAY_ID], 'http:')).toEqual([]); // raw TCP
+    expect(circuitListenAddrs(['/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/' + RELAY_ID], 'https:')).toEqual([]); // ip4 WT (BUG-23)
+    expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws'], 'http:')).toEqual([]); // no /p2p/<id>
+    expect(circuitListenAddrs(['', 'garbage'], 'http:')).toEqual([]);
+  });
+  it('dedupes and preserves order', () => {
+    expect(circuitListenAddrs([WSS, WT6, WSS], 'https:')).toEqual([`${WSS}/p2p-circuit`, `${WT6}/p2p-circuit`]);
   });
 });
 

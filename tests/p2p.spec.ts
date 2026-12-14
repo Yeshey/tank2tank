@@ -10,7 +10,7 @@ import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
 let relay: TestRelay | null = null;
 
 test.beforeAll(async () => {
-  relay = await startTestRelay(14001);
+  relay = await startTestRelay(0); // BUG-16: OS-assigned port, never collide
 });
 
 test.afterAll(async () => {

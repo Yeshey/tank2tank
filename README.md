@@ -23,7 +23,8 @@ loaded). See `AGENTS.md`, `ROADMAP.md`, `MEMORY.md`, `WORKFLOW.md`.
   stick drives, right stick aims (push it to the rim to fire) and the red
   **FIRE** button (centred between the sticks) fires on press/hold — both
   thumbs work simultaneously, the page never scrolls/zooms mid-battle, and
-  the HUD/radar shrink and lift clear of the sticks. The pill HUD shows P2P status (relay/player/topic peers, transport)
+  the HUD/radar shrink and lift clear of the sticks (portrait 390×844 and
+  short landscape 844×390 phones both verified non-overlapping). The pill HUD shows P2P status (relay/player/topic peers, transport)
   and the radar (bottom-right) shows walls, your heading and nearby tanks.
   No account, no external requests: the build is fully self-contained
   (relative `base: './'`, bundled studio environment — zero CDN fetches).
@@ -84,5 +85,5 @@ and re-share blocks P2P (Helia/bitswap on the shared libp2p node).
 - `src/components/` — React Three Fiber scene, HUD, radar, tanks, shells
 - `src/lib/` — deterministic maze, combat, protocol, net client (libp2p), IPFS seeding
 - `src/constants.ts` — camera/tank/combat tuning (single source; camera at (16,22,16) ≈ 45° diagonal iso overview, ~31.6u distance, FOV 38, per reference; studio sun + shadow rig follow the tank through the infinite maze)
-- `tests/` — Playwright specs (`smoke`, `mobile-touch` (390×844 multi-touch), `p2p`, `prod-kubo`) + hermetic relay helper
+- `tests/` — Playwright specs (`smoke`, `mobile-touch` (390×844 portrait + 844×390 landscape multi-touch), `p2p`, `prod-kubo`) + hermetic relay helper
 - `scripts/` — `pin.sh` (IPFS publish), `kubo-pubsub-forward.sh`, `test-relay.mjs`

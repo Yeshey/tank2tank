@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FIRE_COOLDOWN, MAX_HP, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, type KillFeedEntry } from '../../constants';
+import { FIRE_COOLDOWN, MAX_HP, killFeedNextWakeMs, killFeedOpacity, noticeFadeStepMs, noticeOpacity, nowSeconds, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -33,6 +33,10 @@ interface HudProps {
   /** touch layout (phones): compact pills that never collide with the
    *  thumbsticks/FIRE button, and touch wording in the controls hint */
   touchLayout?: boolean;
+  /** viewport-derived touch CSS lengths (portrait vs short landscape);
+   *  defaults to the portrait arrangement so existing callers keep the
+   *  verified #29953582 geometry */
+  touchCss?: TouchLayoutCss;
 }
 
 const pill: React.CSSProperties = {
@@ -48,7 +52,8 @@ const pill: React.CSSProperties = {
 
 /** Minimal pill HUD matching docs/reference/arena-view.jpg:
  *  name/status badge (TL), health+reload (BL), scoreboard (TR), kill feed. */
-export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, touchLayout = false }: HudProps) {
+export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, touchLayout = false, touchCss }: HudProps) {
+  const css = touchCss ?? touchLayoutCss();
   const reloadPct = Math.max(0, Math.min(1, 1 - cooldownLeft / FIRE_COOLDOWN));
 
   // Centre-notice fade driver. Bursts/treads fade via useFrame; this DOM
@@ -119,7 +124,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
       </div>
 
       {/* top-right scoreboard */}
-      <div style={{ ...pill, position: 'absolute', top: 'max(14px, env(safe-area-inset-top))', right: 'max(14px, env(safe-area-inset-right))', borderRadius: 18, minWidth: touchLayout ? 118 : 168, ...(touchLayout ? { padding: '5px 10px' } : {}) }}>
+      <div data-testid="scoreboard" style={{ ...pill, position: 'absolute', top: 'max(14px, env(safe-area-inset-top))', right: 'max(14px, env(safe-area-inset-right))', borderRadius: 18, minWidth: touchLayout ? css.scoreboardMinWidthPx : 168, ...(touchLayout ? { padding: '5px 10px' } : {}) }}>
         <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, opacity: 0.55, marginBottom: 4 }}>SCOREBOARD</div>
         {scores.map((s) => (
           <div key={s.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13, padding: '1px 0' }}>
@@ -135,7 +140,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
       {/* bottom-left health + reload — on touch layouts it lifts well
           above the drive stick (bottom:190) so the hint pill (152) and
           the stick labels stay clear; MiniMap mirrors this height */}
-      <div style={{ ...pill, position: 'absolute', left: 'max(14px, env(safe-area-inset-left))', bottom: touchLayout ? 'max(198px, calc(env(safe-area-inset-bottom) + 190px))' : 14, width: touchLayout ? 168 : 210, borderRadius: 18, ...(touchLayout ? { padding: '5px 11px' } : {}) }}>
+      <div data-testid="hp-pill" style={{ ...pill, position: 'absolute', left: 'max(14px, env(safe-area-inset-left))', bottom: touchLayout ? `max(${css.hpBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hpBottomPx - 8}px))` : 14, width: touchLayout ? 168 : 210, borderRadius: 18, ...(touchLayout ? { padding: '5px 11px' } : {}) }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>
           <span>HP {Math.round(hp)}/{MAX_HP}</span>
           <span style={{ opacity: 0.6 }}>{cooldownLeft > 0.02 ? 'RELOADING…' : 'READY'}</span>
@@ -149,7 +154,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
       </div>
 
       {/* kill feed */}
-      <div style={{ position: 'absolute', top: touchLayout ? 104 : 86, right: 'max(14px, env(safe-area-inset-right))', display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-end' }}>
+      <div data-testid="kill-feed" style={{ position: 'absolute', top: touchLayout ? css.killFeedTopPx : 86, ...(touchLayout && css.killFeedOnLeft ? { left: 'max(14px, env(safe-area-inset-left))', alignItems: 'flex-start' } : { right: 'max(14px, env(safe-area-inset-right))', alignItems: 'flex-end' }), display: 'flex', flexDirection: 'column', gap: 5 }}>
         {feed.map((f) => (
           <div key={f.id} data-testid="kill-feed-line" data-born-at={f.bornAt} style={{ ...pill, fontSize: 12, padding: '4px 11px', opacity: killFeedOpacity(Math.max(0, feedNow - f.bornAt)) }}>{f.text}</div>
         ))}
@@ -170,7 +175,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
           scoreboard) below the name/scoreboard row. */}
       {netStatus && (
         <div style={{ ...pill, position: 'absolute', ...(touchLayout
-          ? { top: 'max(66px, calc(env(safe-area-inset-top) + 58px))', left: '50%', transform: 'translateX(-50%)', maxWidth: '92vw' }
+          ? { top: `max(${css.p2pTopPx}px, calc(env(safe-area-inset-top) + ${css.p2pTopPx - 8}px))`, left: '50%', transform: 'translateX(-50%)', maxWidth: '92vw' }
           : { bottom: 52, left: '50%', transform: 'translateX(-50%)' }), fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }} data-testid="p2p-pill">
           <span style={{ width: 8, height: 8, borderRadius: 999, background: netStatus.state === 'online' ? '#2ecc71' : netStatus.state === 'error' ? '#e74c3c' : '#f5c542', display: 'inline-block' }} />
           <span style={{ fontWeight: 700 }}>
@@ -192,7 +197,7 @@ export function Hud({ playerName, hp, cooldownLeft, scores, feed, notice, netSta
       )}
 
       {/* controls hint */}
-      <div style={{ position: 'absolute', bottom: touchLayout ? 'max(160px, calc(env(safe-area-inset-bottom) + 152px))' : 14, left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: '#7a8494', background: 'rgba(255,255,255,0.65)', padding: '4px 12px', borderRadius: 999, maxWidth: '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+      <div data-testid="controls-hint-pill" style={{ position: 'absolute', bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14, left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: '#7a8494', background: 'rgba(255,255,255,0.65)', padding: '4px 12px', borderRadius: 999, maxWidth: '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {touchLayout ? 'Left stick drive · right stick aim · FIRE / push stick to shoot' : 'WASD drive · mouse aim · click / Space fire'}
       </div>
     </div>

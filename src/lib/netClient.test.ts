@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, fetchDynamicBootstrap, isDirectUpgradeAddr, isInsecureWsAddr, parseBootstrapJson, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
+import { DEFAULT_BOOTSTRAP, __resetDynamicBootstrapCacheForTests, canAttemptUpgrade, circuitUpgradeAddr, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, isDirectUpgradeAddr, isInsecureWsAddr, parseBootstrapJson, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, usableBootstrap } from './netClient';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -250,6 +250,26 @@ describe('claimUpgradeAttempt (BUG-12: synchronous cooldown claim)', () => {
     const t0 = 1_000_000;
     expect(claimUpgradeAttempt(attempts, 'peer-a', t0)).toBe(true);
     expect(claimUpgradeAttempt(attempts, 'peer-b', t0)).toBe(true);
+  });
+});
+
+// BUG-12 (#29953644): a dial batch (up to 3 addrs × 45s) outlives
+// the 8s cooldown, so a second batch could start mid-batch and
+// the two parallel DCUtR handshakes reset each other's signaling
+// streams (live trace: `The stream has been reset` on both peers).
+describe('claimUpgradeSlot (BUG-12: single-flight dial batches)', () => {
+  it('first claim wins, overlapping claims lose until released', () => {
+    const inFlight = new Set<string>();
+    expect(claimUpgradeSlot(inFlight, 'peer-a')).toBe(true);
+    expect(claimUpgradeSlot(inFlight, 'peer-a')).toBe(false);
+    inFlight.delete('peer-a'); // batch finally
+    expect(claimUpgradeSlot(inFlight, 'peer-a')).toBe(true);
+  });
+  it('tracks peers independently', () => {
+    const inFlight = new Set<string>();
+    expect(claimUpgradeSlot(inFlight, 'peer-a')).toBe(true);
+    expect(claimUpgradeSlot(inFlight, 'peer-b')).toBe(true);
+    expect(inFlight.size).toBe(2);
   });
 });
 

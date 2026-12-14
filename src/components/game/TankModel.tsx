@@ -18,6 +18,7 @@ import {
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
   TURRET_WIDTH_FACTOR, TURRET_DEPTH_FACTOR, TREAD_CENTER_INSET, TREAD_Y_DROP, TURRET_VISUAL_SCALE_Y,
+  WHEEL_OR_HUB_CASTS_SHADOW,
 } from '../../constants';
 
 interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
@@ -79,8 +80,12 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             // cylinder-axis alignment (rotation.z = 90deg).
             <group key={`${side}-${z}`} ref={wheelRefs?.[((side + 1) / 2) * WHEEL_ZS.length + wheelIndex]} position={[side * (WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET), WHEEL_Y_OFFSET, z]}>
              <group rotation={[0, 0, Math.PI / 2]}>
-              <mesh geometry={geos.wheel} material={mats.wheel} castShadow />
-              <mesh geometry={geos.hub} material={mats.hub} castShadow />
+              {/* Wheels/hubs never cast (WHEEL_OR_HUB_CASTS_SHADOW=false):
+                  they sit inside the tread pods, so the pod shadow already
+                  covers them; casting only re-renders 20 occluded casters
+                  into the sun shadow map every frame. */}
+              <mesh geometry={geos.wheel} material={mats.wheel} castShadow={WHEEL_OR_HUB_CASTS_SHADOW} />
+              <mesh geometry={geos.hub} material={mats.hub} castShadow={WHEEL_OR_HUB_CASTS_SHADOW} />
              </group>
             </group>
           ))}

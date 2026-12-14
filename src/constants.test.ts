@@ -20,6 +20,8 @@ import {
   touchAimDirection,
   touchDriveAxes,
   touchStickVector,
+  touchFireHeld,
+  touchFiring,
   SUN_OFFSET,
   SUN_SHADOW_HALF_EXTENT,
   SUN_SHADOW_MAX_ASPECT,
@@ -957,5 +959,25 @@ describe('ipfsHudSummary (visible IPFS diagnostics in the P2P pill)', () => {
     expect(f.fetched).toBe(0);
     expect(f.text).not.toContain('Infinity');
     expect(f.text).not.toContain('NaN');
+  });
+});
+
+describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () => {
+  it('hold is on iff at least one pointer is held; releasing one of two keeps firing', () => {
+    const held = new Set<number>();
+    expect(touchFireHeld(held)).toBe(false);
+    held.add(7);
+    expect(touchFireHeld(held)).toBe(true);
+    held.add(9); // second finger taps the button mid-hold
+    held.delete(9); // ...and lifts: must NOT cancel finger 7's hold (QA LOW)
+    expect(touchFireHeld(held)).toBe(true);
+    held.delete(7);
+    expect(touchFireHeld(held)).toBe(false);
+  });
+  it('firing is the OR of button-hold and aim-stick fire zone', () => {
+    expect(touchFiring(false, false)).toBe(false);
+    expect(touchFiring(true, false)).toBe(true);
+    expect(touchFiring(false, true)).toBe(true);
+    expect(touchFiring(true, true)).toBe(true);
   });
 });

@@ -824,6 +824,26 @@ export function touchAimDirection(
   return { x: gx / len, z: gz / len };
 }
 
+/** FIRE-button hold state across pointer ids. The button used to track
+ *  a single boolean set on pointerdown and cleared on ANY
+ *  pointerup/leave (QA @4157c6b LOW): a second finger tapping the
+ *  button (or sliding off it) cleared the hold while the firing thumb
+ *  was still down — the tank stopped shooting mid-hold. The button now
+ *  keeps the SET of held pointerIds (same discipline the sticks use)
+ *  and the hold is on iff the set is non-empty; releasing one finger
+ *  never cancels another's hold. Pure over the set so the membership
+ *  transitions are unit-tested (the DOM wiring is in TouchControls). */
+export function touchFireHeld(heldPointerIds: ReadonlySet<number>): boolean {
+  return heldPointerIds.size > 0;
+}
+
+/** Overall firing intent on a touch layout: the FIRE button is held OR
+ *  the aim stick is pushed into its fire zone. Either source alone
+ *  fires; releasing one while the other is still held keeps firing. */
+export function touchFiring(fireHeld: boolean, aimPushingToFire: boolean): boolean {
+  return fireHeld || aimPushingToFire;
+}
+
 /** Touch-capable / coarse-pointer detection for showing the sticks.
  *  Pure over an injected probe so tests can pass fake matchMedia/navigator;
  *  the no-arg call reads the real environment. Narrow viewports count too

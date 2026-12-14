@@ -1,106 +1,131 @@
-# QA Report — Tank2Tank @ `d2bc14c`
+# QA Report — Tank2Tank @ `ead27dc`
 
-- **Tested Commit:** `d2bc14c308bcc6c97effb38bf18239f1f1715a55` — `fix(M3/M2): HTTPS-origin cross-host P2P via Kubo WebTransport bootstrap (QA BUG-1) + BUG-8 player count + BUG-9 snippet`
-- **Branch / worktree:** `t3/26e08ec3` at `/home/yeshey/.t3/worktrees/tank2tank/t3-26e08ec3-51cbb3f6132020f5`
-- **Date / hosts:** 2026-12-13, `skyloft` (`aarch64-linux`, Kubo 0.43.2 online, PeerID `12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`) + `hyrulecastle` (`x86_64-linux`, Tailscale SSH, Nix Playwright Chromium; pinned-CID page loaded remotely, no app code from castle checkout)
-- **Method:** `nix develop` — mandated `npm ci --prefer-offline && npm run build && npm run lint`, unit tests, builder E2E (4 specs, run twice), plus **QA-owned headless probes** (Playwright Chromium from Nix, `trap`/explicit cleanup): (1) single-player local preview (`docs/screenshots/latest.png`), (2) single via pinned IPFS CID `bafybeigb4rcqgwhylwglqstnu35zw5evm74sscbibwflt7zebmanz2i6za` over HTTPS gateway `:8452` (`gateway-d2bc.png`), (3) **simultaneous cross-host**: skyloft peer + hyrulecastle peer, both from the HTTPS gateway pinned CID (`cross-skyA-d2bc.png` / `cross-castle-d2bc.png`). No app source modified; only this report + `docs/screenshots/`. All QA servers/browsers killed; castle `/tmp` probe files removed.
+- **Tested Commit:** `ead27dcb1a283f6ac13a128ec7e1f088c9cff042` — `fix(M1 visuals): de-flake smoke shell observer race (BUG-10)` (on top of `8bcf3ff` Helia/WebRTC salvage + `35e6d89`/`e188206` camera work)
+- **Branch / worktree:** `t3/ce511e37` at `/home/yeshey/.t3/worktrees/tank2tank/t3-ce511e37-cf0f1ca10331df41`
+- **Date / hosts:** 2026-12-14, `skyloft` (`aarch64-linux`, Kubo 0.43.2 online, PeerID `12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`, `tank2tank-pubsub-forward` now **enabled + active**) + `hyrulecastle` (`x86_64-linux`, SSH OK, Nix 2.34.9; QA probe files under `/tmp/qa-hyrule/repo`, cleaned up after)
+- **Pinned CID tested:** `bafybeib7ya7z3syzp4ncbjclf6q36rdhrspl4fypfvwq67fq57yr4soiae` — recursive pin present on Kubo; gateway `index.html` **byte-identical** to a fresh `ead27dc` build (same hashed assets `index-DpYx74vU.js`, `vendor-libp2p-W1pqgMkk.js`, …). So gateway runs current code.
+- **Method:** mandated `nix develop` build+lint+unit, builder E2E (`npm run test:e2e`, **plus isolated re-runs of failures**), QA-owned Playwright probes (`trap`-free but explicitly cleaned; probe script lived only as an untracked temp file, deleted after): (1) two simultaneous same-host peers from the HTTPS gateway pinned CID (`gw-ead27dc-a/b.png`), (2) single gateway peers on each host (`xcast-single-ead27dc.png`), (3) **simultaneous cross-host staggered start** skyloft↔hyrulecastle from the pinned CID (`xhost-sky-ead27dc.png` / `xhost-castle-ead27dc.png`). Read-only code audit by sub-agent (Helia wiring, `bootstrap.json` drift, Kubo live state). Parallel sub-agents used for the read-only audit and the hyrulecastle reachability probe; this report + commits are QA-owned. No app source modified.
+- **Reference image policy:** compared **only** against `docs/reference/arena-view.jpg`. (The close-up reference deleted 2026-12-13 is **not** used.)
 
 ## Verdict: **PARTIAL**
 
-**BUG-1 is fixed and independently QA-verified, including genuine simultaneous cross-host HTTPS-origin P2P — the headline this iteration.** Both peers loaded `https://skyloft.tailb6874b.ts.net:8452/ipfs/<CID>/`, connected to real Kubo via WebTransport (`online:1:webtransport:…:1:1:1`, i.e. relay=1, players=1, topicPeers=1), reached `remote-count=1` **both ways** (skyloft at ~23 s, castle immediately on mesh), cross-listed each other by name in the scoreboard, showed `P2P ONLINE · 1 player · 1 relay · webtransport` (BUG-8 pill fixed), rendered the other tank + radar blip, fired shells, and logged **zero console/page errors and zero external requests** on both hosts. The two screenshots show the **identical maze layout** (same spawn walls) from different spawn headings — distant-proof of shared deterministic world. BUG-9 snippet is also fixed in-tree (correct multiaddr `IPFS_API`).
+Real progress this iteration: the `10/8` camera tightening (BUG-7 follow-up) lands — `latest.png` now shows an elevated-isometric view with a legible sky-blue tank, chunky rounded off-white walls, faint tread marks, pill HUD, circular radar, no FPS overlay. The smoke shell-observer race fix (BUG-10) held: smoke passed. The pubsub-forwarder systemd unit is **now installed** (`enabled`/`active`, both topics in `pubsub/ls`) — the old BUG-9 residual is closed on the host side. **Cross-host P2P works** with a staggered start: skyloft saw the castle peer at ~24 s, castle saw skyloft at ~16 s, mutual `remote=1`, identical spawn maze on both screenshots (deterministic world), zero external requests.
 
-Why still PARTIAL, not PASS: **BUG-2 remains open and untouched — there is still no Helia/bitswap browser IPFS seeding at all** (`grep -rni "helia|bitswap|verified-fetch" src/ package.json scripts/` → no hits). Browsers fetch the bundle over plain HTTPS from Kubo gateway and never share blocks P2P, so the "skyloft zero-overload / browsers seed to each other" pillar is unimplemented (builder admits deferred). Also: the builder E2E suite was **flaky on QA's first full run (2/4 failed, 2 passed; re-run of the 2 failures passed)** — see BUG-10; production P2P still depends on **ad-hoc `ipfs pubsub sub` processes** on skyloft (snippet fixed but not installed: no `/var/lib/tank2tank` checkout, unit `not-found`/inactive) — see BUG-9 residual; visuals remain top-down with tiny tank vs reference (carried BUG-7).
+Why PARTIAL, not PASS — three blocking regressions from the `8bcf3ff` Helia salvage, all reproduced by QA:
+
+1. **BUG-11 (new P0 shape-shift) — Helia salvage broke reliable same-host/simultaneous mesh.** Builder E2E: full suite **2/4** (smoke + prod-kubo-WS passed; `p2p.spec` direct-WebRTC timed out at 120 s; HTTPS-origin Kubo test one-way `remote=0` after 90 s). Isolated re-runs: `p2p.spec` then failed earlier (`remote-count=0` after 60 s); `prod-kubo.spec` both specs failed with **`remote-count=2`** (expected exactly 1). QA gateway probe (two simultaneous peers): one-way mesh — A reached `remote=1` at ~81 s, B stayed `remote=0` for the full 100 s. Every gateway peer also logs an **uncaught pageerror**: `Unable to decode multibase string "bagqbeab…" base58btc decoder only supports inputs prefixed with z`. This is the CID-form (`b…`/`bagqbe…`) PeerID from Helia's persistent peerstore hitting gossipsub/`peerIdFromString` paths the salvage tried to guard (`tagMeshPeers:false`, base58btc decoder at `netClient.ts:361`) — the guard is incomplete; upstream throws elsewhere and message handling/mesh tagging suffers. `remote-count=2` suggests duplicate roster entries (same peer under two string forms, since `RemoteWorld` keys by raw `m.peerId` string) or ghost replay from the IDB peerstore.
+2. **BUG-2 not actually closed — seeding never completes.** Helia/Bitswap **is** genuinely wired (upstream `helia@7.2.1` + `@helia/bitswap@4.0.22` on the shared libp2p node, IDB stores, same-origin `recursiveGateways`, exact pins — sub-agent verified), but in every QA gateway run the hidden status ends `…:0:0:<fetched>` — `ipfsSeeded=0`, `blocksServed=0`, `blocksFetched≈15`. `seedCurrentPage` fetches some blocks but never finishes the DAG walk/pin/announce within the session (fire-and-forget, depth≤6 walk, errors swallowed silently), so a browser **cannot yet boot with the gateway blocked and cannot serve blocks to a second fresh peer**. There is also **no service-worker/`@helia/verified-fetch` gateway**, so requests still go to Kubo's HTTP gateway — browsers do not fetch the bundle over Bitswap at all. And the human HUD pill shows none of this (CID/seeded/bytes exist only in a hidden test span; `Hud.tsx` renders only state/players/relay/transports). `ipfsVerified=false` (fetch-only PASS).
+3. **Direct browser↔browser WebRTC upgrade (directive P0-3) not verified.** `p2p.spec`'s 120 s `webrtc`-transport poll timed out in the full run; QA gateway probe never saw `/webrtc` in either peer's transport set in 100 s (only `webtransport`/`circuit-relay`). One cross-host screenshot pill *does* read `webrtc` for a WebTransport-only connection — `transportLabel` checks `/webrtc` before `/webtransport`, and the webtransport cert-hash addr contains the substring… no wait: `…/quic-v1/webtransport/certhash/…` — the label logic (`netClient.ts:181-190`) matches `/webrtc` first only on `/webrtc` substring; `webtransport` does not contain it. The castle pill reading `webrtc` therefore indicates a real (possibly failed-upgrade) webrtc-labelled connection entry — needs builder instrumentation to distinguish. Either way: **no QA run proved a direct WebRTC DataChannel between browsers.** Console also shows ICE `iceServers` shape errors (`RTCIceServer` passed where a constraints object may be malformed under SwiftShader) — investigate.
+
+Plus carried minors: `:8453` WSS reintroduced in `DEFAULT_BOOTSTRAP` while the comment says DROPPED and `docs/deploy/bootstrap.json` omits it (drift; attempts the known-502 addr on HTTPS origins); gateway peers log console 404 (`/favicon.ico`, `./bootstrap.json` probes) + 400s, so **"zero console errors" is false on gateway origin** (local preview smoke is clean); Vite chunk-size warnings remain.
 
 ## Check Matrix
 
 | Area | Result | Evidence |
 |---|---|---|
-| Build (`nix develop`, `npm ci --prefer-offline && npm run build && npm run lint`) | ✅ PASS | Exit 0 incl. lint. Vite chunk warnings only (`vendor-rapier` 2.10 MB, `vendor-libp2p` 965 kB, `vendor-three` 697 kB). `npm ci`: 26 audit vulns (1 low, 5 mod, 16 high, 4 critical) — informational. Fresh `dist/` hashes **exactly match** pinned CID `bafybeigb4rcqgwhylwglqstnu35zw5evm74sscbibwflt7zebmanz2i6za` (`index-Fl_aECwe.js`, `vendor-libp2p-BJl7iIFH.js`, …). |
-| Unit tests (`npm run test`) | ✅ PASS | 30/30 (maze 7, combat 7, protocol 8, remoteWorld 4, netClient 4 incl. `usableBootstrap`). |
-| Builder E2E (`npm run test:e2e`) | ⚠️ FLAKY | Run 1: **2/4 passed** (both `prod-kubo.spec.ts` incl. new HTTPS-origin WebTransport mesh) + 2 failed: `smoke` radar `hidden` ("Loading 3D Scene…", 5 s default expect timeout), `p2p.spec` shell never observed in 10 s. Run 2 (only those two): **2/2 passed in 59.9 s**. Same code, opposite results ⇒ timing/flake (BUG-10), not a d2bc14c regression. |
-| Visuals vs `docs/reference/` | ⚠️ PARTIAL | `latest.png`: white grid floor, thick rounded light-gray maze walls, soft shadows, sky-blue tank, circular radar, pill HUD, no FPS overlay, tread marks faintly visible. Defects carried: camera near-top-down vs reference elevated-isometric close-up ⇒ tank small, 5 wheels/treads + tread marks barely legible at play zoom (compare `docs/reference/tank-closeup.jpg`); walls flatter/thinner than reference chunky blocks; grid lines bluer/heavier than reference light-gray. Zero external fetches. |
-| Infinite maze (determinism/connectivity) | ✅ PASS | Seeded generator, 7/7 unit tests. Cross-host screenshots (`cross-skyA-d2bc.png` vs `cross-castle-d2bc.png`) show identical spawn wall geometry on two different machines — strongest evidence yet. Long-drive soak still not done by QA. |
-| Minimap / radar | ✅ PASS | Circular radar bottom-right, north-up walls + heading wedge; remote blip visible in both cross-host shots (orange dot in `cross-castle-d2bc.png`). |
-| Combat (drive/aim/fire/hit) | ✅ PASS (local + remote visibility) | QA probes on local, gateway, and both cross-host peers: WASD drive, mouse aim, `shellSeen=true`, HP 100, zero errors. Remote tank visible/moving per scoreboard+radar; no dummy/remote kill visually confirmed by QA. |
-| IPFS fetch (gateway load) | ✅ PASS | CID pinned recursive ✅ (`pin/ls`). HTTP 200 `:8181`, HTTPS 200 `:8452` (also from hyrulecastle). Headless Chromium loaded `/ipfs/<CID>/` over HTTPS, entered arena, fired, zero page/console errors, zero external requests (`gateway-d2bc.png`). `base:'./'` ✅. |
-| IPFS browser seeding (Helia/bitswap) | ❌ FAIL / NOT IMPLEMENTED | No hits for helia/bitswap/verified-fetch in `src/ package.json scripts/`. Gateway load is plain HTTPS; js-libp2p node serves no bitswap. Fresh browser with gateway blocked cannot boot. Unchanged from `7eec1f3`. See BUG-2. `ipfsVerified=false` (fetch-only PASS). |
-| Same-host P2P via production Kubo (`skyloft`) | ✅ PASS | Builder `prod-kubo.spec.ts` (default bootstrap + hermetic HTTPS-origin) both passed on QA run 1; QA single-peer gateway probe: `online:1:webtransport:…:1:0:1`. **Precondition still ad-hoc:** `pubsub/ls` shows `tank2tank/v1` + `_peer-discovery._p2p._pubsub` because two bare `ipfs pubsub sub` processes (started 23:00) hold them — not the systemd unit. See BUG-9 residual. |
-| Cross-host P2P (`skyloft` ↔ `hyrulecastle`) | ✅ PASS (this iteration's fix) | Simultaneous HTTPS-origin pinned-CID peers: skyloft `SkyA` → `online:1:webtransport:…:1:1:1, remote=1` at T+23 s; castle `CastleQa` → same, `remote=1` at first poll. Mutual scoreboard names (`SkyA`↔`CastleQa`), pill `P2P ONLINE · 1 player`, zero errors/external both hosts, identical maze. This is the exact scenario that failed at `7eec1f3` with Mixed Content. BUG-1 ✅ fixed. |
-| Maintainability / upstream audit | ⚠️ PARTIAL | ✅ No patches/forks of js-libp2p; WebTransport fix uses maintained `@libp2p/webtransport` + Kubo certhash addr — clean upstream path, no host hack needed. ✅ `usableBootstrap` pure/tested. ⚠️ Kubo-mesh still depends on hand-rolled `/dev/null`-discarding `ipfs pubsub sub` supervisor (now durable-in-snippet but not installed); promoted `scripts/test-relay.mjs` relay service would be more testable. BUG-2 (Helia) is the upstream-missing piece. Allow-all `connectionGater` + casts remain (documented deliberate). |
+| Build (`nix develop`, `npm ci --prefer-offline && npm run build && npm run lint`) | ✅ PASS | Exit 0 incl. lint (no output = clean). Chunk warnings only (`vendor-rapier` 2.10 MB, `vendor-libp2p` 925 kB, `vendor-three` 697 kB). Fresh `dist/` hashes **exactly match** pinned CID `bafybeib7y…soiae` assets. |
+| Unit tests (`npm run test`) | ✅ PASS | 33/33 (maze 7, combat 7, protocol 8, remoteWorld 4, netClient 7). |
+| Builder E2E (`npm run test:e2e`) | ❌ **FAIL (regression)** | Full run: **2/4 passed** (smoke, prod-kubo WS) in 5.3 m; failures: `p2p.spec` webrtc-upgrade poll 120 s timeout, HTTPS-origin `remote-count=0` (B never saw A, 90 s). Isolated re-runs: `p2p.spec` `remote=0` @60 s; `prod-kubo.spec` **both** specs `remote-count=2` ≠ 1. At `d2bc14c` this suite was 4/4 on re-run — this is a `8bcf3ff` regression, not flake (BUG-11). |
+| Visuals vs `docs/reference/arena-view.jpg` | ✅ PASS (much improved) | `latest.png`: bright white grid floor (now faint light-gray), thick rounded off-white maze walls, soft shadows, elevated-iso (~51°) framing, sky-blue rounded tank with charcoal treads large enough to read, faint tread marks trailing, pill HUD + circular radar, no FPS overlay. Tank still smaller than reference close-up framing and wheels not individually countable at 1280×800 SwiftShader, but directionally correct now — BUG-7 camera work accepted. |
+| Infinite maze (determinism/connectivity) | ✅ PASS | 7/7 unit tests. `xhost-sky` vs `xhost-castle` screenshots: **identical spawn wall geometry** on two machines — strongest determinism evidence. Drive/wall collision exercised in probes (no tunnelling errors). Long-drive soak still not done. |
+| Minimap / radar | ✅ PASS | Circular radar bottom-right, north-up walls + heading wedge; remote blip visible cross-host. |
+| Combat (drive/aim/fire/hit) | ✅ PASS (local) | All QA probes: WASD drive, mouse aim, `shellSeen=true`, HP 100. Local preview smoke clean (zero page errors). Remote-shell visibility across peers not visually confirmed (mesh unreliable, BUG-11). |
+| IPFS fetch (gateway load) | ✅ PASS | CID recursive ✅. HTTPS `:8452` 200 from skyloft **and** hyrulecastle; headless Chromium entered arena from `/ipfs/<CID>/`, fired, zero external requests. `base:'./'` ✅. |
+| IPFS browser seeding (Helia/Bitswap) | ❌ **FAIL / incomplete** | Wiring is real upstream code (see audit above) but **never completes**: every gateway run ends `seeded=0, served=0, fetched≈15`. No verified-fetch/service worker — bundle still fetched over Kubo HTTP gateway, not Bitswap. Fresh browser with gateway blocked cannot boot. HUD shows no IPFS diagnostics (hidden test span only; refresh polling stops once `playerPeers>0`, so counters go stale). BUG-2. |
+| Same-host P2P via production Kubo (`skyloft`) | ❌ **FAIL (regression)** | Builder prod-kubo WS spec passed once in full run but both specs failed on isolated re-run (`remote-count=2`); QA simultaneous gateway pair: one-way mesh (A `remote=1` @81 s, B `remote=0` @100 s), both peers `bagqbe…` pageerror. At `d2bc14c` same-host HTTPS mesh was both-ways PASS. Precondition now healthy (forwarder unit active) — failure is in the new Helia node path. |
+| Cross-host P2P (`skyloft` ↔ `hyrulecastle`) | ✅ PASS (staggered start) | Simultaneous staggered probe from pinned CID over HTTPS: sky `QaSkyX` → `online:1:webtransport:…:1:0:1:0:0:3, remote=1` @~24 s; castle `QaCastleX` → `…:1:1:1:0:0:3, remote=1` @~16 s. Mutual scoreboard names, `P2P ONLINE · 1 player`, identical maze, `shellSeen=true` both. **Caveat:** simultaneous *same-host* starts remain broken (BUG-11) — staggered cross-host mesh works, suggesting a start-up race in peerstore/gossip handling rather than transport failure. `crossHostVerified=true` for this staggered evidence; builder must still fix the simultaneous-start case. |
+| Maintainability / upstream audit | ⚠️ PARTIAL | ✅ No patches/forks of js-libp2p, no `patch-package`/`overrides`; Helia/Bitswap/unixfs are maintained upstream, exact-pinned; Kubo WebTransport path clean. ⚠️ Incomplete multibase guard around Helia peerstore IDs (upstream throws uncaught — the `tagMeshPeers:false` workaround comment admits the class but doesn't fix the root); `as never` casts in `ipfsSeed.ts` bridge Helia-light/libp2p type mismatches; allow-all `connectionGater` retained (documented deliberate); `:8453` drift between code/comment/`bootstrap.json`; `seedCurrentPage` swallows all errors silently (undebuggable in production). Root-cause fix should be upstream-shaped: normalize every PeerID through one decoder that accepts base58btc **and** CID/base32 forms at the gossipsub/peerstore boundary, or stop persisting peerstore to IDB for gameplay nodes. |
 
-## Prior-bug status (from `7eec1f3` report)
+## Prior-bug status (from `d2bc14c` report)
 
-| Prior bug | Status at `d2bc14c` |
+| Prior bug | Status at `ead27dc` |
 |---|---|
-| BUG-1 cross-host HTTPS P2P (Mixed Content `ws://`) | ✅ **Fixed & QA-verified cross-host** — WebTransport-first `DEFAULT_BOOTSTRAP` + `usableBootstrap` filtering; simultaneous skyloft↔castle HTTPS peers meshed both ways, zero errors. |
-| BUG-2 no Helia/bitswap seeding | ❌ **Open, untouched at d2bc14c.** Still P0. |
-| BUG-3 `:8453` WSS 502 bootstrap | ✅ Fixed (kept dropped). |
-| BUG-4 external HDR CDN | ✅ Fixed (verified zero external requests in all QA probes). |
-| BUG-5 FPS `Stats` overlay | ✅ Fixed. |
-| BUG-6 HUD overstates connectivity | ✅ Fixed (relay vs player split). |
-| BUG-7 Playwright decoupling / hygiene | ✅ Playwright decoupled. ⚠️ Gater/casts + camera framing remain (P3). |
-| BUG-8 player count stuck at 0 | ✅ **Fixed & verified:** cross-host pills read `P2P ONLINE · 1 player`; status `:1:1:1` (relay:players:topicPeers) agrees with `remote-count=1`. Single-peer correctly reads `1:0:1` / `0 players`. |
-| BUG-9 broken systemd snippet (`http://` API) | ✅ Snippet fixed in-tree (`IPFS_API=/dns4/127.0.0.1/tcp/5001`, checkout requirement documented). ⚠️ **Not yet installed on skyloft** (see residual below) — production still rides ad-hoc processes. |
+| BUG-1 cross-host HTTPS P2P (Mixed Content) | ✅ Still fixed — cross-host staggered mesh re-verified both ways this run. |
+| BUG-2 no Helia/bitswap seeding | ⚠️ **Wired but non-functional** — code exists, `seeded` never becomes true, `served` stays 0, no SW/verified-fetch fetch path, no HUD diagnostics. Downgraded from "absent" to "present but broken" — still P0. |
+| BUG-3 `:8453` WSS 502 bootstrap | ⚠️ **Regressed (drift):** addr back in `DEFAULT_BOOTSTRAP` (`netClient.ts:118`) despite comment "remains DROPPED" and absence from `bootstrap.json`. Remove or document. |
+| BUG-4 external HDR CDN | ✅ Fixed (kept). Zero external requests in all QA probes. |
+| BUG-5 FPS `Stats` overlay | ✅ Fixed (kept). |
+| BUG-6 HUD overstates connectivity | ✅ Fixed (kept) — except one pill read `webrtc` on a webtransport conn (investigate transportLabel/conn entries). |
+| BUG-7 camera/hygiene | ✅ Camera fixed & accepted (`latest.png`). ⚠️ Gater/casts/chunk warnings remain P3. |
+| BUG-8 player count | ⚠️ Mostly fixed cross-host (`1 player` correct), but same-host `remote-count=2` ghost/duplication (BUG-11) corrupts the count in the other direction. |
+| BUG-9 forwarder snippet | ✅ **Closed:** snippet fixed in-tree **and unit now installed on skyloft** (`enabled`/`active`, `pubsub/ls` shows both topics). No human action left. |
+| BUG-10 E2E flake (smoke radar/shell) | ✅ Smoke observer fix held (smoke passed full + isolated runs). ⚠️ New flakes are BUG-11 regressions, not BUG-10 — do not conflate. |
 
 ## Defects (exact repro, prioritized)
 
-### BUG-2 (P0, carried) — No IPFS-in-browser seeding: browsers never fetch-by-CID via libp2p nor seed/share blocks
-**Repro:** `grep -rni "helia|bitswap|verified-fetch" src/ package.json scripts/` → no hits. Gateway load is plain HTTPS from Kubo; the js-libp2p node enables no bitswap/Helia. Two browsers cannot seed blocks to each other; blocking the gateway origin leaves a fresh browser unable to boot.
-**Fix:** wire maintained Helia (`@helia/verified-fetch`/bitswap, `ipshipyard` service-worker gateway patterns) bootstrapped from skyloft multiaddrs, with diagnostics (CID, bitswap peers, blocks served). QA acceptance: fresh context boots with gateway origin blocked; blocks served to a second fresh peer. `ipfsVerified=false` until then.
-
-### BUG-10 (P1, new) — Builder E2E suite flaky: smoke radar visibility (5 s default) and p2p shell observation fail intermittently under load
-**Repro (QA run 1, full suite):**
-```
-nix develop --command bash -c 'npm run test:e2e'   # 2 passed, 2 failed, 1.5m
-smoke.spec.ts:32 expect(getByTestId('radar')).toBeVisible() — "hidden", page still "Loading 3D Scene…" (default 5s expect timeout vs slower scene load)
-p2p.spec.ts:73 expect(sawShell).resolves.toBe(true) — shell never observed in 10s window
-# prod-kubo specs (both) passed in the same run
-```
-Re-run of just `smoke+p2p`: 2/2 passed (59.9 s). Root cause class: hard-coded short waits/default expect timeouts racing software-WebGL scene load + short-lived shells when the preceding Kubo tests saturate CPU. The d2bc14c commit also notes an earlier 5 s-polling flake fixed by gating — same fragility family.
-**Fix:** give radar/scene assertions explicit generous timeouts (e.g. `toBeVisible({timeout: 30_000})` like canvas), wait for `shell-count` element + HUD ready before firing, and retry-fire (smoke already retries; p2p spec fires once). QA acceptance: 3 consecutive full-suite green runs.
-
-### BUG-9 residual (P1) — Forwarder snippet fixed but not installed; production P2P depends on ad-hoc shell processes
+### BUG-11 (P0, new regression from `8bcf3ff`) — Helia peerstore breaks simultaneous mesh: one-way/no mesh, `remote-count=2`, uncaught multibase pageerror
 **Repro:**
 ```bash
-curl -X POST http://127.0.0.1:5001/api/v0/pubsub/ls   # both topics ✅ — held by bare `ipfs pubsub sub …` PIDs since 23:00
-systemctl is-enabled tank2tank-pubsub-forward          # not-found
-test -d /var/lib/tank2tank                              # missing (snippet's required checkout)
+nix develop --command bash -c 'npm run test:e2e'
+# 2/4: p2p.spec webrtc poll timeout 120s; HTTPS-origin remote B=0 @90s
+nix develop --command bash -c 'npx playwright test tests/p2p.spec.ts'        # remote=0 @60s
+nix develop --command bash -c 'npx playwright test tests/prod-kubo.spec.ts'  # BOTH: remote-count=2 != 1
+# QA gateway probe (2 simultaneous peers, https://skyloft…:8452/ipfs/bafybeib7y…/):
+#   A: remote=1 @~81s, status online:2:webtransport,circuit-relay:…:1:1:1:0:0:15
+#   B: remote=0 @100s, status online:1:webtransport:…:1:0:0:0:0:16
+#   BOTH pageerror: Unable to decode multibase string "bagqbeabhnb2hi4dthixs643lpfwg6ztufz2gc2lmmi3dqnzumixhi4zonzsxiorygq2tely", base58btc decoder only supports inputs prefixed with z
+# Cross-host staggered start WORKS (sky remote=1 @24s, castle remote=1 @16s) -> start-up race, not transport.
 ```
-Snippet fix itself verified in-tree (`docs/nixos-pubsub-forward.snippet.nix` now multiaddr form). But until the human clones to `/var/lib/tank2tank`, applies the snippet and `nixos-rebuild switch`, a reboot (or killing those shells) silently regresses production mesh to `remote=0` (the `8ab049d` failure). **Fix:** human applies snippet (see humanRequests); builder consider promoting `test-relay.mjs` as the maintained relay service + healthcheck on `pubsub/ls`.
+**Likely root cause:** Helia-light persists peerstore to IDB; on reload peers reappear in CID multibase form (`bagqbe…` = base32 CID encoding of the same PeerID). Gossipsub v17 / identify call `peerIdFromString` without a multi-decoder and throw uncaught; mesh formation and roster keying (`RemoteWorld` keyed by raw string) then diverge (one-way mesh, duplicate `remote-count=2`). The `tagMeshPeers:false` + base58btc-get workarounds in `netClient.ts` treat symptoms in two call sites only.
+**Fix (upstream-shaped, no patching js-libp2p):** normalize PeerIDs at every boundary — decode with a decoder accepting base58btc + base32/CID forms, or (cleaner) don't persist the gameplay peerstore to IDB (Helia light with in-memory peerstore; persistence buys nothing for a session-scoped game node), and key `RemoteWorld`/roster by canonical `peerId.toString()` base58 form. Add a regression E2E: two simultaneous gateway peers → both `remote=1`, zero pageerrors, run 3×. QA acceptance: full E2E 4/4 three consecutive runs **and** QA simultaneous-gateway probe both-ways `remote=1` with zero pageerrors.
 
-### BUG-7 (P3, carried remnants) — Hygiene/visual polish
-- Allow-all `connectionGater` + `as never`/`as unknown` casts in `netClient.ts` — documented deliberate; narrow before public release.
-- Camera near-top-down vs reference elevated iso: wheels/treads/tread-marks illegible at play zoom (`latest.png` vs `tank-closeup.jpg`); grid lines bluer/heavier than reference. Consider lower/farther camera or default zoom-in.
-- Vite chunk warnings + 26 `npm audit` vulns; headless SwiftShader FPS not representative.
+### BUG-2 (P0, carried — now "wired but never completes") — Browsers fetch some blocks but never seed/serve; no Bitswap fetch path; no HUD diagnostics
+**Repro:** load `https://skyloft.tailb6874b.ts.net:8452/ipfs/bafybeib7ya7z3syzp4ncbjclf6q36rdhrspl4fypfvwq67fq57yr4soiae/` in a fresh context, join arena, wait ≥60 s, read hidden `p2p-status`: trailing fields `{seeded}:{served}:{fetched}` = `0:0:15` (skyloft A/B, castle single, cross-host both — every run). `seedCurrentPage` (`ipfsSeed.ts:148`) fire-and-forget walk never sets `stats.seeded`; all errors swallowed. No `@helia/verified-fetch`/service worker exists (`grep serviceWorker src/` = no hits), so the bundle still arrives via Kubo's HTTP gateway — blocking the gateway origin leaves a fresh browser unable to boot (verify after fix). `Hud.tsx` pill shows no CID/seeded/bytes.
+**Fix:** make seeding finish and fail loudly in diagnostics: await/log walk completion, surface CID + seeded + blocks/bytes served in the visible pill (not just hidden span), keep status polling alive while seeding. Then add the maintained `@helia/verified-fetch` (or `@ipfs-shipyard/service-worker-gateway`) path so a second fresh peer can fetch blocks from the first over Bitswap with the gateway blocked. QA acceptance: peer A `seeded=1`; peer B (fresh context, gateway origin blocked) boots from A/Kubo Bitswap and A records `blocksServed>0` (real Bitswap-outbound count, not any blockstore `get`).
+
+### BUG-12 (P1, new) — Direct browser↔browser WebRTC upgrade unproven; ICE console errors
+**Repro:** `p2p.spec.ts:88-90` poll for `webrtc` in either peer's transports timed out (120 s, full-suite run). QA gateway 100 s probe: transports stayed `webtransport` (+`circuit-relay` on A), never `webrtc`. Castle cross-host pill showed `webrtc` once on a webtransport connection — contradictory; `transportLabel` (`netClient.ts:181`) and/or stale connection entries need instrumentation. Gateway probes also log ICE errors mentioning `iceServers` (check the `{urls}` shape passed to `webRTC({rtcConfiguration})` at `netClient.ts:394` vs what `@libp2p/webrtc@8` expects in headless Chromium).
+**Fix:** fix ICE config if malformed; emit upgrade attempt/outcome into `status.error` (already partially done — surface it in test output); prove with `p2p.spec` (local relay) **and** a two-peer gateway/Kubo run where at least the dialer shows a live `/webrtc` connection while gossip still flows. Directive P0-3 stays open until then.
+
+### BUG-13 (P2, new minors) — Gateway-origin console noise + bootstrap drift
+- Every gateway peer: console 404 (`/favicon.ico` — confirm `public/` has none; `dist` has no favicon link target) and 400s, plus `./bootstrap.json`/`../bootstrap.json` 404 probes (`fetchDynamicBootstrap` — expected fallbacks, but they pollute console on gateway origins; suppress via `console` filtering is not available — consider caching negative result or only probing when served from root). Local-preview smoke is clean, so "zero console errors" claims must be scoped per-origin.
+- `:8453` WSS addr in `DEFAULT_BOOTSTRAP` contradicts its own comment and `docs/deploy/bootstrap.json` (sub-agent audit). Pick one source of truth.
+- `bootstrap.json` has no `cid` field (its notes say to update it) and no IPNS name; pin.sh doesn't update it. Minor release hygiene.
+
+### BUG-7 residual (P3) — Hygiene
+Allow-all `connectionGater` + `as never` casts (documented deliberate); Vite chunk warnings (consider splitting rapier/three further or `chunkSizeWarningLimit`); 26 `npm audit` vulns (informational, unchanged); long-drive maze soak + real-GPU FPS still not done.
 
 ## What IS solid (keep)
-HTTPS-origin cross-host WebTransport mesh through real Kubo (root cause + upstream fix correct, QA-reproduced simultaneously on two machines); honest relay/player/topic status (BUG-8 fixed, pill agrees with roster); bundled-environment zero-external-fetch builds; snippet multiaddr fix; deterministic maze (identical across hosts in screenshots) + swept combat + pure protocol/interpolation with 30 unit tests; IPFS pin current with hashes matching fresh build; upstream js-libp2p stack, no forks/patches.
+Camera/visual fidelity (BUG-7) now matches the reference directionally; deterministic maze identical across hosts in screenshots; cross-host staggered WebTransport mesh through real Kubo still works both ways; forwarder unit installed and healthy; Helia/Bitswap uses maintained upstream libs with exact pins and a shared node (architecture right, completion/polish missing); honest relay/player status in the common case; bundled-environment zero-external-fetch builds; IPFS pin current and hash-identical to fresh `ead27dc` build.
 
 ## Prioritized Fixes for the Builder
-1. **P0 / BUG-2:** Helia/bitswap in-browser seeding with diagnostics; QA re-test with gateway blocked. This is now the sole P0 blocker to PASS.
-2. **P1 / BUG-10:** De-flake E2E (explicit timeouts, wait-for-ready, retry-fire in p2p spec); require 3 consecutive green full runs.
-3. **P1 / BUG-9 residual:** (builder) consider promoted relay service + `pubsub/ls` healthcheck; (human) install fixed snippet — see humanRequests.
-4. **P3 / BUG-7:** Narrow connection gater/casts; camera/framing closer to reference; chunk splitting; real-GPU FPS; long-drive maze soak.
+1. **P0 / BUG-11:** Fix Helia-peerstore multibase poisoning (canonicalize PeerIDs everywhere or non-persistent peerstore; dedupe roster by canonical ID). Gate: full E2E 4/4 ×3 consecutive + QA simultaneous-gateway both-ways probe, zero pageerrors.
+2. **P0 / BUG-2:** Finish seeding (seeded=true, real served counter, visible HUD diagnostics) + verified-fetch/SW fetch path. Gate: gateway-blocked fresh peer boots via Bitswap; first peer records served>0.
+3. **P1 / BUG-12:** Prove direct WebRTC upgrade (fix ICE errors, instrument `transportLabel`); gate: `p2p.spec` webrtc poll + a Kubo-topology run showing live `/webrtc`.
+4. **P2 / BUG-13:** Favicon/bootstrap-probe console noise; `:8453` single source of truth; `bootstrap.json` cid field.
+5. **P3 / residual:** Narrow gater/casts, chunk splitting, long-drive soak, real-GPU check.
 
 ## Repro summary (commands used)
 ```bash
-git rev-parse HEAD  # d2bc14c…
-nix develop --command bash -c 'npm ci --prefer-offline && npm run build && npm run lint && npm run test'  # PASS, 30/30 unit
-nix develop --command bash -c 'npm run test:e2e'   # run1: 2/4 (prod-kubo×2 PASS; smoke radar-hidden + p2p shell FAIL) — BUG-10
-nix develop --command bash -c 'npx playwright test tests/smoke.spec.ts tests/p2p.spec.ts'  # re-run: 2/2 PASS 59.9s
-# QA single local preview: online:1:webtransport:…:1:0:1, shellSeen=true, zero errs/ext → latest.png
-# QA gateway single (pinned CID, HTTPS :8452): online:1:webtransport, shellSeen=true, zero errs/ext → gateway-d2bc.png
-# QA cross-host simultaneous (pinned CID, HTTPS :8452 both):
-#   skyloft SkyA: remote=1 @~23s, status …:1:1:1 → cross-skyA-d2bc.png
-#   hyrulecastle CastleQa: remote=1 @first poll, status …:1:1:1 → cross-castle-d2bc.png (copied off castle, castle temp cleaned)
-#   both: scoreboard mutual names, P2P ONLINE · 1 player, identical maze, zero errs/ext
-curl -X POST http://127.0.0.1:5001/api/v0/id          # Kubo 0.43.2 online, webtransport addr advertised
-curl -X POST http://127.0.0.1:5001/api/v0/pubsub/ls   # tank2tank/v1 + discovery ✅ (ad-hoc subs since 23:00; unit not-found)
-curl -X POST "http://127.0.0.1:5001/api/v0/pin/ls?arg=bafybeigb4rcqgwhylwglqstnu35zw5evm74sscbibwflt7zebmanz2i6za"  # recursive ✅, hashes == fresh dist
-grep -rni "helia\|bitswap" src/ package.json         # (no hits → BUG-2)
-ssh yeshey@hyrulecastle  # x86_64, nix 2.34.9; gw :8452 200; probe ran in prior /tmp/qa-hyrule/repo (old commit, remote CID page), temp files removed
+git rev-parse HEAD  # ead27dcb1a283f6ac13a128ec7e1f088c9cff042
+nix develop --command bash -c 'npm ci --prefer-offline --no-audit --no-fund && npm run build && npm run lint && npm run test'
+#   build+lint PASS, unit 33/33; dist hashes == pinned CID bafybeib7ya7z3syzp4ncbjclf6q36rdhrspl4fypfvwq67fq57yr4soiae
+nix develop --command bash -c 'npm run test:e2e'   # 2/4 (smoke+prod-WS PASS; p2p webrtc timeout, HTTPS remote=0) — BUG-11/12
+nix develop --command bash -c 'npx playwright test tests/p2p.spec.ts'        # FAIL remote=0 @60s
+nix develop --command bash -c 'npx playwright test tests/prod-kubo.spec.ts'  # FAIL BOTH remote-count=2
+# QA gateway simultaneous 2-peer probe (pinned CID, HTTPS :8452):
+#   A remote=1 @81s / B remote=0 @100s; both bagqbe… pageerror; seeded=0 served=0 fetched=15/16 → gw-ead27dc-a/b.png
+# QA castle single (gateway): online webtransport, shellSeen, same pageerror, seeded=0 → xcast-single-ead27dc.png
+# QA cross-host staggered simultaneous (pinned CID, HTTPS both):
+#   sky QaSkyX remote=1 @24s …:1:0:1:0:0:3 → xhost-sky-ead27dc.png
+#   castle QaCastleX remote=1 @16s …:1:1:1:0:0:3 → xhost-castle-ead27dc.png (copied off castle; castle probes/files cleaned)
+#   both: mutual scoreboard names, P2P ONLINE · 1 player, identical maze, shellSeen, zero external reqs
+#   both still: bagqbe… pageerror, seeded=0 served=0, console 404/400
+curl -X POST http://127.0.0.1:5001/api/v0/id          # Kubo 0.43.2, certhashes match DEFAULT_BOOTSTRAP
+curl -X POST http://127.0.0.1:5001/api/v0/pubsub/ls   # tank2tank/v1 + discovery ✅
+curl -X POST "http://127.0.0.1:5001/api/v0/pin/ls?arg=bafybeib7ya7z3syzp4ncbjclf6q36rdhrspl4fypfvwq67fq57yr4soiae&type=recursive"  # ✅
+systemctl is-enabled tank2tank-pubsub-forward  # enabled ✅ (BUG-9 host residual closed)
+systemctl is-active  tank2tank-pubsub-forward  # active ✅
+grep -rni "serviceWorker|verified-fetch" src/    # (no hits → no SW fetch path, BUG-2)
+ssh yeshey@hyrulecastle  # x86_64, nix 2.34.9; gw :8452 200 (0.06s); probes cleaned from /tmp/qa-hyrule/repo
 ```
 
+## Screenshots
+- `docs/screenshots/latest.png` — local preview smoke at `ead27dc` (camera/BUG-7 evidence).
+- `docs/screenshots/gw-ead27dc-a.png` / `gw-ead27dc-b.png` — simultaneous gateway pair: one-way mesh (BUG-11).
+- `docs/screenshots/xhost-sky-ead27dc.png` / `xhost-castle-ead27dc.png` — cross-host staggered mesh, identical maze.
+- `docs/screenshots/xcast-single-ead27dc.png` — castle single gateway peer.
+
 ## Human requests
-- **NixOS (skyloft) — install the now-fixed pubsub-forwarder snippet (BUG-9 residual):** clone/update repo at `/var/lib/tank2tank`, apply `docs/nixos-pubsub-forward.snippet.nix` (now `IPFS_API=/dns4/127.0.0.1/tcp/5001`), `nixos-rebuild switch`, verify `systemctl is-active tank2tank-pubsub-forward` and `curl -X POST :5001/api/v0/pubsub/ls` lists both topics after reboot. Currently the unit does not exist (`not-found`), `/var/lib/tank2tank` is missing, and mesh depends on two ad-hoc `ipfs pubsub sub` processes started 23:00 — safe to kill once the unit is active. No other host change needed for BUG-1: WebTransport bootstrap works with current Kubo config, no WSS proxy required.
-- No secrets/self-host changes otherwise requested.
+- None for host/NixOS changes: the pubsub-forwarder unit is installed and healthy; WebTransport bootstrap needs no new ports. (No secrets requested.)
+- Optional operational note (no action needed now): Kubo WebTransport certhashes rotate ~14-day; `fetchDynamicBootstrap` exists but `docs/deploy/bootstrap.json` (live `:8451` copy) must be regenerated on rotation — builder owns this in BUG-13.

@@ -14,7 +14,7 @@ import {
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
-  TURRET_WIDTH_FACTOR, TURRET_DEPTH_FACTOR, TREAD_CENTER_INSET, TREAD_Y_DROP,
+  TURRET_WIDTH_FACTOR, TURRET_DEPTH_FACTOR, TREAD_CENTER_INSET, TREAD_Y_DROP, TURRET_VISUAL_SCALE_Y,
 } from '../../constants';
 
 interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
@@ -67,8 +67,12 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
         </group>
       ))}
 
-      {/* Turret + barrel with hollow muzzle */}
+      {/* Turret + barrel with hollow muzzle. Inner group squashes Y
+          (TURRET_VISUAL_SCALE_Y) so the turret reads as a low wide dome
+          like the reference; the outer group keeps the physics turret
+          transform, so muzzle/aim math is untouched. */}
       <group ref={turretRef} position={[0, TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET]}>
+       <group scale={[1, TURRET_VISUAL_SCALE_Y, 1]}>
         <RoundedBox
           args={[TURRET_RADIUS * TURRET_WIDTH_FACTOR, TURRET_HEIGHT, TURRET_RADIUS * TURRET_DEPTH_FACTOR]}
           radius={TURRET_EDGE_RADIUS} smoothness={TURRET_SMOOTHNESS}
@@ -89,6 +93,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
           <meshBasicMaterial color={MUZZLE_BORE_COLOR} />
         </mesh>
         <group ref={muzzleRef ?? undefined} position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET - BARREL_LENGTH / 2]} />
+       </group>
       </group>
       {props.children}
     </group>

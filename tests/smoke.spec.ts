@@ -308,8 +308,8 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     Math.abs(sunRig!.targetPosition[0]) > 3 || Math.abs(sunRig!.targetPosition[2]) > 3,
     `sun rig target still at spawn: ${JSON.stringify(sunRig)}`,
   ).toBe(true);
-  expect(sunRig!.lightPosition[0] - sunRig!.targetPosition[0]).toBe(10); // SUN_OFFSET.x
-  expect(sunRig!.lightPosition[2] - sunRig!.targetPosition[2]).toBe(6); // SUN_OFFSET.z
+  expect(sunRig!.lightPosition[0] - sunRig!.targetPosition[0]).toBe(12); // SUN_OFFSET.x (#29953659 reference sun)
+  expect(sunRig!.lightPosition[2] - sunRig!.targetPosition[2]).toBe(4); // SUN_OFFSET.z
 
   // Stale-key fail-safe (#29953591): a keyup lost to blur must not
   // leave the tank pinned at full throttle. Hold W, let it move off

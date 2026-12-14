@@ -20,50 +20,50 @@ export const RAYCAST_PLANE_SIDE_LENGTH = 10000; // e.g., 10km, can be same or la
 // screenshot, hence 8. Kept as literals here (not an
 // import of CELL) so constants stays dependency-free; the unit test
 // pins the 8-tiles-per-cell relationship against maze.CELL directly.
-export const GRID_MINOR_SIZE = 0.75; // world units between fine floor-tile lines
+export const GRID_MINOR_SIZE = 0.5; // world units between fine floor-tile lines (12 per 6u cell — reference diamond tiles)
 export const GRID_MAJOR_SIZE = 6; // world units between major lines (= one maze cell)
-export const GRID_COLOR = 0xd3d8de; // faint light-gray (QA BUG-7)
+export const GRID_COLOR = 0xc9d1db; // thin mid-light-grey tile lines (reference diamond grid)
 export const GRID_FADE_DISTANCE = 140; // shader fade-to-transparent range
 
 // =====================================================================
 // Tank Visual Dimensions
 // =====================================================================
 // ... (rest of your existing constants) ...
-export const BODY_WIDTH = 1.5;
-export const BODY_HEIGHT = 0.6; // Keep base height
-export const BODY_DEPTH = 2.2;
-export const BODY_EDGE_RADIUS = 0.15; // Added: How much to round the body edges
+export const BODY_WIDTH = 1.62;
+export const BODY_HEIGHT = 0.62; // Keep base height
+export const BODY_DEPTH = 2.05;
+export const BODY_EDGE_RADIUS = 0.22; // chunky toy fillet (reference hull)
 export const BODY_SMOOTHNESS = 4;
 /** Sky-blue local-player hull colour (reference) — single source for
  *  Tank/TankModel defaults and the HUD HP bar (was a dead export while
  *  all three hardcoded '#5dade2'; #29953622 Lane 1). */
-export const TANK_HULL_COLOR = '#5dade2';
+export const TANK_HULL_COLOR = '#1e88e5';
 
 export const TURRET_RADIUS = 0.5;
-export const TURRET_HEIGHT = 0.5;
+export const TURRET_HEIGHT = 0.55;
 
 // --- Barrel Changes ---
 /** Dark barrel steel + near-black muzzle bore (TankModel; was private
  *  literals bypassing constants — single-sourced #29953623 Lane 1). */
 export const BARREL_COLOR = '#3c434c';
 export const MUZZLE_BORE_COLOR = '#0b0d10';
-export const BARREL_RADIUS = 0.11;
-export const BARREL_LENGTH = 0.95;
-export const BARREL_EMBED_DEPTH = 0.12; // barrel rear sinks this far into the turret box
+export const BARREL_RADIUS = 0.16;
+export const BARREL_LENGTH = 0.78;
+export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box
 export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH);
 
 // --- Wheel Dimensions (New) ---
-export const WHEEL_RADIUS = 0.25;
+export const WHEEL_RADIUS = 0.24;
 export const WHEEL_THICKNESS = 0.15; // How wide the wheel is
 // 5 road wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
 // (the old unused spacing export was deleted — the array is the
 // geometry source TankModel consumes, #29953622 Lane 1).
-export const WHEEL_ZS = [-0.82, -0.41, 0, 0.41, 0.82];
+export const WHEEL_ZS = [-0.8, -0.4, 0, 0.4, 0.8];
 export const WHEEL_Y_OFFSET = -(BODY_HEIGHT / 2) + WHEEL_RADIUS * 0.8; // Position wheels slightly below the body center
 export const WHEEL_X_OFFSET = BODY_WIDTH / 2; // Position wheels at the edge of the body width
 export const TREAD_LENGTH = 1.95;
-export const TREAD_HEIGHT = 0.42;
-export const TREAD_THICKNESS = 0.3;
+export const TREAD_HEIGHT = 0.52;
+export const TREAD_THICKNESS = 0.36;
 export const TREAD_CENTER_INSET = 0.04; // tread/wheel centre sits this far in from the hull-half edge
 // Road-wheel legibility (QA P3 @0c27431: "charcoal treads read as solid
 // slab — 5 wheels not discernible at gameplay zoom"). In the reference
@@ -74,12 +74,12 @@ export const TREAD_CENTER_INSET = 0.04; // tread/wheel centre sits this far in f
 // by unit test). Hub thickness > wheel thickness so the cap protrudes
 // past the wheel's outer face and stays visible head-on (45° view).
 export const TREAD_COLOR = '#2b2f36';
-export const WHEEL_COLOR = '#c9ced6';
+export const WHEEL_COLOR = '#e8ecf0';
 export const WHEEL_HUB_COLOR = '#3a4048';
 export const WHEEL_HUB_RADIUS = WHEEL_RADIUS * 0.45;
 export const WHEEL_HUB_PROTRUSION = 0.04; // hub cap stands this proud of the wheel disc face
 export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION;
-export const PLAYER_COLORS = ['#5dade2', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3'];
+export const PLAYER_COLORS = ['#1e88e5', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3'];
 
 // --- Combat ---
 export const MAX_HP = 100;
@@ -204,25 +204,25 @@ export const SHELL_EMISSIVE_INTENSITY = 0.7;
 export const SHELL_ROUGHNESS = 0.4;
 export const WALL_METALNESS = 0.05;
 export const WALL_ROUGHNESS = 0.85;
-export const WALL_SMOOTHNESS = 3;
+export const WALL_SMOOTHNESS = 2;
 export const HULL_METALNESS = 0.15;
 export const HULL_ROUGHNESS = 0.55;
 export const TREAD_METALNESS = 0.1;
 export const TREAD_ROUGHNESS = 0.9;
-export const TREAD_EDGE_RADIUS = 0.12;
+export const TREAD_EDGE_RADIUS = 0.16;
 export const TREAD_SMOOTHNESS = 3;
-export const WHEEL_SEGMENTS = 20;
+export const WHEEL_SEGMENTS = 16;
 export const WHEEL_METALNESS = 0.3;
 export const WHEEL_ROUGHNESS = 0.6;
-export const WHEEL_HUB_SEGMENTS = 16;
+export const WHEEL_HUB_SEGMENTS = 12;
 export const WHEEL_HUB_METALNESS = 0.3;
 export const WHEEL_HUB_ROUGHNESS = 0.6;
-export const TURRET_EDGE_RADIUS = 0.18;
+export const TURRET_EDGE_RADIUS = 0.24;
 export const TURRET_SMOOTHNESS = 4;
 export const TURRET_METALNESS = 0.2;
 export const TURRET_ROUGHNESS = 0.5;
-export const BARREL_END_RADIUS_FACTOR = 1.15;
-export const BARREL_SEGMENTS = 20;
+export const BARREL_END_RADIUS_FACTOR = 1.25;
+export const BARREL_SEGMENTS = 16;
 export const BARREL_METALNESS = 0.55;
 export const BARREL_ROUGHNESS = 0.4;
 export const BARREL_Y_OFFSET = 0.03;
@@ -240,8 +240,13 @@ export const MUZZLE_BORE_INSET = 0.005;
 // drift the physics spawn from the kinematic remote height. Gravity
 // [0,-9.81,0] stays inline in GameScene deliberately (documented physical
 // constant, not a restated game-tuning value).
-export const TURRET_WIDTH_FACTOR = 1.7;
-export const TURRET_DEPTH_FACTOR = 2.1;
+export const TURRET_WIDTH_FACTOR = 1.95;
+export const TURRET_DEPTH_FACTOR = 2.3;
+/** Turret dome squat (#29953659 Lane 1): the reference turret reads as a
+ *  low wide dome, not a tall box — presentation scale applied to a
+ *  dedicated inner group in TankModel (the physics-sized outer turret
+ *  box stays put, so aiming/muzzle math is untouched). */
+export const TURRET_VISUAL_SCALE_Y = 0.82;
 export const TANK_COLLIDER_HALF_WIDTH_PAD = 0.12;
 export const TANK_BODY_MASS = 50;
 export const TANK_LINEAR_DAMPING = 0.5;
@@ -719,7 +724,15 @@ export function cameraOffsetForAspect(aspectRatio: number): THREE.Vector3 {
 }
 // Tank readability proxy for framing math (the convention the shipped
 // framing test already used): hull length + turret-to-muzzle stack.
-export const TANK_FRAMING_HEIGHT = BODY_DEPTH + BODY_HEIGHT + TURRET_HEIGHT; // 2.2 + 0.6 + 0.5 = 3.3u
+export const TANK_FRAMING_HEIGHT = BODY_DEPTH + BODY_HEIGHT + TURRET_HEIGHT;
+
+/** Adaptive device-pixel-ratio cap for the Canvas (#29953659 Lane 1): the
+ *  old [1,2] rendered up to 4x the pixels on retina/4K panels — the top
+ *  suspect in the human 'very slow/laggy' report. 1.5 keeps the
+ *  reference-look crispness while cutting fragment cost ~44% at the cap;
+ *  the floor stays 1 so low-end GPUs never upscale. */
+export const CANVAS_DPR_MAX = 1.5;
+export const CANVAS_DPR: [number, number] = [1, CANVAS_DPR_MAX];
 /** Tank height as a fraction of the visible vertical span at the tank
  *  for a camera `offset` at `fovDegrees` — the reference's ~8-10%
  *  readability band, usable at any aspect via cameraOffsetForAspect. */
@@ -768,14 +781,14 @@ export function dampingFactor(ratePerSecond: number, deltaSeconds: number): numb
 // dozen units out silently loses every wall/tank shadow (reference demands
 // soft studio shadows everywhere). The rig snaps to a 1u grid so the shadow
 // map does not shimmer/crawl as the tank moves smoothly.
-export const SUN_OFFSET: [number, number, number] = [10, 18, 6];
+export const SUN_OFFSET: [number, number, number] = [12, 20, 4];
 /** First-frame sun placement in `SceneSetup` (byte-identical to the
  *  former private `[10, 18, 6]` restatement — the constant matches
  *  `SUN_OFFSET` at spawn (0,0), so the rig's first snap is a no-op and
  *  a `SUN_OFFSET` re-tune cannot drift the initial light away from it). */
 export const SUN_INITIAL_POSITION = SUN_OFFSET;
-export const SUN_LIGHT_INTENSITY = 2.2;
-export const AMBIENT_LIGHT_INTENSITY = 1;
+export const SUN_LIGHT_INTENSITY = 2.6;
+export const AMBIENT_LIGHT_INTENSITY = 0.7;
 export const SUN_SHADOW_MAP_SIZE = 2048;
 export const SUN_SHADOW_BIAS = -0.0004;
 /** Blur passed to `pmrem.fromScene(new RoomEnvironment(), blur)` when
@@ -1052,7 +1065,7 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // that, but QA @002970d still read the walls pale/slab-like vs the
 // reference's mid-grey — #9aa3ae darkens one step (wider white/grid gaps
 // pinned by unit test in constants.test.ts) while staying light.
-export const WALL_COLOR = '#9aa3ae';
+export const WALL_COLOR = '#8b95a3';
 
 /** Corner radius cap for maze walls (world units). QA P3 @002970d: the old
  *  hardcoded 0.32 in RoundedWall read slab-like / squarer than the reference's
@@ -1060,7 +1073,7 @@ export const WALL_COLOR = '#9aa3ae';
  *  ~39% of thickness (and below the 0.7 half-thickness a RoundedBox allows),
  *  so walls get a visibly rounded top/end profile without becoming capsules.
  *  Single-sourced here like WALL_COLOR so the look is unit-pinnable. */
-export const WALL_CORNER_RADIUS = 0.55;
+export const WALL_CORNER_RADIUS = 0.28;
 
 /** PRESENTATION height of rendered maze walls (world units). QA P3
  *  @002970d (screenshot vs docs/reference/arena-view.jpg): the walls
@@ -1079,7 +1092,7 @@ export const WALL_CORNER_RADIUS = 0.55;
  *  still stop exactly at the visible wall footprint and the maze
  *  stays honest. Taller than the 2.2u generator box is safe: nothing
  *  flies over walls, and the extra height only reads as mass. */
-export const WALL_PRESENTATION_HEIGHT = 3.2;
+export const WALL_PRESENTATION_HEIGHT = 2.1;
 
 /** Rendered size for a generator wall `size` [sx, sy, sz]: footprint
  *  unchanged, height replaced by WALL_PRESENTATION_HEIGHT. Pure — any
@@ -1116,7 +1129,7 @@ export const MINIMAP_VIEW_RANGE_RADIUS = 55; // Radar range in world units
 // #c9ced6 on a white disc washed out). Wall grey now sits well below the
 // white background (pinned by unit test) so the maze reads on the radar;
 // background keeps the near-white disc look the hardcoded fill already had.
-export const MINIMAP_PLAYER_DOT_COLOR = '#5dade2';
+export const MINIMAP_PLAYER_DOT_COLOR = '#1e88e5';
 export const MINIMAP_PLAYER_DOT_SIZE_PX = 10; // centre-dot diameter (radius 5, as before)
 export const MINIMAP_WALL_DOT_COLOR = '#788597'; // mid grey walls on the white radar disc
 export const MINIMAP_WALL_DOT_MIN_SIZE_PX = 3;

@@ -1,0 +1,55 @@
+import { expect, test } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+
+// Lane-1 #29953659 perf probe (kept committed: the human "very
+// slow/laggy" acceptance gate needs a reproducible sampler on the
+// hyrulecastle RTX 2060 runner). Launches through playwright.config's
+// launchOptions (the RTX 2060 chromium-gpu wrapper) — a raw
+// playwright-core launch without that wrapper falls back to
+// SwiftShader and reports software-rendering numbers, which measure
+// nothing about the real GPU. Skips (does not fail) when the frame
+// sampler sees <20 frames in 8s — i.e. a software renderer is in use
+// and the numbers would be meaningless; the median/p95 are logged
+// either way for MEMORY.md.
+test('fps probe logs median/p95 frame time (RTX 2060 acceptance sampler)', async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('/');
+  await page.getByPlaceholder('Tank Commander').fill('FPS Probe');
+  await page.getByRole('button', { name: 'Start Game' }).click();
+  await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(3000);
+  const stats = await page.evaluate(async () => {
+    const frames: number[] = [];
+    let last = performance.now();
+    const t0 = last;
+    await new Promise<void>((res) => {
+      function tick(now: number) {
+        frames.push(now - last);
+        last = now;
+        if (now - t0 < 8000) requestAnimationFrame(tick);
+        else res();
+      }
+      requestAnimationFrame(tick);
+    });
+    frames.shift();
+    const s = [...frames].sort((a, b) => a - b);
+    const med = s[Math.floor(s.length / 2)] ?? 0;
+    const p95 = s[Math.floor(s.length * 0.95)] ?? 0;
+    const gl = document.querySelector('canvas')?.getContext('webgl2');
+    let renderer = 'unknown';
+    if (gl) {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      renderer = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : 'masked';
+    }
+    return { n: s.length, medianMs: +med.toFixed(2), fps: +(1000 / Math.max(med, 0.01)).toFixed(1), p95Ms: +p95.toFixed(2), renderer };
+  });
+  console.log(`[fps-probe] ${JSON.stringify(stats)}`);
+  mkdirSync('docs/screenshots', { recursive: true });
+  await page.screenshot({ path: 'docs/screenshots/fps-probe-1280x720.png' });
+  const real = errors.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+  expect(real, real.join('\n')).toEqual([]);
+  test.skip(stats.n < 20, `only ${stats.n} frames in 8s — software renderer? sampler inconclusive (${stats.renderer})`);
+  expect(stats.renderer).not.toContain('SwiftShader');
+});

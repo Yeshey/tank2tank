@@ -151,7 +151,7 @@ import {
   SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, WALL_METALNESS, WALL_ROUGHNESS, WALL_SMOOTHNESS,
   HULL_METALNESS, HULL_ROUGHNESS, TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_EDGE_RADIUS, TREAD_SMOOTHNESS,
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
-  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS,
+  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, TURRET_VISUAL_SCALE_Y,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
   STATE_PUBLISH_INTERVAL_MS,
@@ -345,7 +345,7 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     for (const bad of [0, -1, NaN, Infinity, -Infinity]) {
       expect(cameraPullbackForAspect(bad)).toBe(1);
     }
-    expect(TANK_FRAMING_HEIGHT).toBeCloseTo(3.3, 5);
+    expect(TANK_FRAMING_HEIGHT).toBeCloseTo(BODY_DEPTH + BODY_HEIGHT + TURRET_HEIGHT, 12); // remodel (#29953659): 2.05+0.62+0.55
     // Sun box follows the pulled offset so portrait shadows cover the
     // widened footprint (half-extents from the pulled offset, +5 margin).
     const { horizontal: ph, groundVertical: pv } = cameraViewHalfExtents(portrait, off);
@@ -1639,8 +1639,8 @@ describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
     // (1.5u) read coarser than the reference's dense fine tiles — the
     // whole frame showed only a handful of crossing lines. 8 tiles.
     expect(GRID_MAJOR_SIZE).toBe(CELL);
-    expect(GRID_MINOR_SIZE).toBe(CELL / 8);
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(8);
+    expect(GRID_MINOR_SIZE).toBeCloseTo(CELL / 12);
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(12);
     expect(GRID_MINOR_SIZE).toBeLessThan(CELL / 4); // finer than the 1.5u QA nit
   });
   it('InfiniteGridHelper carries the configured sizes/colour/fade', () => {
@@ -1709,10 +1709,10 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
     // chunky rounded walls washed into the floor at overview zoom. Pin the
     // reference ordering floor(white) > grid > walls with a wide gap.
     const wall = luminance(WALL_COLOR);
-    const grid = luminance('#d3d8de');
+    const grid = luminance('#c9d1db');
     expect(1 - wall).toBeGreaterThan(0.35); // vs white clear colour (QA @002970d: still pale)
     expect(grid - wall).toBeGreaterThan(0.2); // walls darker than grid lines
-    expect(WALL_COLOR).toBe('#9aa3ae');
+    expect(WALL_COLOR).toBe('#8b95a3');
     expect(wall).toBeLessThan(luminance('#adb4be')); // one step darker than the pre-002970d grey
   });
 });
@@ -1732,7 +1732,7 @@ describe('radar palette wired + walls contrast on the white disc (QA P3 @002970d
   it('player dot + border are the near-black/blue accents, wired sizes positive', () => {
     expect(MINIMAP_PLAYER_DOT_SIZE_PX).toBe(10); // radius 5, as hardcoded before
     expect(MINIMAP_WALL_DOT_MIN_SIZE_PX).toBeGreaterThanOrEqual(2);
-    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#5dade2');
+    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#1e88e5');
     expect(MINIMAP_BACKGROUND_COLOR).toContain('255,255,255');
     for (const c of [MINIMAP_BORDER_COLOR, MINIMAP_RING_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_DEAD_BLIP_COLOR]) {
       expect(c).toMatch(/^#|^rgba?\(/);
@@ -1816,8 +1816,8 @@ describe('quieter nameplates (QA P3 @ca83ceb)', () => {
 describe('rounded maze wall corners (QA P3 @002970d: slab-like at radius 0.32)', () => {
   it('canonical wall gets the chunky bullnose cap, not the squarer old 0.32', () => {
     // lane-owned maze geometry: CELL-tall runs, WALL_THICKNESS thick, WALL_HEIGHT tall
-    expect(WALL_CORNER_RADIUS).toBe(0.55);
-    expect(WALL_CORNER_RADIUS).toBeGreaterThan(0.32); // the old hardcoded slab radius
+    expect(WALL_CORNER_RADIUS).toBe(0.28);
+    expect(WALL_CORNER_RADIUS).toBeLessThan(0.32); // slim slab: lightly rounded, flat top (reference)
     expect(wallCornerRadius([6, 2.2, 1.4])).toBe(WALL_CORNER_RADIUS);
     expect(wallCornerRadius([1.4, 2.2, 6])).toBe(WALL_CORNER_RADIUS);
     // cap stays a valid RoundedBox radius on the canonical thickness
@@ -1826,7 +1826,7 @@ describe('rounded maze wall corners (QA P3 @002970d: slab-like at radius 0.32)',
   it('clamps to half the smallest side so thin/short walls stay valid geometry', () => {
     expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(0.2);
     expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(0.25);
-    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.4);
+    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.28); // cap binds before half-thickness
   });
   it('degenerate dimensions render sharp (0) instead of propagating NaN', () => {
     expect(wallCornerRadius([0, 2.2, 1.4])).toBe(0);
@@ -1853,20 +1853,20 @@ describe('desktop P2P pill anchor (QA P3 @ca83ceb: bottom-centre pills crowded)'
 
 describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
   it('TANK_HULL_COLOR is the sky-blue literal Tank/TankModel/Hud shared', () => {
-    expect(TANK_HULL_COLOR).toBe('#5dade2');
+    expect(TANK_HULL_COLOR).toBe('#1e88e5');
     // Drift guard (same class as the bootstrap.json mirror guards): the
     // three consumers read the constant, never a private literal.
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     for (const rel of ['src/components/game/Tank.tsx', 'src/components/game/TankModel.tsx', 'src/components/ui/Hud.tsx']) {
       const src = read(rel);
       expect(src, `${rel} must consume TANK_HULL_COLOR`).toContain('TANK_HULL_COLOR');
-      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#5dade2'");
+      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#1e88e5'");
     }
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
-    expect(WHEEL_ZS).toEqual([-0.82, -0.41, 0, 0.41, 0.82]);
+    expect(WHEEL_ZS).toEqual([-0.8, -0.4, 0, 0.4, 0.8]);
     const pitch = WHEEL_ZS[1] - WHEEL_ZS[0];
-    expect(pitch).toBeCloseTo(0.41);
+    expect(pitch).toBeCloseTo(0.4);
     expect(WHEEL_ZS[4] - WHEEL_ZS[3]).toBeCloseTo(pitch);
   });
   it('deleted dead exports stay deleted (no resurrection)', () => {
@@ -2186,25 +2186,25 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(SHELL_ROUGHNESS).toBe(0.4);
     expect(WALL_METALNESS).toBe(0.05);
     expect(WALL_ROUGHNESS).toBe(0.85);
-    expect(WALL_SMOOTHNESS).toBe(3);
+    expect(WALL_SMOOTHNESS).toBe(2);
     expect(HULL_METALNESS).toBe(0.15);
     expect(HULL_ROUGHNESS).toBe(0.55);
     expect(TREAD_METALNESS).toBe(0.1);
     expect(TREAD_ROUGHNESS).toBe(0.9);
-    expect(TREAD_EDGE_RADIUS).toBe(0.12);
+    expect(TREAD_EDGE_RADIUS).toBe(0.16);
     expect(TREAD_SMOOTHNESS).toBe(3);
-    expect(WHEEL_SEGMENTS).toBe(20);
+    expect(WHEEL_SEGMENTS).toBe(16);
     expect(WHEEL_METALNESS).toBe(0.3);
     expect(WHEEL_ROUGHNESS).toBe(0.6);
-    expect(WHEEL_HUB_SEGMENTS).toBe(16);
+    expect(WHEEL_HUB_SEGMENTS).toBe(12);
     expect(WHEEL_HUB_METALNESS).toBe(0.3);
     expect(WHEEL_HUB_ROUGHNESS).toBe(0.6);
-    expect(TURRET_EDGE_RADIUS).toBe(0.18);
+    expect(TURRET_EDGE_RADIUS).toBe(0.24);
     expect(TURRET_SMOOTHNESS).toBe(4);
     expect(TURRET_METALNESS).toBe(0.2);
     expect(TURRET_ROUGHNESS).toBe(0.5);
-    expect(BARREL_END_RADIUS_FACTOR).toBe(1.15);
-    expect(BARREL_SEGMENTS).toBe(20);
+    expect(BARREL_END_RADIUS_FACTOR).toBe(1.25);
+    expect(BARREL_SEGMENTS).toBe(16);
     expect(BARREL_METALNESS).toBe(0.55);
     expect(BARREL_ROUGHNESS).toBe(0.4);
     expect(BARREL_Y_OFFSET).toBe(0.03);
@@ -2248,10 +2248,10 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
 
 describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () => {
   it('literals are byte-identical to the former private values', () => {
-    expect(SUN_INITIAL_POSITION).toEqual([10, 18, 6]);
+    expect(SUN_INITIAL_POSITION).toEqual([12, 20, 4]);
     expect(SUN_INITIAL_POSITION).toEqual(SUN_OFFSET);
-    expect(SUN_LIGHT_INTENSITY).toBe(2.2);
-    expect(AMBIENT_LIGHT_INTENSITY).toBe(1);
+    expect(SUN_LIGHT_INTENSITY).toBe(2.6);
+    expect(AMBIENT_LIGHT_INTENSITY).toBe(0.7);
     expect(SUN_SHADOW_MAP_SIZE).toBe(2048);
     expect(SUN_SHADOW_BIAS).toBe(-0.0004);
     expect(ENVIRONMENT_BLUR).toBe(0.04);
@@ -2284,13 +2284,13 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
 
 describe('tank physics/placement single-source (#29953644 Lane 1)', () => {
   it('literals are byte-identical to the former private values', () => {
-    expect(BARREL_EMBED_DEPTH).toBe(0.12);
+    expect(BARREL_EMBED_DEPTH).toBe(0.1);
     expect(BARREL_Z_OFFSET).toBeCloseTo(-(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH), 12);
     expect(WHEEL_HUB_PROTRUSION).toBe(0.04);
     expect(WHEEL_HUB_THICKNESS).toBe(WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION);
     expect(TREAD_CENTER_INSET).toBe(0.04);
-    expect(TURRET_WIDTH_FACTOR).toBe(1.7);
-    expect(TURRET_DEPTH_FACTOR).toBe(2.1);
+    expect(TURRET_WIDTH_FACTOR).toBe(1.95);
+    expect(TURRET_DEPTH_FACTOR).toBe(2.3);
     expect(TANK_COLLIDER_HALF_WIDTH_PAD).toBe(0.12);
     expect(TANK_BODY_MASS).toBe(50);
     expect(TANK_LINEAR_DAMPING).toBe(0.5);
@@ -2475,5 +2475,38 @@ describe('aim-side radar clearance for floating spawns (#29953658 Lane 1)', () =
     expect(controls).toContain("side === 'right'");
     const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
     expect(scene).toContain('touchCss.aimHudClearBottomPx');
+  });
+});
+
+describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.jpg, fix lag)', () => {
+  it('CANVAS_DPR caps below the old [1,2] — fill cost cut at the cap', () => {
+    expect(CANVAS_DPR_MAX).toBe(1.5);
+    expect(CANVAS_DPR).toEqual([1, 1.5]);
+    expect(CANVAS_DPR[1]).toBeLessThan(2);
+  });
+  it('walls are slim slabs ~1.2-1.6x tank height at presentation, not fat bars', () => {
+    expect(WALL_PRESENTATION_HEIGHT).toBe(2.1);
+    const tankH = BODY_HEIGHT + TURRET_HEIGHT;
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.8);
+    expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.3);
+    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBe(0.28);
+  });
+  it('chunky saturated toy tank: wider/shorter hull, short thick barrel, dome turret', () => {
+    expect(TANK_HULL_COLOR).toBe('#1e88e5');
+    expect(BODY_WIDTH).toBeGreaterThanOrEqual(1.6);
+    expect(BODY_DEPTH).toBeLessThanOrEqual(2.1);
+    expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.15);
+    expect(BARREL_LENGTH).toBeLessThanOrEqual(0.85);
+    expect(TURRET_VISUAL_SCALE_Y).toBeLessThan(1);
+    expect(TURRET_VISUAL_SCALE_Y).toBeGreaterThanOrEqual(0.7);
+  });
+  it('fine diamond grid: 12 minor tiles per 6u maze cell', () => {
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(12);
+  });
+  it('GameScene consumes CANVAS_DPR (no private [1,2] restatement)', () => {
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('CANVAS_DPR');
+    expect(gs).not.toContain('dpr={[1, 2]}');
   });
 });

@@ -25,7 +25,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, TREAD_MARK_Y, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
-  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, type KillFeedEntry,
+  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR, type KillFeedEntry,
 } from '../constants';
 
 interface GameSceneProps {
@@ -781,7 +781,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           : { camera: perspectiveCameraProps })}
         style={{ background: SCENE_CLEAR_COLOR }}
         gl={{ antialias: true }}
-        dpr={[1, 2]}
+        dpr={CANVAS_DPR}
         onCreated={({ gl }) => {
           gl.setClearColor(SCENE_CLEAR_COLOR);
         }}

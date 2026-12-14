@@ -27,10 +27,12 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   await page.getByPlaceholder('Tank Commander').fill('QA Tank');
   await page.getByRole('button', { name: 'Start Game' }).click();
 
-  // WebGL canvas + radar mounted
+  // WebGL canvas + radar mounted. BUG-10: radar mounts after <Suspense>
+  // + SwiftShader first frame, which can exceed Playwright's 5s default
+  // under load — give all three boot assertions a generous timeout.
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId('radar')).toBeVisible();
-  await expect(page.getByTestId('hp-value')).toHaveText('100');
+  await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
 
   // Let physics + maze stream in; aim east-ish (training avenue) and fire.
   // Retry a few times: under software-WebGL load a shell can live <0.5s

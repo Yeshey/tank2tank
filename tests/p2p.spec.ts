@@ -41,6 +41,8 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   // both peers should reach ONLINE with at least the relay connected
   await expect(pageA.getByTestId('p2p-status')).toContainText('online', { timeout: 60_000 });
   await expect(pageB.getByTestId('p2p-status')).toContainText('online', { timeout: 60_000 });
+  await expect(pageA.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+  await expect(pageB.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
 
   // each should see the other as a remote tank within a generous window
   await expect(pageA.getByTestId('remote-count')).toHaveText('1', { timeout: 60_000 });
@@ -65,12 +67,27 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       if (el.textContent !== '0') { obs.disconnect(); resolve(true); }
     });
     obs.observe(el, { childList: true, characterData: true, subtree: true });
-    setTimeout(() => { obs.disconnect(); resolve(el.textContent !== '0'); }, 10_000);
+    // BUG-10: 10s was flaky under software-WebGL load (scene still
+    // streaming maze chunks); allow 30s for the shell to be observed.
+    setTimeout(() => { obs.disconnect(); resolve(el.textContent !== '0'); }, 30_000);
   }));
   await pageA.mouse.down();
   await pageA.waitForTimeout(120);
   await pageA.mouse.up();
   await expect(sawShell).resolves.toBe(true);
+
+  // P0-3: peers must upgrade beyond the relay to a DIRECT browser<->
+  // browser WebRTC DataChannel (relay only signals the handshake).
+  // p2p-status format: state:peers:transports:peerId:relay:players:topic
+  // (assert at-least-one-page: the dialer's outbound conn is labelled
+  // /webrtc; the listener side may keep its circuit-relay conn label.)
+  await expect.poll(async () => {
+    const [ta, tb] = await Promise.all([
+      pageA.getByTestId('p2p-status').innerText(),
+      pageB.getByTestId('p2p-status').innerText(),
+    ]);
+    return ta.split(':')[2]?.includes('webrtc') || tb.split(':')[2]?.includes('webrtc');
+  }, { timeout: 120_000, message: 'neither peer upgraded to direct webrtc transport' }).toBe(true);
 
   mkdirSync('docs/screenshots', { recursive: true });
   await pageA.screenshot({ path: 'docs/screenshots/p2p-a.png' });

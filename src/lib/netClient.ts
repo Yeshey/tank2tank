@@ -19,9 +19,10 @@
 // Kubo in ~6s.
 
 import { createLibp2p } from 'libp2p';
+import { pageCidFromLocation, seedCurrentPage, startIpfsSeed, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
 import type { Libp2p, Libp2pInit } from 'libp2p';
 import { webSockets } from '@libp2p/websockets';
-import { webRTC } from '@libp2p/webrtc';
+import { webRTC, webRTCDirect } from '@libp2p/webrtc';
 import { webTransport } from '@libp2p/webtransport';
 import { circuitRelayTransport } from '@libp2p/circuit-relay-v2';
 import { noise } from '@libp2p/noise';
@@ -32,6 +33,8 @@ import { bootstrap } from '@libp2p/bootstrap';
 import { pubsubPeerDiscovery } from '@libp2p/pubsub-peer-discovery';
 import { decodeMessage, encodeMessage, type NetMessage } from './protocol';
 import { multiaddr } from '@multiformats/multiaddr';
+import { peerIdFromString } from '@libp2p/peer-id';
+import { base58btc } from 'multiformats/bases/base58';
 
 export const GAME_TOPIC = 'tank2tank/v1';
 
@@ -57,7 +60,18 @@ export interface NetStatus {
   transports: string[];
   /** last bootstrap dial error, surfaced instead of silently swallowed. */
   error?: string;
+  /** BUG-2: in-browser Helia/Bitswap seeding diagnostics. */
+  ipfsCid: string | null;
+  ipfsSeeded: boolean;
+  blocksFetched: number;
+  bytesFetched: number;
+  blocksServed: number;
+  bytesServed: number;
 }
+
+const emptyIpfsStats = (): IpfsSeedStats => ({
+  cid: null, seeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0,
+});
 
 export interface NetClient {
   start(): Promise<void>;
@@ -101,8 +115,50 @@ export interface NetClientOptions {
  */
 export const DEFAULT_BOOTSTRAP: string[] = [
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
 ];
+
+/** Public STUN servers for direct browser<->browser WebRTC (directive P0-3). */
+export const RTC_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+];
+
+/** Pure: extract bootstrap multiaddrs from a fetched bootstrap.json payload
+ *  (live dashboard format: kuboMultiaddrs[] + tailscaleWssMultiaddr, or the
+ *  docs/deploy format: bootstrap[]). Keeps browser-dialable transports only. */
+export function parseBootstrapJson(data: unknown): string[] {
+  if (!data || typeof data !== 'object') return [];
+  const o = data as Record<string, unknown>;
+  const out: string[] = [];
+  const push = (v: unknown) => {
+    if (typeof v !== 'string' || !v.startsWith('/')) return;
+    if (/(webtransport|webrtc-direct|\/wss\/|\/ws\/p2p\/|\/quic-v1\/p2p\/|\/tcp\/4001\/p2p\/)/.test(v)) out.push(v);
+  };
+  if (Array.isArray(o.bootstrap)) o.bootstrap.forEach(push);
+  if (Array.isArray(o.kuboMultiaddrs)) o.kuboMultiaddrs.forEach(push);
+  push(o.tailscaleWssMultiaddr);
+  return [...new Set(out)];
+}
+
+/** Fetch live bootstrap.json (relative to this page, then one level up) so
+ *  rotating Kubo WebTransport certhashes (14-day certs) are picked up
+ *  dynamically instead of expiring hardcoded defaults. Short timeout;
+ *  returns [] on any failure (caller falls back to DEFAULT_BOOTSTRAP). */
+export async function fetchDynamicBootstrap(timeoutMs = 2500): Promise<string[]> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return [];
+  for (const rel of ['./bootstrap.json', '../bootstrap.json']) {
+    try {
+      const url = new URL(rel, window.location.href).toString();
+      const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) continue;
+      const parsed = parseBootstrapJson(await res.json());
+      if (parsed.length > 0) return parsed;
+    } catch { /* try next / fall back */ }
+  }
+  return [];
+}
 
 /**
  * Drop insecure `ws://` bootstrap addrs on secure origins: browsers
@@ -152,19 +208,25 @@ export function createNetClient(
         ? queryBootstrap // explicit ?bootstrap= (tests / alternate relay) replaces defaults
         : DEFAULT_BOOTSTRAP;
   const pageProtocol = typeof window !== 'undefined' ? window.location.protocol : undefined;
-  const bootstrapList = usableBootstrap(rawBootstrap, pageProtocol);
+  const explicitBootstrap = (options.bootstrapList && options.bootstrapList.length > 0) || queryBootstrap.length > 0;
+  let bootstrapList = usableBootstrap(rawBootstrap, pageProtocol);
 
   let node: Libp2p | null = null;
-  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [], topicPeers: 0 };
+  const ipfsHandleRef: { current: IpfsSeedHandle | null } = { current: null };
+  const ipfsStats: IpfsSeedStats = emptyIpfsStats();
+  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [], topicPeers: 0, ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 };
   const listeners = new Set<(s: NetStatus) => void>();
   let retryTimer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
   // bootstrap peer ids parsed from the bootstrap multiaddrs (relay detection)
   const bootstrapPeerIds = new Set<string>();
-  for (const ma of bootstrapList) {
-    const m = /\/p2p\/([^/]+)\s*$/.exec(ma);
-    if (m) bootstrapPeerIds.add(m[1]);
-  }
+  const collectBootstrapIds = (list: string[]) => {
+    for (const ma of list) {
+      const m = /\/p2p\/([^/]+)\s*$/.exec(ma);
+      if (m) bootstrapPeerIds.add(m[1]);
+    }
+  };
+  collectBootstrapIds(bootstrapList);
   bootstrapPeerIds.add(KUBO_PEER_ID);
 
   const emit = (patch: Partial<NetStatus>) => {
@@ -225,6 +287,12 @@ export function createNetClient(
       playerPeers,
       topicPeers,
       transports: [...transports],
+      ipfsCid: ipfsStats.cid,
+      ipfsSeeded: ipfsStats.seeded,
+      blocksFetched: ipfsStats.blocksFetched,
+      bytesFetched: ipfsStats.bytesFetched,
+      blocksServed: ipfsStats.blocksServed,
+      bytesServed: ipfsStats.bytesServed,
       ...(connected && status.state === 'connecting' ? { state: 'online' as const, error: undefined } : {}),
       ...(!connected && status.state === 'online' ? { state: 'connecting' as const } : {}),
     });
@@ -250,18 +318,86 @@ export function createNetClient(
     }
   };
 
+  // Direct-upgrade attempts per player peer (rate-limited): dial
+  // <my-relay-addr>/p2p-circuit/webrtc/p2p/<player> so Kubo/test-relay
+  // only signals the SDP handshake and gameplay flows browser<->browser
+  // over a WebRTC DataChannel (directive P0-3).
+  const upgradeAttempts = new Map<string, number>();
+  const tryUpgradeToWebRTC = (peerIdStr: string) => {
+    if (!node || stopped || !peerIdStr) return;
+    if (bootstrapPeerIds.has(peerIdStr) || peerIdStr === node.peerId.toString()) return;
+    const conns = node.getConnections();
+    const direct = conns.some((c) => c.remotePeer.toString() === peerIdStr && c.remoteAddr.toString().includes('/webrtc'));
+    if (direct) { upgradeAttempts.delete(peerIdStr); return; }
+    const now = Date.now();
+    const last = upgradeAttempts.get(peerIdStr) ?? 0;
+    if (now - last < 8_000) return;
+    const addrs = new Set<string>();
+    // Target addrs in preference order (upstream js-libp2p webrtc flow):
+    // 1) the remote peer's own advertised addrs from the peerstore
+    //    (identify/gossip populated — includes its
+    //    <relay>/p2p-circuit/webrtc/p2p/<self> reservation addr);
+    // 2) constructed <bootstrap-relay>/p2p-circuit/webrtc/p2p/<remote>;
+    // 3) constructed from our own reservation addrs.
+    const doDial = () => {
+      if (stopped || !node) return;
+      if (addrs.size === 0) return; // no targets yet; retry later
+      upgradeAttempts.set(peerIdStr, Date.now());
+      for (const a of addrs) {
+        void node.dial(multiaddr(a), { signal: AbortSignal.timeout(20_000) })
+          .then(() => refreshPeers())
+          .catch((e) => {
+            const msg = e instanceof Error ? e.message : String(e);
+            emit({ error: `webrtc upgrade dial failed: ${msg.slice(0, 140)}` });
+          });
+      }
+    };
+    // peerStore.get THROWS for unknown peers (v3) — catch per-branch so a
+    // peerstore miss never aborts the constructed-addr dials below.
+    void node.peerStore
+      // gossipsub `from` ids may be multibase-form (e.g. z…): pass the
+      // base58btc decoder so peerIdFromString accepts every encoding
+      // instead of throwing InvalidParametersError (live #11).
+      .get(peerIdFromString(peerIdStr, base58btc))
+      .then((peer) => {
+        for (const a of peer?.addresses ?? []) {
+          const s = a.multiaddr.toString();
+          if (s.includes('/webrtc') || s.includes('/p2p-circuit')) addrs.add(s);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        for (const ma of bootstrapList) addrs.add(`${ma}/p2p-circuit/webrtc/p2p/${peerIdStr}`);
+        for (const ma of node!.getMultiaddrs()) {
+          const s = ma.toString();
+          if (s.includes('/p2p-circuit')) addrs.add(`${s}/webrtc/p2p/${peerIdStr}`);
+        }
+        doDial();
+      });
+  };
+
   return {
     async start() {
       emit({ state: 'connecting', error: undefined });
+      // Dynamic bootstrap (directive P1-4): unless the caller/test pinned
+      // an explicit list, fetch live bootstrap.json so rotated
+      // WebTransport certhashes are picked up; merge ahead of defaults.
+      if (!explicitBootstrap) {
+        const dyn = await fetchDynamicBootstrap();
+        if (dyn.length > 0 && !stopped) {
+          bootstrapList = usableBootstrap([...new Set([...dyn, ...bootstrapList])], pageProtocol);
+          collectBootstrapIds(bootstrapList);
+        }
+      }
       const pubsubPeerDiscoveryFactory = pubsubPeerDiscovery({
         topics: options.discoveryTopics ?? [topic],
         interval: 2000,
       } as Parameters<typeof pubsubPeerDiscovery>[0]);
-      node = await createLibp2p({
+      const libp2pOptions: Libp2pInit = {
         addresses: {
           listen: ['/webrtc', '/p2p-circuit'],
         },
-        transports: [webSockets(), webRTC(), webTransport(), circuitRelayTransport()],
+        transports: [webSockets(), webRTC({ rtcConfiguration: { iceServers: RTC_ICE_SERVERS } }), webRTCDirect(), webTransport(), circuitRelayTransport()],
         connectionEncrypters: [noise()],
         streamMuxers: [yamux()],
         // Private/Tailscale addresses are dialled deliberately (bootstrap).
@@ -282,20 +418,48 @@ export function createNetClient(
             // avoids mesh-formation latency through the relay (skyloft)
             floodPublish: true,
             doPX: false,
+            // Upstream gossipsub tagMeshPeer calls peerIdFromString() on
+            // ids not yet in its peers map, which throws
+            // InvalidParametersError for multihash-form ids reloaded
+            // from Helia's persistent peerstore (seen live #11, both
+            // gateway peers). Mesh tagging only prioritizes connection
+            // retention — safe to disable; gameplay is unaffected.
+            tagMeshPeers: false,
           }),
         },
-      });
+      };
+      // BUG-2: mount Helia+Bitswap on this exact libp2p config so the
+      // browser seeds game blocks P2P. Any Helia failure degrades to a
+      // plain libp2p node — gameplay must never depend on IPFS seeding.
+      let heliaHandle: IpfsSeedHandle | null = null;
+      try {
+        heliaHandle = await startIpfsSeed(libp2pOptions, ipfsStats);
+        node = heliaHandle.node;
+        ipfsHandleRef.current = heliaHandle;
+      } catch {
+        node = await createLibp2p(libp2pOptions);
+      }
 
       node.addEventListener('peer:connect', () => {
         refreshPeers();
       });
       node.addEventListener('peer:disconnect', refreshPeers);
-      node.addEventListener('self:peer:update', refreshPeers);
+      node.addEventListener('self:peer:update', () => {
+        refreshPeers();
+        // Our relay reservation may have just landed (/webrtc addr now
+        // advertised) — retry pending direct upgrades immediately
+        // instead of waiting out the cooldown/timer (research P0-3).
+        if (node!.getMultiaddrs().some((ma) => ma.toString().includes('/webrtc'))) {
+          for (const id of reportedPlayers) tryUpgradeToWebRTC(id);
+        }
+      });
       // (gossipsub join/leave wiring below, after pubsub handle exists)
       // Dial peers as soon as pubsub discovery announces them (js-libp2p
       // does not auto-dial discovered /webrtc addrs in all configs).
       node.addEventListener('peer:discovery', (evt) => {
-        const info = (evt as CustomEvent<{ multiaddrs?: readonly { toString(): string }[] }>).detail;
+        const info = (evt as CustomEvent<{ id?: { toString(): string }; multiaddrs?: readonly { toString(): string }[] }>).detail;
+        const discId = info?.id?.toString();
+        if (discId) tryUpgradeToWebRTC(discId);
         const addrs = (info?.multiaddrs ?? []).filter((ma) => {
           const s = ma.toString();
           return s.includes('/webrtc') || s.includes('/p2p-circuit') || s.includes('/ip4/127.0.0.1');
@@ -319,6 +483,11 @@ export function createNetClient(
         // roster reports players (reportPlayers), the count is exact
         // and polling stops, so no steady-state React churn.
         if (status.playerPeers === 0) refreshPeers();
+        // Keep retrying direct-WebRTC upgrades until one lands (the
+        // cooldown in tryUpgradeToWebRTC prevents dial spam).
+        if (!status.transports.includes('webrtc')) {
+          for (const id of reportedPlayers) tryUpgradeToWebRTC(id);
+        }
       }, 5_000);
 
       const pubsub = node.services.pubsub as unknown as {
@@ -347,6 +516,10 @@ export function createNetClient(
         const from = evt.detail.from?.toString() ?? '';
         // Ignore gossipsub loopback of our own messages.
         if (msg.kind !== 'hit' && 'peerId' in msg && msg.peerId === node!.peerId.toString()) return;
+        // Research P0-3: `state` proves the sender is a live player
+        // (signed peerId) — a race-free trigger for the direct WebRTC
+        // upgrade, unlike the one-shot peer:discovery event.
+        if (msg.kind === 'state' && from) tryUpgradeToWebRTC(from);
         onMessage(msg, from);
       });
       pubsub.subscribe(topic);
@@ -354,6 +527,18 @@ export function createNetClient(
       // stay 'connecting' until a bootstrap/relay dial actually lands
       emit({ peerId: node.peerId.toString() });
       refreshPeers();
+
+      // BUG-2: populate + pin + announce the page CID DAG in the
+      // background (same-origin Kubo gateway), then serve it over
+      // Bitswap to connected peers. No-op off /ipfs/ origins.
+      if (ipfsHandleRef.current && typeof window !== 'undefined') {
+        const pageCid = pageCidFromLocation(window.location);
+        if (pageCid) {
+          void seedCurrentPage(ipfsHandleRef.current.helia, ipfsStats, pageCid)
+            .then(() => refreshPeers())
+            .catch(() => undefined);
+        }
+      }
     },
 
     async stop() {
@@ -370,14 +555,24 @@ export function createNetClient(
         } catch {
           /* already stopped */
         }
-        await Promise.resolve(node.stop()).catch(() => undefined);
+        if (ipfsHandleRef.current) {
+          await ipfsHandleRef.current.stop().catch(() => undefined);
+          ipfsHandleRef.current = null;
+        } else {
+          await Promise.resolve(node.stop()).catch(() => undefined);
+        }
         node = null;
       }
     },
 
     reportPlayers(peerIds) {
       reportedPlayers = new Set(peerIds);
-      if (node) refreshPeers();
+      if (node) {
+        refreshPeers();
+        // First `state` from a player (roster) => explicitly upgrade to
+        // direct browser<->browser WebRTC via the relay address.
+        for (const id of peerIds) tryUpgradeToWebRTC(id);
+      }
     },
 
     publish(msg) {

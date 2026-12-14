@@ -178,9 +178,14 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   // has a clean corridor to B and cannot self-hit. Hull facing is
   // calibrated EMPIRICALLY (combat-loop.spec pattern): probe A/D, keep
   // the larger |dyaw|, then rotate to east (yaw +pi/2) and drive ~6u.
-  // Aim is closed-loop: repeatedly project B's pose through A's camera
-  // (`__tank2tankProject`) and fire; the turret converges between shots
-  // (TURRET_ROTATE_SPEED pi/2 rad/s) so later bursts are on-target.
+  // Aim is closed-loop (QA BUG-33 test leg, #29953657): repeatedly
+  // project B's pose through A's camera (`__tank2tankProject`), move
+  // the mouse there, then POLL `__tank2tankTurretYaw` until the barrel
+  // is actually aligned with the desired atan2(B-A) yaw before firing.
+  // The old fixed 1200ms+800ms dwells burned 12 shots into the dirt on
+  // a loaded host (600s timeout, QA @eb795a2) because the turret had
+  // not arrived when the click landed; the product leg (mouse slew
+  // pi/2 -> pi rad/s) shipped in #29953627, this poll is the test leg.
   {
     const poseOf = (pg: import('@playwright/test').Page) => () => pg.evaluate(() => {
       const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null };
@@ -218,20 +223,41 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       await pageA.keyboard.down(k); await pageA.waitForTimeout(300); await pageA.keyboard.up(k);
       await pageA.waitForTimeout(200);
     }
-    // Drive east ~6u off the shared spawn (straight avenue, no walls).
-    const startPos = await poseA();
-    await pageA.keyboard.down('w');
-    const driveDeadline = Date.now() + 20_000;
-    while (Date.now() < driveDeadline) {
-      const p = await poseA(); if (!p) break;
-      if (startPos && Math.abs(p.x - startPos.x) >= 6) break;
-      await pageA.waitForTimeout(200);
+    // QA BUG-33 ROOT CAUSE (#29953657 aim-diag): the old "rotate east
+    // then drive 6u" landed A at ~(9.5,-8.6) (the pulse-turn drifted
+    // the hull off the avenue), and the lane A->B crosses the wall
+    // `w:0,-1:h:-6:6` at z=-6 — every aligned shell died on it, so
+    // hp never dropped no matter how good the aim poll was (54/18
+    // aligned shots, zero hits, three runs). The avenue is
+    // isSpawnClear (maze.ts): x in (-4,26), z in (-1,7) — keep A
+    // INSIDE the plaza/avenue box instead of trusting a yaw target:
+    // closed-loop drive that corrects toward the avenue centreline
+    // z=3 and stops at x~8 (or once separation from B exceeds 6u
+    // while still inside the box). Membership + corridor are then
+    // guaranteed by the maze's own spawn override, not by luck.
+    const inAvenue = (p: { x: number; z: number }) => p.x > -3 && p.x < 25 && p.z > 0 && p.z < 6;
+    const avenueDeadline = Date.now() + 30_000;
+    while (Date.now() < avenueDeadline) {
+      const p = await poseA(); const pbNow = await poseB();
+      if (!p || !pbNow) break;
+      const sepNow = Math.hypot(p.x - pbNow.x, p.z - pbNow.z);
+      if (inAvenue(p) && p.x >= 8 && sepNow > 6) break;
+      // Steer toward avenue point (8, 3): face that point, then W.
+      const wantYaw = Math.atan2(8 - p.x, 3 - p.z);
+      const errYaw = wrap(wantYaw - p.hullYaw);
+      if (Math.abs(errYaw) > 0.25) {
+        const k = steerKey(errYaw);
+        await pageA.keyboard.down(k); await pageA.waitForTimeout(200); await pageA.keyboard.up(k);
+      } else {
+        await pageA.keyboard.down('w'); await pageA.waitForTimeout(350); await pageA.keyboard.up('w');
+      }
+      await pageA.waitForTimeout(150);
     }
-    await pageA.keyboard.up('w');
     await pageA.waitForTimeout(800);
     const paS = await poseA(); const pbS = await poseB();
     const sep = (paS && pbS) ? Math.hypot(paS.x - pbS.x, paS.z - pbS.z) : NaN;
-    expect(Number.isFinite(sep) && sep > 4, `separation after east drive = ${sep.toFixed(2)}u (need >4 for a clean shell corridor)`).toBe(true);
+    expect(Number.isFinite(sep) && sep > 4, `separation after avenue drive = ${sep.toFixed(2)}u (need >4 for a clean shell corridor)`).toBe(true);
+    expect(paS && inAvenue(paS), `A must sit inside the spawn avenue for a clear lane to B (pa=${JSON.stringify(paS)})`).toBe(true);
 
     // B observes A's shells in its sim (fire leg). Observer installed
     // BEFORE the firing loop; shells can live <0.5s, so -- the same
@@ -260,30 +286,101 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       const pos = ww.__p2pVictimPos;
       return pos ? (w.__tank2tankProject?.(pos.x, 0.5, pos.z) ?? null) : null;
     });
-    // Fire bursts closed-loop at B until B's hp drops. Each burst:
-    // refresh B's live pose onto A (stationary anyway), project it,
-    // move the mouse there, let the turret converge (~180deg worst
-    // case = 2s at pi/2 rad/s), then fire. HP is authoritative: a hit
-    // costs exactly SHELL_DAMAGE=34; respawn restores 100 after 2.5s,
-    // so polls keep the window bounded and never weaken the assert.
+    // Install the same shell observer Early on A (the earlier fire
+    // phase already proved A's own click->shell locally, but the
+    // diag below must say whether the aligned shots even SPAWNED a
+    // shell on A, vs spawned-and-missed, vs never spawned — the
+    // #29953657 run burned 54 aligned shots with zero hp drop and
+    // no shell evidence at all).
+    await pageA.evaluate(() => {
+      const w = window as unknown as { __aimedShellSeen: boolean; __aimedShellCount: number };
+      w.__aimedShellSeen = false; w.__aimedShellCount = 0;
+      const obs = new MutationObserver(() => {
+        const el = document.querySelector('[data-testid="shell-count"]');
+        const n = el ? Number(el.textContent) : 0;
+        if (Number.isFinite(n) && n > 0) { w.__aimedShellSeen = true; w.__aimedShellCount++; }
+      });
+      obs.observe(document.body, { childList: true, characterData: true, subtree: true });
+      w.__aimedObserver = obs as unknown as boolean;
+    });
+    // Fire closed-loop at B until B's hp drops. Each shot: refresh
+    // B's live pose onto A (stationary anyway), project it, move the
+    // mouse there, then poll the barrel yaw until aligned (0.06 rad
+    // ~3.4deg; 6s cap per shot — a never-aligning turret skips the
+    // shot and logs instead of burning the whole window on misfires).
+    // __tank2tankTurretYaw is atan2(dir.x, dir.z) of the turret -Z
+    // (GameScene surface), the same convention as the muzzle dir the
+    // shell spawns along, so desired = atan2(B.x-A.x, B.z-A.z). HP is
+    // authoritative: a hit costs exactly SHELL_DAMAGE=34; respawn
+    // restores 100 after 2.5s, so polls keep the window bounded and
+    // never weaken the assert (exact-66 guard below, BUG-32 regression).
+    const turretYawA = () => pageA.evaluate(() => {
+      const w = window as unknown as { __tank2tankTurretYaw?: () => number | null };
+      return w.__tank2tankTurretYaw?.() ?? null;
+    });
+    const waitAligned = async (desired: number, timeoutMs: number) => {
+      const until = Date.now() + timeoutMs;
+      let err = NaN;
+      while (Date.now() < until) {
+        const y = await turretYawA().catch(() => null);
+        if (y !== null && Number.isFinite(y)) {
+          err = Math.abs(wrap(y - desired));
+          if (err < 0.06) return err;
+        }
+        await pageA.waitForTimeout(100);
+      }
+      return err;
+    };
     let victimHp = await hpB();
     expect(Number.isFinite(victimHp), 'B hp-value unreadable before firing').toBe(true);
-    const hitDeadline = Date.now() + 35_000;
+    const hitDeadline = Date.now() + 25_000;
     let shots = 0;
     while (Date.now() < hitDeadline && victimHp >= 100) {
       const pb = await poseB();
-      if (!pb) { await pageB.waitForTimeout(500); continue; }
+      const pa = await poseA();
+      if (!pb || !pa) { await pageA.waitForTimeout(500); continue; }
       await pageA.evaluate((pos) => { (window as unknown as { __p2pVictimPos?: { x: number; z: number } }).__p2pVictimPos = pos; }, { x: pb.x, z: pb.z });
       const px = await projectBOnA();
       if (!px) { await pageA.waitForTimeout(500); continue; }
       await pageA.mouse.move(px.x, px.y);
-      await pageA.waitForTimeout(1200);
+      // Full-frame diagnostic on the first shot only (the #29953657
+      // runs each burned the whole test budget in the aim loop with
+      // no A pose / turret / shell evidence): pa, pb, desired, yaw,
+      // project(px), and A's shell-count BEFORE the click. If pa.yaw
+      // is near -0.58 the hull has been rotating BACK toward B (the
+      // mouse point sits behind the tank and the hull-follow swings
+      // the turret's frame) — the classic self-chasing aim stall.
+      if (shots === 0) {
+        const yaw0 = await turretYawA().catch(() => null);
+        const shellA0 = await pageA.getByTestId('shell-count').innerText().catch(() => '?');
+        console.log(`[p2p aim-diag] shot=0 pa=${JSON.stringify(pa)} pb=${JSON.stringify(pb)} desired=${Math.atan2(pb.x - pa.x, pb.z - pa.z).toFixed(3)} turretYaw=${yaw0} px=${px.x.toFixed(0)},${px.y.toFixed(0)} shellA=${shellA0}`);
+      }
+      const desired = Math.atan2(pb.x - pa.x, pb.z - pa.z);
+      const alignErr = await waitAligned(desired, 6_000);
+      if (!Number.isFinite(alignErr) || alignErr >= 0.06) {
+        console.log(`[p2p remote-hit] SKIP unaligned alignErr=${alignErr.toFixed(3)} desired=${desired.toFixed(2)} pa=${pa.x.toFixed(1)},${pa.z.toFixed(1)} hullYaw=${pa.hullYaw.toFixed(2)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
+        continue;
+      }
+      // Re-aim once at the fresh projection in case the slew poll's
+      // mouse point drifted (camera settling), then re-check alignment
+      // briefly before committing the click.
       const px2 = await projectBOnA();
       if (px2) await pageA.mouse.move(px2.x, px2.y);
-      await pageA.waitForTimeout(800);
-      await pageA.mouse.down(); await pageA.waitForTimeout(120); await pageA.mouse.up();
+      await waitAligned(desired, 2_000);
+      // Hold the button ~0.45s: pointerdown fires once (fire() itself
+      // gates on the 0.38s cooldown + alive), an instant click can
+      // land inside a cooldown window left by the earlier generic
+      // fire phase and silently no-op. Holding does not add shots
+      // (pointerdown is edge-triggered, not level), it just makes
+      // the one press land when the gun is ready; the shell observer
+      // below proves a shell actually spawned.
+      await pageA.mouse.down(); await pageA.waitForTimeout(450); await pageA.mouse.up();
       shots++;
-      console.log(`[p2p remote-hit] shot=${shots} px=${px.x.toFixed(0)},${px.y.toFixed(0)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
+      const aimedNow = await pageA.evaluate(() => {
+        const w = window as unknown as { __aimedShellCount?: number; __aimedShellSeen?: boolean };
+        return { n: w.__aimedShellCount ?? 0, seen: w.__aimedShellSeen === true };
+      }).catch(() => ({ n: -1, seen: false }));
+      console.log(`[p2p remote-hit] shot=${shots} alignErr=${alignErr.toFixed(3)} aimedShells=${aimedNow.n} seen=${aimedNow.seen} px=${px.x.toFixed(0)},${px.y.toFixed(0)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
       await pageA.waitForTimeout(900);
       victimHp = await hpB();
     }
@@ -291,10 +388,15 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     // notice proves/denies B's local-sim hit registration (hit leg),
     // A's scoreboard row for Bravo (data-kills / data-hp) mirrors the
     // hp B publishes in `state`, and the live poses show geometry.
+    const aimedShell = await pageA.evaluate(() => {
+      const w = window as unknown as { __aimedShellSeen?: boolean; __aimedShellCount?: number };
+      return { seen: w.__aimedShellSeen === true, count: w.__aimedShellCount ?? 0 };
+    }).catch(() => ({ seen: false, count: -1 }));
     const diag = {
       noticeB: await pageB.getByTestId('centre-notice').innerText().catch(() => '(none)'),
       poseA: await poseA(), poseB: await poseB(),
       shellB: await pageB.getByTestId('shell-count').innerText().catch(() => '?'),
+      aimedShellOnA: aimedShell,
       bravoOnA: await pageA.locator('[data-testid="scoreboard"] [data-player="Bravo"]').evaluate((el) => ({ hp: el.getAttribute('data-hp'), alive: el.getAttribute('data-alive'), kills: el.getAttribute('data-kills') })).catch(() => null),
       noticeA: await pageA.getByTestId('centre-notice').innerText().catch(() => '(none)'),
     };

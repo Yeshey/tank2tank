@@ -740,12 +740,20 @@ export const WALL_COLOR = '#adb4be';
 export const MINIMAP_ENABLED = true;
 export const MINIMAP_SIZE_PX = 160; // Diameter of the mini-map in pixels
 export const MINIMAP_VIEW_RANGE_RADIUS = 55; // Radar range in world units
+// Radar palette — wired into MiniMap.tsx (QA P3 @002970d: these were dead
+// exports while the canvas hardcoded pale literals, so radar walls
+// #c9ced6 on a white disc washed out). Wall grey now sits well below the
+// white background (pinned by unit test) so the maze reads on the radar;
+// background keeps the near-white disc look the hardcoded fill already had.
 export const MINIMAP_PLAYER_DOT_COLOR = '#5dade2';
-export const MINIMAP_PLAYER_DOT_SIZE_PX = 8;
-export const MINIMAP_WALL_DOT_COLOR = '#343a40';   // Dark grey for walls on map
+export const MINIMAP_PLAYER_DOT_SIZE_PX = 10; // centre-dot diameter (radius 5, as before)
+export const MINIMAP_WALL_DOT_COLOR = '#788597'; // mid grey walls on the white radar disc
 export const MINIMAP_WALL_DOT_MIN_SIZE_PX = 3;
-export const MINIMAP_BACKGROUND_COLOR = 'rgba(220, 220, 220, 0.75)'; // Semi-transparent light grey
-export const MINIMAP_BORDER_COLOR = '#495057';
+export const MINIMAP_BACKGROUND_COLOR = 'rgba(255,255,255,0.92)';
+export const MINIMAP_BORDER_COLOR = '#8f9bb0';
+export const MINIMAP_RING_COLOR = 'rgba(120,130,140,0.35)';
+export const MINIMAP_HEADING_COLOR = 'rgba(93,173,226,0.55)';
+export const MINIMAP_DEAD_BLIP_COLOR = '#9aa0a6';
 export const MINIMAP_UPDATE_INTERVAL = 100; // ms, how often to update map positions (for performance)
 
 /** Backing-store supersample for the radar canvas: the <canvas> is

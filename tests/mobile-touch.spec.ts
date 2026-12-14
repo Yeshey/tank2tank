@@ -2056,3 +2056,74 @@ test('mobile 390x844 aim-release holds turret heading until real mouse moves', a
   const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
   expect(real, real.join('\n')).toEqual([]);
 });
+
+// AIM-SIDE RADAR CLEARANCE (#29953658, landscape twin of the
+// portrait-only floating proofs): the aim stick spawns in the RIGHT
+// half, where the radar lives. Landscape: radar bottom edge =
+// 390-190 = 200, but the shared hp-row clearance (196) put the
+// clamped spawn base top at 390-196+4 = 198 — a mid-arena right-half
+// thumb grazed the radar by 2px. Every prior landscape mid-screen
+// proof spawned the LEFT (drive) thumb, whose half has no radar.
+// Proof: mid-arena RIGHT-half thumb (760,120) spawns the aim stick
+// with base top >= the LIVE radar bottom edge, aim vector reads pure
+// (raw-point deflection unchanged), expectFloatingSticksClearHud
+// passes while held, screenshot eyeballed at 844x390.
+test.describe('mobile 844x390 aim-side floating spawn', () => {
+  test.use({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+
+  test('mobile 844x390 mid-screen right-half thumb spawns aim stick clear of the radar', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+    await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+    await page.getByPlaceholder('Tank Commander').fill('LandAimTank');
+    await page.getByRole('button', { name: 'Start Game' }).tap();
+    await expect(page.getByTestId('aim-stick')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+    // Mid-arena RIGHT-half thumb (760,120), then deflect DOWN (+38px
+    // = full landscape travel): down keeps the aim vector in-range
+    // and the clamped base observable below the radar.
+    await touch([{ id: 120, x: 760, y: 120 }], 'touchStart');
+    await touch([{ id: 120, x: 760, y: 158 }], 'touchMove');
+    await expect.poll(() => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { aim: { active: boolean } } }).__tank2tankTouchInput;
+      return t ? t.aim.active : false;
+    }), { timeout: 5_000 }).toBe(true);
+    // getBoundingClientRect can read 0x0 for every HUD box before the
+    // spawn layout commits — poll until the aim base has its real box
+    // (same boxWhenReady discipline the ghost asserts use).
+    await expect.poll(async () => page.evaluate(() =>
+      document.querySelector('[data-testid="aim-stick"]')?.getBoundingClientRect().width ?? 0
+    ), { timeout: 5_000 }).toBeGreaterThanOrEqual(95);
+    const spawned = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="aim-stick"]');
+      const radar = document.querySelector('[data-testid="radar"]');
+      if (!el || !radar) return null;
+      const r = el.getBoundingClientRect(); const d = radar.getBoundingClientRect();
+      return { top: r.top, cy: r.top + r.height / 2, radarBottom: d.bottom, radarLeft: d.left, stickLeft: r.left, stickRight: r.right, w: r.width, aim: (window as unknown as { __tank2tankTouchInput?: { aim: { active: boolean; x: number; y: number } } }).__tank2tankTouchInput?.aim };
+    });
+    expect(spawned, 'aim stick missing after landscape right-half touch').not.toBeNull();
+    expect(spawned!.w, `landscape aim base must be the shrunk 96px (got ${spawned!.w.toFixed(0)})`).toBeGreaterThanOrEqual(95);
+    expect(spawned!.top, `landscape aim spawn covers the radar (stick top ${spawned!.top.toFixed(0)} vs radar bottom ${spawned!.radarBottom.toFixed(0)}; pre-fix shared clearance grazed it by 2px)`).toBeGreaterThanOrEqual(spawned!.radarBottom - 1);
+    await expectFloatingSticksClearHud(page);
+    // Deflection still measured from the RAW thumb point (down push
+    // reads (0,+1)-dominant, no clamp bias) — the aim-clearance clamp
+    // must not reintroduce the clamped-origin rotation on this side.
+    const vec = await page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { aim: { x: number; y: number } } }).__tank2tankTouchInput;
+      return t ? { x: t.aim.x, y: t.aim.y } : null;
+    });
+    expect(vec, 'aim vector missing').not.toBeNull();
+    expect(vec!.y, `landscape aim down-push not down-dominant (x=${vec!.x.toFixed(2)} y=${vec!.y.toFixed(2)})`).toBeGreaterThan(0.7);
+    expect(Math.abs(vec!.x), `landscape aim down-push biased sideways (x=${vec!.x.toFixed(2)})`).toBeLessThan(0.3);
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: 'test-results/mobile-land-aim-spawn-844x390.png' });
+    await touch([{ id: 120, x: 760, y: 158 }], 'touchEnd');
+    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    expect(real, real.join('\n')).toEqual([]);
+  });
+});

@@ -56,9 +56,12 @@ interface StickProps {
   /** lowest lifted-HUD bottom edge as a bottom offset; spawned origins
    *  clamp below it (see clampFloatingStickOrigin) */
   hudClearBottomPx?: number;
+  /** aim stick only: clearance against the radar bottom edge on
+   *  the right side (falls back to hudClearBottomPx) */
+  aimHudClearBottomPx?: number;
 }
 
-function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx = STICK_RADIUS_PX, zonePx = TOUCH_FLOAT_ZONE_PX, hudClearBottomPx }: StickProps) {
+function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx = STICK_RADIUS_PX, zonePx = TOUCH_FLOAT_ZONE_PX, hudClearBottomPx, aimHudClearBottomPx }: StickProps) {
   const knobPx = Math.round((KNOB_PX / BASE_PX) * basePx);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const [active, setActive] = useState(false);
@@ -112,10 +115,14 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
     // Spawn under the thumb anywhere in the half, clamped on-screen
     // and below the lifted HUD row so a deflected base never covers
     // radar/HP/hint (pure helper, unit-tested): a mid-arena thumb
-    // spawns just below the HUD row instead of over it.
+    // spawns just below the HUD row instead of over it. The AIM
+    // (right) stick additionally clears the radar bottom edge
+    // (aimHudClearBottomPx, landscape 190) — sharing the drive
+    // clearance grazed the radar by 2px (#29953658).
+    const clearBottom = side === 'right' && aimHudClearBottomPx !== undefined ? aimHudClearBottomPx : (hudClearBottomPx ?? 0);
     const o = clampFloatingStickOrigin({
       clientX: e.clientX, clientY: e.clientY, viewportWidthPx: vw, viewportHeightPx: vh,
-      basePx, minOriginY: floatingStickMinOriginY({ viewportHeightPx: vh, hudClearBottomPx: hudClearBottomPx ?? 0 }),
+      basePx, minOriginY: floatingStickMinOriginY({ viewportHeightPx: vh, hudClearBottomPx: clearBottom }),
     });
     originRef.current = o;
     thumbOriginRef.current = { x: e.clientX, y: e.clientY };
@@ -252,7 +259,7 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   );
 }
 
-export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = TOUCH_FIRE_BUTTON_PX, floatZonePx = TOUCH_FLOAT_ZONE_PX, hudClearBottomPx }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number; floatZonePx?: number; hudClearBottomPx?: number }) {
+export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = TOUCH_FIRE_BUTTON_PX, floatZonePx = TOUCH_FLOAT_ZONE_PX, hudClearBottomPx, aimHudClearBottomPx }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number; floatZonePx?: number; hudClearBottomPx?: number; aimHudClearBottomPx?: number }) {
   // Held FIRE pointerIds (not a boolean): releasing one finger must
   // never cancel another finger's hold on the button (QA LOW).
   const firePointerIdsRef = useRef<Set<number>>(new Set());
@@ -369,7 +376,7 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
       }}
     >
       <ThumbStick testId="drive-stick" label="DRIVE" side="left" onVector={onDrive} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} hudClearBottomPx={hudClearBottomPx} />
-      <ThumbStick testId="aim-stick" label="AIM" side="right" onVector={onAim} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} hudClearBottomPx={hudClearBottomPx} />
+      <ThumbStick testId="aim-stick" label="AIM" side="right" onVector={onAim} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} hudClearBottomPx={hudClearBottomPx} aimHudClearBottomPx={aimHudClearBottomPx} />
       <button
         type="button"
         data-testid="fire-button"

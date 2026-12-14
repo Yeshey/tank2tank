@@ -125,6 +125,55 @@ export function nowSeconds(): number {
   return typeof performance !== 'undefined' ? performance.now() / 1000 : Date.now() / 1000;
 }
 
+/** DOM pill opacity for a notice raised at `raisedAtSeconds` (same clock
+ *  as `nowSecondsValue` - see noticeAgeSeconds) measured NOW. This is the
+ *  value the centre pill actually renders between React renders: the pill
+ *  previously computed opacity from a render-time age snapshot, but in
+ *  steady state nothing re-rendered the HUD during the fade window (net
+ *  status polling is gated off once players are seen - BUG-8 fix), so the
+ *  pill snapped from fully opaque to gone instead of fading. Hud now
+ *  drives this from its own rAF/timeout loop (see noticeFadeStepMs). A
+ *  null/undefined raise stamp (pill shown without a recorded raise) reads
+ *  as age 0 = fully opaque, matching the old default-age behaviour. */
+export function noticeOpacityAt(
+  raisedAtSeconds: number | null | undefined,
+  nowSecondsValue: number,
+  lifeSeconds: number = HIT_NOTICE_LIFE_SECONDS,
+): number {
+  return noticeOpacity(noticeAgeSeconds(raisedAtSeconds ?? Number.NaN, nowSecondsValue), lifeSeconds);
+}
+
+/** Fade animation cadence for DOM notices: while a notice fades, opacity
+ *  is re-applied on this grid (ms since raise) so `noticeOpacity` is
+ *  sampled ~20x/s through the fade window instead of at whatever renders
+ *  happen to occur. */
+export const NOTICE_FADE_STEP_MS = 50;
+
+/** Milliseconds from `ageSeconds` until the next fade-grid tick the notice
+ *  pill should wake at: before the fade window opens, sleep straight to
+ *  the first faded tick; inside it, wake every `stepMs` grid step; at/past
+ *  end-of-life (+Infinity included) return 0 = stop. Invalid age
+ *  (NaN/negative/-Infinity, e.g. a transient clock switch) returns one
+ *  step so the loop polls again next tick instead of spinning or dying;
+ *  invalid life/step fall back to the defaults. Pure; unit-tested below. */
+export function noticeFadeStepMs(
+  ageSeconds: number,
+  lifeSeconds: number = HIT_NOTICE_LIFE_SECONDS,
+  stepMs: number = NOTICE_FADE_STEP_MS,
+): number {
+  const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : HIT_NOTICE_LIFE_SECONDS;
+  const step = Number.isFinite(stepMs) && stepMs > 0 ? stepMs : NOTICE_FADE_STEP_MS;
+  if (ageSeconds === Infinity || (Number.isFinite(ageSeconds) && ageSeconds >= life)) return 0;
+  if (!Number.isFinite(ageSeconds) || ageSeconds < 0) return step;
+  const fade = Math.min(life, HIT_NOTICE_FADE_SECONDS);
+  const fadeStartMs = Math.max(0, life - fade) * 1000;
+  const ageMs = ageSeconds * 1000;
+  let nextMs = (Math.floor(ageMs / step) + 1) * step;
+  if (nextMs < fadeStartMs) nextMs = Math.ceil(fadeStartMs / step) * step;
+  if (nextMs <= ageMs) nextMs += step;
+  return Math.max(0, nextMs - ageMs);
+}
+
 /** True once a notice of this kind has lived out its life and should be
  *  unmounted. Invalid age (NaN/negative) -> false (keep showing; never
  *  blank the pill on a clock glitch); +Infinity age -> true (expired);

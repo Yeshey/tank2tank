@@ -5,6 +5,8 @@ import * as THREE from 'three';
 import type { TankRef } from '../game/Tank';
 import {
     BASE_CAMERA_OFFSET,
+    cameraOffsetForAspect,
+    cameraPullbackForAspect,
     LOOK_AT_OFFSET,
     MAX_WORLD_PAN_DISTANCE, // This becomes the pan distance for the SHORTER screen dimension edge
     POSITION_SMOOTH_RATE,
@@ -22,6 +24,15 @@ const desiredBaseCameraPosition = new THREE.Vector3();
 const worldPanOffset = new THREE.Vector3();
 const finalDesiredCameraPosition = new THREE.Vector3();
 const desiredPanLookAtTargetOnPlane = new THREE.Vector3();
+const aspectOffsetVec = new THREE.Vector3();
+const tankFrameVec = new THREE.Vector3();
+// Camera-pullback diagnostic (same class as __tank2tankSunRig): the LIVE
+// offset is camera−tank (pan excluded), so a boot-time snapshot taken
+// before damping settles can false-fail — tests poll until it matches
+// cameraPullbackForAspect(aspect) (see mobile-touch portrait phase).
+export interface Tank2TankCameraDiag {
+    aspect: number; pullback: number; offset: [number, number, number]; pan: [number, number, number];
+}
 
 export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null> }) {
     const { camera, size } = useThree();
@@ -53,7 +64,7 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
         if (tankRef.current?.group && !isInitialized) {
             const tempTankPos = new THREE.Vector3();
             tankRef.current.group.getWorldPosition(tempTankPos);
-            const initialCameraPos = tempTankPos.clone().add(BASE_CAMERA_OFFSET);
+            const initialCameraPos = tempTankPos.clone().add(cameraOffsetForAspect(size.width / Math.max(size.height, 1)));
             camera.position.copy(initialCameraPos);
             currentCameraPosition.current.copy(initialCameraPos);
             const initialLookTarget = tempTankPos.clone().add(LOOK_AT_OFFSET);
@@ -74,7 +85,7 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
             if (tankRef.current?.group) {
                 const tempTankPos = new THREE.Vector3();
                 tankRef.current.group.getWorldPosition(tempTankPos);
-                const initialCameraPos = tempTankPos.clone().add(BASE_CAMERA_OFFSET);
+                const initialCameraPos = tempTankPos.clone().add(cameraOffsetForAspect(size.width / Math.max(size.height, 1)));
                 camera.position.copy(initialCameraPos);
                 currentCameraPosition.current.copy(initialCameraPos);
                 const initialLookTarget = tempTankPos.clone().add(LOOK_AT_OFFSET);
@@ -89,7 +100,13 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
         const visualGroup = tankRef.current.group;
         visualGroup.getWorldPosition(tankPositionVec);
 
-        desiredBaseCameraPosition.copy(tankPositionVec).add(BASE_CAMERA_OFFSET);
+        // Portrait pull-back (#29953605): same 45° ray, scaled per aspect
+        // so narrow viewports keep a readable horizontal span. Smoothed
+        // by the position lerp below, so rotate animates instead of snapping.
+        const aspectNow = size.width / Math.max(size.height, 1);
+        const pullback = cameraPullbackForAspect(aspectNow);
+        aspectOffsetVec.copy(BASE_CAMERA_OFFSET).multiplyScalar(pullback);
+        desiredBaseCameraPosition.copy(tankPositionVec).add(aspectOffsetVec);
 
         const normalizedMouseX = mousePosNormalized.current.x;
         const normalizedMouseY = mousePosNormalized.current.y;
@@ -139,7 +156,9 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
         }
         const panScale = zPanScale;
 
-        worldPanOffset.set(panX * panScale, 0, panZ * panScale);
+        // Pan reach scales with pullback so the same fraction of the
+        // (wider) frame pans on a phone as on desktop.
+        worldPanOffset.set(panX * panScale * pullback, 0, panZ * panScale * pullback);
 
         finalDesiredCameraPosition.copy(desiredBaseCameraPosition).add(worldPanOffset);
 
@@ -148,7 +167,7 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
         if (normalizedMouseY < 0) {
             const yAdjustFactor = -normalizedMouseY;
             // If aspect ratio is used, panZMultiplier reflects that.
-            const potentialZPanForTilt = Math.abs(-normalizedMouseY * panZMultiplier);
+            const potentialZPanForTilt = Math.abs(-normalizedMouseY * panZMultiplier) * pullback;
             const yDropAmountBase = potentialZPanForTilt * 0.15;
             const yDropAmount = yDropAmountBase * panScale;
             lookAtTargetY -= yAdjustFactor * yDropAmount;
@@ -166,6 +185,17 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
 
         camera.position.copy(currentCameraPosition.current);
         camera.lookAt(currentLookAt.current);
+        // Diagnostic: live offset is camera−tank (pan excluded). The
+        // pullback field reports the TARGET scale (damping catches up
+        // within ~1s), which is what tests poll for.
+        tankFrameVec.copy(currentCameraPosition.current).sub(tankPositionVec);
+        const diag: Tank2TankCameraDiag = {
+            aspect: aspectNow,
+            pullback,
+            offset: [tankFrameVec.x, tankFrameVec.y, tankFrameVec.z],
+            pan: [worldPanOffset.x, worldPanOffset.y, worldPanOffset.z],
+        };
+        (window as unknown as { __tank2tankCamera?: Tank2TankCameraDiag }).__tank2tankCamera = diag;
     });
 
     return null;

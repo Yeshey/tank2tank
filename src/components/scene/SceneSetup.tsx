@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import * as THREE from 'three';
 import { InfiniteGridHelper } from '../../helpers/InfiniteGridHelper'; // ADJUST PATH AS NEEDED
-import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect } from '../../constants';
+import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect, cameraOffsetForAspect } from '../../constants';
 import type { TankRef } from '../game/Tank';
 
 // --- tankRef is optional: when wired, the studio sun follows the tank ---
@@ -30,10 +30,12 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
         // generated locally, zero network requests.
         const gl = useThree((st) => st.gl);
         const scene = useThree((st) => st.scene);
-        // Shadow box sized to the ACTUAL viewport aspect: the static ±30u
-        // extent covers 16:9, but a 32:9 ultrawide frame's ground footprint
-        // reaches ~38.7u horizontally, so corner shadows clipped there.
-        const shadowHalfExtent = sunShadowHalfExtentForAspect(useThree((st) => st.size.width / Math.max(st.size.height, 1)));
+        // Shadow box sized to the ACTUAL viewport aspect AND the live
+        // (possibly portrait-pulled-back, #29953605) camera offset: the
+        // helper derives half-extents from the passed offset, so a 390x844
+        // phone's wider footprint stays shadow-covered too.
+        const aspectNow = useThree((st) => st.size.width / Math.max(st.size.height, 1));
+        const shadowHalfExtent = sunShadowHalfExtentForAspect(aspectNow, cameraOffsetForAspect(aspectNow));
         const envMap = useMemo(() => {
             const pmrem = new THREE.PMREMGenerator(gl);
             const tex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;

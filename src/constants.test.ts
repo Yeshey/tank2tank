@@ -2054,9 +2054,9 @@ describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
     }
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
-    expect(WHEEL_ZS).toEqual([-1.2, -0.6, 0, 0.6, 1.2]); // #29953738: 0.60u pitch (was 0.56 #29953736)
+    expect(WHEEL_ZS).toEqual([-1.36, -0.68, 0, 0.68, 1.36]); // #29953757: 0.68u pitch (QA @755e6ec BUG-QA-755-1 corner-gap; was 0.60 #29953738)
     const pitch = WHEEL_ZS[1] - WHEEL_ZS[0];
-    expect(pitch).toBeCloseTo(0.6); // #29953738
+    expect(pitch).toBeCloseTo(0.68); // #29953757 (was 0.60 #29953738)
     expect(WHEEL_ZS[4] - WHEEL_ZS[3]).toBeCloseTo(pitch);
   });
   it('deleted dead exports stay deleted (no resurrection)', () => {
@@ -2869,6 +2869,13 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // barrel tip flare framing the pure-black bore.
     expect(WHEEL_RADIUS * 2).toBeLessThan(WHEEL_PITCH); // discs never overlap
     expect(WHEEL_PITCH - WHEEL_RADIUS * 2).toBeGreaterThan(0.02); // charcoal gap reads at zoom
+    // #29953757 QA @755e6ec BUG-QA-755-1: the CORNER->adjacent-middle gap
+    // was only 0.064u at pitch 0.60 (pitch - cornerR - middleR) while
+    // middle-to-middle was 0.18u — the tall ends merged with their
+    // neighbours into one pale scalloped strip and the corner step
+    // vanished at spawn zoom. Pin the corner-side gap >=0.12u so a
+    // pitch/radius edit that re-merges the ends fails loudly.
+    expect(WHEEL_PITCH - WHEEL_CORNER_RADIUS - WHEEL_RADIUS).toBeGreaterThanOrEqual(0.12);
     expect(Math.max(...WHEEL_ZS) + WHEEL_CORNER_RADIUS).toBeLessThan(TREAD_LENGTH / 2); // corner rim inside band end (#29953728)
     expect(MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_END_RADIUS_FACTOR); // lip proud of tip flare
     expect(MUZZLE_RIM_THICKNESS).toBeGreaterThan(0);
@@ -3489,8 +3496,8 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(rw).not.toContain('WALL_SMOOTHNESS');
     expect(rw).toContain("__tank2tankWallInstances");
     // wheels ride the pitch family (5/side over the tread run)
-    expect(WHEEL_PITCH).toBe(0.6); // #29953738 (was 0.56 #29953736) — taller corner wheels per ref crop
-    expect(WHEEL_ZS).toEqual([-2 * 0.6, -0.6, 0, 0.6, 2 * 0.6]);
+    expect(WHEEL_PITCH).toBe(0.68); // #29953757 QA @755e6ec BUG-QA-755-1 corner-gap restoration (was 0.60 #29953738)
+    expect(WHEEL_ZS).toEqual([-2 * 0.68, -0.68, 0, 0.68, 2 * 0.68]);
     // turret dome cupola constants + TankModel wiring (reference silhouette)
     expect(TURRET_DOME_FACTOR).toBeGreaterThan(1);
     expect(TURRET_DOME_SQUASH).toBeLessThan(1);
@@ -4161,8 +4168,8 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     // Hemisphere palette/intensity pinned; total fill stays bounded.
     expect(HEMISPHERE_SKY_COLOR).toBe('#ffffff');
     expect(HEMISPHERE_GROUND_COLOR).toBe('#dfe6ee');
-    expect(HEMISPHERE_LIGHT_INTENSITY).toBe(0.3); // #29953738 flank fill (was 0.22 #29953696)
-    expect(HEMISPHERE_LIGHT_INTENSITY + AMBIENT_LIGHT_INTENSITY).toBeLessThanOrEqual(0.45); // #29953738: 0.42 total fill still sun-modelled
+    expect(HEMISPHERE_LIGHT_INTENSITY).toBe(0.24); // #29953757 QA @755e6ec BUG-QA-755-1 shadow-strength fill cut (was 0.30 #29953738)
+    expect(HEMISPHERE_LIGHT_INTENSITY + AMBIENT_LIGHT_INTENSITY).toBeLessThanOrEqual(0.45); // #29953757: 0.36 total fill, sun-modelled, shadows deepen
     // Wiring: Canvas keeps the default PCFSoft kernel (shadows prop,
     // never 'percentage' — the streaking PCF cut) and SceneSetup
     // renders the hemisphere from the constants.

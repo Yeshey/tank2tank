@@ -639,29 +639,73 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     }
   }
   const negKeyR = posKeyR === 'a' ? 'd' : 'a';
-  await page.keyboard.down('w');
+  // Pure-pursuit toward a point ON the guaranteed-open east avenue
+  // (maze isSpawnClear: x -4..26, z -1..7) instead of chasing a fixed
+  // east HEADING (QA @e216088 P3 flake: holding yaw=π/2 with W arcs
+  // right into the avenue's north boundary run under load — tank
+  // wedged at x=10.28,z=6.06 was 0.9u from the z=7 edge, zero travel
+  // for 20s). Steering to a point re-aims every poll, so a wall-face
+  // contact self-corrects. W only engages when roughly facing the
+  // target (rotate-in-place first) — a nose-into-wall arc never
+  // builds speed, and a 3s no-progress stall breaks out with a
+  // 0.4s reverse tick, after which pure pursuit re-aims from the
+  // backed-off pose instead of repeating the blind hold.
+  // Target sits 8u from poseB along the respawn forward (the avenue
+  // heading leg above already proved) so a reverse breakout cannot
+  // spuriously satisfy the >3u reach.
+  const fwdX = Math.sin(poseRespawn!.hullYaw);
+  const fwdZ = Math.cos(poseRespawn!.hullYaw);
+  const targetX = poseB!.x + fwdX * 8;
+  const targetZ = poseB!.z + fwdZ * 8;
   {
-    const driveDeadline = Date.now() + 20_000;
+    const driveDeadline = Date.now() + 30_000;
     let heldTurn: string | null = null;
+    let driveHeld = false;
     let lastPose: { x: number; z: number; hullYaw: number } | null = null;
     let reached = false;
+    let stallSince: number | null = null;
+    let stallPose: { x: number; z: number } | null = null;
+    let breakouts = 0;
+    const setTurn = async (want: string | null) => {
+      if (want === heldTurn) return;
+      if (heldTurn) await page.keyboard.up(heldTurn);
+      if (want) await page.keyboard.down(want);
+      heldTurn = want;
+    };
+    const setDrive = async (on: boolean) => {
+      if (on === driveHeld) return;
+      if (on) await page.keyboard.down('w'); else await page.keyboard.up('w');
+      driveHeld = on;
+    };
     while (Date.now() < driveDeadline) {
       const p = await readPose();
       if (!p) break;
       lastPose = p;
       const travelNow = Math.hypot(p.x - poseB!.x, p.z - poseB!.z);
       if (travelNow > 3) { reached = true; break; }
-      const err = wrapYaw(Math.PI / 2 - p.hullYaw);
-      const want = Math.abs(err) < 0.15 ? null : err > 0 ? posKeyR : negKeyR;
-      if (want !== heldTurn) {
-        if (heldTurn) await page.keyboard.up(heldTurn);
-        if (want) await page.keyboard.down(want);
-        heldTurn = want;
+      // Stall watch: <0.3u progress in 3s while trying to move means
+      // wedged — back off, flip the approach heading, retry.
+      if (!stallPose || Math.hypot(p.x - stallPose.x, p.z - stallPose.z) >= 0.3) {
+        stallPose = { x: p.x, z: p.z }; stallSince = Date.now();
+      } else if (stallSince !== null && Date.now() - stallSince > 3000) {
+        await setDrive(false);
+        await page.keyboard.down('s');
+        await page.waitForTimeout(400);
+        await page.keyboard.up('s');
+        breakouts++;
+        stallPose = { x: p.x, z: p.z }; stallSince = Date.now();
       }
+      const desiredYaw = Math.atan2(targetX - p.x, targetZ - p.z);
+      const err = wrapYaw(desiredYaw - p.hullYaw);
+      const want = Math.abs(err) < 0.15 ? null : err > 0 ? posKeyR : negKeyR;
+      await setTurn(want);
+      await setDrive(Math.abs(err) < 0.6);
       await page.waitForTimeout(200);
     }
-    if (heldTurn) await page.keyboard.up(heldTurn);
-    expect(reached, `closed-loop control drive never travelled >3u in 20s (last=${JSON.stringify(lastPose)}, posKeyR=${posKeyR})`).toBe(true);
+    await setTurn(null).catch(() => {});
+    await setDrive(false).catch(() => {});
+    await page.keyboard.up('w').catch(() => {});
+    expect(reached, `closed-loop control drive never travelled >3u in 30s (last=${JSON.stringify(lastPose)}, posKeyR=${posKeyR}, target=${targetX.toFixed(1)},${targetZ.toFixed(1)}, breakouts=${breakouts})`).toBe(true);
   }
   await page.keyboard.up('w');
   await page.waitForTimeout(600); // coast-out so the full displacement is on the pose

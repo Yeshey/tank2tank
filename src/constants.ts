@@ -32,7 +32,7 @@ export const RAYCAST_PLANE_SIDE_LENGTH = 10000; // e.g., 10km, can be same or la
 // as literals here (not an import of CELL) so constants stays
 // dependency-free; the unit test pins the 4-tiles-per-cell
 // relationship against maze.CELL.
-export const GRID_MINOR_SIZE = 1.5; // 4 per 6u cell (#29953731 CELL 12->6; was 3u per 12u cell — ref diamond tiles preserved in world units)
+export const GRID_MINOR_SIZE = 0.75; // #29953741 Lane 1 QA @a324115 BUG-QA-A324-1: 1.5 (4/cell) still read as coarse graph lines vs ref fine diamonds (lower-right ref floor tile ~0.55u screen-projected); 0.75 = 8/cell keeps ~14px lanes @720p, majors on cell edges. Was 1.5 (#29953731).
 export const GRID_MAJOR_SIZE = 6; // world units between major lines (= one maze cell; was 12u, #29953731)
 export const GRID_COLOR = 0xb9c0c6; // #29953697 neutral-warm step (see SCENE_CLEAR_COLOR census): lum 0.749 (gap 0.198 vs ref fill 0.947, still >0.18 pinned) at B-R 13 vs #a7b4c2 lum 0.699 B-R 27
 export const GRID_FADE_DISTANCE = 140; // shader fade-to-transparent range
@@ -131,8 +131,8 @@ export const MUZZLE_RIM_SEGMENTS = 16;
  *  ours read as a long thin stick at overview zoom. Radius 0.16->0.19,
  *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
  *  muzzle world pos moves with the mesh, shell spawn math is separate. */
-export const BARREL_RADIUS = 0.26; // #29953738 Lane 1 QA @bca4052 BUG-QA-BCA-2 follow-up (spawn crop measured vs arena-view.jpg): ref shaft ~0.36x cupola width (~25px solid blue at 2x crop) vs ours ~7px navy stick — 0.23->0.26 (dia 0.40x dome diam) + length cut below. Visual only, muzzle-world math untouched. // #29953737 thickened 0.19->0.23. // #29953737 QA @bca4052: barrel read as a thin stick at spawn zoom — thickened 0.19->0.23 (L/r 4.4 stub read kept via the 0.25-0.32x-dome pin band updated below; muzzle/rim/mantlet factors derive). Visual only, muzzle-world math untouched. // #29953702 Lane 1 TOP MISSION A.1 re-measure (eye-balled same-pose ref crop /tmp/ref-same.png vs juice-idle): ref cannon is a SHORT THICK stub (dia ~0.29x dome diam, exposed run ~0.45x dome diam past the face) — #29953700's r0.13/L1.15 'long thin tube' rendered as a skinny stick in the juice crop. r0.19+L0.82 (L/r 4.3) restores the stub; BARREL_Z_OFFSET derives. Visual only.
-export const BARREL_LENGTH = 0.8; // #29953738: 1.02->0.80 (L/r 3.1 chunky stub; barrel tip lands ~hull-front so it never pokes past the nose) — the long thin stick was the QA 'thin stick barrel' read. BARREL_Z_OFFSET derives. Was 0.88 interim, then 1.02 (#29953708). // #29953708 Lane 1 same-pose run-length correction: per-row blue runs on the ref-pose pair (ref barrel runs diagonally screen-left from the dome face at y~590-600 to the tip near (918,600), ~0.8u screen-projected past the face; ours stayed a short horizontal stub behind the mantlet at y~390-400) — r0.19 shaft kept, length 0.82->1.02 (L/r 5.4) puts tip ~0.78u past the dome face = 0.60x dome diam. BARREL_Z_OFFSET derives; collider/shell-spawn untouched.
+export const BARREL_RADIUS = 0.25; // #29953741 Lane 1 QA @a324115 BUG-QA-A324-1: r0.26/L0.80 stub's tip sat ~hull-front BEHIND the forward hull face — 'barrel invisible in spawn pose'. Length restored below (r0.25 kept chunky, dia 0.43x the smaller dome). Visual only, muzzle-world math untouched. Was 0.26 (#29953738).
+export const BARREL_LENGTH = 1.05; // #29953741: 0.80->1.05 (L/r 4.2) — tip now ~0.77x dome diam past the dome face and clears the hull nose, matching ref screen-left cannon run; the #29953738 stub buried the tip behind the hull. BARREL_Z_OFFSET derives; collider/shell-spawn untouched.
 export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box (rear at turret-face -TURRET_RADIUS+embed; with L=0.82 the rear stays inside the 1.1-deep slab)
 /** Barrel mantlet collar (#29953699 Lane 1, TOP MISSION A.1 measured):
  *  the ref tank's cannon exits a blue raised collar on the cupola face;
@@ -163,7 +163,7 @@ export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBE
  *  silhouette and read as rollers. 0.24->0.19 (≈40% of the 0.52u pod
  *  height — rim stays inside the pod face). WHEEL_Y_OFFSET /
  *  WHEEL_HUB_RADIUS / WHEEL_SPIN_PER_SPEED all derive from this. */
-export const WHEEL_RADIUS = 0.2; // middle road wheels inside the loop (#29953728: shrunk from 0.23 so the 1.6x corner wheels win the silhouette; was the uniform 5-disc family)
+export const WHEEL_RADIUS = 0.16; // #29953741 Lane 1 QA @a324115: middles 0.20->0.16 at FIXED corner factor below (corner r0.32 unchanged, loop geometry bit-identical) — 'corner wheels not visibly taller' (1.6x at spawn zoom read equal). Factor 2.0 now. Was 0.20 (#29953728).
 // #29953689 Lane 1 (QA @e7a5561 P3 residual + side-by-side vs arena-view.jpg):
 // the discs merged into the charcoal pod even after the pitch split —
 // thickness 0.17 centred on TREAD_CENTER_INSET put the outer face FLUSH
@@ -177,7 +177,7 @@ export const WHEEL_RADIUS = 0.2; // middle road wheels inside the loop (#2995372
 // the face further proud of the charcoal pod to read at spawn zoom.
 // Geometry is pooled by full params, so the thicker disc is one new
 // process-lifetime entry per param set, zero per-frame allocation.
-export const WHEEL_THICKNESS = 0.56; // #29953738: 0.52->0.56 — disc face 0.02->0.04u proud of the band face so pale discs read at spawn zoom (QA BUG-QA-BCA-2: wheels illegible inside the loop). // #29953736: 0.26->0.52 — disc face now stands 0.13u PROUD of the track-band face (band 0.48 thick centred on the wheel centreline: face at centre+0.24; disc face at centre+0.26). At 0.26 the disc face sat 0.11u BEHIND the band face, so the pale discs rendered as flat decals sunk in the charcoal loop and the taller corner wheels never read. Visual only (spin derives from radius, collider untouched).
+export const WHEEL_THICKNESS = 0.64; // #29953741: 0.56->0.64 — disc face 0.04->0.08u proud of the 0.48 band face (QA @a324115 'white track panels, illegible circles': 0.04u poke read flush at spawn zoom). Visual only (spin derives from radius, collider untouched).
 // 5 wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
 // (the old unused spacing export was deleted — the array is the
 // geometry source TankModel consumes, #29953622 Lane 1).
@@ -198,7 +198,7 @@ export const WHEEL_THICKNESS = 0.56; // #29953738: 0.52->0.56 — disc face 0.02
 // BODY_WIDTH pads in Tank.tsx), muzzle math and wire are untouched;
 // per-wheel spin divides track speed by each wheel's own radius.
 export const WHEEL_ZS = [-2 * WHEEL_PITCH, -WHEEL_PITCH, 0, WHEEL_PITCH, 2 * WHEEL_PITCH];
-export const WHEEL_CORNER_RADIUS_FACTOR = 1.6; // end wheels ~1.6x middle radius, filling the loop corners (#29953728)
+export const WHEEL_CORNER_RADIUS_FACTOR = 2.0; // #29953741: 1.6->2.0 via smaller middles (corner r0.32 + loop dims derive unchanged); human directive band was 1.4-1.7x at r0.20 middles — the STEP, not the absolute, is what read equal. Visual only.
 export const WHEEL_CORNER_RADIUS = WHEEL_RADIUS * WHEEL_CORNER_RADIUS_FACTOR;
 // 0.22u (was 0.11): at overview zoom the loop must read as a continuous
 // charcoal BAND first (human directive 2026-12-15) — 0.11u rendered as
@@ -246,7 +246,7 @@ export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION;
 // glance — five dotted pale discs vs one dark pod slab. Basic material
 // (unlit dark) so the dot reads at any sun angle; pooled like the bore.
 export const WHEEL_BOLT_COLOR = '#2b2f36'; // = TREAD_COLOR family (dark dot on pale disc)
-export const WHEEL_BOLT_RADIUS = 0.055; // #29953710 census: 0.035 = 2.6px at 720p spawn zoom (sub-legible); QA Nit-3 'wheels merge at overview'. 0.055 = 4.1px, still < disc r 0.2. Hub 0.076 + bolt 0.055 = 0.131 < bolt offset 0.136 ✓ rim 0.191 < 0.2 ✓ (pins below, #29953728 middles).
+export const WHEEL_BOLT_RADIUS = 0.045; // #29953741: 0.055->0.045 — middles shrank to r0.16 (hub 0.061 + bolt offset 0.109): bolt must stay outside hub+rim containment (0.061+0.045=0.106<0.109 ✓, 0.109+0.045=0.154<0.16 ✓) and still resolves ~3.4px @720p.
 export const WHEEL_BOLT_THICKNESS = 0.02;
 export const WHEEL_BOLT_SEGMENTS = 10;
 /** Radial offset of the bolt dot from the wheel centre (world units):
@@ -501,8 +501,8 @@ export const MUZZLE_BORE_INSET = 0.005;
  *  (radius ×TURRET_DOME_FACTOR, squashed to TURRET_DOME_SQUASH of its
  *  height) seated on the turret box — the reference's domed/cupola turret
  *  read instead of a flat slab. Pure size constants; TankModel consumes. */
-export const TURRET_DOME_FACTOR = 1.3; // cupola radius x TURRET_RADIUS (#29953699 measured: #29953698's 1.05 egg (diameter 1.05u, squash 0.85) read as a tall narrow dome in the juice-idle crop — ref cupola spans ~80-85% of hull width (1.3-1.4u diam) and is LOW/wide; factor 1.3 gives diam 1.3u = 80% hull, still overhangs the 1.9-factor box half-width 0.475; was 1.05 #29953698)
-export const TURRET_DOME_SQUASH = 0.45; // #29953702 Lane 1: ref cupola is LOW wide (height ~0.35x height-width incl. visual group squash) — 0.68 rendered as a tall egg in juice-idle crop vs ref-same crop. 0.45*0.82 visual scale ~= 0.37 effective. Was 0.68 #29953699.
+export const TURRET_DOME_FACTOR = 1.15; // #29953741 Lane 1 QA @a324115: 1.3 dome (r0.65) at squash 0.45 peaked only ~0.01u above the box top (0.212 vs 0.226) — 'turret flat slab, not domed' in every spawn frame. 1.15 + squash 0.68 below: dome r0.575 peaks +0.03u proud of the box and still overhangs it (half 0.50). Was 1.3 (#29953699).
+export const TURRET_DOME_SQUASH = 0.68; // #29953741: 0.45->0.68 — the 0.45 squash + 0.82 group scale buried the dome inside the turret box (flat-slab read @a324115); 0.68*0.82=0.56 effective peaks visibly domed over the 1.9x2.0 box. Was 0.45 (#29953702).
 export const TURRET_DOME_Y_OFFSET = 0.08; // dome centre above the turret box centre (#29953699; was 0.1 — flatter dome rim tucks into the box slab)
 // Mantlet centre ON the dome face (#29953700): barrel axis
 // (x=0, y=BARREL_Y_OFFSET in the inner-squash frame) exits the
@@ -526,14 +526,14 @@ export const TURRET_HATCH_X_OFFSET = -0.18;
 export const TURRET_HATCH_Z_OFFSET = 0.15;
 export const TURRET_HATCH_Y_OFFSET = TURRET_DOME_Y_OFFSET + TURRET_DOME_SQUASH * Math.sqrt(Math.max(0, (TURRET_RADIUS * TURRET_DOME_FACTOR) ** 2 - TURRET_HATCH_X_OFFSET ** 2 - TURRET_HATCH_Z_OFFSET ** 2)) - 0.015;
 export const TURRET_DOME_THETA_FACTOR = 0.55; // sphere thetaLength x PI — just past the equator so the rim tucks into the turret box (#29953680)
-export const TURRET_WIDTH_FACTOR = 2.0; // #29953738: 1.9->2.0 — slab half-width 0.50 wider base ring under the dome like the ref cupola base (span 1.0u < hull 1.62u, half 0.50 still < domeR 0.65). Was 1.9 (#29953699).
+export const TURRET_WIDTH_FACTOR = 1.9; // #29953741: 2.0->1.9 — box half-width 0.475 < domeR 0.575 restores the dome overhang the 2.0 slab (0.50) + 0.45 squash hid. Was 2.0 (#29953738).
 /** Dome-led turret box (#29953692): the reference turret is a smooth
  *  blue cupola with a flat-ish base slab peeking below it — ours read
  *  as a rounded rectangular BOX with a small egg on top (crops). Shrink
  *  the box to a base slab (1.6 x 1.9 x TURRET_HEIGHT) under a 1.35x
  *  dome squashed to 0.62, so the silhouette is dome-first. TURRET_HEIGHT
  *  itself is unchanged (collider/framing math), visual-only. */
-export const TURRET_DEPTH_FACTOR = 2.2; // was 2.0 (#29953699: follows the wider 1.3 cupola; half-depth 0.55 < domeR 0.65, slab peeks front/back)
+export const TURRET_DEPTH_FACTOR = 2.0; // #29953741: 2.2->2.0 — slab half-depth 0.50 < domeR 0.575 (dome-first front/back like the box sides). Was 2.2 (#29953699).
 /** Turret dome squat (#29953659 Lane 1): the reference turret reads as a
  *  low wide dome, not a tall box — presentation scale applied to a
  *  dedicated inner group in TankModel (the physics-sized outer turret
@@ -2027,7 +2027,7 @@ export const WALL_COLOR = '#a2a8ab'; // #29953710 census step: HEAD fps frame fl
  *  reference foreground slab is a near-square-faced BLOCK (thickness
  *  ~0.8xheight, visible flat end). 0.9u is still 64% of the 1.4u
  *  collider (0.25u inset/side), so nothing pokes through the face. */
-export const WALL_PRESENTATION_THICKNESS = 0.9; // #29953725: 0.6->0.9 + segmented blocks (see WALL_PRESENTATION_SEGMENT_LENGTH)
+export const WALL_PRESENTATION_THICKNESS = 0.75; // #29953741 Lane 1 QA @a324115 (human #1 directive tail): 0.9x1.65 end face (0.55 ratio) read as thick towering bars vs ref slim slabs (~0.5x height, flat end). 0.75x1.5 (0.50 ratio), still 54% of the 1.4 collider. Was 0.9 (#29953725).
 
 /** Footprint corner radius of maze walls (world units). Same-pose
  *  discriminator crop (#29953711 Lane 1, ref wall ends in the top band +
@@ -2050,7 +2050,7 @@ export const WALL_PRESENTATION_THICKNESS = 0.9; // #29953725: 0.6->0.9 + segment
  *  #29953725: 0.09->0.18 (20% of the restored 0.9u face) — the 0.09
  *  cap on the 0.6u slat made ends read as sharp cut sticks; at 0.18
  *  the block ends pillow gently like the reference cut blocks. */
-export const WALL_CORNER_RADIUS = 0.18; // #29953725: back to #29953711 0.18 (20% of 0.9u face) paired with 0.9 thickness
+export const WALL_CORNER_RADIUS = 0.15; // #29953741: 0.18->0.15 (20% of the new 0.75u face — keep the flat-end proportion, never pill). Was 0.18 (#29953725).
 
 /** PRESENTATION height of rendered maze walls (world units). QA P3
  *  @002970d (screenshot vs docs/reference/arena-view.jpg): the walls
@@ -2073,7 +2073,7 @@ export const WALL_CORNER_RADIUS = 0.18; // #29953725: back to #29953711 0.18 (20
  *  applies the same presentation-only logic on the thin axis: the
  *  rendered slab is slimmer than its collider, centred on the same
  *  centreline. Heights here are unchanged at 1.65u ≈ 1.5× tank.) */
-export const WALL_PRESENTATION_HEIGHT = 1.65;
+export const WALL_PRESENTATION_HEIGHT = 1.5; // #29953741: 1.65->1.5 (1.22x tank silhouette BODY_HEIGHT+TURRET_HEIGHT=1.23 — inside the 1.2-1.6x ref slab band, lower edge; was 1.34x towering). Presentation only (collider/radar keep generator box).
 
 /** Presentation segment length (#29953725 Lane 1, TOP MISSION A): the
  *  reference maze reads as SHORT BLOCKS (~2.4x their face thickness,

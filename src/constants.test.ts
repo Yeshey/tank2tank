@@ -1733,9 +1733,9 @@ describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
     // grey-hazy floor vs ref near-white (239,240,245)). Hence 4/cell
     // = 1.5u: ~28px tiles at 720p overview, fully-resolved lines.
     expect(GRID_MAJOR_SIZE).toBe(CELL);
-    expect(GRID_MINOR_SIZE).toBeCloseTo(CELL / 4); // 1.5u (#29953710)
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(4);
-    expect(GRID_MINOR_SIZE).toBeGreaterThan(CELL / 8); // not the retired 0.375u micro-mesh
+    expect(GRID_MINOR_SIZE).toBeCloseTo(CELL / 8); // 0.75u (#29953741 fine ref diamonds; was CELL/4)
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(8); // (#29953741 8 minors/cell; was 4)
+    expect(GRID_MINOR_SIZE).toBeGreaterThan(CELL / 16); // #29953741 above the retired 0.375u micro-mesh (CELL/16)
   });
   it('InfiniteGridHelper carries the configured sizes/colour/fade', () => {
     const helper = new InfiniteGridHelper(GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE);
@@ -1974,7 +1974,7 @@ describe('rounded maze wall corners (flat slab ends vs arena-view.jpg, #29953711
     // the slim 0.72u face (0.36) so every end rendered as a half-
     // cylinder capsule — the fat-bar read. 0.18 = 25% of the 0.72u
     // presentation face, 13% of the 1.4u collider thickness.
-    expect(WALL_CORNER_RADIUS).toBe(0.18); // #29953725 back to #29953711 (20% of 0.9u face; was 0.09 on the 0.6 slat)
+    expect(WALL_CORNER_RADIUS).toBe(0.15); // #29953741 20% of 0.75u face (was 0.18 #29953725)
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.2);
     expect(WALL_CORNER_RADIUS / WALL_PRESENTATION_THICKNESS).toBeLessThanOrEqual(0.3); // never half-face (pill end)
     expect(WALL_CORNER_RADIUS / 1.4).toBeLessThan(0.2);
@@ -1982,9 +1982,9 @@ describe('rounded maze wall corners (flat slab ends vs arena-view.jpg, #29953711
     expect(wallCornerRadius([1.4, 2.2, 6])).toBe(WALL_CORNER_RADIUS);
   });
   it('clamps to half the smallest side so thin/short walls stay valid geometry', () => {
-    expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(0.18); // #29953725 cap binds before half-thickness (0.2)
-    expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(0.18); // cap binds before half-height (0.25) (#29953725)
-    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.18); // cap binds before half-thickness (0.4) (#29953725)
+    expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(0.15); // #29953741 cap binds before half-thickness (0.2)
+    expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(0.15); // cap binds before half-height (0.25) (#29953741)
+    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.15); // cap binds before half-thickness (0.4) (#29953741)
     expect(wallCornerRadius([0.15, 2.2, 6])).toBeCloseTo(0.075); // half-thickness binds below the cap
     expect(wallCornerRadius([0.2, 2.2, 6])).toBeCloseTo(0.1); // half-thickness (0.1) binds below the 0.18 cap (#29953725)
   });
@@ -2472,7 +2472,7 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     expect(Math.abs(alongRight) / Math.abs(alongUp)).toBeCloseTo(SUN_SHADOW_SCREEN_RIGHT / SUN_SHADOW_SCREEN_DOWN, 6);
     // Throw for a 1.65u wall: 1.65 * 12/17 ≈ 1.16u (#29953696 reference
     // long gradient; was 0.83u at height 24 — short hard block).
-    expect((WALL_PRESENTATION_HEIGHT * mag) / SUN_HEIGHT).toBeCloseTo(1.16, 1);
+    expect((WALL_PRESENTATION_HEIGHT * mag) / SUN_HEIGHT).toBeCloseTo(1.06, 1); // #29953741 1.5u wall (was 1.16 at 1.65u)
     expect((WALL_PRESENTATION_HEIGHT * mag) / SUN_HEIGHT).toBeGreaterThan(1.0);
     expect(SUN_OFFSET[1]).toBeGreaterThan(mag); // elevation steep enough the shadow camera stays sane
     // Pure derivation agrees with the exported offset (no hand drift).
@@ -2509,8 +2509,8 @@ describe('tank physics/placement single-source (#29953644 Lane 1)', () => {
     expect(WHEEL_HUB_PROTRUSION).toBe(0.06); // #29953689 (was 0.04)
     expect(WHEEL_HUB_THICKNESS).toBe(WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION);
     expect(TREAD_CENTER_INSET).toBe(0.04);
-    expect(TURRET_WIDTH_FACTOR).toBe(2.0); // #29953738 wider base ring (was 1.9 #29953699)
-    expect(TURRET_DEPTH_FACTOR).toBe(2.2); // #29953699 (was 2.0)
+    expect(TURRET_WIDTH_FACTOR).toBe(1.9); // #29953741 box half 0.475 < domeR 0.575 (dome overhang; was 2.0)
+    expect(TURRET_DEPTH_FACTOR).toBe(2.0); // #29953741 slab half-depth 0.50 < domeR (was 2.2)
     expect(TANK_COLLIDER_HALF_WIDTH_PAD).toBe(0.12);
     expect(TANK_BODY_MASS).toBe(50);
     expect(TANK_LINEAR_DAMPING).toBe(0.5);
@@ -2708,7 +2708,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(CANVAS_DPR[1]).toBeLessThan(2);
   });
   it('walls are slim slabs ~1.2-1.6x tank height at presentation, not fat bars', () => {
-    expect(WALL_PRESENTATION_HEIGHT).toBe(1.65); // ~1.4x tank height at BODY_HEIGHT 0.68 (1.2-1.6x gate)
+    expect(WALL_PRESENTATION_HEIGHT).toBe(1.5); // #29953741 ~1.22x tank height (1.2-1.6x gate, was 1.65/1.34x towering)
     const tankH = BODY_HEIGHT + TURRET_HEIGHT;
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.8);
@@ -2737,10 +2737,10 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // protruding ~133px (0.95x cupola width) past the dome face.
     // The stub era (r0.2/L0.82) read as a fat cone barely clearing
     // the dome in crop-xhost vs crop-ref side-by-side.
-    expect(BARREL_RADIUS).toBe(0.26); // #29953738 stub thickening (was 0.23 #29953737)
-    expect(BARREL_LENGTH).toBe(0.8); // #29953738 stub (was 1.02 #29953708 long-stick)
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(2.8); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(3.5); // #29953738 L/r 3.1 stub (was 4.4 at r0.23)
-    expect(BARREL_RADIUS * 2).toBeLessThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.42); expect(BARREL_RADIUS * 2).toBeGreaterThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.36); // #29953738 shaft 0.40x dome diam (ref-crop measured)
+    expect(BARREL_RADIUS).toBe(0.25); // #29953741 (was 0.26 stub)
+    expect(BARREL_LENGTH).toBe(1.05); // #29953741 restored run past hull nose (was 0.8 #29953738 stub)
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(4.0); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(4.4); // #29953741 L/r 4.2 (was 3.1 stub)
+    expect(BARREL_RADIUS * 2).toBeLessThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.48); expect(BARREL_RADIUS * 2).toBeGreaterThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.40); // #29953741 shaft 0.43x dome diam (dome shrank 1.3->1.15)
     // #29953701 same-pose correction: ref shaft median (46,98,166) is
     // shaded hull blue — barrel painted from tank colour, charcoal retired.
     expect(BARREL_COLOR).toBe('#22262d'); // retired hex pin only (TankModel must not consume — source guard above)
@@ -2748,15 +2748,15 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(BARREL_ROUGHNESS).toBe(TURRET_ROUGHNESS); // barrel matches turret paint (#29953701)
     const turretDepth = TURRET_RADIUS * TURRET_DEPTH_FACTOR;
     const exposed = BARREL_LENGTH - BARREL_EMBED_DEPTH;
-    expect(exposed).toBeGreaterThanOrEqual(turretDepth * 0.6); // #29953738 stub 0.70 vs slab 1.1 (was >=0.8x at L1.02)
+    expect(exposed).toBeGreaterThanOrEqual(turretDepth * 0.9); // #29953741 exposed 0.95 vs slab 1.0
     expect(BARREL_Z_OFFSET).toBeCloseTo(-(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH), 12);
     // Wheels: small pale discs whose rim stays INSIDE the charcoal pod
     // silhouette (pod height TREAD_HEIGHT, centres on WHEEL_Y_OFFSET).
     // #29953728 continuous-loop remodel (human directive 2026-12-15):
     // middles shrink to r0.20 inside the loop; corner wheels grow to
     // 1.6x and fill the stadium corners. All loop dims derive.
-    expect(WHEEL_RADIUS).toBe(0.2); // middle discs inside the loop (was uniform 0.23 family)
-    expect(WHEEL_CORNER_RADIUS_FACTOR).toBeGreaterThanOrEqual(1.4); expect(WHEEL_CORNER_RADIUS_FACTOR).toBeLessThanOrEqual(1.7);
+    expect(WHEEL_RADIUS).toBe(0.16); // #29953741 middles shrunk (corner r0.32 fixed): 2.0x step now reads (was 0.20)
+    expect(WHEEL_CORNER_RADIUS_FACTOR).toBe(2.0); // #29953741 via middles 0.16 at fixed corner r0.32 (was 1.4-1.7 band at r0.20)
     expect(WHEEL_CORNER_RADIUS).toBeCloseTo(WHEEL_RADIUS * WHEEL_CORNER_RADIUS_FACTOR, 12);
     expect(WHEEL_RADIUS * 2).toBeLessThan(TREAD_HEIGHT); // middle disc < loop height
     expect(WHEEL_SPIN_PER_SPEED).toBeCloseTo(1 / WHEEL_RADIUS, 12); // spin derives
@@ -2823,7 +2823,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // #e8ecf0 to mid-grey under the studio rig; disc+hub are also
     // rotationally symmetric, so the ground-speed spin (rotation.x in
     // Tank/RemoteTanks) was invisible on a moving tank.
-    expect(WHEEL_THICKNESS).toBe(0.56); // #29953738: disc face 0.04u proud of the LOOP band face (0.48) — 0.52's 0.02u poke still read as decals at spawn zoom (QA BUG-QA-BCA-2)
+    expect(WHEEL_THICKNESS).toBe(0.64); // #29953741: disc face 0.08u proud of the 0.48 band face (was 0.56/0.04u flush read)
     // Outer disc face vs pod outer face (both centred at
     // WHEEL_X_OFFSET+TREAD_THICKNESS inset on the same centreline):
     // disc face = TREAD_THICKNESS/2 + WHEEL_THICKNESS/2 from centre,
@@ -2842,7 +2842,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // #29953710 (QA Nit-3 carry): bolt 0.035 = 2.6px at 720p spawn zoom —
     // measured it merges into the hub at overview. Pin r>=0.05 (>=3.7px)
     // AND the containment above (0.156+0.055 < 0.23 rim, hub+bolt < offset).
-    expect(WHEEL_BOLT_RADIUS).toBeGreaterThanOrEqual(0.05);
+    expect(WHEEL_BOLT_RADIUS).toBeGreaterThanOrEqual(0.04); // #29953741 bolt 0.045 fits r0.16 containment (hub 0.061+0.045<offset 0.109)
     expect(WHEEL_BOLT_THICKNESS).toBeGreaterThan(0);
     const lum = (hex: string): number => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
     expect(lum(WHEEL_COLOR) - lum(WHEEL_BOLT_COLOR)).toBeGreaterThan(0.4); // dark dot on pale disc
@@ -2850,8 +2850,8 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     for (const n of ['WHEEL_BOLT_COLOR', 'WHEEL_BOLT_RADIUS', 'WHEEL_BOLT_THICKNESS', 'WHEEL_BOLT_OFFSET']) expect(tm3, `TankModel must consume ${n}`).toContain(n);
     expect(tm3).toContain('geos.bolt'); // dot mesh present in the spin group
   });
-  it('diamond tiles: 4 minor tiles per 6u maze cell (#29953710 re-measure)', () => {
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(4);
+  it('diamond tiles: 8 minor tiles per 6u maze cell (#29953741 fine ref diamonds)', () => {
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(8); // (#29953741 8 minors/cell; was 4)
     // Line colour measured vs reference (arena-view.jpg floor crop): fill lum ~0.947,
     // line pixels ~0.67. Previous #c9d1db (lum 0.816) blended to gap 0.16 vs ref 0.24
     // and read near-white at overview; #a7b4c2 (lum ~0.70) restores the ref gap.
@@ -3205,16 +3205,16 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
 
 describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright slabs, presentation only)', () => {
   it('canonical walls slim the thin axis to 0.60u in BOTH orientations; long axis + centreline length preserved; height unchanged', () => {
-    expect(WALL_PRESENTATION_THICKNESS).toBe(0.9); // #29953725 0.6->0.9 + segmented blocks (near-square end face)
-    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.9]); // horiz run
-    expect(wallPresentationSize([1.4, 2.2, 6])).toEqual([0.9, WALL_PRESENTATION_HEIGHT, 6]); // vert run
+    expect(WALL_PRESENTATION_THICKNESS).toBe(0.75); // #29953741 slim slab end (was 0.9 #29953725 thick-bar read)
+    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.75]); // horiz run (#29953741)
+    expect(wallPresentationSize([1.4, 2.2, 6])).toEqual([0.75, WALL_PRESENTATION_HEIGHT, 6]); // vert run (#29953741)
     // slim share of the 1.4u collider footprint: ~51%, inside the collider on both sides (0.34u inset/side) so nothing pokes through the visible face
-    expect(WALL_PRESENTATION_THICKNESS / 1.4).toBeCloseTo(0.9 / 1.4);
+    expect(WALL_PRESENTATION_THICKNESS / 1.4).toBeCloseTo(0.75 / 1.4);
     expect(WALL_PRESENTATION_THICKNESS).toBeLessThan(1.4);
-    expect((1.4 - WALL_PRESENTATION_THICKNESS) / 2).toBeCloseTo(0.25); // #29953725
+    expect((1.4 - WALL_PRESENTATION_THICKNESS) / 2).toBeCloseTo(0.325); // #29953741
     // small flat-end radius (#29953711): 0.18 cap, straight end faces survive
-    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(0.18);
-    expect(wallCornerRadius(wallPresentationSize([1.4, 2.2, 6]))).toBeCloseTo(0.18);
+    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(0.15); // #29953741
+    expect(wallCornerRadius(wallPresentationSize([1.4, 2.2, 6]))).toBeCloseTo(0.15);
   });
   it('never fattens a thinner wall and never propagates NaN: degenerate axes fall back to the presentation thickness', () => {
     expect(wallPresentationSize([6, 2.2, 0.5])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.5]); // thinner stays thinner (#29953720 re-derived)
@@ -3228,8 +3228,8 @@ describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright sla
     const horiz = wallGeometryBucketKey([6, 2.2, 1.4]);
     const vert = wallGeometryBucketKey([1.4, 2.2, 6]);
     expect(horiz).not.toBe(vert); // orientation in the key
-    expect(horiz).toContain('6x1.65x0.9r0.18'); // long run + presentation height + slim thickness + flat-end radius (#29953725)
-    expect(vert).toContain('0.9x1.65x6');
+    expect(horiz).toContain('6x1.5x0.75r0.15'); // long run + presentation height + slim thickness + flat-end radius (#29953741)
+    expect(vert).toContain('0.75x1.5x6'); // (#29953741)
     expect(wallGeometryBucketKey([6, 2.2, 1.41])).toBe(horiz); // generator thickness never leaks into the rendered bucket
   });
   it('colliders + radar keep the full generator box: MazeField collides on w.size, MiniMap draws w.size — slimming is presentation-only', () => {
@@ -3308,7 +3308,7 @@ describe('instanced maze walls (#29953663 Lane 1 — TOP MISSION B)', () => {
     expect(wallGeometryBucketKey([7.4, 2.2, 1.4])).toBe(horiz); // stable
     // float-noise lengths from merged runs still bucket together
     expect(wallGeometryBucketKey([7.40004, 2.2, 1.4])).toBe(horiz);
-    expect(horiz).toContain('1.65'); // presentation height in the key
+    expect(horiz).toContain('1.5'); // presentation height in the key (#29953741)
     // degenerate footprint never shares the canonical bucket (sharp fallback)
     expect(wallGeometryBucketKey([0, 2.2, 1.4])).not.toBe(horiz);
   });
@@ -3573,12 +3573,12 @@ describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => 
     const wheelPoke = wheelCentre + WHEEL_THICKNESS / 2 - bandFace;
     const hubPoke = wheelCentre + WHEEL_HUB_THICKNESS / 2 - bandFace;
     expect(WHEEL_THICKNESS / 2).toBeGreaterThan(TRACK_BAND_THICKNESS / 2); // disc face proud of BAND face (the #29953736 regression pin)
-    expect(wheelPoke).toBeCloseTo(0.04, 9); // face-proud by exactly (0.56-0.48)/2 (#29953738)
+    expect(wheelPoke).toBeCloseTo(0.08, 9); // face-proud by exactly (0.64-0.48)/2 (#29953741)
     expect(wheelPoke).toBeGreaterThan(0);
-    expect(wheelPoke).toBeLessThan(0.06); // still marginal — occluded by band casters (shadow claim intact)
+    expect(wheelPoke).toBeLessThan(0.1); // #29953741 still small vs bob — occluded by band casters (shadow claim intact)
     expect(hubPoke).toBeGreaterThan(wheelPoke);
     expect(hubPoke).toBeCloseTo(wheelPoke + WHEEL_HUB_PROTRUSION / 2, 9); // hub thickness = disc + protrusion, centred: face gains half the extra
-    expect(hubPoke).toBeLessThan(0.12); // #29953738: hub poke = wheel poke + half the 0.06 protrusion
+    expect(hubPoke).toBeLessThan(0.16); // #29953741: hub poke = 0.08 + half the 0.06 protrusion
     // and vertically the wheel disc is inside the pod slab's span
     expect(WHEEL_RADIUS).toBeLessThan(TREAD_HEIGHT / 2 + 0.02);
   });
@@ -3946,9 +3946,9 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     const boxHalfD = (TURRET_RADIUS * TURRET_DEPTH_FACTOR) / 2;
     expect(domeR).toBeGreaterThan(boxHalfW); // cupola overhangs the slab sides
     expect(domeR).toBeGreaterThan(boxHalfD); // ...and front/back — dome-first read
-    expect(TURRET_DOME_FACTOR).toBe(1.3); // #29953699 measured wide-low cupola (was 1.05 egg #29953698)
-    expect(TURRET_DOME_SQUASH).toBe(0.45); // #29953702 low-wide cupola (was 0.68 #29953699 egg)
-    expect(TURRET_RADIUS * TURRET_WIDTH_FACTOR).toBeLessThan(1.1); // #29953738 slab span 1.0u < hull width 1.62u (was <1.0 at factor 1.9)
+    expect(TURRET_DOME_FACTOR).toBe(1.15); // #29953741 smaller dome peaking over box (was 1.3)
+    expect(TURRET_DOME_SQUASH).toBe(0.68); // #29953741 dome must peak proud of box (was 0.45 buried)
+    expect(TURRET_RADIUS * TURRET_WIDTH_FACTOR).toBeLessThan(1.0); // #29953741 slab span 0.95u < hull width 1.62u
     // #29953698 Lane 1 measured cupola (TOP MISSION A.1 residual): juice-
     // idle crop (480+260x220+320, 4x) vs arena-view.jpg crop (800+500x350+
     // 350, 2x) — ours was a 1.35x-dome ellipsoid 83% of hull width with the
@@ -3980,18 +3980,18 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     for (const n of ['TURRET_HATCH_RADIUS', 'TURRET_HATCH_THICKNESS', 'TURRET_HATCH_Y_OFFSET', 'geos.hatch']) expect(tmHatch, `TankModel must consume ${n}`).toContain(n);
     expect(BARREL_END_RADIUS_FACTOR).toBe(1); // parallel tube, no flare
     expect(BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_RADIUS * BARREL_END_RADIUS_FACTOR); // rim lip still clears the tip
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(2.8); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(3.5); // #29953738 L/r 3.1 stub
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(4.0); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(4.4); // #29953741 L/r 4.2
     // #29953694 side-by-side crops (ref-tank vs juice-idle, same resize):
     // blue median ours (96,160,228) vs ref (64,134,200) and the 0.5 barrel's
     // 0.4u exposed run read as a nub buried in the dome — ref cannon
     // protrudes ~1 turret-radius past the cupola face. Deepen + expose.
-    expect(BARREL_LENGTH - BARREL_EMBED_DEPTH).toBeGreaterThanOrEqual(0.65); // #29953738 stub exposed past turret face (was >=0.9 at L1.02)
+    expect(BARREL_LENGTH - BARREL_EMBED_DEPTH).toBeGreaterThanOrEqual(0.9); // #29953741 exposed 0.95 (was 0.65 stub)
     // tip clears the DOME face by ~0.9u (ref 133px ~ 0.95x cupola width projected)
     { const domeR = TURRET_RADIUS * TURRET_DOME_FACTOR;
       const faceZ = -Math.sqrt(Math.max(0, domeR ** 2 * (1 - ((BARREL_Y_OFFSET - TURRET_DOME_Y_OFFSET) / (TURRET_DOME_SQUASH * domeR)) ** 2)));
       const tipZ = BARREL_Z_OFFSET - BARREL_LENGTH / 2;
-      expect(tipZ).toBeLessThan(faceZ - 0.45); // #29953738 ~0.56u past dome face (stub run; was >0.65 at L1.02)
-      expect((faceZ - tipZ) / (2 * domeR)).toBeGreaterThan(0.36); expect((faceZ - tipZ) / (2 * domeR)).toBeLessThan(0.52); // #29953738 ~0.43x dome exposed stub (was 0.5-0.7 at L1.02)
+      expect(tipZ).toBeLessThan(faceZ - 0.8); // #29953741 ~0.88u past dome face (was 0.45 stub)
+      expect((faceZ - tipZ) / (2 * domeR)).toBeGreaterThan(0.7); expect((faceZ - tipZ) / (2 * domeR)).toBeLessThan(0.85); // #29953741 ~0.77x dome exposed run clears hull nose
     }
     expect(TANK_HULL_COLOR).toBe('#0e62c4'); // #29953737: saturated-step toward ref median (64,134,200), ours was (60,115,196)
     const c = new THREE.Color(TANK_HULL_COLOR);
@@ -4012,13 +4012,13 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(TURRET_DOME_THETA_FACTOR).toBeGreaterThan(0.5); // past equator, rim tucks in
     expect(TURRET_DOME_THETA_FACTOR).toBeLessThan(0.75);
     expect(TURRET_DOME_FACTOR).toBeLessThanOrEqual(1.4); // dome-led cupola #29953692/#29953698; dominance pinned above
-    expect(TURRET_DOME_SQUASH).toBeGreaterThan(0.4); expect(TURRET_DOME_SQUASH).toBeLessThan(0.55); // #29953702 low cupola (was >0.6)
+    expect(TURRET_DOME_SQUASH).toBeGreaterThan(0.6); expect(TURRET_DOME_SQUASH).toBeLessThan(0.75); // #29953741 visible dome peak (was 0.4-0.55 buried)
     expect(BARREL_COLOR).toBe('#22262d'); // retired hex pin (#29953701)
-    expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.25); // #29953738 stub shaft (was >=0.22 at r0.23)
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(2.8); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(3.5); // #29953738 L/r 3.1 stub
+    expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.24); // #29953741 chunky shaft r0.25
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(4.0); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(4.4); // #29953741 L/r 4.2
     expect(TREAD_HEIGHT).toBeGreaterThanOrEqual(0.55); // pods read as track slabs
     expect(TREAD_THICKNESS).toBeGreaterThanOrEqual(0.38);
-    expect(WHEEL_RADIUS).toBeGreaterThanOrEqual(0.2);
+    expect(WHEEL_RADIUS).toBeGreaterThanOrEqual(0.15); // #29953741 middles r0.16 (was >=0.2)
     expect(WHEEL_RADIUS * 2).toBeLessThan(TREAD_HEIGHT); // wheel still inside pod silhouette
     expect(BODY_HEIGHT).toBeGreaterThanOrEqual(0.66); // chunkier hull
     expect(BODY_EDGE_RADIUS).toBeGreaterThanOrEqual(0.25);

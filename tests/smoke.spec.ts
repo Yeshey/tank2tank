@@ -965,8 +965,10 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   expect(hintText).not.toContain('brave://');
   await page.screenshot({ path: 'docs/screenshots/bug34-hint.png' });
 
-  mkdirSync('docs/screenshots', { recursive: true });
-  await page.screenshot({ path: 'docs/screenshots/latest.png' });
+  // QA @a324115 Nit (P3, #29953741 Lane 1): latest.png used to be written
+  // HERE — end-state = injected-error pill over the tank, unusable as the
+  // visual-judgment frame. The clean arena frame was already captured at
+  // the respawn-heading leg above; do NOT overwrite it now.
 
   // Filter known-harmless renderer/driver noise ONLY (QA BUG-37 lesson:
   // the blanket /WebGL/ filter masked a hard shader-compile failure for

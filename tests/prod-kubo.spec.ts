@@ -716,6 +716,15 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
     try { Object.defineProperty(AbortSignal.prototype, 'throwIfAborted', { value: undefined, configurable: true }); } catch { /* already undefined */ }
     try { delete (Promise as unknown as Record<string, unknown>).withResolvers; } catch { /* fall through */ }
     try { Object.defineProperty(Promise, 'withResolvers', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    // #29953698: Array trio — bundle calls findLast ×11 (multiaddr parse)
+    // + toSorted ×1 (Helia fallback-router shuffle); absent on this
+    // surface and must be shimmed at the same choke point.
+    try { delete (Array.prototype as unknown as Record<string, unknown>).findLast; } catch { /* fall through */ }
+    try { Object.defineProperty(Array.prototype, 'findLast', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (Array.prototype as unknown as Record<string, unknown>).findLastIndex; } catch { /* fall through */ }
+    try { Object.defineProperty(Array.prototype, 'findLastIndex', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (Array.prototype as unknown as Record<string, unknown>).toSorted; } catch { /* fall through */ }
+    try { Object.defineProperty(Array.prototype, 'toSorted', { value: undefined, configurable: true }); } catch { /* already undefined */ }
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
@@ -728,6 +737,8 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (AbortSignal as unknown as { any?: unknown }).any)).toBe('undefined');
   expect(await page.evaluate(() => typeof (AbortSignal.prototype as unknown as { throwIfAborted?: unknown }).throwIfAborted)).toBe('undefined');
   expect(await page.evaluate(() => typeof (Promise as unknown as { withResolvers?: unknown }).withResolvers)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (Array.prototype as unknown as { findLast?: unknown }).findLast)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (Array.prototype as unknown as { toSorted?: unknown }).toSorted)).toBe('undefined');
   await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -737,7 +748,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   }, { timeout: 90_000, message: `Safari<16-surface peer never came online via :8453 WSS\nSTART: ${startLines.join(' | ')}\nERRS: ${errs.join(' | ').slice(0, 1500)}` }).toBe(true);
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function/i.test(e)), errs.join('\n')).toEqual([]);
+  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function/i.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs);
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);

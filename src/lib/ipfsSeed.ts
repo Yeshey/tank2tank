@@ -170,6 +170,88 @@ export function installAbortSignalAnyShim(): boolean {
   }
 }
 
+/** Array.prototype.findLast/findLastIndex/toSorted — all absent before
+ *  Safari 16 (findLast shipped Safari 15.4 in fact, toSorted 16 — but a
+ *  browser old enough to lack `.timeout` (Safari <16) that ALSO lacks
+ *  them is exactly 15.4–15.x; and #29953697 wrongly claimed these were
+ *  natively-present on the <16 surface). The bundle calls findLast ×11
+ *  (verified in dist: @multiformats/multiaddr getComponents().findLast
+ *  on EVERY bootstrap/peer parse) and toSorted ×1 (Helia fallback-router
+ *  shuffle in findProviders — the Bitswap fetch path). On such a
+ *  browser each call throws `x.findLast is not a function` inside the
+ *  multiaddr parse / router paths — the same silent class. Semantics:
+ *  findLast = reverse linear scan with (value,index,array) + thisArg;
+ *  findLastIndex likewise returns the index (-1 when absent); toSorted
+ *  = copy-then-sort (spec-stable default comparator [String(a)<String(b)
+ *  ? -1 : String(a)>String(b) ? 1 : 0], holes preserved). Installed at
+ *  the one pre-createLibp2p choke point, each independently detected,
+ *  no-op where native. Pure globals read. */
+export function arrayFindLastAvailable(): boolean {
+  return typeof Array !== 'undefined'
+    && typeof (Array.prototype as { findLast?: unknown }).findLast === 'function'
+    && typeof (Array.prototype as { findLastIndex?: unknown }).findLastIndex === 'function';
+}
+
+export function installArrayFindLastShim(): boolean {
+  if (typeof Array === 'undefined') return false;
+  if (arrayFindLastAvailable()) return true;
+  try {
+    const proto = Array.prototype as unknown as Record<string, unknown>;
+    if (typeof proto.findLast !== 'function') {
+      Object.defineProperty(Array.prototype, 'findLast', {
+        value: function findLast<T>(this: readonly T[], predicate: (value: T, index: number, obj: readonly T[]) => unknown, thisArg?: unknown): T | undefined {
+          for (let i = this.length - 1; i >= 0; i -= 1) {
+            if (i in this && predicate.call(thisArg, this[i], i, this)) return this[i];
+          }
+          return undefined;
+        }, configurable: true, writable: true,
+      });
+    }
+    if (typeof proto.findLastIndex !== 'function') {
+      Object.defineProperty(Array.prototype, 'findLastIndex', {
+        value: function findLastIndex<T>(this: readonly T[], predicate: (value: T, index: number, obj: readonly T[]) => unknown, thisArg?: unknown): number {
+          for (let i = this.length - 1; i >= 0; i -= 1) {
+            if (i in this && predicate.call(thisArg, this[i], i, this)) return i;
+          }
+          return -1;
+        }, configurable: true, writable: true,
+      });
+    }
+    return arrayFindLastAvailable();
+  } catch {
+    return false;
+  }
+}
+
+export function arrayToSortedAvailable(): boolean {
+  return typeof Array !== 'undefined'
+    && typeof (Array.prototype as { toSorted?: unknown }).toSorted === 'function';
+}
+
+export function installArrayToSortedShim(): boolean {
+  if (typeof Array === 'undefined') return false;
+  if (arrayToSortedAvailable()) return true;
+  try {
+    Object.defineProperty(Array.prototype, 'toSorted', {
+      value: function toSorted<T>(this: readonly T[], compareFn?: (a: T, b: T) => number): T[] {
+        const copy = Array.from(this);
+        if (compareFn === undefined) {
+          copy.sort((a: T, b: T) => {
+            const sa = String(a); const sb = String(b);
+            return sa < sb ? -1 : sa > sb ? 1 : 0;
+          });
+        } else {
+          copy.sort(compareFn);
+        }
+        return copy;
+      }, configurable: true, writable: true,
+    });
+    return arrayToSortedAvailable();
+  } catch {
+    return false;
+  }
+}
+
 export function installAbortSignalTimeoutShim(): boolean {
   // #29953695: also install the sibling `.any` static in the same call —
   // the one pre-createLibp2p choke point covers both missing statics, so
@@ -182,6 +264,11 @@ export function installAbortSignalTimeoutShim(): boolean {
   // ×18 in dist) — absent on Safari <17.4, same silent-async death.
   installAbortSignalThrowIfAbortedShim();
   installPromiseWithResolversShim();
+  // #29953698: the array trio the bundle calls natively (findLast ×11 in
+  // multiaddr parse, toSorted ×1 in Helia's fallback-router shuffle) —
+  // absent on WebKit that also lacks `.timeout`, same silent class.
+  installArrayFindLastShim();
+  installArrayToSortedShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

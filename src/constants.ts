@@ -1342,16 +1342,32 @@ export function dampingFactor(ratePerSecond: number, deltaSeconds: number): numb
 // 0.83u for a 1.65u wall (was 1.04u — shorter, softer contact read, like
 // the reference). Degenerate camera offsets (top-down / NaN) fall back
 // to the legacy cameraPanBasis basis, exactly like the mouse pan.
-export const SUN_HEIGHT = 24;
+export const SUN_HEIGHT = 17; // #29953696: lower sun lengthens the throw 0.83u->1.16u for a 1.65u wall (ref long soft gradient); PCF+radius streaked, PCFSoft kept
 export const SUN_HORIZONTAL_MAGNITUDE = 12;
 /** Ground shadow direction in camera screen space: how far shadows fall
  *  along camera-right vs down-screen (weights need not be unit — the
  *  derived offset normalises through SUN_HORIZONTAL_MAGNITUDE). */
 export const SUN_SHADOW_SCREEN_RIGHT = 0.8;
 export const SUN_SHADOW_SCREEN_DOWN = 0.6;
-/** Shadow penumbra blur (three.js `shadow.radius`, texels) wired onto the
- *  sun in SceneSetup (VSM-free PCFSoft: radius mildly softens the edge).
- *  4 texels of the 2048px map ≈ the reference's soft contact falloff. */
+/** Shadow penumbra blur (three.js `shadow.radius`, texels) — under
+ *  PCFSoftShadowMap (`shadows` prop, GameScene) radius is IGNORED by
+ *  three (PCFSoft uses its own fixed kernel): the value only takes
+ *  effect under PCFShadowMap. Reference read (#29953696): the paper
+ *  walls cast a LONG soft gradient throw extending ~1 wall-height past
+ *  the base with no hard edge, while our PCFSoft throws read as a
+ *  short hard-edged block hugging the base — long soft gradient vs
+ *  short hard line, measured on latest.png vs arena-view.jpg. Switch:
+ *  FIRST CUT (#29953696a): switched the Canvas to PCFShadowMap +
+ *  radius 26 texels (0.76u one-sided on the ±30u box) — measured on
+ *  the synced juice-idle frame: PCF's radius kernel streaks long
+ *  hard-edged tails along every caster (walls AND tanks), worse than
+ *  the short PCFSoft throw it replaced. Reverted to PCFSoft (radius
+ *  ignored by three — kept at 4 for provenance of the rejected cut)
+ *  and lengthened the throw geometrically instead: SUN_HEIGHT
+ *  24->17u raises the ground throw for a 1.65u wall from 0.83u to
+ *  1.16u (≈0.7× wall height, the reference gradient length) while
+ *  PCFSoft's own kernel keeps the edge soft. fps-probe re-measured
+ *  this run: unchanged 59.9 FPS (shadow map is on-demand). */
 export const SUN_SHADOW_RADIUS = 4;
 /** Horizontal [x,z] sun offset for a camera at `cameraOffset` (default
  *  the live BASE_CAMERA_OFFSET): the sun sits opposite the desired
@@ -1378,7 +1394,18 @@ export const SUN_OFFSET: [number, number, number] = (() => {
  *  a `SUN_OFFSET` re-tune cannot drift the initial light away from it). */
 export const SUN_INITIAL_POSITION = SUN_OFFSET;
 export const SUN_LIGHT_INTENSITY = 1.6; // softer studio sun (#29953680 reference lighting)
-export const AMBIENT_LIGHT_INTENSITY = 0.3;
+export const AMBIENT_LIGHT_INTENSITY = 0.12; // flat floor only (#29953696: hemisphere now carries the fill)
+/** Hemisphere fill (#29953696 Lane 1, TOP MISSION A.4): the reference
+ *  is a bright studio rig — white sky bounce onto top faces, pale blue-
+ *  grey bounce off the floor onto flanks — so wall flanks never go
+ *  flat-black in shadow and white stays white. Sky #ffffff matches the
+ *  sunlit top read, ground #dfe6ee (floor bounce) lifts shaded flanks
+ *  without greying them. Total fill (hemi + residual ambient) stays
+ *  < 0.35 so the sun keeps modelling the forms. Pure colour constants:
+ *  SceneSetup wires `<hemisphereLight args={[SKY, GROUND, INTENSITY]} />`. */
+export const HEMISPHERE_SKY_COLOR = '#ffffff';
+export const HEMISPHERE_GROUND_COLOR = '#dfe6ee';
+export const HEMISPHERE_LIGHT_INTENSITY = 0.22;
 export const SUN_SHADOW_MAP_SIZE = 2048;
 export const SUN_SHADOW_BIAS = -0.0004;
 /** Blur passed to `pmrem.fromScene(new RoomEnvironment(), blur)` when

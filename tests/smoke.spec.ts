@@ -483,7 +483,7 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   const sunDz = sunRig!.lightPosition[2] - sunRig!.targetPosition[2];
   expect(Math.hypot(sunDx, sunDz)).toBeCloseTo(12, 6);
   expect(sunDx).toBeLessThan(-11); // sun LEFT of frame (reference)
-  expect(sunRig!.lightPosition[1]).toBe(24); // SUN_HEIGHT
+  expect(sunRig!.lightPosition[1]).toBe(17); // SUN_HEIGHT (#29953696: lower sun, longer reference throw)
 
   // Stale-key fail-safe (#29953591): a keyup lost to blur must not
   // leave the tank pinned at full throttle. Hold W, let it move off

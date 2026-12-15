@@ -199,6 +199,7 @@ import {
   TREAD_MARK_MAX,
   TREAD_MARK_OPACITY,
   TREAD_MARK_SPACING,
+  TREAD_MARK_LENGTH,
   pruneTreads,
   treadOpacity,
   treadPairPositions,
@@ -451,8 +452,8 @@ describe('impact bursts (expanding flash that fades + expires)', () => {
     expect(pruneBursts(bs, -Infinity)).toEqual(bs);
     expect(pruneBursts(bs, Infinity)).toEqual([]);
     const ts2 = [at(0), at(20)];
-    expect(pruneTreads(ts2, 30, Number.NaN)).toEqual([ts2[1]]); // default 14s life
-    expect(pruneTreads(ts2, 30, Infinity)).toEqual([ts2[1]]);
+    expect(pruneTreads(ts2, 30, Number.NaN)).toEqual([]); // default 8s life (#29953695: was 14 — ages 30/10 both past 8)
+    expect(pruneTreads(ts2, 30, Infinity)).toEqual([]); // invalid life -> same default 8s
     expect(pruneTreads(ts2, Number.NaN)).toEqual(ts2);
     expect(pruneTreads(ts2, -Infinity)).toEqual(ts2);
     expect(pruneTreads(ts2, Infinity)).toEqual([]);
@@ -508,6 +509,21 @@ describe('tread marks (paired fading tracks, reference trail)', () => {
     expect(pruneTreads([], 10)).toEqual([]);
     expect(TREAD_MARK_MAX).toBeGreaterThan(0);
     expect(TREAD_MARK_LIFE_SECONDS).toBeGreaterThan(5); // a trail must outlive a corridor traversal
+  });
+
+  it('reference dashed trail (#29953695 Lane 1): short separated faint dashes, not a long solid ribbon', () => {
+    // Side-by-side vs arena-view.jpg crops (ref tank + juice-accel tank):
+    // the reference tracks are SHORT separated dashes that die within
+    // ~2-3 tank lengths behind the hull; ours (0.75u strip > 0.55u pitch,
+    // 0.38 opacity plateau for 8.4s of a 14s life) overlapped into one
+    // continuous dark ribbon reaching ~5 tank lengths back.
+    expect(TREAD_MARK_LENGTH).toBeLessThan(TREAD_MARK_SPACING); // gap between dashes: floor shows through
+    expect(TREAD_MARK_SPACING - TREAD_MARK_LENGTH).toBeGreaterThanOrEqual(0.18); // visible gap, not a hairline
+    expect(TREAD_MARK_OPACITY).toBeGreaterThan(0); // never invisible...
+    expect(TREAD_MARK_OPACITY).toBeLessThanOrEqual(0.26); // ...but faint like the ref (was 0.38)
+    expect(TREAD_MARK_LIFE_SECONDS).toBeLessThanOrEqual(10); // dies within a few tank lengths (was 14)
+    // trail reach at cruise (~7u/s): life*tread speed caps the ribbon length
+    expect(TREAD_MARK_LIFE_SECONDS * 7).toBeLessThan(60); // not a corridor-long stain
   });
 
   it('treadOpacity is full while fresh, fades over the last 40%, zero at end-of-life', () => {
@@ -3194,7 +3210,7 @@ describe('identity prune — zero throwaway copies on the 60Hz path (#29953666 L
     expect(pruneBursts(bs, 0.45)).not.toBe(bs); // oldest hit EOL -> fresh filtered copy
     expect(pruneBursts(bs, 0.45)).toEqual([bs[1]]);
     const ts = [at(0), at(5)];
-    expect(pruneTreads(ts, 10)).toBe(ts);
+    expect(pruneTreads(ts, 5)).toBe(ts); // all live under the 8s default (#29953695; 10 would expire the 0-born mark)
     expect(pruneTreads(ts, Number.NaN)).toBe(ts);
     expect(pruneTreads(ts, TREAD_MARK_LIFE_SECONDS)).not.toBe(ts);
     const feed = [

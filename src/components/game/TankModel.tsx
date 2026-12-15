@@ -166,7 +166,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             // cylinder-axis alignment (rotation.z = 90deg).
             const isCorner = wheelIndex === 0 || wheelIndex === WHEEL_ZS.length - 1;
             return (
-            <group key={`${side}-${z}`} ref={wheelRefs?.[((side + 1) / 2) * WHEEL_ZS.length + wheelIndex]} position={[side * (WHEEL_X_OFFSET + TRACK_BAND_THICKNESS - TREAD_CENTER_INSET), WHEEL_Y_OFFSET, z]}>
+            <group key={`${side}-${z}`} ref={wheelRefs?.[((side + 1) / 2) * WHEEL_ZS.length + wheelIndex]} position={[side * (WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET), WHEEL_Y_OFFSET, z]}>
              <group rotation={[0, 0, Math.PI / 2]}>
               {/* Wheels/hubs never cast (WHEEL_OR_HUB_CASTS_SHADOW=false):
                   they sit inside the track loop, so the band shadow already

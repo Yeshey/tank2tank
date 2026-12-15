@@ -780,8 +780,13 @@ export function wheelRadiusForIndex(index: number): number {
  *  helper takes the caller's signed yawRate and maps it onto the outer
  *  spin-group rotation.x sign the TankModel bolt orbit uses. Half-track
  *  derives from the wheel-centre line so it cannot drift from the model:
- *  WHEEL_X_OFFSET + TREAD_THICKNESS − TREAD_CENTER_INSET. Visual only. */
-export const WHEEL_TRACK_HALF_WIDTH = WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET;
+ *  WHEEL_X_OFFSET + TREAD_THICKNESS/2 − TREAD_CENTER_INSET — the band
+ *  centreline the wheel group actually renders on after the #29953746
+ *  TankModel centreline fix (the old full-TREAD_THICKNESS form described
+ *  the pre-fix wheel position, whose centre sat on the band OUTER face,
+ *  so discs poked a full half-thickness proud and read as one white
+ *  slab strip instead of five discs in a charcoal loop). Visual only. */
+export const WHEEL_TRACK_HALF_WIDTH = WHEEL_X_OFFSET + TREAD_THICKNESS / 2 - TREAD_CENTER_INSET;
 
 /** Signed per-track ground speed (u/s) from forward speed + yaw rate:
  *  left = fwd − yawRate·halfTrack, right = fwd + yawRate·halfTrack, in the

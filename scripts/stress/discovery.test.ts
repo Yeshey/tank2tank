@@ -1,7 +1,9 @@
 // S2 discovery-dial filter: circuit-only candidates through THIS staging
 // relay, never self, never the relay itself, never another relay's circuit.
 import { describe, expect, it } from 'vitest';
-import { dialAddrsFromDiscovery, peerHash01, peerIdOfAddr, shouldDialDiscovered, neighbourDialGrantForBeacon, NEIGHBOUR_BEACON_DIAL_GRANT } from './discovery';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { dialAddrsFromDiscovery, peerHash01, peerIdOfAddr, shouldDialDiscovered, neighbourDialGrantForBeacon, NEIGHBOUR_BEACON_DIAL_GRANT, shouldThrottleDiscoveryBeacon, BEACON_THROTTLE_INTERVAL_MS, BEACON_THROTTLE_MIN_TABLE, BEACON_THROTTLE_FRACTION } from './discovery';
 
 const RELAY = '/ip4/127.0.0.1/tcp/4001/ws/p2p/12D3KooWRelay';
 const SELF = '12D3KooWSelf';
@@ -68,6 +70,39 @@ describe('neighbourDialGrantForBeacon (#29953780 beacon-before-mesh)', () => {
     expect(neighbourDialGrantForBeacon(true, false)).toBe(0);
     expect(NEIGHBOUR_BEACON_DIAL_GRANT).toBeGreaterThan(0);
     expect(NEIGHBOUR_BEACON_DIAL_GRANT).toBeLessThanOrEqual(5);
+  });
+});
+
+describe('shouldThrottleDiscoveryBeacon (#29953785 S2 attempt #10 discovery-topic throttle)', () => {
+  it('throttles only once the table saturates a floor fraction of the cohort', () => {
+    // 120-cohort (gate shape): 60% of 120 = 72 — just below stays 1Hz,
+    // at/above throttles. Floor 16 never binds here.
+    expect(shouldThrottleDiscoveryBeacon({ tableSize: 71, cohortSize: 120 })).toBe(false);
+    expect(shouldThrottleDiscoveryBeacon({ tableSize: 72, cohortSize: 120 })).toBe(true);
+    expect(shouldThrottleDiscoveryBeacon({ tableSize: 118, cohortSize: 120 })).toBe(true);
+    // Small cohorts: the absolute floor binds (a 10-peer cohort never
+    // throttles — its table can never reach 16, discovery stays 1Hz).
+    expect(shouldThrottleDiscoveryBeacon({ tableSize: 9, cohortSize: 10 })).toBe(false);
+    expect(BEACON_THROTTLE_MIN_TABLE).toBe(16);
+    expect(BEACON_THROTTLE_FRACTION).toBe(0.6);
+    // 1000-cohort: 60% = 600 learned positions before throttling.
+    expect(shouldThrottleDiscoveryBeacon({ tableSize: 599, cohortSize: 1000 })).toBe(false);
+    expect(shouldThrottleDiscoveryBeacon({ tableSize: 600, cohortSize: 1000 })).toBe(true);
+  });
+  it('garbage input fails OPEN toward publishing (mesh formation > flood cuts)', () => {
+    expect(shouldThrottleDiscoveryBeacon({ tableSize: Number.NaN, cohortSize: 120 })).toBe(false);
+    expect(shouldThrottleDiscoveryBeacon({ tableSize: 100, cohortSize: Number.NaN })).toBe(false);
+    expect(shouldThrottleDiscoveryBeacon({ tableSize: -5, cohortSize: 120 })).toBe(false);
+    expect(shouldThrottleDiscoveryBeacon({ tableSize: 100, cohortSize: 0 })).toBe(false);
+    expect(shouldThrottleDiscoveryBeacon({ tableSize: Infinity, cohortSize: 120 })).toBe(false);
+  });
+  it('throttle interval is a real cut, and the worker source wires it (#29953785 source pin)', () => {
+    expect(BEACON_THROTTLE_INTERVAL_MS).toBeGreaterThanOrEqual(10_000);
+    const src = readFileSync(resolve(process.cwd(), 'scripts/stress/worker.ts'), 'utf8');
+    expect(src).toContain('shouldThrottleDiscoveryBeacon');
+    expect(src).toContain('BEACON_THROTTLE_INTERVAL_MS');
+    // shard leg must stay 1Hz while the discovery leg throttles
+    expect(src).toContain('publish(spatialTopicFor(pos.x, pos.z), bc)');
   });
 });
 

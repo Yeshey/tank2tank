@@ -137,6 +137,40 @@ export function shouldDialUnknownPreBarrier(args: {
  * Pure + exported for unit pins. `previouslyKnownNeighbour===null`
  * means unknown (no beacon seen yet).
  */
+/**
+ * Lane-0 #29953785 (S2 gate attempt #10): the discovery-topic beacon
+ * THROTTLE decision. The #29953784 profiler proved the hold-phase flood
+ * rides DISCOVERY_TOPIC itself: 1460 discovery msgs/peer vs 119 gameplay
+ * over a 40s hold (~37/s/peer: every subscriber's 1Hz beacon published on
+ * the global topic + 10s pubsubPeerDiscovery rebroadcasts, all mesh-
+ * forwarded). `beaconsLearnedMean ~118` showed the position table
+ * saturates in the first seconds — later beacons carry NO new info, but
+ * every receiver still pays gossipsub validation/forward CPU per copy.
+ * Fix (generator-only, sender-side): drop the discovery-topic beacon far
+ * below 1Hz once THIS peer's own table holds a floor fraction of the
+ * cohort (mesh formed from this peer's seat). The shard-topic leg stays
+ * 1Hz (cheap: only ~/.3x3 shard subscribers receive it, and the product
+ * analogue — state on shard topics — needs it while the mesh forms).
+ * A late joiner of a saturated-but-throttled cohort still learns
+ * positions from the throttled 0.1Hz leg (one beacon per 10s per peer =
+ * 12/s cohort-wide at 120, vs 120/s before) AND from pubsubPeerDiscovery
+ * dial candidates (unchanged 10s interval) — discovery separation is
+ * weakened in RATE, not removed. Pure + exported for unit pins. Invalid
+ * inputs fail open toward publishing (mesh formation > flood cuts).
+ */
+export const BEACON_THROTTLE_MIN_TABLE = 16;
+export const BEACON_THROTTLE_FRACTION = 0.6;
+export const BEACON_THROTTLE_INTERVAL_MS = 10_000;
+export function shouldThrottleDiscoveryBeacon(args: {
+  tableSize: number;
+  cohortSize: number;
+}): boolean {
+  const table = Number.isFinite(args.tableSize) && args.tableSize > 0 ? args.tableSize : 0;
+  const cohort = Number.isFinite(args.cohortSize) && args.cohortSize > 0 ? Math.floor(args.cohortSize) : 0;
+  if (cohort <= 0) return false;
+  return table >= Math.max(BEACON_THROTTLE_MIN_TABLE, Math.ceil(cohort * BEACON_THROTTLE_FRACTION));
+}
+
 export const NEIGHBOUR_BEACON_DIAL_GRANT = 3;
 export function neighbourDialGrantForBeacon(
   previouslyKnownNeighbour: boolean | null,

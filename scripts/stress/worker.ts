@@ -34,7 +34,7 @@ import { FaultTolerance } from '@libp2p/interface';
 // The spatial helpers are pure (no browser deps) — importing them here
 // keeps generator sharding and product sharding bit-identical.
 import { GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, GAME_TOPIC, spatialTopicFor, spatialTopicsFor, discoveryTopicsFor, DISCOVERY_TOPIC } from '../../src/lib/netClient';
-import { dialAddrsFromDiscovery, shouldDialDiscovered, spatialShouldDial, shouldDialUnknownPreBarrier, peerHash01, neighbourDialGrantForBeacon } from './discovery';
+import { dialAddrsFromDiscovery, shouldDialDiscovered, spatialShouldDial, shouldDialUnknownPreBarrier, peerHash01, neighbourDialGrantForBeacon, shouldThrottleDiscoveryBeacon, BEACON_THROTTLE_INTERVAL_MS } from './discovery';
 
 interface WorkerCfg {
   relayAddr: string;
@@ -386,6 +386,10 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
   // random per run so the subset varies run-to-run — the SEED records
   // the run, ids are in the report via peer-up lines). See discovery.ts.
   const cohortSize = Math.max(1, cfg.totalPeers ?? cfg.peerCount);
+  // #29953785: same cohort figure, named for the beacon-throttle call site
+  // (beaconState.table is filled long after this const; the closure reads
+  // the value, never the table at definition time).
+  const cohortSizeForGate = cohortSize;
   const DISCOVERY_KEEP_FRACTION = Math.min(1, Math.max(0.02, 12 / cohortSize));
   const DISCOVERY_MIN_CONNECTIONS = 12;
   // Track CONCURRENT dials so a burst of discovers doesn't open 100s of
@@ -807,11 +811,23 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
     // regime. `allowPublishToZeroTopicPeers` (product GOSSIPSUB_OPTS)
     // means publishes before subscribers simply go nowhere — safe.
     if (profile === 'spatial') {
+      // #29953785 (S2 attempt #10): the discovery-topic leg throttles to
+      // BEACON_THROTTLE_INTERVAL_MS once this peer's beacon table saturates
+      // (shouldThrottleDiscoveryBeacon) — the #29953784 profiler showed
+      // 1460 discovery msgs/peer in hold vs 119 gameplay while
+      // beaconsLearned already read ~118/peer. The shard leg stays 1Hz.
+      // Pubsub profile untouched (1Hz was never published there).
+      let lastDiscoveryBeaconAt = 0;
       beaconIv = setInterval(() => {
         const bc = encodeSpatialBeacon(Math.floor(pos.x / SPATIAL_SHARD_WORLD), Math.floor(pos.z / SPATIAL_SHARD_WORLD));
-        pubCounts.beaconShard++; pubCounts.beaconDiscovery++;
+        pubCounts.beaconShard++;
         void Promise.resolve(pubsub.publish(spatialTopicFor(pos.x, pos.z), bc)).catch(() => undefined);
-        void Promise.resolve(pubsub.publish(DISCOVERY_TOPIC, bc)).catch(() => undefined);
+        const now = Date.now();
+        if (!shouldThrottleDiscoveryBeacon({ tableSize: beaconState.table.size, cohortSize: cohortSizeForGate }) || now - lastDiscoveryBeaconAt >= BEACON_THROTTLE_INTERVAL_MS) {
+          pubCounts.beaconDiscovery++;
+          lastDiscoveryBeaconAt = now;
+          void Promise.resolve(pubsub.publish(DISCOVERY_TOPIC, bc)).catch(() => undefined);
+        }
       }, 1000);
     }
   }

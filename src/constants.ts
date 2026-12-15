@@ -356,6 +356,16 @@ export const SHELL_EMISSIVE_INTENSITY = 0.7;
 export const SHELL_ROUGHNESS = 0.4;
 export const WALL_METALNESS = 0.05;
 export const WALL_ROUGHNESS = 0.85;
+/** RoomEnvironment IBL intensity for the wall material (#29953697 Lane 1,
+ *  TOP MISSION A.2 measured): the hull got this guard (#29953688) but walls
+ *  never did — their material ran at envMapIntensity 1.0 on the pale
+ *  #bfc7d5 albedo under the 1.6 sun + 0.22 hemisphere + 0.12 ambient, so
+ *  sunlit tops/flanks clipped to 254-255 (58-60% of neutral pixels in the
+ *  juice-idle wall regions) while the reference tops sit ~240 with flanks
+ *  spread 200-235. 0.12 (the hull value) leaves the sun/hemi modelling the
+ *  faces; paired with the albedo step below so tops land <250 and flanks
+ *  keep reference separation from the floor. Visual only. */
+export const WALL_ENVMAP_INTENSITY = 0.12;
 /** @deprecated #29953670: uniform RoundedBox walls retired (flat-top slabs); kept for any legacy guard. */
 export const WALL_SMOOTHNESS = 2;
 export const HULL_METALNESS = 0; // matte toy paint — metalness washed the blue to sky (#29953680)
@@ -1731,7 +1741,7 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // (contrast pinned by unit test, so a silent regress dark is caught).
 // Earlier pale-wash QA (@ca83ceb/#d9dde2) was at the old tight camera;
 // at the shipped 45° overview the reference proportion is the pale slab.
-export const WALL_COLOR = '#bfc7d5'; // paler neutral slab (#29953680; reference grey lum ~0.87 sRGB)
+export const WALL_COLOR = '#9fb0c0'; // #29953697 measured steps down from #bfc7d5 (faces clipped 254-255 vs ref ~240; see WALL_ENVMAP_INTENSITY)
 
 /** RENDERED wall thickness (world units) — the visual-slim split
  *  (#29953679 Lane 1 follow-up, side-by-side vs arena-view.jpg): every

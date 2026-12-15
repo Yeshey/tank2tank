@@ -119,7 +119,7 @@ describe('deterministic maze', () => {
   // slab is one 7.4u cell), emit kept 0.34 (sweep: .34/.55 identical),
   // plaza kept 20. Measured (true-projection): spawn 3 runs/22.2u
   // (6 presentation blocks), generic 1-3 runs, max run 7.4u.
-  it('open-plaza geometry (#29953735): 6u cells, 85% braid, >=3 boundary openings, 0.34 candidates + 16u min-gap thinning (no collinear exemption), 20u spawn plaza, single-cell isolated slabs', () => {
+  it('open-plaza geometry (#29953736): 6u cells, 85% braid, >=3 boundary openings, 0.34 candidates + 16u min-gap thinning (no collinear exemption), 12u spawn plaza (20->12: R20 left the true spawn frame empty at the pulled-back camera), single-cell isolated slabs', () => {
     expect(CELL).toBe(6);
     expect(CHUNK_CELLS).toBe(8); // 48u chunks (was 5x12u=60u)
     expect(BRAID_REMOVAL_RATE).toBe(0.85);
@@ -128,7 +128,7 @@ describe('deterministic maze', () => {
     expect(WALL_EMIT_RATE).toBeGreaterThan(0);
     expect(WALL_EMIT_RATE).toBe(0.34); // #29953735: kept 0.34 — sweep: emit .34/.55 identical at gap16
     expect(WALL_MIN_GAP).toBe(16); // #29953735: 14->16 + collinear exemption removed (all slabs 7.4u)
-    expect(SPAWN_CLEAR_RADIUS).toBe(20); // #29953735: kept 20 -- nearest spawn slab centre 23.4u
+    expect(SPAWN_CLEAR_RADIUS).toBe(12); // #29953736: 20->12 — pose-verified spawn shot at (26,22,26) showed 0 slabs in frame (nearest centre 23.4u); R12 admits the gap16 field's near slabs while keeping a clear foreground disc
     // geo-deduped wall length over the streamed 3x3 chunks around origin
     const seen = new Map<string, { len: number; x: number; z: number }>();
     for (const [cx, cz] of getChunksAround(0, 0, 1))
@@ -156,11 +156,14 @@ describe('deterministic maze', () => {
     // measured live over these 3x3 chunks: 20x 7.4u (one cell), 3x 13.4u
     // (two), 1x 19.4u (three, the rare tail). Pin the tail, not a fantasy.
     for (const p of seen.values()) expect(p.len).toBeLessThanOrEqual(7.5); // #29953735: every slab is ONE cell (7.4u incl. caps) — no merged bars
-    // spawn disc stays wall-free (plaza override R20): no slab centre
-    // within 20u of origin (nearest centre 23.4u measured) — no ring
-    // hugging the tank, reference-style empty foreground apron.
-    const near20 = [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 20);
-    expect(near20.length).toBe(0); // #29953735 measured 0 centres within 20u (nearest 23.4u)
+    // spawn disc stays wall-free (plaza override R12): no slab centre
+    // within 12u of origin — no slab hugging the tank, reference-style
+    // empty foreground apron, but the field's near slabs (13-30u) now
+    // sit INSIDE the pulled-back camera frame (#29953736 measured).
+    const near12 = [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 12);
+    expect(near12.length).toBe(0); // plaza R12: 0 centres within 12u (generator-suppressed)
+    const near30 = [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 30);
+    expect(near30.length).toBeGreaterThanOrEqual(3); // reference-like ~6 slabs in frame: near field present, not a void
     // SPACING GUARANTEE (#29953733, the actual complaint): no two separate
     // emitted slabs in the streamed 3x3 come closer than WALL_MIN_GAP
     // surface-to-surface, unless they touch (gap <= THICKNESS: a corner-
@@ -207,7 +210,7 @@ describe('deterministic maze', () => {
     expect(runs27.length).toBeLessThanOrEqual(6);
     expect(segs27).toBeLessThanOrEqual(10);
     for (const p of [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 27)) {
-      expect(Math.hypot(p.x, p.z)).toBeGreaterThan(20); // plaza R20; nearest centre 23.4u
+      expect(Math.hypot(p.x, p.z)).toBeGreaterThan(12); // plaza R12 (#29953736)
     }
     // Emission is deterministic and agreed across chunks: re-reading the
     // same chunk is bit-identical (two peers), and a different seed

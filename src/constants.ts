@@ -59,7 +59,7 @@ export const BODY_WIDTH = 1.62;
  *  0.05u, disc 0.46 vs pod height 0.62 = 74%) on a lengthened pod
  *  (TREAD_LENGTH 2.2->2.6, family rim 1.25 < 1.3 half-run). Visual
  *  only — collider keeps BODY_DEPTH, spin derives from radius. */
-export const WHEEL_PITCH = 0.51;
+export const WHEEL_PITCH = 0.56; // #29953736: 0.51->0.56 — middle-disc gap pitch-r*2 0.11->0.16u so the three middles separate inside the loop at overview zoom (corner discs at ±2*pitch now clear the middles by 0.24u); loop lengthens 2.56->2.76u (TREAD_LENGTH derives). Visual only.
 export const BODY_HEIGHT = 0.68; // chunkier hull (#29953680 reference remodel; collider half-height derives)
 export const BODY_DEPTH = 2.05;
 export const BODY_EDGE_RADIUS = 0.27; // chunky toy fillet (reference hull, #29953680)
@@ -177,7 +177,7 @@ export const WHEEL_RADIUS = 0.2; // middle road wheels inside the loop (#2995372
 // the face further proud of the charcoal pod to read at spawn zoom.
 // Geometry is pooled by full params, so the thicker disc is one new
 // process-lifetime entry per param set, zero per-frame allocation.
-export const WHEEL_THICKNESS = 0.26; // proud of the pod face so the pale disc reads at overview zoom (#29953691; was 0.23)
+export const WHEEL_THICKNESS = 0.52; // #29953736: 0.26->0.52 — disc face now stands 0.13u PROUD of the track-band face (band 0.48 thick centred on the wheel centreline: face at centre+0.24; disc face at centre+0.26). At 0.26 the disc face sat 0.11u BEHIND the band face, so the pale discs rendered as flat decals sunk in the charcoal loop and the taller corner wheels never read. Visual only (spin derives from radius, collider untouched).
 // 5 wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
 // (the old unused spacing export was deleted — the array is the
 // geometry source TankModel consumes, #29953622 Lane 1).
@@ -268,7 +268,7 @@ export const WHEEL_CORNER_BOLT_OFFSET = WHEEL_CORNER_RADIUS * 0.68;
  *  the band's inner edge proud. */
 export const TRACK_PANEL_INSET = 0.02;
 export const TRACK_PANEL_RADIUS = WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH - TRACK_PANEL_INSET; // fills the ring interior to just inside the band's inner edge (#29953728 review: panel at cornerR-0.02 left the inner band rim exposed as a second dark ledge)
-export const TRACK_PANEL_THICKNESS = 0.18; // inboard-recessed behind the wheel discs (band 0.4) — wheels must stand PROUD of the dark interior or the band hides them (review crop: near-side discs invisible)
+export const TRACK_PANEL_THICKNESS = 0.18; // inboard-recessed backing (band 0.48): panel face sits 0.15u inboard of the band face (#29953736: (0.48-0.18)/2=0.15) so the charcoal interior reads RECESSED behind the proud pale discs — the reference depth read, not a flush slab
 export const TRACK_CURVE_SEGMENTS = 12; // stadium arc resolution (pooled once per param set)
 // PLAYER_COLORS[0] is the hull colour GameScene actually paints for
 // the local player (TankModel default TANK_HULL_COLOR only covers the

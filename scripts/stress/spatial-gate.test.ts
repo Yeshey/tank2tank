@@ -9,7 +9,7 @@
 // expectedSpatialNeighbours) against that rule so worker + parent
 // cannot drift, and pin the world shape the gate measured.
 import { describe, it, expect } from 'vitest';
-import { spatialPosFor, expectedSpatialNeighbours, spatialWorldSide, encodeSpatialBeacon, decodeSpatialBeacon } from './worker';
+import { spatialPosFor, expectedSpatialNeighbours, spatialWorldSide, encodeSpatialBeacon, decodeSpatialBeacon, createStartBarrier, BARRIER_OPEN_TIMEOUT_MS } from './worker';
 import { spatialShouldDial, neighbourDialGrantForBeacon, NEIGHBOUR_BEACON_DIAL_GRANT } from './discovery';
 import { SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor } from '../../src/lib/netClient';
 
@@ -116,5 +116,34 @@ describe('S2 spatial gate: expectedNeighbours world shape (#29953776)', () => {
     // every peer has same-position peers (i, i+25, ...) in its shard.
     expect(withNeighbours).toBe(300);
     expect(total).toBeGreaterThan(0);
+  });
+});
+
+describe('S2 start barrier: hold decoupled from serial ramp (#29953782)', () => {
+  it('opens exactly at the expected arrival count and releases all waiters', async () => {
+    const b = createStartBarrier(3, 60_000);
+    let released = 0;
+    const p1 = b.arriveAndWait().then(() => { released++; });
+    const p2 = b.arriveAndWait().then(() => { released++; });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(b.opened()).toBe(false); expect(b.arrived()).toBe(2); expect(released).toBe(0);
+    await b.arriveAndWait();
+    expect(b.opened()).toBe(true);
+    await Promise.all([p1, p2]);
+    expect(released).toBe(2);
+  });
+  it('fail-open: timeout releases survivors (lost peers never wedge the shard)', async () => {
+    const b = createStartBarrier(10, 30);
+    const p = b.arriveAndWait();
+    await expect(p).resolves.toBeUndefined();
+    expect(b.opened()).toBe(true); expect(b.arrived()).toBe(1);
+  });
+  it('garbage counts fail safe to 1; late arrivals after open resolve immediately', async () => {
+    expect(createStartBarrier(0).arrived()).toBe(0);
+    const b = createStartBarrier(NaN, 60_000);
+    await b.arriveAndWait(); // want=1: opens at once
+    expect(b.opened()).toBe(true);
+    await b.arriveAndWait(); // late: immediate
+    expect(BARRIER_OPEN_TIMEOUT_MS).toBe(180_000);
   });
 });

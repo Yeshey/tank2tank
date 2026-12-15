@@ -8,7 +8,7 @@
 // These pins drive the SAME pure parser + preflight arithmetic run.ts
 // uses (imported, not copied) so guard and tests cannot drift.
 import { describe, it, expect } from 'vitest';
-import { parseMemAvailableKb, peersPerWorker, MAX_PEERS_PER_WORKER, requiredHoldMs, SERIAL_START_SETTLE_MS, MESH_CONVERGENCE_SLACK_MS } from './run';
+import { parseMemAvailableKb, peersPerWorker, MAX_PEERS_PER_WORKER, requiredHoldMs, SERIAL_START_SETTLE_MS, MESH_CONVERGENCE_SLACK_MS, barrierHoldMs, BARRIER_HOLD_SLACK_MS } from './run';
 
 describe('S2 RAM guard: MemAvailable semantics (#29953777)', () => {
   it('parses MemAvailable from realistic /proc/meminfo (cache-rich host)', () => {
@@ -63,6 +63,15 @@ describe('S2 hold window: must outlive serial starts (#29953778)', () => {
     expect(requiredHoldMs(100)).toBe(100_000); // preflight cap
     expect(requiredHoldMs(0)).toBe(30_700);
     expect(requiredHoldMs(NaN)).toBe(30_700);
+  });
+  it('#29953782 barrier hold: 30s from the OPEN, cohort-wide (ramp excluded)', () => {
+    expect(BARRIER_HOLD_SLACK_MS).toBe(30_000);
+    expect(barrierHoldMs()).toBe(30_000);
+    // Post-barrier hold + worst serial ramp (100*700ms) + 180s fail-open
+    // timeout must stay under the 8-min hard ceiling.
+    expect(barrierHoldMs() + 100 * 700 + 180_000).toBeLessThan(8 * 60 * 1000);
+    // Legacy window remains the (now conservative) shipped hold.
+    expect(requiredHoldMs(30)).toBe(51_000);
   });
   it('every legal ppw (<=cap) finishes inside the 8-min hard ceiling', () => {
     // Worst legal shape: MAX peers/worker. Hold + serial starts + drain

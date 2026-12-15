@@ -50,6 +50,13 @@ interface WorkerCfg {
   // therefore WHICH peers are its expected neighbours).
   totalPeers?: number;
   shardOffset?: number;
+  // Lane-0 #29953782 (S2 attempt #7): when true, every peer in this
+  // shard waits at the start barrier after peer-up until ALL peers
+  // in the shard acquired reservations, THEN arms publish/hold.
+  // Decouples the measured hold from the serial-start ramp (early
+  // peers no longer expire before the cohort assembles — the
+  // #29953781 isolated-at-120 artefact). Absent ⇒ legacy per-peer hold.
+  startBarrier?: boolean;
 }
 
 /**
@@ -169,7 +176,31 @@ function failureMessage(e: unknown): string {
   return `${typeof ev?.name === 'string' ? ev.name : typeof e}${typeof ev?.code === 'string' ? `(${ev.code})` : ''} keys=[${keys}]`.slice(0, 300);
 }
 
-async function runPeer(index: number, rand: () => number, opts?: { reportFailures?: boolean; onStarted?: (ok: boolean) => void }): Promise<boolean> {
+export const BARRIER_OPEN_TIMEOUT_MS = 180_000;
+/**
+ * Lane-0 #29953782 (S2 attempt #7): decoupled start barrier. Pure;
+ * one per shard. `arriveAndWait()` is called once per peer AFTER
+ * peer-up (reservation acquired): counts the arrival, opens when
+ * `expected` arrivals land, resolves all waiters. Timeout fail-open
+ * (180s) so a cohort that lost peers still measures survivors — a
+ * stuck barrier must never wedge a shard inside the 8-min ceiling.
+ * The hold then runs from the OPEN, cohort-wide, instead of from
+ * each peer's staggered acquisition (#29953781).
+ */
+export function createStartBarrier(expected: number, timeoutMs: number = BARRIER_OPEN_TIMEOUT_MS): { arriveAndWait: () => Promise<void>; opened: () => boolean; arrived: () => number } {
+  const want = Number.isFinite(expected) && expected > 0 ? Math.ceil(expected) : 1;
+  const to = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : BARRIER_OPEN_TIMEOUT_MS;
+  let n = 0; let open = false;
+  const waiters: Array<() => void> = [];
+  const timer = setTimeout(() => release(), to); timer.unref?.();
+  function release(): void { if (open) return; open = true; clearTimeout(timer); for (const w of waiters.splice(0)) w(); }
+  return {
+    arriveAndWait: () => { n++; if (n >= want) release(); return open ? Promise.resolve() : new Promise<void>((r) => { waiters.push(r); }); },
+    opened: () => open, arrived: () => n,
+  };
+}
+
+async function runPeer(index: number, rand: () => number, opts?: { reportFailures?: boolean; onStarted?: (ok: boolean) => void; onBarrier?: () => Promise<void> }): Promise<boolean> {
   const start = Date.now();
   const profile = cfg.profile ?? 'pubsub';
   const circuitListen = `${cfg.relayAddr}/p2p-circuit`;
@@ -646,6 +677,9 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
   }
   send({ type: 'peer-up', peer: index, peerId: node.peerId.toString(), firstPeerMs, joinMs: Date.now() - start, pos });
   opts?.onStarted?.(true);
+  // #29953782 barrier: wait (meshed, not publishing) until the shard
+  // cohort is fully acquired, then arm publish/hold together.
+  if (opts?.onBarrier) { try { await opts.onBarrier(); } catch { /* fail-open */ } }
   let iv: ReturnType<typeof setInterval> | undefined;
   let beaconIv: ReturnType<typeof setInterval> | undefined;
   if (pubsub && cfg.publishHz > 0) {
@@ -731,6 +765,11 @@ async function main() {
     // (≤3 attempts, 500/1000ms backoff). Serial-await keeps the
     // DIFFERENCE the 600ms settle was approximating: one acquisition
     // handshake in flight per worker process at a time.
+    // #29953782: ONE barrier per shard (created once, before the loop).
+    // Each successfully-acquired peer arrives once after peer-up and
+    // waits; the hold runs from the open. Failed peers never arrive —
+    // the 180s fail-open timeout releases the survivors.
+    const barrier = cfg.startBarrier === true ? createStartBarrier(cfg.peerCount) : null;
     for (const i of queue) {
       let started!: (ok: boolean) => void;
       const startedP = new Promise<boolean>((r) => { started = r; });
@@ -740,7 +779,7 @@ async function main() {
           if (attempt > 0) await new Promise((r) => setTimeout(r, 500 * 2 ** (attempt - 1)));
           const last = attempt === 2;
           try {
-            ok = await runPeer(i, rand, { reportFailures: last ? true : false, onStarted: started });
+            ok = await runPeer(i, rand, { reportFailures: last ? true : false, onStarted: started, onBarrier: barrier ? () => barrier.arriveAndWait() : undefined });
           } catch {
             ok = false;
             if (last) send({ type: 'failure', worker: process.pid, peer: i, kind: 'other', message: 'runPeer threw on final start attempt' });

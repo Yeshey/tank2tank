@@ -100,6 +100,14 @@ export const peersPerWorker = (target: number, workers: number): number =>
 // retries (<=3, 500/1000ms backoff) ride inside the per-attempt dial
 // timeouts, and the 30s convergence slack absorbs late cohort joins.
 export const SERIAL_START_SETTLE_MS = 700;
+// #29953782 (attempt #7): with the start barrier the hold starts at
+// the barrier OPEN (cohort-wide), so the serial-start window is no
+// longer inside the hold — the slack only needs convergence time
+// after the last acquisition. Same 30s constant, re-scoped; the
+// 100/worker worst case drops 100s -> 30s, freeing 8-min headroom
+// for the barrier-open wait itself (180s fail-open timeout).
+export const BARRIER_HOLD_SLACK_MS = 30_000;
+export function barrierHoldMs(): number { return BARRIER_HOLD_SLACK_MS; }
 export const MESH_CONVERGENCE_SLACK_MS = 30_000;
 export function requiredHoldMs(peersPerWorkerCount: number): number {
   const n = Number.isFinite(peersPerWorkerCount) && peersPerWorkerCount > 0 ? peersPerWorkerCount : 1;
@@ -334,6 +342,11 @@ async function main() {
       // slice (a peer's neighbours live in other shards too).
       totalPeers: targetPeers,
       shardOffset: w * perWorker,
+      // #29953782 (S2 attempt #7): pubsub/spatial only — the barrier
+      // decouples the measured hold from the serial-start ramp.
+      // Reserve keeps its lean pipelined shape (barrier would change
+      // the S1 reservation-ramp measurement).
+      ...(profile === 'pubsub' || profile === 'spatial' ? { startBarrier: true } : {}),
     };
     const cfgJson = JSON.stringify(cfg);
     // always installed; `tsx` is NOT in our lockfile — the #29953768

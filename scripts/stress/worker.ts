@@ -358,8 +358,13 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
   let pubDiscInstance: { _broadcast: () => void; _t3GateBroadcasts: number; _t3RealBroadcasts: number } | undefined;
   void pubDiscInstance;
   if (profile === 'spatial' && hasPubsub) {
-    const bag = (node as unknown as { peerDiscovery?: unknown[] }).peerDiscovery ?? [];
-    const found = bag.find((d) => d && typeof (d as { _broadcast?: unknown })._broadcast === 'function') as { _broadcast: () => void; _t3GateBroadcasts: number; _t3RealBroadcasts: number } | undefined;
+    // #29953786b: libp2p v3 stores discovery instances on
+    // `node.components['peer-discovery-<i>']` (configureComponent,
+    // libp2p.js) — NOT on a `node.peerDiscovery` bag (that read silently
+    // found nothing: pubDiscGate read 0/peer in the attempt-#11 first
+    // run, msgDiscovery 871 unchanged). Scan the components bag.
+    const comps = (node as unknown as { components?: Record<string, unknown> }).components ?? {};
+    const found = Object.values(comps).find((d) => d && typeof (d as { _broadcast?: unknown })._broadcast === 'function') as { _broadcast: () => void; _t3GateBroadcasts: number; _t3RealBroadcasts: number } | undefined;
     if (found) {
       pubDiscInstance = found; // consumed below via `void pubDiscInstance` (lint)
       found._t3GateBroadcasts = 0; found._t3RealBroadcasts = 0;

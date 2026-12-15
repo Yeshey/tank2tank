@@ -1448,6 +1448,12 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src).toContain('await withHeliaStopDeadline(() => Promise.resolve(handle.stop()));');
     expect(src).not.toContain('await ipfsHandleRef.current.stop().catch(() => undefined);');
+    // #29953743 (TOP Safari residual): the mount-landed-after-stop
+    // late-handle stop is raced at the same deadline (bounded sibling
+    // of the stop() call site above) — a bare late stop leaks a second
+    // Bitswap handler on the shared node behind every remount.
+    expect(src).toContain('void withHeliaStopDeadline(() => Promise.resolve(handle.stop())).catch(() => undefined);');
+    expect(src).not.toContain('void handle.stop().catch(() => undefined);');
   });
 
   // #29953729 (boot leg): createLibp2p raced against NODE_START_DEADLINE_MS —

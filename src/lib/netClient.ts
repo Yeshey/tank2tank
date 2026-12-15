@@ -59,6 +59,48 @@ export const NODE_STOP_DEADLINE_MS = 10_000;
  *  peer from the measurement instead of stalling join. */
 export const RTT_PING_DEADLINE_MS = 2_000;
 
+/** One peer's whole RTT measurement under ONE shared deadline
+ *  (#29953765): tries each attempt (ping by PeerId, then by conn addr)
+ *  with an AbortSignal that fires at the REMAINING budget, racing each
+ *  attempt so a signal-ignoring wedged ping still resolves null in
+ *  time. The old shape raced every attempt at the full 2s with NO
+ *  signal — a wedged stream leaked per peer and the serial fallback
+ *  doubled join latency to 4s/peer. Here the cap is per-peer TOTAL:
+ *  a fast first failure still gets its fallback inside the budget, a
+ *  budget-eating hang gets none. Never throws; non-finite/negative
+ *  results count as failures; invalid deadline fails closed (null,
+ *  no attempt) instead of hanging join. Pure race, unit-tested with
+ *  injected attempt fns. */
+export async function measureOnePeerRtt(
+  attempts: readonly ((signal: AbortSignal) => Promise<number>)[],
+  deadlineMs: number = RTT_PING_DEADLINE_MS,
+): Promise<number | null> {
+  if (!Number.isFinite(deadlineMs) || deadlineMs <= 0) return null;
+  const startedAt = Date.now();
+  for (const attempt of attempts ?? []) {
+    const remaining = deadlineMs - (Date.now() - startedAt);
+    if (remaining <= 0) break;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const rtt = await Promise.race([
+        Promise.resolve().then(() => attempt(controller.signal)).then(
+          (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null),
+          () => null,
+        ),
+        new Promise<null>((res) => {
+          timer = setTimeout(() => { controller.abort(); res(null); }, remaining);
+          (timer as { unref?: () => void }).unref?.();
+        }),
+      ]);
+      if (rtt !== null) return rtt;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 /** Lane-0 #29953729 (Safari-chain boot leg): libp2p node START
  *  deadline. The deadline chain closed store-open (#29953720),
  *  Helia mount (#29953724), seeding walk (#29953725), Helia stop
@@ -3315,26 +3357,21 @@ export function createNetClient(
           if (addr) cur.addrs.push(addr);
           byPeer.set(rid, cur);
         }
-        const race = async (p: Promise<number>): Promise<number | null> => {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const guarded = Promise.resolve(p).then((v) => v, () => null);
-          try {
-            return await Promise.race([
-              guarded,
-              new Promise<null>((res) => { timer = setTimeout(() => res(null), RTT_PING_DEADLINE_MS); (timer as { unref?: () => void }).unref?.(); }),
-            ]);
-          } finally { if (timer !== undefined) clearTimeout(timer); }
-        };
+        // #29953765: ONE shared 2s budget per peer across both
+        // attempts, each aborted at its remaining budget — the old
+        // per-attempt full races (no signal) leaked a wedged ping
+        // stream per peer and serialized to 4s before the addr
+        // fallback even started.
         await Promise.all([...byPeer.entries()].map(async ([peerId, info]) => {
           const pid = peerIdFromAny(peerId);
           if (!pid) return;
-          let rtt = await race(Promise.resolve().then(() => pingSvc.ping!(pid)));
-          if (rtt === null && info.addrs[0]) {
-            try {
-              rtt = await race(Promise.resolve().then(() => pingSvc.ping!(multiaddr(info.addrs[0]))));
-            } catch { /* unmeasured */ }
-          }
-          if (rtt === null || !Number.isFinite(rtt) || rtt < 0) return;
+          const addr0 = info.addrs[0];
+          const attempts: ((signal: AbortSignal) => Promise<number>)[] = [
+            (signal) => pingSvc.ping!(pid, { signal }),
+          ];
+          if (addr0) attempts.push((signal) => pingSvc.ping!(multiaddr(addr0), { signal }));
+          const rtt = await measureOnePeerRtt(attempts);
+          if (rtt === null) return;
           out.push({ peerId, rttMs: rtt, direct: info.direct });
         }));
       } catch { /* diagnostics-only leg; spawn falls back to default */ }

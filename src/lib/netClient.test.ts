@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -1587,6 +1587,59 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src).toContain('libp2p node stop timed out after');
     expect(src).toContain('await withNodeStopDeadline(() => Promise.resolve(node!.stop()));');
+  });
+
+  // #29953765: ONE shared per-peer RTT budget across ping attempts.
+  // The old shape raced EACH attempt at the full 2s with no AbortSignal:
+  // a wedged first ping leaked its stream and the addr fallback only
+  // started after 2s (4s/peer before unmeasured). Shared budget: a fast
+  // first failure still gets the fallback inside the budget; a hang
+  // eats the whole budget, aborts its signal, and starts no fallback.
+  it('measureOnePeerRtt: fast success, fast-fail fallback, invalid values (#29953765)', async () => {
+    let second = 0;
+    await expect(measureOnePeerRtt([async () => 42, async () => { second++; return 1; }], 1000)).resolves.toBe(42);
+    expect(second).toBe(0);
+    await expect(measureOnePeerRtt([async () => { throw new Error('wedged'); }, async () => 7], 1000)).resolves.toBe(7);
+    await expect(measureOnePeerRtt([() => { throw new Error('sync'); }, async () => 9], 1000)).resolves.toBe(9);
+    await expect(measureOnePeerRtt([async () => Number.NaN, async () => -1, async () => Infinity, async () => 3], 1000)).resolves.toBe(3);
+    await expect(measureOnePeerRtt([async () => Number.NaN], 1000)).resolves.toBeNull();
+    await expect(measureOnePeerRtt([], 1000)).resolves.toBeNull();
+    const called: string[] = [];
+    for (const bad of [0, -5, Number.NaN, Infinity]) {
+      await expect(measureOnePeerRtt([async () => { called.push('x'); return 1; }], bad)).resolves.toBeNull();
+    }
+    expect(called).toEqual([]); // invalid deadline fails closed: no attempt at all
+    expect(RTT_PING_DEADLINE_MS).toBe(2_000);
+  });
+
+  it('measureOnePeerRtt: a signal-ignoring hang is bounded by the TOTAL budget and aborted (#29953765)', async () => {
+    const signals: AbortSignal[] = [];
+    const hang = (sig: AbortSignal) => { signals.push(sig); return new Promise<number>(() => undefined); };
+    const t0 = Date.now();
+    await expect(measureOnePeerRtt([hang], 120)).resolves.toBeNull();
+    expect(Date.now() - t0).toBeLessThan(1500); // ~120ms budget, not a full retry window
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(true); // wedged stream actually cancelled, not just raced
+    // Fast-fail then hanging fallback: fallback gets only the REMAINDER.
+    const signals2: AbortSignal[] = [];
+    const t1 = Date.now();
+    await expect(measureOnePeerRtt([
+      async () => { throw new Error('fast fail'); },
+      (sig: AbortSignal) => { signals2.push(sig); return new Promise<number>(() => undefined); },
+    ], 150)).resolves.toBeNull();
+    expect(Date.now() - t1).toBeLessThan(1500);
+    expect(signals2).toHaveLength(1);
+    expect(signals2[0].aborted).toBe(true);
+  });
+
+  it('#29953765 source guard: measurePeerRtts uses the shared-budget helper with signals', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('await measureOnePeerRtt(attempts)');
+    expect(src).toContain('pingSvc.ping!(pid, { signal })');
+    expect(src).toContain('pingSvc.ping!(multiaddr(addr0), { signal })');
+    // Old shape gone: per-attempt full-budget race, no signal passed.
+    expect(src).not.toContain('await race(Promise.resolve().then(() => pingSvc.ping!');
+    expect(src).not.toContain('pingSvc.ping!(pid)));');
   });
 
   // #29953742: the Helia-handle stop leg in netClient.stop() is raced

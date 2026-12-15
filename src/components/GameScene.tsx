@@ -15,6 +15,7 @@ import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
 import { TouchControls } from './ui/TouchControls';
 import { JoiningOverlay } from './ui/JoiningOverlay';
+import { SandboxPen, sandboxWallBoxes } from './game/SandboxPen';
 import { touchInput, invalidateTouchInputEpoch } from '../helpers/touchInput';
 import { useTouchLayout } from '../hooks/useTouchLayout';
 import { createNetClient, type NetStatus } from '../lib/netClient';
@@ -26,7 +27,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
-  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, joinStageFor, JOIN_DEADLINE_MS, type KillFeedEntry,
+  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, joinStageFor, JOIN_DEADLINE_MS, sandboxBuyUpgrade, sandboxDamageWall, sandboxGunDamage, sandboxWalls, SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_WALL_BREAK, SANDBOX_POINTS_PER_WALL_HIT, type KillFeedEntry, type SandboxEconomy,
 } from '../constants';
 
 interface GameSceneProps {
@@ -261,6 +262,16 @@ export function GameScene({ playerName }: GameSceneProps) {
   // publish). Held via ?holdJoin=1 for E2E; sceneReady flips when the
   // canvas mounts (the Tank below), so the fast path never waits on it.
   const [offlineChosen, setOfflineChosen] = useState(false);
+  // Sandbox economy (#29953740 Lane 1, 0a2 slice 2): points/upgrades
+  // earned while joining CARRY INTO the real arena (slice-1 ADR).
+  // `wallHp` is the pen's destructible-wall state (id -> hpLeft).
+  const [sandboxEco, setSandboxEco] = useState<SandboxEconomy>({ points: 0, damageLevel: 0, heavyLevel: 0 });
+  const sandboxEcoRef = useRef(sandboxEco);
+  sandboxEcoRef.current = sandboxEco;
+  const [sandboxWallHp, setSandboxWallHp] = useState<Record<string, number>>(() =>
+    Object.fromEntries(sandboxWalls().map((w) => [w.id, w.hp])));
+  const sandboxWallHpRef = useRef(sandboxWallHp);
+  sandboxWallHpRef.current = sandboxWallHp;
   const [joinEpoch, setJoinEpoch] = useState(0);
   const joinStartedAtRef = useRef(nowMs());
   const joinStateRef = useRef(joinStageFor({ elapsedMs: 0, sceneReady: false }));
@@ -281,7 +292,13 @@ export function GameScene({ playerName }: GameSceneProps) {
     ? { ...joinGate, stage: 'topic' as const, stageIndex: 3, unlocked: false }
     : joinGate;
   joinStateRef.current = effectiveGate;
+  // Sandbox window = gate locked (joining). While it is open the
+  // tank is DRIVABLE/firable inside the pen (slice 2 replaces the
+  // slice-1 freeze); publish still waits for ready/offline. Once
+  // ready/offline the pen dissolves and normal rules apply. The
+  // overlay stays up (compact line) so diagnostics remain visible.
   const joinHold = !effectiveGate.unlocked && effectiveGate.stage !== 'ready';
+  const sandboxActive = joinHold;
   const playOffline = useCallback(() => setOfflineChosen(true), []);
   const retryJoin = useCallback(() => {
     setOfflineChosen(false);
@@ -655,8 +672,12 @@ export function GameScene({ playerName }: GameSceneProps) {
   const fire = useCallback(() => {
     const tank = tankRef.current;
     const me = fightersRef.current[localKey];
-    // Join gate: firing is locked until ready/offline-chosen (0a2).
-    if (!joinStateRef.current.unlocked) return;
+    // Sandbox (0a2 slice 2): firing works while JOINING inside the
+    // pen (local shells only — publish below still waits for the
+    // gate). Ready/offline play is unchanged.
+    const sandbox = !joinStateRef.current.unlocked;
+    const eco = sandboxEcoRef.current;
+    const gunDamage = sandboxGunDamage(eco.damageLevel, eco.heavyLevel);
     if (!tank || !me?.alive || cooldownRef.current > 0) return;
     if (!tank.getMuzzleWorld(_mp, _md)) return;
     cooldownRef.current = FIRE_COOLDOWN;
@@ -668,12 +689,14 @@ export function GameScene({ playerName }: GameSceneProps) {
       speed: SHELL_SPEED,
       life: SHELL_LIFE,
       owner: localKey,
+      damage: sandbox ? gunDamage : undefined,
     };
     setShells((s) => [...s, shell]);
     // Cosmetic recoil (#29953660): barrel droop spring kick — visual only.
     tank.kickVisual?.('recoil');
     // broadcast the shot so remote peers simulate the same shell
-    const net = netRef.current;
+    // (sandbox shots stay local: the gate is not ready yet)
+    const net = sandbox ? null : netRef.current;
     if (net && localPeerIdRef.current) {
       net.publish({
         kind: 'fire',
@@ -788,10 +811,58 @@ export function GameScene({ playerName }: GameSceneProps) {
       } else {
         killsRef.current[localKey] = (killsRef.current[localKey] ?? 0) + 1;
         pushFeed(`🎯 ${playerName} destroyed ${victim?.name ?? victimKey}`);
+        // Sandbox economy: a dummy kill pays points (carry into arena).
+        setSandboxEco((e) => ({ ...e, points: e.points + SANDBOX_POINTS_PER_KILL }));
       }
     },
     [playerName, pushFeed, showNotice],
   );
+
+  // Sandbox pen wall hit (local economy only): crack progression +
+  // hit/break points. Ref-first like damageFighter so rapid fire in
+  // one frame cannot double-pay (hp claim lands synchronously).
+  const handleSandboxHit = useCallback((wallId: string, damage: number) => {
+    const cur = sandboxWallHpRef.current[wallId];
+    if (cur === undefined || cur <= 0) return;
+    const next = sandboxDamageWall(cur, damage);
+    sandboxWallHpRef.current = { ...sandboxWallHpRef.current, [wallId]: next };
+    setSandboxWallHp(sandboxWallHpRef.current);
+    const broke = next <= 0 && cur > 0;
+    setSandboxEco((e) => ({
+      ...e,
+      points: e.points + SANDBOX_POINTS_PER_WALL_HIT + (broke ? SANDBOX_POINTS_PER_WALL_BREAK : 0),
+    }));
+    if (broke) showNotice('🧱 Sandbox wall broken — breakout!', false);
+  }, [showNotice]);
+
+  const buySandboxUpgrade = useCallback((track: 'damage' | 'heavy') => {
+    setSandboxEco((e) => sandboxBuyUpgrade(e, track));
+  }, []);
+
+  // E2E/diagnostic surface (same class as __tank2tankInjectHit):
+  // sandbox state probe + direct damage so the breakout budget can
+  // be proven without 6+ aimed shots at a moving turret.
+  useEffect(() => {
+    const w = window as unknown as {
+      __tank2tankSandbox?: () => { points: number; damageLevel: number; heavyLevel: number; wallHp: Record<string, number>; active: boolean };
+      __tank2tankSandboxHit?: (wallId: string, damage: number) => boolean;
+      __tank2tankSandboxBuy?: (track: 'damage' | 'heavy') => boolean;
+    };
+    w.__tank2tankSandbox = () => ({
+      points: sandboxEcoRef.current.points,
+      damageLevel: sandboxEcoRef.current.damageLevel,
+      heavyLevel: sandboxEcoRef.current.heavyLevel,
+      wallHp: { ...sandboxWallHpRef.current },
+      active: !joinStateRef.current.unlocked,
+    });
+    w.__tank2tankSandboxHit = (wallId, damage) => {
+      const before = sandboxWallHpRef.current[wallId];
+      handleSandboxHit(wallId, damage);
+      return sandboxWallHpRef.current[wallId] !== before;
+    };
+    w.__tank2tankSandboxBuy = (track) => { buySandboxUpgrade(track); return true; };
+    return () => { delete w.__tank2tankSandbox; delete w.__tank2tankSandboxHit; delete w.__tank2tankSandboxBuy; };
+  }, [handleSandboxHit, buySandboxUpgrade]);
 
   const targetsRef = useRef<Target[]>([]);
   targetsRef.current = useMemo<Target[]>(() => {
@@ -1003,7 +1074,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         <Physics gravity={[0, -9.81, 0]}>
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
-            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={joinHold} />
+            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} />
             {DUMMIES.map((d) => (
               <Tank
                 key={d.key}
@@ -1020,11 +1091,14 @@ export function GameScene({ playerName }: GameSceneProps) {
               />
             ))}
             <MazeField tankRef={tankRef} onWallsChange={setWalls} />
+            <SandboxPen wallHp={sandboxWallHp} dissolved={!sandboxActive} />
             <RemoteTanks world={remoteWorld} roster={remoteRoster} />
             <Shells
               shells={shells}
               walls={walls}
               targets={targetsRef}
+              sandboxWalls={sandboxWallBoxes(sandboxWallHp, !sandboxActive)}
+              onSandboxHit={handleSandboxHit}
               onExpire={expireShells}
               onImpact={handleImpact}
               onKill={handleKill}
@@ -1045,13 +1119,15 @@ export function GameScene({ playerName }: GameSceneProps) {
           drive/fire after the rotate (#29953598, sixth leg of
           #29953591-95). Remount drops every owner/id/knob; the finger must
           lift and re-touch, exactly like the blur/pagehide releases. */}
-      {touchLayout && <TouchControls key={touchSignature} enabled={alive && !joinHold} stickBasePx={touchCss.stickBasePx} stickTravelPx={touchCss.stickTravelPx} firePx={touchCss.firePx} floatZonePx={touchCss.floatZonePx} hudClearBottomPx={touchCss.hudClearBottomPx} aimHudClearBottomPx={touchCss.aimHudClearBottomPx} />}
+      {touchLayout && <TouchControls key={touchSignature} enabled={alive} stickBasePx={touchCss.stickBasePx} stickTravelPx={touchCss.stickTravelPx} firePx={touchCss.firePx} floatZonePx={touchCss.floatZonePx} hudClearBottomPx={touchCss.hudClearBottomPx} aimHudClearBottomPx={touchCss.aimHudClearBottomPx} />}
       {joinHold && (
-        <JoiningOverlay gate={effectiveGate} status={netStatus} startedAtMs={joinStartedAtRef.current} held={holdJoin} onPlayOffline={playOffline} onRetry={retryJoin} />
+        <JoiningOverlay gate={effectiveGate} status={netStatus} startedAtMs={joinStartedAtRef.current} held={holdJoin} economy={sandboxEco} onBuyDamage={() => buySandboxUpgrade('damage')} onBuyHeavy={() => buySandboxUpgrade('heavy')} onPlayOffline={playOffline} onRetry={retryJoin} />
       )}
       <span data-testid="join-stage-value" style={{ display: 'none' }}>{effectiveGate.stage}</span>
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
       <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>
+      <span data-testid="sandbox-points-value" style={{ display: 'none' }}>{sandboxEco.points}:{sandboxEco.damageLevel}:{sandboxEco.heavyLevel}</span>
+      <span data-testid="sandbox-wall-value" style={{ display: 'none' }}>{Object.values(sandboxWallHp).filter((h) => h > 0).length}</span>
       <span data-testid="p2p-status" style={{ display: 'none' }}>{netStatus.state}:{netStatus.peers}:{netStatus.transports.join(',')}:{netStatus.peerId}:{netStatus.relayPeers}:{netStatus.playerPeers}:{netStatus.topicPeers}:{netStatus.ipfsSeeded ? 1 : 0}:{netStatus.blocksServed}:{netStatus.blocksFetched}</span>
       <span data-testid="remote-count" style={{ display: 'none' }}>{remoteRoster.length}</span>
     </div>

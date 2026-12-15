@@ -272,6 +272,10 @@ import {
   FIRE_COOLDOWN,
   joinStageFor, joinDiagnostics, shortPeerId, shouldRefreshJoinDiagnostics,
   JOIN_DEADLINE_MS, JOIN_DIAGNOSTICS_REFRESH_MS, JOIN_STAGE_ORDER,
+  sandboxWalls, sandboxCrackLevel, sandboxGunDamage, sandboxWallHitsToBreak,
+  sandboxDamageWall, sandboxBuyUpgrade, SANDBOX_PEN_HALF, SANDBOX_WALL_HP,
+  SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_POINTS_PER_WALL_BREAK,
+  SANDBOX_DAMAGE_UPGRADE_COST, SANDBOX_HEAVY_UPGRADE_COST, SANDBOX_WALL_DAMAGE_PER_HIT,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -4219,10 +4223,58 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(shouldRefreshJoinDiagnostics(1000, 1001, true)).toBe(true);
     expect(shouldRefreshJoinDiagnostics(NaN, 1001, false)).toBe(true);
   });
+  it('sandbox pen: sealed ring geometry, crack quartiles, breakout budget, economy', () => {
+    const walls = sandboxWalls();
+    expect(walls.map((w) => w.id)).toEqual(['pen-north', 'pen-south', 'pen-west', 'pen-east', 'ext-east', 'ext-north', 'ext-south']);
+    // sealed: N/S span the full width incl. thickness; E/W cover the same span
+    for (const w of walls) {
+      expect(w.len).toBeGreaterThanOrEqual(2 * SANDBOX_PEN_HALF);
+      expect(w.hp).toBe(SANDBOX_WALL_HP);
+    }
+    const penEast = walls.find((w) => w.id === 'pen-east')!;
+    expect(penEast.x).toBe(SANDBOX_PEN_HALF);
+    expect(penEast.axis).toBe('z');
+    // cracks: pristine -> 0, then quartiles, invalid -> 0
+    expect(sandboxCrackLevel(204, 204)).toBe(0);
+    expect(sandboxCrackLevel(150, 204)).toBe(1);
+    expect(sandboxCrackLevel(100, 204)).toBe(2);
+    expect(sandboxCrackLevel(10, 204)).toBe(3);
+    expect(sandboxCrackLevel(NaN, 204)).toBe(0);
+    expect(sandboxCrackLevel(100, 0)).toBe(0);
+    // breakout budget: stock 6 hits, dmg+1 = 4, heavy = 2
+    expect(sandboxGunDamage(0, 0)).toBe(34);
+    expect(sandboxGunDamage(1, 0)).toBe(51);
+    expect(sandboxGunDamage(0, 1)).toBe(68);
+    expect(sandboxGunDamage(NaN, -1)).toBe(34);
+    expect(sandboxWallHitsToBreak(0, 0)).toBe(6);
+    expect(sandboxWallHitsToBreak(1, 0)).toBe(4);
+    expect(sandboxDamageWall(204, 34)).toBe(170);
+    expect(sandboxDamageWall(10, 999)).toBe(0);
+    // economy: kill pays 100, buys gate on cost/caps, poison sanitizes
+    expect(SANDBOX_POINTS_PER_KILL).toBe(100);
+    expect(SANDBOX_POINTS_PER_WALL_HIT).toBe(5);
+    expect(SANDBOX_POINTS_PER_WALL_BREAK).toBe(50);
+    expect(SANDBOX_DAMAGE_UPGRADE_COST).toBe(150);
+    expect(SANDBOX_HEAVY_UPGRADE_COST).toBe(400);
+    expect(SANDBOX_WALL_DAMAGE_PER_HIT).toBe(34);
+    expect(sandboxBuyUpgrade({ points: 100, damageLevel: 0, heavyLevel: 0 }, 'damage'))
+      .toEqual({ points: 100, damageLevel: 0, heavyLevel: 0 });
+    expect(sandboxBuyUpgrade({ points: 150, damageLevel: 0, heavyLevel: 0 }, 'damage'))
+      .toEqual({ points: 0, damageLevel: 1, heavyLevel: 0 });
+    expect(sandboxBuyUpgrade({ points: 9999, damageLevel: 2, heavyLevel: 0 }, 'damage').damageLevel).toBe(2);
+    expect(sandboxBuyUpgrade({ points: 400, damageLevel: 0, heavyLevel: 0 }, 'heavy'))
+      .toEqual({ points: 0, damageLevel: 0, heavyLevel: 1 });
+    expect(sandboxBuyUpgrade({ points: NaN, damageLevel: NaN, heavyLevel: NaN }, 'heavy'))
+      .toEqual({ points: 0, damageLevel: 0, heavyLevel: 0 });
+  });
   it('GameScene wires the gate: overlay mount, holdControls, fire/publish locks, retry epoch', () => {
     const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
     expect(gs).toContain('<JoiningOverlay');
-    expect(gs).toContain('holdControls={joinHold}');
+    // slice 2: sandbox replaces the freeze — tank drivable pre-ready
+    expect(gs).toContain('holdControls={false}');
+    expect(gs).toContain('<SandboxPen');
+    expect(gs).toContain('sandboxWallBoxes(sandboxWallHp, !sandboxActive)');
+    expect(gs).toContain('data-testid="sandbox-points-value"');
     expect(gs).toContain('if (!joinStateRef.current.unlocked) return;');
     expect(gs).toContain('setJoinEpoch((e) => e + 1)');
     expect(gs).toContain('data-testid="join-stage-value"');

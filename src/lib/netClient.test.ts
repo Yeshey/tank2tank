@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -647,6 +647,18 @@ describe('isUnsupportedListenError (#29953669 start-failure fallback predicate)'
     expect(hopEvidenceFromProtocols(['/libp2p/circuit/relay/0.2.0/stop', RELAY_HOP_PROTOCOL])).toBe('yes');
     expect(hopEvidenceFromProtocols([RELAY_HOP_PROTOCOL])).toBe('yes');
   });
+  it('claimDeferredLateStart: exactly-once per relay, independent across relays (#29953680)', () => {
+    const claimed = new Set<string>();
+    expect(claimDeferredLateStart(claimed, 'relay-a')).toBe(true);
+    expect(claimDeferredLateStart(claimed, 'relay-a')).toBe(false); // repeat peer:update must not re-listen (no dedupe upstream)
+    expect(claimDeferredLateStart(claimed, 'relay-b')).toBe(true);
+    expect(claimDeferredLateStart(claimed, '')).toBe(true); // empty key claims like any other — callers gate on bootstrapPeerIds first
+  });
+  it('deferredLateStartLine names the late-started specific addrs (#29953680)', () => {
+    const line = deferredLateStartLine(['/dns4/relay.example/tcp/8453/wss/p2p/RELAY/p2p-circuit']);
+    expect(line).toContain('specific circuit listens late-started after hop proven:');
+    expect(line).toContain('/p2p/RELAY/p2p-circuit');
+  });
   it('deferredListenLine names the evidence once per relay (#29953679)', () => {
     expect(deferredListenLine('yes')).toContain('specific circuit listens deferred until relay identify: yes');
     expect(deferredListenLine('no')).toContain('specific circuit listens deferred until relay identify: no');
@@ -673,10 +685,22 @@ describe('isUnsupportedListenError (#29953669 start-failure fallback predicate)'
   it('source guard: specific listens deferred until identify (peer:update -> transportManager.listen, once per relay)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src).toContain('listen: startupListenAddrs(bootstrapList, pageProtocol, browserCaps),');
-    expect(src).toContain("node.addEventListener('peer:update'");
+    // #29953680: evidence comes from peer:identify (full merged set) —
+    // peer:update carries the [/ipfs/id/1.0.0] stream-open record first.
+    expect(src).toContain("node.addEventListener('peer:identify'");
+    expect(src).not.toContain("node.addEventListener('peer:update', (evt) => {");
     expect(src).toContain('hopEvidenceFromProtocols(protocols)');
     expect(src).toContain('deferredListenLine(evidence)');
     expect(src).toContain('transportManager.listen');
+    // #29953680: the late-start attempt is claimed exactly-once and logged
+    // with its addrs before the call (NO_FATAL listen() resolves silently).
+    expect(src).toContain('claimDeferredLateStart(deferredStarted, relayIdStr)');
+    expect(src).toContain('console.info(deferredLateStartLine(specifics))');
+    // #29953680: read-back after subscribing — a fast relay's identify can
+    // land before the listener registers and never re-fire (peerstore
+    // `updated` gate); without it the hop=yes late-start never fires.
+    expect(src).toContain('for (const relayIdStr of bootstrapPeerIds)');
+    expect(src).toContain('maybeStartDeferredListens(relayIdStr, [...(peer.protocols ?? [])])');
     expect(src).toContain('relayHopEvidence.set(relayIdStr, evidence)');
     expect(src).toContain('relayHopEvidence.get(relayId)');
   });

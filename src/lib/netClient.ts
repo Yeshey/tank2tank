@@ -1077,6 +1077,34 @@ export function upgradeWaitLine(hopKnown: boolean, hop: boolean): string {
 export function deferredListenLine(evidence: HopEvidence): string {
   return `[netClient] specific circuit listens deferred until relay identify: ${evidence}`;
 }
+/**
+ * BUG-35 (#29953680): hop=yes late-start claim — the single-flight
+ * gate for the identify-proven specific-circuit `listen()` call.
+ * `transportManager.listen()` (libp2p transport-manager.js) blindly
+ * appends a NEW listener per call (no dedupe check) and, under
+ * NO_FATAL, resolves SILENTLY even when every addr failed — so the
+ * call itself is neither idempotent nor observable. The claim makes
+ * the attempt exactly-once per relay and the `deferredLateStartLine`
+ * below makes it traceable (a second listener for the same addr
+ * would double-reserve against the same relay).
+ */
+export function claimDeferredLateStart(claimed: Set<string>, relayIdStr: string): boolean {
+  if (claimed.has(relayIdStr)) return false;
+  claimed.add(relayIdStr);
+  return true;
+}
+/**
+ * BUG-35 (#29953680): the hop=yes late-start line — logged when the
+ * identify-proven specifics are handed to `transportManager.listen`
+ * (the FIRST reservation attempt now happens after hop is proven,
+ * so it cannot poison the relay). Naming the addrs lets a GAP-1
+ * trace distinguish "late-start never fired" (no line — identify
+ * never classified yes) from "fired but reservation still pending"
+ * (line present, no /p2p-circuit listen addr yet). Pure.
+ */
+export function deferredLateStartLine(addrs: readonly string[]): string {
+  return `[netClient] specific circuit listens late-started after hop proven: ${addrs.join(' ')}`;
+}
 
 /**
  * Transports to register for THIS browser (human mobile report
@@ -1653,14 +1681,23 @@ export function createNetClient(
       const maybeStartDeferredListens = (relayIdStr: string, protocols: readonly string[] | undefined) => {
         if (stopped || !node || deferredStarted.has(relayIdStr) || deferredLoggedNo.has(relayIdStr)) return;
         const evidence = hopEvidenceFromProtocols(protocols);
-        if (evidence === 'unknown') return; // identify not landed yet — keep deferring
+        if (evidence === 'unknown') return; // identify not landed yet — keep deferring (claim NOT taken: a later update carries the real evidence)
+        // Claim exactly-once BEFORE the no/yes branches so the
+        // evidence line logs once per relay even across repeated
+        // peer:updates (claimDeferredLateStart; #29953680). The claim
+        // must sit AFTER the unknown gate: the first peer:update of
+        // every connection carries empty protocols (pre-identify)
+        // and would otherwise burn the claim before hop evidence
+        // ever arrives — live-proven in p2p.spec (local relay: zero
+        // deferred lines with the claim-first placement, node probe
+        // shows UPDATE#1 [] -> UPDATE#3 hop=yes).
+        if (!claimDeferredLateStart(deferredStarted, relayIdStr)) return;
         relayHopEvidence.set(relayIdStr, evidence);
         console.info(deferredListenLine(evidence));
         if (evidence === 'no') {
           deferredLoggedNo.add(relayIdStr);
           return;
         }
-        deferredStarted.add(relayIdStr);
         // Late-start ONLY this relay's specific circuit addr(s) —
         // transportManager.listen claims via listenFilter (the
         // circuit transport) and, with NO_FATAL, tolerates failure
@@ -1674,22 +1711,52 @@ export function createNetClient(
             return m != null && canonicalPeerId(m[1]) === relayIdStr;
           });
         if (specifics.length === 0) return;
+        console.info(deferredLateStartLine(specifics));
         const tm = (node as unknown as { components: { transportManager: { listen: (addrs: ReturnType<typeof multiaddr>[]) => Promise<void> } } }).components.transportManager;
         void tm.listen(specifics.map((a) => multiaddr(a)))
           .then(() => refreshPeers())
           .catch(() => undefined);
       };
-      node.addEventListener('peer:update', (evt) => {
-        // PeerUpdate detail is `{ peer, previous? }` (@libp2p/interface
-        // index.d.ts) — `peer.id` + `peer.protocols` (empty until
-        // identify lands; see hopEvidenceFromProtocols). The typed
-        // event's detail already has this shape; read it defensively.
-        const detail = (evt as unknown as { detail?: { peer?: { id?: { toString(): string }; protocols?: readonly string[] } } }).detail;
-        const peer = detail?.peer;
-        const pid = peer?.id ? canonicalPeerId(peer.id.toString()) : '';
+      node.addEventListener('peer:identify', (evt) => {
+        // BUG-35 (#29953680): hop evidence must come from the
+        // IDENTIFY-COMPLETE protocol set, never raw peer:update —
+        // opening the identify stream itself makes
+        // connection.recordProtocol() merge ["/ipfs/id/1.0.0"] into
+        // the relay's peerstore entry (single-protocol record), so
+        // a peer:update fires with a NON-EMPTY no-hop list before
+        // identify lands (node-probe + p2p.spec proven: UPDATE#2
+        // ["/ipfs/id/1.0.0"] -> UPDATE#3 full set with hop).
+        // Classifying that transient as `no` latched
+        // deferredLoggedNo and the hop=yes late-start never fired
+        // on hop-capable relays. `peer:identify` detail
+        // (IdentifyResult, @libp2p/interface) carries the FULL
+        // merged protocol set — that is the evidence hopEvidence*
+        // was designed for. The peerstore read-back below covers
+        // relays identified before this listener registered.
+        const detail = (evt as unknown as { detail?: { peerId?: { toString(): string }; protocols?: readonly string[] } }).detail;
+        const pid = detail?.peerId ? canonicalPeerId(detail.peerId.toString()) : '';
         if (!pid || !bootstrapPeerIds.has(pid)) return;
-        maybeStartDeferredListens(pid, peer?.protocols);
+        maybeStartDeferredListens(pid, detail?.protocols);
       });
+      // BUG-35 (#29953680): the listener above is registered AFTER
+      // node.start() + the first dialBootstrap() — on a fast relay
+      // (local test relay, LAN Kubo) identify can land in that
+      // window, and neither the peerstore event (already fired)
+      // nor any later peer:update may re-fire while protocols are
+      // unchanged (peer-store #saveIfDifferent gates on `updated`,
+      // and peerEquals includes protocols — unchanged = silent).
+      // Without this read-back the hop=yes late-start would NEVER
+      // fire on fast connects (live-proven: p2p.spec local relay
+      // logged zero deferred lines at HEAD). Read the stored
+      // protocols once per bootstrap relay, fail-open (get throws
+      // for unknown peers).
+      for (const relayIdStr of bootstrapPeerIds) {
+        const parsedRelay = peerIdFromAny(relayIdStr);
+        if (!parsedRelay) continue;
+        void node.peerStore.get(parsedRelay)
+          .then((peer) => maybeStartDeferredListens(relayIdStr, [...(peer.protocols ?? [])]))
+          .catch(() => undefined);
+      }
 
       node.addEventListener('peer:connect', () => {
         refreshPeers();

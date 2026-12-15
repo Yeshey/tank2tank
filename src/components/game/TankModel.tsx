@@ -21,6 +21,8 @@ import {
   MUZZLE_RIM_COLOR, MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS,
   TURRET_WIDTH_FACTOR, TURRET_DEPTH_FACTOR, TREAD_CENTER_INSET, TREAD_Y_DROP, TURRET_VISUAL_SCALE_Y,
   TURRET_DOME_FACTOR, TURRET_DOME_SQUASH, TURRET_DOME_Y_OFFSET, TURRET_DOME_THETA_FACTOR,
+  TURRET_HATCH_RADIUS, TURRET_HATCH_THICKNESS, TURRET_HATCH_SEGMENTS, TURRET_HATCH_COLOR,
+  TURRET_HATCH_X_OFFSET, TURRET_HATCH_Z_OFFSET, TURRET_HATCH_Y_OFFSET,
   WHEEL_OR_HUB_CASTS_SHADOW,
 } from '../../constants';
 
@@ -61,6 +63,8 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       // Pale muzzle rim lip (#29953686): short wider ring at the tip so
       // rim+black-bore reads as a hollow muzzle at overview zoom.
       rim: pooledCylinderGeometry(BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS),
+      // Roof hatch (#29953698): short charcoal cylinder seated on the dome.
+      hatch: pooledCylinderGeometry(TURRET_HATCH_RADIUS, TURRET_HATCH_RADIUS, TURRET_HATCH_THICKNESS, TURRET_HATCH_SEGMENTS),
     }), []);
     const mats = useMemo(() => ({
       hull: pooledStandardMaterial({ color, metalness: HULL_METALNESS, roughness: HULL_ROUGHNESS, envMapIntensity: HULL_ENVMAP_INTENSITY }),
@@ -72,6 +76,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       barrel: pooledStandardMaterial({ color: BARREL_COLOR, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
       bore: pooledBasicMaterial({ color: MUZZLE_BORE_COLOR }),
       rim: pooledStandardMaterial({ color: MUZZLE_RIM_COLOR, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
+      hatch: pooledStandardMaterial({ color: TURRET_HATCH_COLOR, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
     }), [color]);
     return (
     <group ref={ref} {...props}>
@@ -131,6 +136,13 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             mesh — geometry/material stay pooled, aim/muzzle math (outer
             barrel group) untouched. */}
         <mesh geometry={geos.dome} material={mats.turret} castShadow receiveShadow position={[0, TURRET_DOME_Y_OFFSET, 0]} scale={[1, TURRET_DOME_SQUASH, 1]} />
+        {/* Roof hatch (#29953698): dark disc half-embedded in the dome
+            top-rear-left, axis vertical in the turret frame — the
+            reference cupola's hatch read. Y derived from the dome
+            sphere equation in constants.ts. Inner-squash frame: the
+            dome mesh squash applies only to the dome, hatch Y is
+            already squash-corrected. */}
+        <mesh geometry={geos.hatch} material={mats.hatch} position={[TURRET_HATCH_X_OFFSET, TURRET_HATCH_Y_OFFSET, TURRET_HATCH_Z_OFFSET]} />
         <mesh geometry={geos.turret} material={mats.turret} castShadow receiveShadow />
         <mesh geometry={geos.barrel} material={mats.barrel} castShadow position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]} />
         {/* hollow muzzle: pale rim lip + inset black bore (#29953686) */}

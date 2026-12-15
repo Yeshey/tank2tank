@@ -38,6 +38,43 @@ import { canonicalPeerId, peerIdFromAny } from './peerId';
 
 export const GAME_TOPIC = 'tank2tank/v1';
 
+/** Lane-0 #29953728 (Safari-chain teardown completion): libp2p node
+ *  stop deadline. #29953727 bounded the Helia stop, but netClient's
+ *  teardown then awaits `node.stop()` UNBOUNDED inside its finally —
+ *  a hung libp2p stop (wedged transport listener close, stalled
+ *  circuit-relay reservation teardown on a WT-less Safari) strands
+ *  the shared node forever: React remounts pile up ghost peers /
+ *  listeners, and `stop()` never resolves (GameScene unmount hangs).
+ *  Healthy stops land in ms; past the deadline we warn + resolve so
+ *  teardown completes (the node is abandoned — a late-settling stop
+ *  is harmless, transports close when its internals settle).
+ *  Never throws: rejecting/sync-throwing stops are swallowed exactly
+ *  as the old `.catch()` callers did. Timer unref'd. Pure race,
+ *  unit-tested with injected stop fns. */
+export const NODE_STOP_DEADLINE_MS = 10_000;
+
+export async function withNodeStopDeadline(
+  stop: () => Promise<void>,
+  deadlineMs: number = NODE_STOP_DEADLINE_MS,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve().then(stop),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          console.warn(`[netClient] libp2p node stop timed out after ${deadlineMs}ms — proceeding (abandoned node; late stop is harmless)`);
+          resolve();
+        }, deadlineMs);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } catch { /* a rejecting/throwing stop must never strand teardown */ }
+  finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /** BUG-39 (#29953694, QA @f2e9080 P2): safe string coercion for values
  *  libp2p may hand back unsettled during join (a connection whose
  *  `remoteAddr`/`remotePeer` is not yet populated, a peerstore entry
@@ -2357,7 +2394,9 @@ export function createNetClient(
             ipfsHandleRef.current = null;
           }
         } finally {
-          await Promise.resolve(node.stop()).catch(() => undefined);
+          // #29953728: bounded — a hung libp2p stop must never strand
+          // teardown/remount (ghost peer). See withNodeStopDeadline.
+          await withNodeStopDeadline(() => Promise.resolve(node!.stop()));
         }
         node = null;
       }

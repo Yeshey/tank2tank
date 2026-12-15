@@ -28,6 +28,16 @@
 // circuit-relay conns are relayed byte pipes, not pubsub forwards:
 // the relay only forwards discovery PUBSUB, never tank2tank/v1.
 //
+//   --go (added #29953774): same probe against the GO staging relay
+//     daemon (scripts/stress/relay-daemon) instead of the JS relay —
+//     bisects the s2-pubsub60 go-relay discovery failure (60/60 joins,
+//     0 discovery across 3 attempts; docs/stress/
+//     s2-go-relay-discovery-repro.md). With --go the peers additionally
+//     publish tiny RAW payloads on the discovery topic and record
+//     discovery-topic bytes/subscribers/mesh, and the daemon logs
+//     every discovery message it receives (DISC_RX) — separating
+//     js->go delivery failure from go->js forwarding failure.
+//
 // Verdict is written to docs/stress/s2-probe-<n>.json + .md and echoed
 // to stdout. Exit 0 = probe ran (verdict in the report); harness
 // crashes exit non-zero with the error printed.
@@ -62,6 +72,10 @@ interface PeerResult {
   conns: { peer: string; limited: boolean; transports: string[] }[];
   meshPeers: string[];
   subscribersGame: number;
+  subscribersDisc: number;
+  meshDisc: string[];
+  discBytes: number;
+  firstDiscMs: number | null;
   heardPeers: number;
   heardIds: string[];
   bytesReceived: number;
@@ -75,33 +89,42 @@ interface ArmResult {
   description: string;
   relaySubscribesGameplay: false;
   relayPeerId: string;
+  relayKind: 'js' | 'go';
+  relayDiscRx: number;
+  relayLogTail: string[];
   peers: PeerResult[];
   verdict: 'MESHED' | 'DISCOVERED_NO_GRAFT' | 'NO_DISCOVERY' | 'PARTIAL';
 }
 
-function startRelay(): Promise<{ addr: string; proc: ChildProcess; peerId: string }> {
-  const proc = spawn(process.execPath, ['scripts/stress/relay-server.mjs', '0'], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+const GO_MODE = process.argv.includes('--go');
+
+function startRelay(): Promise<{ addr: string; proc: ChildProcess; peerId: string; relayLog: string[] }> {
+  const relayLog: string[] = [];
+  const proc = GO_MODE
+    ? spawn(resolve('scripts/stress/relay-daemon/stress-relay'), [], { stdio: ['ignore', 'pipe', 'pipe'] })
+    : spawn(process.execPath, ['scripts/stress/relay-server.mjs', '0'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
   let stderr = '';
   proc.stderr?.on('data', (d) => (stderr += String(d)));
   return new Promise((res, rej) => {
     const timer = setTimeout(() => rej(new Error(`relay did not start. stderr:\n${stderr}`)), 30_000);
     proc.stdout?.on('data', (d: Buffer) => {
       const line = String(d);
+      for (const l of line.split('\n')) if (/DISC_RX|STAGING_RELAY/.test(l)) relayLog.push(l.trim());
       const m = line.match(/RELAY_READY\s+(\S+)/);
       if (m) {
         clearTimeout(timer);
         const addr = m[1];
         const peerId = addr.split('/p2p/')[1] ?? '';
-        res({ addr, proc, peerId });
+        res({ addr, proc, peerId, relayLog });
       }
     });
     proc.on('exit', (code) => rej(new Error(`relay exited early (${code}). stderr:\n${stderr}`)));
   });
 }
 
-async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number): Promise<PeerResult> {
+async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number, rawDiag: boolean): Promise<PeerResult> {
   const t0 = Date.now();
   const errors: string[] = [];
   const node = await createLibp2p({
@@ -132,6 +155,10 @@ async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number): P
     conns: [],
     meshPeers: [],
     subscribersGame: 0,
+    subscribersDisc: 0,
+    meshDisc: [],
+    discBytes: 0,
+    firstDiscMs: null,
     heardPeers: 0,
     heardIds: [],
     bytesReceived: 0,
@@ -155,6 +182,13 @@ async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number): P
   // events only fire for broadcasts received over the relay leg).
   const dialled = new Set<string>();
   const dialling = new Set<string>();
+  // #29953774 cross-round fix: pubsubPeerDiscovery may EMIT
+  // peer:discovery several times per peer (2s rebroadcasts); only the
+  // FIRST emit must not poison the dial attempt when it carries 0
+  // addrs (reservation not yet landed) — keep retrying on later emits
+  // (bounded by the dialling/dialled sets + errors cap here; the
+  // worker uses its MAX_DISCOVERY_DIALS counter, same bug there).
+  const discoverySeen = new Map<string, number>();
   node.addEventListener('peer:discovery', ((evt: unknown) => {
     const info = (evt as { detail?: { id?: { toString(): string }; multiaddrs?: readonly { toString(): string }[] } }).detail;
     const discId = info?.id?.toString();
@@ -170,8 +204,16 @@ async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number): P
     );
     result.discoveryDetail.push(`${discId.slice(0, 12)}… addrs=${(info?.multiaddrs ?? []).map((m2) => m2.toString()).join('|').slice(0, 200)} candidates=${addrs.length}`);
     if (addrs.length === 0) {
-      errors.push(`discovery ${discId.slice(0, 12)}…: no circuit candidate (addrs=${(info?.multiaddrs ?? []).length})`);
-      return;
+      const n = (discoverySeen.get(discId) ?? 0) + 1;
+      discoverySeen.set(discId, n);
+      if (errors.length < 6) errors.push(`discovery ${discId.slice(0, 12)}… #${n}: no circuit candidate (addrs=${(info?.multiaddrs ?? []).length}) — synthesizing bare seed`);
+      // #29953774: peer broadcast before its reservation landed (or
+      // the relay stripped listen addrs). The cohort shares ONE
+      // staging relay by construction, so the bare seed
+      // `<relay>/p2p-circuit` dialled BY PEER ID is the worker's
+      // proven mesh leg (s2-diag-001) — synthesize it instead of
+      // isolating this peer forever on a single 0-addr emit.
+      addrs.push(`${relayAddr}/p2p-circuit`);
     }
     dialling.add(discId);
     void (async () => {
@@ -181,12 +223,22 @@ async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number): P
       // first run; the worker had the same latent bug, fixed together).
       const targetId = peerIdFromString(discId);
       await node.peerStore.merge(targetId, { multiaddrs: addrs.map((s) => multiaddr(s)) }).catch(() => undefined);
-      const before = (node.getConnections() ?? []).length;
-      await node.dial(targetId).catch((e) => errors.push(`dial ${discId.slice(0, 12)}…: ${String(e).slice(0, 160)}`));
-      const after = (node.getConnections() ?? []).length;
+      // #29953774 retry #2: the synthesized-seed dial raced the
+      // dialer's OWN reservation (hop negotiation failed:
+      // 'could not negotiate /libp2p/circuit/relay/0.2.0/hop') — the
+      // JS relay's slower handshake masked it, the fast go relay
+      // exposes it. Bounded: up to 3 attempts, 2s apart; only a
+      // landed conn marks the peer dialled.
+      let landed = false;
+      for (let attempt = 1; attempt <= 3 && !landed; attempt++) {
+        const before = (node.getConnections() ?? []).length;
+        await node.dial(targetId).catch((e) => errors.push(`dial ${discId.slice(0, 12)}… try${attempt}: ${String(e).slice(0, 140)}`));
+        const after = (node.getConnections() ?? []).length;
+        if (after > before) landed = true;
+        else if (attempt < 3) await new Promise((r) => setTimeout(r, 2000));
+      }
       result.dialedIds.push(discId);
-      if (after <= before) errors.push(`dial ${discId.slice(0, 12)}…: no new conn (${before}→${after})`);
-      dialled.add(discId);
+      if (landed) dialled.add(discId);
     })().catch(() => undefined).finally(() => dialling.delete(discId));
   }) as never);
 
@@ -197,6 +249,10 @@ async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number): P
     const len = evt.detail?.data?.byteLength ?? 0;
     result.bytesReceived += len;
     if (topic === GAME_TOPIC) result.gameBytesReceived += len;
+    if (topic === DISCOVERY_TOPIC) {
+      result.discBytes += len;
+      if (result.firstDiscMs === null && from !== selfId) result.firstDiscMs = Date.now() - t0;
+    }
     // heardPeers counts GAMEPLAY senders only — discovery-topic
     // broadcasts must never inflate the mesh verdict (first probe run
     // heard=1 with gameBytes=0: pure discovery chatter).
@@ -225,6 +281,14 @@ async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number): P
     payload[0] = idx & 0xff;
     void Promise.resolve(pubsub.publish(GAME_TOPIC, payload)).catch(() => undefined);
   }, Math.round(1000 / 12));
+  // --go raw discovery-leg diagnostic: tiny payloads on the discovery
+  // topic every 500ms (discovery-bandwidth scale), independent of
+  // pubsubPeerDiscovery's own signed broadcasts.
+  const rawTimer = rawDiag
+    ? setInterval(() => {
+        void Promise.resolve(pubsub.publish(DISCOVERY_TOPIC, new Uint8Array([idx, 1, 2, 3]))).catch(() => undefined);
+      }, 500)
+    : null;
 
   // Hold with periodic snapshots.
   const holdEnd = Date.now() + HOLD_MS;
@@ -238,10 +302,13 @@ async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number): P
       }));
       result.meshPeers = (pubsub.getMeshPeers?.(GAME_TOPIC) ?? []) as string[];
       result.subscribersGame = (pubsub.getSubscribers?.(GAME_TOPIC) ?? []).length;
+      result.subscribersDisc = (pubsub.getSubscribers?.(DISCOVERY_TOPIC) ?? []).length;
+      result.meshDisc = (pubsub.getMeshPeers?.(DISCOVERY_TOPIC) ?? []) as string[];
     } catch { /* snapshot best-effort */ }
     if (result.firstMsgMs !== null && result.meshPeers.length > 0 && Date.now() > t0 + HOLD_MS - 3000) break;
   }
   clearInterval(publishTimer);
+  if (rawTimer) clearInterval(rawTimer);
   // Final snapshot.
   try {
     result.conns = (node.getConnections() ?? []).map((c) => ({
@@ -251,6 +318,8 @@ async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number): P
     }));
     result.meshPeers = (pubsub.getMeshPeers?.(GAME_TOPIC) ?? []) as string[];
     result.subscribersGame = (pubsub.getSubscribers?.(GAME_TOPIC) ?? []).length;
+    result.subscribersDisc = (pubsub.getSubscribers?.(DISCOVERY_TOPIC) ?? []).length;
+    result.meshDisc = (pubsub.getMeshPeers?.(DISCOVERY_TOPIC) ?? []) as string[];
   } catch { /* ignore */ }
   await node.stop().catch(() => undefined);
   return result;
@@ -258,17 +327,17 @@ async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number): P
 
 async function runArm(arm: 'A' | 'B'): Promise<ArmResult> {
   const runOnLimited = arm === 'B';
-  const { addr, proc, peerId } = await startRelay();
+  const { addr, proc, peerId, relayLog } = await startRelay();
   assertStagingOnly([addr], 'relay');
   const description = arm === 'A'
     ? 'Product-shaped: discovery=[global+game], floodPublish:false, runOnLimitedConnection:false (circuit conns limited:true). Fresh 2-peer cohort, relay subscribes discovery ONLY.'
     : 'Limited-graft arm: SAME discovery fix + runOnLimitedConnection:true on peers. Isolates whether circuit-conn graft refusal is the remaining blocker after discovery.';
   try {
     const [p0, p1] = await Promise.all([
-      runPeer(runOnLimited, addr, 0),
+      runPeer(runOnLimited, addr, 0, GO_MODE),
       (async () => {
         await new Promise((r) => setTimeout(r, 800)); // realistic stagger (second peer joins after first)
-        return runPeer(runOnLimited, addr, 1);
+        return runPeer(runOnLimited, addr, 1, GO_MODE);
       })(),
     ]);
     const peers = [p0, p1];
@@ -281,7 +350,17 @@ async function runArm(arm: 'A' | 'B'): Promise<ArmResult> {
     else if (!anyDiscovered) verdict = 'NO_DISCOVERY';
     else verdict = 'PARTIAL';
     void anyMesh;
-    return { arm, description, relaySubscribesGameplay: false, relayPeerId: peerId, peers, verdict };
+    return {
+      arm,
+      description,
+      relaySubscribesGameplay: false,
+      relayPeerId: peerId,
+      relayKind: GO_MODE ? 'go' : 'js',
+      relayDiscRx: relayLog.filter((l) => l.startsWith('DISC_RX')).length,
+      relayLogTail: relayLog.slice(-12),
+      peers,
+      verdict,
+    };
   } finally {
     try { proc.kill('SIGTERM'); } catch { /* gone */ }
     await new Promise((r) => setTimeout(r, 400));
@@ -317,7 +396,7 @@ async function main() {
     runId: `s2-probe-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}`,
     startedAt,
     holdMs: HOLD_MS,
-    relaySubscriptions: ['_peer-discovery._p2p._pubsub'], // by construction in relay-server.mjs; asserted in report text
+    relaySubscriptions: ['_peer-discovery._p2p._pubsub'], // by construction in both relays; asserted in report text
     discoveryTopics: discoveryTopicsFor(GAME_TOPIC),
     productGossipsubOpts: GOSSIPSUB_OPTS,
     arms,
@@ -335,7 +414,7 @@ async function main() {
     ...arms.map((x) => `- Arm ${x.arm}: **${x.verdict}** — ${x.description}`),
     ``,
     `## Per-peer detail`,
-    ...arms.flatMap((x) => x.peers.map((p, i) => `- ${x.arm}.${i} discovered=${p.discoveredIds.length} dialled=${p.dialedIds.length} mesh=${p.meshPeers.length} subs(game)=${p.subscribersGame} heard=${p.heardPeers} gameBytes=${p.gameBytesReceived} firstMsgMs=${p.firstMsgMs ?? '-'} conns=[${p.conns.map((c) => `${c.peer.slice(0, 12)}… limited=${c.limited}`).join('; ')}] disc=[${(p.discoveryDetail ?? []).join(' | ').slice(0, 300)}] errors=[${p.errors.join(' | ').slice(0, 400)}]`)),
+    ...arms.flatMap((x) => x.peers.map((p, i) => `- ${x.arm}.${i} discovered=${p.discoveredIds.length} dialled=${p.dialedIds.length} mesh=${p.meshPeers.length} subs(game)=${p.subscribersGame} subs(disc)=${p.subscribersDisc} mesh(disc)=${p.meshDisc.length} discBytes=${p.discBytes} firstDiscMs=${p.firstDiscMs ?? '-'} relayDiscRx=${x.relayDiscRx} heard=${p.heardPeers} gameBytes=${p.gameBytesReceived} firstMsgMs=${p.firstMsgMs ?? '-'} conns=[${p.conns.map((c) => `${c.peer.slice(0, 12)}… limited=${c.limited}`).join('; ')}] disc=[${(p.discoveryDetail ?? []).join(' | ').slice(0, 300)}] errors=[${p.errors.join(' | ').slice(0, 400)}]`)),
     ``,
     `## Interpretation`,
     interpretation,

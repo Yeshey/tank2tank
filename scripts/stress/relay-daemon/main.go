@@ -217,9 +217,21 @@ func main() {
 	if err != nil {
 		log.Fatalf("gossipsub (discovery-only): %v", err)
 	}
-	if _, err := ps.Subscribe("_peer-discovery._p2p._pubsub"); err != nil {
+	sub, err := ps.Subscribe("_peer-discovery._p2p._pubsub")
+	if err != nil {
 		log.Fatalf("subscribe discovery topic: %v", err)
 	}
+	// Diagnostic (#29953774): log every discovery message received so a
+	// 2-peer probe can bisect js->go vs go->js pubsub interop failure.
+	go func() {
+		for {
+			msg, err := sub.Next(context.Background())
+			if err != nil {
+				return
+			}
+			fmt.Printf("DISC_RX from=%s len=%d\n", msg.ReceivedFrom.String(), len(msg.Data))
+		}
+	}()
 
 	var wsAddr string
 	for _, a := range h.Addrs() {

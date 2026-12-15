@@ -1,0 +1,245 @@
+{
+  "schemaVersion": 1,
+  "runId": "s2-probe-2026-12-15192749",
+  "startedAt": "2026-12-15T19:27:07.047Z",
+  "holdMs": 20000,
+  "relaySubscriptions": [
+    "_peer-discovery._p2p._pubsub"
+  ],
+  "discoveryTopics": [
+    "_peer-discovery._p2p._pubsub",
+    "tank2tank/v1"
+  ],
+  "productGossipsubOpts": {
+    "allowPublishToZeroTopicPeers": true,
+    "emitSelf": false,
+    "floodPublish": false,
+    "doPX": false,
+    "D": 6,
+    "Dlo": 4,
+    "Dhi": 12,
+    "Dout": 2,
+    "Dlazy": 6
+  },
+  "arms": [
+    {
+      "arm": "A",
+      "description": "Product-shaped: discovery=[global+game], floodPublish:false, runOnLimitedConnection:false (circuit conns limited:true). Fresh 2-peer cohort, relay subscribes discovery ONLY.",
+      "relaySubscribesGameplay": false,
+      "relayPeerId": "12D3KooWEUQRERjNXvMF8aueGPy45AEHX4jkDS2KwYAsdJ4LtMq8",
+      "relayKind": "go",
+      "relayDiscRx": 99,
+      "relayLogTail": [
+        "DISC_RX from=12D3KooWJWPUqpsfTzqcBh7QKwAbXGF3dDnDaySVTCou2U1Tg7f5 len=4",
+        "DISC_RX from=12D3KooWBzw6EMG87SSnwzieEfiJQsDCvBk7a8QPhEv2GLwMnSkr len=4",
+        "DISC_RX from=12D3KooWJWPUqpsfTzqcBh7QKwAbXGF3dDnDaySVTCou2U1Tg7f5 len=38",
+        "DISC_RX from=12D3KooWJWPUqpsfTzqcBh7QKwAbXGF3dDnDaySVTCou2U1Tg7f5 len=4",
+        "DISC_RX from=12D3KooWBzw6EMG87SSnwzieEfiJQsDCvBk7a8QPhEv2GLwMnSkr len=4",
+        "DISC_RX from=12D3KooWJWPUqpsfTzqcBh7QKwAbXGF3dDnDaySVTCou2U1Tg7f5 len=4",
+        "DISC_RX from=12D3KooWBzw6EMG87SSnwzieEfiJQsDCvBk7a8QPhEv2GLwMnSkr len=4",
+        "DISC_RX from=12D3KooWJWPUqpsfTzqcBh7QKwAbXGF3dDnDaySVTCou2U1Tg7f5 len=4",
+        "DISC_RX from=12D3KooWBzw6EMG87SSnwzieEfiJQsDCvBk7a8QPhEv2GLwMnSkr len=38",
+        "DISC_RX from=12D3KooWBzw6EMG87SSnwzieEfiJQsDCvBk7a8QPhEv2GLwMnSkr len=4",
+        "DISC_RX from=12D3KooWJWPUqpsfTzqcBh7QKwAbXGF3dDnDaySVTCou2U1Tg7f5 len=4",
+        "DISC_RX from=12D3KooWJWPUqpsfTzqcBh7QKwAbXGF3dDnDaySVTCou2U1Tg7f5 len=38"
+      ],
+      "peers": [
+        {
+          "id": "12D3KooWBzw6EMG87SSnwzieEfiJQsDCvBk7a8QPhEv2GLwMnSkr",
+          "discoveredMs": 2809,
+          "discoveredIds": [
+            "12D3KooWJWPUqpsfTzqcBh7QKwAbXGF3dDnDaySVTCou2U1Tg7f5"
+          ],
+          "discoveryDetail": [
+            "12D3KooWJWPU… addrs= candidates=0"
+          ],
+          "dialedIds": [
+            "12D3KooWJWPUqpsfTzqcBh7QKwAbXGF3dDnDaySVTCou2U1Tg7f5"
+          ],
+          "conns": [
+            {
+              "peer": "12D3KooWEUQRERjNXvMF8aueGPy45AEHX4jkDS2KwYAsdJ4LtMq8",
+              "limited": false,
+              "transports": [
+                "/ip4/127.0.0.1/tcp/35271/ws/p2p/12D3KooWEUQRERjNXvMF8aueGPy45AEHX4jkDS2KwYAsdJ4LtMq8"
+              ]
+            }
+          ],
+          "meshPeers": [],
+          "subscribersGame": 0,
+          "subscribersDisc": 1,
+          "meshDisc": [
+            "12D3KooWEUQRERjNXvMF8aueGPy45AEHX4jkDS2KwYAsdJ4LtMq8"
+          ],
+          "discBytes": 494,
+          "firstDiscMs": 1319,
+          "heardPeers": 0,
+          "heardIds": [],
+          "bytesReceived": 494,
+          "gameBytesReceived": 0,
+          "firstPeerMs": null,
+          "firstMsgMs": null,
+          "errors": [
+            "discovery 12D3KooWJWPU… #1: no circuit candidate (addrs=0) — synthesizing bare seed",
+            "dial 12D3KooWJWPU… try1: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop",
+            "dial 12D3KooWJWPU… try2: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop",
+            "dial 12D3KooWJWPU… try3: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop"
+          ]
+        },
+        {
+          "id": "12D3KooWJWPUqpsfTzqcBh7QKwAbXGF3dDnDaySVTCou2U1Tg7f5",
+          "discoveredMs": 1234,
+          "discoveredIds": [
+            "12D3KooWBzw6EMG87SSnwzieEfiJQsDCvBk7a8QPhEv2GLwMnSkr"
+          ],
+          "discoveryDetail": [
+            "12D3KooWBzw6… addrs= candidates=0"
+          ],
+          "dialedIds": [
+            "12D3KooWBzw6EMG87SSnwzieEfiJQsDCvBk7a8QPhEv2GLwMnSkr"
+          ],
+          "conns": [
+            {
+              "peer": "12D3KooWEUQRERjNXvMF8aueGPy45AEHX4jkDS2KwYAsdJ4LtMq8",
+              "limited": false,
+              "transports": [
+                "/ip4/127.0.0.1/tcp/35271/ws/p2p/12D3KooWEUQRERjNXvMF8aueGPy45AEHX4jkDS2KwYAsdJ4LtMq8"
+              ]
+            }
+          ],
+          "meshPeers": [],
+          "subscribersGame": 0,
+          "subscribersDisc": 1,
+          "meshDisc": [
+            "12D3KooWEUQRERjNXvMF8aueGPy45AEHX4jkDS2KwYAsdJ4LtMq8"
+          ],
+          "discBytes": 536,
+          "firstDiscMs": 283,
+          "heardPeers": 0,
+          "heardIds": [],
+          "bytesReceived": 536,
+          "gameBytesReceived": 0,
+          "firstPeerMs": null,
+          "firstMsgMs": null,
+          "errors": [
+            "discovery 12D3KooWBzw6… #1: no circuit candidate (addrs=0) — synthesizing bare seed",
+            "dial 12D3KooWBzw6… try1: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop",
+            "dial 12D3KooWBzw6… try2: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop",
+            "dial 12D3KooWBzw6… try3: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop"
+          ]
+        }
+      ],
+      "verdict": "DISCOVERED_NO_GRAFT"
+    },
+    {
+      "arm": "B",
+      "description": "Limited-graft arm: SAME discovery fix + runOnLimitedConnection:true on peers. Isolates whether circuit-conn graft refusal is the remaining blocker after discovery.",
+      "relaySubscribesGameplay": false,
+      "relayPeerId": "12D3KooWMxsL2svS8TdDthmfCmHCfZV37MG7jkzVUUEuujCZhXXV",
+      "relayKind": "go",
+      "relayDiscRx": 98,
+      "relayLogTail": [
+        "DISC_RX from=12D3KooWSwcnGBV4GFJVXP31ys1Ja8nKHPNDTN1gP1FEmNqiWNTT len=4",
+        "DISC_RX from=12D3KooWE44gR2hN9zrGewYtmUNqhsUcgsUmt3kNdK7CpjZarygp len=4",
+        "DISC_RX from=12D3KooWSwcnGBV4GFJVXP31ys1Ja8nKHPNDTN1gP1FEmNqiWNTT len=4",
+        "DISC_RX from=12D3KooWE44gR2hN9zrGewYtmUNqhsUcgsUmt3kNdK7CpjZarygp len=38",
+        "DISC_RX from=12D3KooWE44gR2hN9zrGewYtmUNqhsUcgsUmt3kNdK7CpjZarygp len=4",
+        "DISC_RX from=12D3KooWSwcnGBV4GFJVXP31ys1Ja8nKHPNDTN1gP1FEmNqiWNTT len=4",
+        "DISC_RX from=12D3KooWE44gR2hN9zrGewYtmUNqhsUcgsUmt3kNdK7CpjZarygp len=4",
+        "DISC_RX from=12D3KooWSwcnGBV4GFJVXP31ys1Ja8nKHPNDTN1gP1FEmNqiWNTT len=4",
+        "DISC_RX from=12D3KooWE44gR2hN9zrGewYtmUNqhsUcgsUmt3kNdK7CpjZarygp len=4",
+        "DISC_RX from=12D3KooWSwcnGBV4GFJVXP31ys1Ja8nKHPNDTN1gP1FEmNqiWNTT len=38",
+        "DISC_RX from=12D3KooWE44gR2hN9zrGewYtmUNqhsUcgsUmt3kNdK7CpjZarygp len=4",
+        "DISC_RX from=12D3KooWE44gR2hN9zrGewYtmUNqhsUcgsUmt3kNdK7CpjZarygp len=38"
+      ],
+      "peers": [
+        {
+          "id": "12D3KooWSwcnGBV4GFJVXP31ys1Ja8nKHPNDTN1gP1FEmNqiWNTT",
+          "discoveredMs": 2807,
+          "discoveredIds": [
+            "12D3KooWE44gR2hN9zrGewYtmUNqhsUcgsUmt3kNdK7CpjZarygp"
+          ],
+          "discoveryDetail": [
+            "12D3KooWE44g… addrs= candidates=0"
+          ],
+          "dialedIds": [
+            "12D3KooWE44gR2hN9zrGewYtmUNqhsUcgsUmt3kNdK7CpjZarygp"
+          ],
+          "conns": [
+            {
+              "peer": "12D3KooWMxsL2svS8TdDthmfCmHCfZV37MG7jkzVUUEuujCZhXXV",
+              "limited": false,
+              "transports": [
+                "/ip4/127.0.0.1/tcp/38815/ws/p2p/12D3KooWMxsL2svS8TdDthmfCmHCfZV37MG7jkzVUUEuujCZhXXV"
+              ]
+            }
+          ],
+          "meshPeers": [],
+          "subscribersGame": 0,
+          "subscribersDisc": 1,
+          "meshDisc": [
+            "12D3KooWMxsL2svS8TdDthmfCmHCfZV37MG7jkzVUUEuujCZhXXV"
+          ],
+          "discBytes": 494,
+          "firstDiscMs": 1315,
+          "heardPeers": 0,
+          "heardIds": [],
+          "bytesReceived": 494,
+          "gameBytesReceived": 0,
+          "firstPeerMs": null,
+          "firstMsgMs": null,
+          "errors": [
+            "discovery 12D3KooWE44g… #1: no circuit candidate (addrs=0) — synthesizing bare seed",
+            "dial 12D3KooWE44g… try1: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop",
+            "dial 12D3KooWE44g… try2: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop",
+            "dial 12D3KooWE44g… try3: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop"
+          ]
+        },
+        {
+          "id": "12D3KooWE44gR2hN9zrGewYtmUNqhsUcgsUmt3kNdK7CpjZarygp",
+          "discoveredMs": 1206,
+          "discoveredIds": [
+            "12D3KooWSwcnGBV4GFJVXP31ys1Ja8nKHPNDTN1gP1FEmNqiWNTT"
+          ],
+          "discoveryDetail": [
+            "12D3KooWSwcn… addrs= candidates=0"
+          ],
+          "dialedIds": [
+            "12D3KooWSwcnGBV4GFJVXP31ys1Ja8nKHPNDTN1gP1FEmNqiWNTT"
+          ],
+          "conns": [
+            {
+              "peer": "12D3KooWMxsL2svS8TdDthmfCmHCfZV37MG7jkzVUUEuujCZhXXV",
+              "limited": false,
+              "transports": [
+                "/ip4/127.0.0.1/tcp/38815/ws/p2p/12D3KooWMxsL2svS8TdDthmfCmHCfZV37MG7jkzVUUEuujCZhXXV"
+              ]
+            }
+          ],
+          "meshPeers": [],
+          "subscribersGame": 0,
+          "subscribersDisc": 1,
+          "meshDisc": [
+            "12D3KooWMxsL2svS8TdDthmfCmHCfZV37MG7jkzVUUEuujCZhXXV"
+          ],
+          "discBytes": 532,
+          "firstDiscMs": 225,
+          "heardPeers": 0,
+          "heardIds": [],
+          "bytesReceived": 532,
+          "gameBytesReceived": 0,
+          "firstPeerMs": null,
+          "firstMsgMs": null,
+          "errors": [
+            "discovery 12D3KooWSwcn… #1: no circuit candidate (addrs=0) — synthesizing bare seed",
+            "dial 12D3KooWSwcn… try1: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop",
+            "dial 12D3KooWSwcn… try2: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop",
+            "dial 12D3KooWSwcn… try3: UnsupportedProtocolError: Protocol selection failed - could not negotiate /libp2p/circuit/relay/0.2.0/hop"
+          ]
+        }
+      ],
+      "verdict": "DISCOVERED_NO_GRAFT"
+    }
+  ],
+  "interpretation": "Arm A DISCOVERED_NO_GRAFT: discovery separation works (peers find each other with relay out of gameplay) but gameplay bytes did not flow both ways without runOnLimitedConnection. Arm B isolates the opt-in. Browsers escape via direct WebRTC (non-limited) — production gameplay must NEVER depend on limited-conn mesh; the Node cohort needs the opt-in ONLY as a generator topology stand-in. Arm B DISCOVERED_NO_GRAFT: limited opt-in alone did not mesh — remaining blocker is elsewhere (dial leg / heartbeat / subscriber gate); see errors. Relay gameplay bytes: structurally 0 — the relay subscribes ONLY to _peer-discovery._p2p._pubsub; gameplay flows peer-to-peer over circuit-relay byte pipes (or direct WebRTC in browsers), never pubsub-forwarded through the relay."
+}

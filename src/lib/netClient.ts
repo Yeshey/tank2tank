@@ -1164,6 +1164,55 @@ export async function withPeerStoreGetDeadline<T>(
   }
 }
 /**
+ * Lane-0 #29953744 (Safari-chain listen leg): deferred specific-circuit
+ * `transportManager.listen` HARD deadline. The hop=yes late-start is
+ * fire-and-forget, but its completion is load-bearing: `.then(() =>
+ * refreshPeers())` is the refresh that surfaces the newly-reserved
+ * `/p2p-circuit` listen (advertised own addrs / self:peer:update only
+ * fire upstream on settle paths). A signal-ignoring hung listen leg
+ * (wedged circuit-relay reservation dial behind it on a WT-less
+ * Safari — the same transport-hang class #29953731/#29953734 bounded
+ * for dials) never runs that `.then`, refreshPeers never re-reads,
+ * and the `deferredLateStartLine` trace just goes silent: the upgrade
+ * wait keeps reporting "waiting for relay reservation" with zero
+ * console errors — the silent half-dead class, one flavour up. The
+ * exactly-once `claimDeferredLateStart` claim is already taken, so a
+ * later identify update can never re-fire the refresh either.
+ * Fix: race the listen at 30s (a healthy WSS reservation lands in
+ * well under that; the per-address dial budget is already 30s); on
+ * expiry REJECT with a named `DeferredListenTimeoutError` so the
+ * caller's existing `.catch` degrades to the already-proven
+ * fire-and-forget path, and warn naming the addrs so a GAP-1 trace
+ * classifies "late-start hung" in one run. The abandoned listen is
+ * left to settle (upstream listener state; its completion is
+ * harmless and `self:peer:update` still picks it up). Timer unref'd,
+ * cleared on settle. Pure race, unit-tested with injected fns. */
+export const DEFERRED_LISTEN_HARD_DEADLINE_MS = 30_000;
+export async function withDeferredListenDeadline<T>(
+  listen: () => Promise<T>,
+  deadlineMs: number = DEFERRED_LISTEN_HARD_DEADLINE_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const listenP = Promise.resolve().then(listen);
+  listenP.catch(() => undefined);
+  try {
+    return await Promise.race([
+      listenP,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          console.warn(`[netClient] deferred listen hard deadline exceeded after ${deadlineMs}ms — continuing without refresh (listen leg hung)`);
+          const e = new Error(`DeferredListenTimeoutError: transportManager.listen did not settle within ${deadlineMs}ms (deferred specific listen hung; refresh skipped)`);
+          e.name = 'DeferredListenTimeoutError';
+          reject(e);
+        }, deadlineMs);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+/**
  * QA BUG-26 (#29953648, dial-queue source read @libp2p 3.5.6):
  * the OUTER dial budget above is not the whole story — DialQueue
  * wraps EACH address in `AbortSignal.timeout(addressDialTimeout)`
@@ -2530,7 +2579,10 @@ export function createNetClient(
         if (specifics.length === 0) return;
         console.info(deferredLateStartLine(specifics));
         const tm = (node as unknown as { components: { transportManager: { listen: (addrs: ReturnType<typeof multiaddr>[]) => Promise<void> } } }).components.transportManager;
-        void tm.listen(specifics.map((a) => multiaddr(a)))
+        // #29953744: raced at the deferred-listen hard deadline — a hung
+        // listen leg must not strand the refreshPeers() that surfaces
+        // the reserved /p2p-circuit addr (see withDeferredListenDeadline).
+        void withDeferredListenDeadline(() => tm.listen(specifics.map((a) => multiaddr(a))))
           .then(() => refreshPeers())
           .catch(() => undefined);
       };

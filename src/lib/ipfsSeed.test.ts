@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalTimeoutAvailable, announceToBitswapPeers, dropHttpBlockBrokers, installAbortSignalTimeoutShim, installBitswapServedCounter, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalTimeoutShim, installBitswapServedCounter, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -560,5 +560,60 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(installAbortSignalTimeoutShim()).toBe(true);
       expect(AbortSignal.timeout).toBe(installed);
     } finally { (AbortSignal as unknown as { timeout?: unknown }).timeout = orig; }
+  });
+
+  // #29953695: the sibling `.any` static (absent before Safari 17.4).
+  // Upstream bundles the `any-signal` polyfill today, but a libp2p/Helia
+  // minor switching to the NATIVE merge would strand Safari \u226417.3 in the
+  // same silent never-online class. The shim installs it at the same
+  // pre-createLibp2p choke point; no-op where native.
+  it('installAbortSignalAnyShim: merges inputs + propagates reason when absent; idempotent; no-op when native', async () => {
+    const sigAny = AbortSignal as unknown as { any?: unknown };
+    const orig = sigAny.any;
+    // Native present (Node/modern browser) \u2192 true, untouched.
+    expect(installAbortSignalAnyShim()).toBe(true);
+    expect(sigAny.any).toBe(orig);
+    // Absent \u2192 installs; merged signal aborts when ANY input aborts.
+    sigAny.any = undefined;
+    try {
+      expect(abortSignalAnyAvailable()).toBe(false);
+      expect(installAbortSignalAnyShim()).toBe(true);
+      expect(abortSignalAnyAvailable()).toBe(true);
+      const anyFn = AbortSignal.any;
+      expect(typeof anyFn).toBe('function');
+      const a = new AbortController();
+      const b = new AbortController();
+      const merged = anyFn([a.signal, b.signal]);
+      expect(merged).toBeInstanceOf(AbortSignal);
+      expect(merged.aborted).toBe(false);
+      b.abort();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(merged.aborted).toBe(true);
+      // Already-aborted input \u2192 immediately aborted merged signal.
+      const reason = new Error('boom');
+      const c = new AbortController();
+      c.abort(reason);
+      const merged2 = anyFn([a.signal, c.signal]);
+      expect(merged2.aborted).toBe(true);
+      expect((merged2 as { reason?: unknown }).reason).toBe(reason);
+      // Empty input list \u2192 a signal that never aborts (native semantics).
+      expect(anyFn([]).aborted).toBe(false);
+      // Idempotent: second install keeps the same function.
+      const installedAny = sigAny.any;
+      expect(installAbortSignalAnyShim()).toBe(true);
+      expect(sigAny.any).toBe(installedAny);
+    } finally { sigAny.any = orig; }
+  });
+
+  it('installAbortSignalTimeoutShim also installs the .any sibling (one choke point, #29953695)', () => {
+    const sigAny = AbortSignal as unknown as { any?: unknown };
+    const origAny = sigAny.any;
+    sigAny.any = undefined;
+    try {
+      expect(abortSignalAnyAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(abortSignalAnyAvailable()).toBe(true);
+      expect(typeof sigAny.any).toBe('function');
+    } finally { sigAny.any = origAny; }
   });
 });

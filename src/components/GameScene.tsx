@@ -14,7 +14,7 @@ import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
 import { TouchControls } from './ui/TouchControls';
-import { touchInput } from '../helpers/touchInput';
+import { touchInput, invalidateTouchInputEpoch } from '../helpers/touchInput';
 import { useTouchLayout } from '../hooks/useTouchLayout';
 import { createNetClient, type NetStatus } from '../lib/netClient';
 import { RemoteWorld } from '../lib/remoteWorld';
@@ -492,6 +492,27 @@ export function GameScene({ playerName }: GameSceneProps) {
   pushFeedRef.current = pushFeed;
 
   const respawn = useCallback((key: string) => {
+    // BUG-QAE230-1 (QA @e230c4b, Lane 1 #29953734): claim the respawn
+    // SYNCHRONOUSLY in fightersRef first — the same ref-first pattern
+    // damageFighter already uses. Before this, only setFighters ran:
+    // the 200ms ticker re-read the still-dead ref until React committed
+    // and re-teleported ~200ms later, stomping whatever Tank's
+    // dead→alive leg had just settled (heading err π/2 + a tank that
+    // reads 21.9u of phantom travel for a pose pair straddling the
+    // re-teleport). The ref claim makes the ticker's re-read see
+    // alive=true immediately, so each death respawns exactly once.
+    // The setFighters updater below still guards on prev[key] identity
+    // via spread (it no longer needs the ===cur check: fightersRef
+    // already holds the claimed state, so prev IS that object or a
+    // newer committed one — either way the spread keeps it).
+    const claimed = fightersRef.current[key];
+    if (claimed?.alive) return;
+    // A dead fighter with respawnAt=null (fresh init for a dummy that
+    // never died) has nothing to claim. The ticker only calls us when
+    // respawnAt is set, so this guard keeps direct callers honest.
+    if (!claimed?.respawnAt) return;
+    const claimedState = { ...claimed, hp: MAX_HP, alive: true, respawnAt: null };
+    fightersRef.current = { ...fightersRef.current, [key]: claimedState };
     const ref = key === localKey ? tankRef.current : dummyRefs.current.get(key);
     if (ref?.rigidBody) {
       // BUG-QAE677-1: dead tanks are kinematic-parked by Tank's useFrame;
@@ -519,7 +540,9 @@ export function GameScene({ playerName }: GameSceneProps) {
       // hypothetical sleeper still syncs the respawn transform.
       ref.rigidBody.wakeUp();
     }
-    setFighters((prev) => (prev[key] ? { ...prev, [key]: { ...prev[key], hp: MAX_HP, alive: true, respawnAt: null } } : prev));
+    // Commit the ref-claimed state; spread (not identity-gated) so a
+    // commit that lands after a concurrent damage lands on the latest.
+    setFighters((prev) => (prev[key] ? { ...prev, [key]: claimedState } : prev));
   }, []);
 
   // respawn ticker
@@ -819,6 +842,20 @@ export function GameScene({ playerName }: GameSceneProps) {
   const noticeLife = noticeLifeFor(noticeDestroyed.current);
   const hp = fighters[localKey]?.hp ?? MAX_HP;
   const alive = fighters[localKey]?.alive ?? true;
+  // Touch epoch invalidation (BUG-QAE230-1): a finger held down
+  // across the death→respawn gate keeps its pointer capture; its
+  // moves after respawn would re-assert the pre-death deflection
+  // (phantom drive). Bump the epoch whenever alive flips EITHER way
+  // — death drops any held deflection immediately, and the first
+  // alive frame re-centres whatever a racing move wrote (see
+  // touchInputEpoch in helpers/touchInput + useTankControls).
+  const wasAliveRef = useRef(alive);
+  useEffect(() => {
+    if (wasAliveRef.current !== alive) {
+      wasAliveRef.current = alive;
+      invalidateTouchInputEpoch();
+    }
+  }, [alive]);
   const scores: ScoreEntry[] = useMemo(
     () => [
       ...Object.values(fighters).map((f) => ({

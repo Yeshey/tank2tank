@@ -6,7 +6,7 @@ import {
   TURN_TORQUE, BRAKE_TORQUE_MULTIPLIER, MAX_ANGULAR_VELOCITY,
   screenRelativeDriveAxes, keysAreStuck,
 } from '../constants';
-import { touchInput } from '../helpers/touchInput';
+import { touchInput, touchInputEpoch, resetTouchInput } from '../helpers/touchInput';
 
 const _worldQuat = new THREE.Quaternion();
 const _forwardDir = new THREE.Vector3(0, 0, -1);
@@ -29,6 +29,11 @@ export function useTankControls(
   const keysPressed = useRef<Record<string, boolean>>({});
   const [isMoving, setIsMoving] = useState(false);
   const movingRef = useRef(false);
+  // Last touch epoch this tank was driven under (BUG-QAE230-1): when
+  // the epoch advances (death/respawn invalidation in GameScene), a
+  // deflection written by a finger that stayed down across the gate
+  // must not resurrect — centre the sticks once here too.
+  const lastEpochRef = useRef(touchInputEpoch);
 
   // Test-only diagnostic surface (same class as __tank2tankTouchInput):
   // live latched-key record so E2E can assert the latch itself cleared
@@ -107,6 +112,16 @@ export function useTankControls(
   const updateMovement = useCallback((delta: number) => {
     const rb = rigidBodyRef.current;
     if (!rb || !enabled) return;
+    // BUG-QAE230-1: a stick deflection that was live before the death
+    // gate (finger still down on respawn, its moves re-asserting the
+    // old vector through the surviving capture) must not drive the
+    // fresh tank. On the first enabled frame after an epoch bump,
+    // centre the sticks; the writer's next move still writes, but the
+    // epoch check in touchInput has already dropped it until lift.
+    if (lastEpochRef.current !== touchInputEpoch) {
+      lastEpochRef.current = touchInputEpoch;
+      resetTouchInput();
+    }
     // Fail-safe net (see keysAreStuck): a latch that somehow outlived
     // the clearing effect above (e.g. the gate flipped within one
     // frame) must not drive — treat it as no keys at all.

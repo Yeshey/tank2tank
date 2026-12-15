@@ -51,6 +51,26 @@ if (typeof window !== 'undefined') {
   (window as unknown as { __tank2tankTouchInput?: TouchInputState }).__tank2tankTouchInput = touchInput;
 }
 
+/** Life epoch for touch-input invalidation (BUG-QAE230-1): bumped by
+ *  `invalidateTouchInputEpoch()` whenever the local tank dies or
+ *  respawns. A stick deflection written by a callback whose epoch is
+ *  stale (the finger was down across the death gate, its release is
+ *  never re-delivered, and a post-respawn move re-asserts the old
+ *  deflection through the surviving pointer capture) is dropped — the
+ *  stick stays centred until the finger lifts and touches again, the
+ *  same safe direction as the keyboard latch clear. `useTankControls`
+ *  stamps each frame's read with the epoch it saw; a read that finds
+ *  the epoch advanced since the last frame treats the stick as
+ *  centred for that frame (and the writer clears it), so even a
+ *  callback that races the death flip cannot drive the fresh tank. */
+export let touchInputEpoch = 0;
+
+/** Advance the touch epoch and centre every stick (death/respawn). */
+export function invalidateTouchInputEpoch(): void {
+  touchInputEpoch += 1;
+  resetTouchInput();
+}
+
 /** Test/pause reset: every stick centred, no fire. */
 export function resetTouchInput(): void {
   touchInput.drive.x = 0;

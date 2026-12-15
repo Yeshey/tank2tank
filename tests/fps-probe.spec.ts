@@ -54,12 +54,19 @@ test('fps probe logs median/p95 frame time (RTX 2060 acceptance sampler)', async
     return { n: s.length, medianMs: +med.toFixed(2), fps: +(1000 / Math.max(med, 0.01)).toFixed(1), p95Ms: +p95.toFixed(2), renderer, dpr: w.__tank2tankDpr?.() ?? -1 };
   });
   console.log(`[fps-probe] ${JSON.stringify(stats)}`);
+  test.skip(stats.n < 20, `only ${stats.n} frames in 8s — software renderer? sampler inconclusive (${stats.renderer})`);
+  expect(stats.renderer).not.toContain('SwiftShader');
+  // Acceptance gate (TOP MISSION B): the idle probe is the quiet-slot
+  // sampler QA owns — median >=55fps AND p95 <=20ms must hold HERE, not
+  // just be logged (the driving-under-contention wall-clock numbers
+  // live in smoke-fpsdrive.spec.ts, where p95 is logged-only because
+  // neighbouring lanes share the GPU).
+  expect(stats.fps, `desktop median fps ${stats.fps} < 55 (${JSON.stringify(stats)})`).toBeGreaterThanOrEqual(55);
+  expect(stats.p95Ms, `desktop p95 ${stats.p95Ms}ms > 20ms (${JSON.stringify(stats)})`).toBeLessThanOrEqual(20);
   mkdirSync('docs/screenshots', { recursive: true });
   await page.screenshot({ path: 'docs/screenshots/fps-probe-1280x720.png' });
   const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
-  test.skip(stats.n < 20, `only ${stats.n} frames in 8s — software renderer? sampler inconclusive (${stats.renderer})`);
-  expect(stats.renderer).not.toContain('SwiftShader');
   // #29953667: adaptive DPR rung must be a legal [1, 1.5] value and
   // logged with the numbers (on this GPU it stays at the 1.5 cap).
   expect(stats.dpr, `adaptive dpr ${stats.dpr} outside [1, 1.5]`).toBeGreaterThanOrEqual(1);
@@ -108,11 +115,13 @@ test('fps probe @390x844 (phone viewport, touch context, driving)', async ({ bro
   });
   await page.keyboard.up('w');
   console.log(`[fps-probe 390x844] ${JSON.stringify(stats)}`);
+  test.skip(stats.n < 20, `only ${stats.n} frames in 8s — software renderer? sampler inconclusive (${stats.renderer})`);
+  expect(stats.renderer).not.toContain('SwiftShader');
+  expect(stats.fps, `mobile median fps ${stats.fps} < 55 (${JSON.stringify(stats)})`).toBeGreaterThanOrEqual(55);
+  expect(stats.p95Ms, `mobile p95 ${stats.p95Ms}ms > 20ms (${JSON.stringify(stats)})`).toBeLessThanOrEqual(20);
   mkdirSync('docs/screenshots', { recursive: true });
   await page.screenshot({ path: 'docs/screenshots/fps-probe-390x844.png' });
   const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
-  test.skip(stats.n < 20, `only ${stats.n} frames in 8s — software renderer? sampler inconclusive (${stats.renderer})`);
-  expect(stats.renderer).not.toContain('SwiftShader');
   await ctx.close();
 });

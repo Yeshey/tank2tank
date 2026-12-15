@@ -1554,7 +1554,19 @@ export const AMBIENT_LIGHT_INTENSITY = 0.12; // flat floor only (#29953696: hemi
 export const HEMISPHERE_SKY_COLOR = '#ffffff';
 export const HEMISPHERE_GROUND_COLOR = '#dfe6ee';
 export const HEMISPHERE_LIGHT_INTENSITY = 0.22;
-export const SUN_SHADOW_MAP_SIZE = 2048;
+/** Sun shadow-map resolution. #29953719 Lane 1 (TOP MISSION B re-measure
+ *  at HEAD b5b6983, hyrulecastle RTX 2060): quiet-slot fps-probe idle +
+ *  driving now sit at median 16.7ms / p95 16.8ms desktop AND mobile —
+ *  the lone remaining spike source is each 2048^2 refresh pass itself
+ *  (~24/s while driving post-30Hz-cap), which under concurrent-lane GPU
+ *  contention is what pushed QA's desktop p95 to 33.3ms. 1024^2 quarters
+ *  the texel writes of every refresh; at the settled +/-30u shadow box
+ *  one texel grows 0.029u->0.059u — still sub-pixel at the shipped 720p
+ *  overview (~2 screen-px/texel) and the reference's soft studio shadows
+ *  (PCFSoft, radius streaks measured) have no recoverable detail below
+ *  that pitch, so the cut is invisible side-by-side. Same every-refresh
+ *  saving desktop+mobile; DPR/heartbeat/gate logic untouched. */
+export const SUN_SHADOW_MAP_SIZE = 1024;
 export const SUN_SHADOW_BIAS = -0.0004;
 /** Blur passed to `pmrem.fromScene(new RoomEnvironment(), blur)` when
  *  building the bundled studio environment map in `SceneSetup`. */
@@ -1588,7 +1600,7 @@ export const SUN_SHADOW_HALF_EXTENT = 30; // covers the pulled-back 45° overvie
 export const SHADOW_HEARTBEAT_SECONDS = 0.5;
 /** Minimum spacing between shadow-map refreshes while casters move
  *  (#29953718 Lane 1, BUG-QA131-1): the gate used to flag needsUpdate
- *  EVERY frame a caster moved — a 2048px sun-map re-render inside an
+ *  EVERY frame a caster moved — a large sun-map re-render inside an
  *  already vsync-bound 59.9fps frame, which is exactly the desktop
  *  p95 spike (33.3ms) QA measured under load while the idle probe sat
  *  clean at 16.8ms. Live probe this run (hyrulecastle RTX 2060,
@@ -1604,8 +1616,8 @@ export const SHADOW_HEARTBEAT_SECONDS = 0.5;
 export const SHADOW_MIN_INTERVAL_SECONDS = 1 / 30;
 /** Juice amplitude (rad / scale units) under which a settled spring is
  *  treated as at-rest for shadow purposes: below this the visual
- *  shadow displacement is sub-texel at 2048px over the ±30u box
- *  (~0.03u/texel), so skipping the refresh is invisible. */
+ *  shadow displacement is sub-texel at SUN_SHADOW_MAP_SIZE over the ±30u box
+ *  (~0.06u/texel at 1024px), so skipping the refresh is invisible. */
 export const SHADOW_JUICE_AMP = 0.002;
 /** Per-frame local-motion epsilon: Rapier bodies jitter at rest
  *  (contact solver micro-motion ~1e-4 u/frame) and the juice-free yaw

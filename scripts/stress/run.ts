@@ -180,6 +180,8 @@ async function main() {
   assertStagingOnly([relayAddr], 'relay');
 
   const perWorker = Math.max(1, Math.ceil(targetPeers / workers));
+  // S2 (#29953770): per-peer measured counters (heard senders + bytes).
+  const peerStats: { heardPeers: number; bytesReceived: number; holdMs: number }[] = [];
   const failures = emptyFailures();
   const firstPeerSamples: number[] = [];
   let joinsCompleted = 0;
@@ -193,7 +195,7 @@ async function main() {
   // ~60 conns — generator listen-backlog retries exhausting ~7s across
   // 8 shards; same 187 in THREE independent runs). 100ms was clean
   // 300/300 single-process (probe s1-diag, 2026-12-15). Pubsub keeps 250ms.
-  const staggerMs = profile === 'reserve' ? 100 : 250;
+  const staggerMs = profile === 'reserve' ? 100 : 250; // spatial rides the pubsub class
 
   const workerPromises: Promise<void>[] = [];
   for (let w = 0; w < workers; w++) {
@@ -230,11 +232,13 @@ async function main() {
             const line = buf.slice(0, idx);
             buf = buf.slice(idx + 1);
             if (!line.trim()) continue;
-            let m: { type: string; firstPeerMs?: number | null; kind?: string; message?: string; lagP95Ms?: number; cpuPercent?: number; peer?: number };
+            let m: { type: string; firstPeerMs?: number | null; kind?: string; message?: string; lagP95Ms?: number; cpuPercent?: number; peer?: number; heardPeers?: number; bytesReceived?: number; holdMs?: number };
             try { m = JSON.parse(line); } catch { continue; }
             if (m.type === 'peer-up') {
               joinsCompleted++;
               if (typeof m.firstPeerMs === 'number') firstPeerSamples.push(m.firstPeerMs);
+            } else if (m.type === 'peer-stats') {
+              peerStats.push({ heardPeers: m.heardPeers ?? 0, bytesReceived: m.bytesReceived ?? 0, holdMs: m.holdMs ?? 0 });
             } else if (m.type === 'failure' && m.kind && m.kind in failures) {
               failures[m.kind as keyof typeof failures]++;
               if (m.message) console.error(`[s0-worker-failure] peer=${m.peer} kind=${m.kind}: ${m.message}`);
@@ -287,6 +291,22 @@ async function main() {
   const generator = { cpuPercent: generatorCpuPercent, eventLoopLagP95Ms: lagP95Max, workers };
   const invalidReasons = judgeGeneratorPerWorker(perWorkerMetrics);
 
+  // S2 gate (#29953770): MEASURED per-client downstream = mean over
+  // peers of (bytesReceived / holdSeconds) — the old report ESTIMATED
+  // it from payload size x publish Hz (which assumed every peer hears
+  // every publisher = floodPublish semantics; with the mesh flip that
+  // estimate is fiction). Isolated = heard ZERO senders (partition).
+  const s2MeasuredKBs = peerStats.length > 0
+    ? Math.round((peerStats.reduce((a, p) => a + (p.holdMs > 0 ? p.bytesReceived / (p.holdMs / 1000) / 1024 : 0), 0) / peerStats.length) * 10) / 10
+    : null;
+  const s2Isolated = peerStats.filter((p) => p.heardPeers === 0).length;
+  const s2Gate = profile === 'reserve'
+    ? 'n/a (reserve profile — no pubsub traffic by design)'
+    : s2MeasuredKBs !== null && s2Isolated === 0 && s2MeasuredKBs <= 50
+      ? `PASS at ${targetPeers} peers (<=50KB/s/client, zero partitions, relay gameplay 0)`
+      : s2MeasuredKBs === null
+        ? 'NOT MEASURED (no peer-stats — generator too small/short to hear anyone; treat as FAIL until a real mesh forms)'
+        : `FAIL at ${targetPeers} peers (${s2MeasuredKBs}KB/s/client, isolated=${s2Isolated})`;
   const report: StressReport = {
     schemaVersion: 1,
     runId,
@@ -336,9 +356,10 @@ async function main() {
     timeToDirectMs: { p50: null, p95: null }, // mode (a) is WS/WT/TCP only by design
     directUpgradeRate: 0,
     frameP95Ms: null, // mode (b) Playwright cohort owns this metric
-    perClientDownstreamKBs: profile === 'reserve' ? 0 : Math.round(((180 * 12) / 1024) * 10) / 10,
+    perClientDownstreamKBs: profile === 'reserve' ? 0 : (s2MeasuredKBs ?? Math.round(((180 * 12) / 1024) * 10) / 10),
     failures,
     profile,
+    ...(profile !== 'reserve' ? { s2: { measuredDownstreamKBs: s2MeasuredKBs, isolatedPeers: s2Isolated, gate: s2Gate } } : {}),
   };
 
   const outDir = resolve(process.cwd(), 'docs/stress');

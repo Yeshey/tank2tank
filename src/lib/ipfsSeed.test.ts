@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -1130,6 +1130,104 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(installPromiseAnyShim()).toBe(true);
       expect(P.any).toBe(installed);
     } finally { P.any = origAny; (globalThis as { AggregateError?: unknown }).AggregateError = origAgg; }
+  });
+
+  // #29953710: the Promise.any siblings missed by #29953702 —
+  // Promise.allSettled ×2 (Safari 13.0, bootstrap-dial fan-out),
+  // bare queueMicrotask ×16 (Safari 12.1, muxer/relay drains),
+  // Object.fromEntries ×2 (Safari 12.1, settings sync + gossipsub
+  // stats) — all unguarded in the HEAD dist audit.
+  it('installPromiseAllSettledShim/installQueueMicrotaskShim/installObjectFromEntriesShim: spec semantics; idempotent; no-op when native', async () => {
+    const P = Promise as unknown as { allSettled?: unknown };
+    const origSettled = P.allSettled;
+    const g = globalThis as { queueMicrotask?: unknown };
+    const origQm = g.queueMicrotask;
+    const origFe = (Object as { fromEntries?: unknown }).fromEntries;
+    expect(promiseAllSettledAvailable()).toBe(true);
+    expect(queueMicrotaskAvailable()).toBe(true);
+    expect(objectFromEntriesAvailable()).toBe(true);
+    expect(installPromiseAllSettledShim()).toBe(true);
+    expect(installQueueMicrotaskShim()).toBe(true);
+    expect(installObjectFromEntriesShim()).toBe(true);
+    expect(P.allSettled).toBe(origSettled);
+    expect(g.queueMicrotask).toBe(origQm);
+    expect((Object as { fromEntries?: unknown }).fromEntries).toBe(origFe);
+    P.allSettled = undefined;
+    g.queueMicrotask = undefined;
+    (Object as { fromEntries?: unknown }).fromEntries = undefined;
+    try {
+      expect(promiseAllSettledAvailable()).toBe(false);
+      expect(queueMicrotaskAvailable()).toBe(false);
+      expect(objectFromEntriesAvailable()).toBe(false);
+      expect(installPromiseAllSettledShim()).toBe(true);
+      expect(installQueueMicrotaskShim()).toBe(true);
+      expect(installObjectFromEntriesShim()).toBe(true);
+      expect(promiseAllSettledAvailable()).toBe(true);
+      expect(queueMicrotaskAvailable()).toBe(true);
+      expect(objectFromEntriesAvailable()).toBe(true);
+      const settled = (Promise as unknown as { allSettled: <T>(it: Iterable<T | PromiseLike<T>>) => Promise<Array<{ status: string; value?: T; reason?: unknown }>> }).allSettled;
+      const r1 = new Error('a');
+      // input order regardless of settle order; mixed outcomes
+      const mixed = await settled([new Promise((res) => setTimeout(() => res('slow'), 15)), Promise.reject(r1), Promise.resolve(3)]);
+      expect(mixed).toEqual([{ status: 'fulfilled', value: 'slow' }, { status: 'rejected', reason: r1 }, { status: 'fulfilled', value: 3 }]);
+      expect(await settled([])).toEqual([]);
+      // generator input is consumed like native
+      function* gen(): Generator<Promise<number>> { yield Promise.resolve(1); yield Promise.reject(new Error('g')); }
+      const fromGen = await settled(gen());
+      expect(fromGen[0]).toEqual({ status: 'fulfilled', value: 1 });
+      expect(fromGen[1].status).toBe('rejected');
+      // non-iterable REJECTS (does not throw synchronously) — native probe
+      const badNull = settled(null as never).catch((e: unknown) => e);
+      expect(badNull).toBeInstanceOf(Promise);
+      expect(await badNull).toBeInstanceOf(TypeError);
+      expect(await settled(1 as never).catch((e: unknown) => e)).toBeInstanceOf(TypeError);
+      // queueMicrotask: async (never sync), cb args undefined
+      const qm = (globalThis as unknown as { queueMicrotask: (cb: (...a: unknown[]) => void) => void }).queueMicrotask;
+      let ran = 0; let argCount = -1;
+      qm((...a: unknown[]) => { ran += 1; argCount = a.length; });
+      expect(ran).toBe(0); // not synchronous
+      await Promise.resolve();
+      expect(ran).toBe(1);
+      expect(argCount).toBe(0);
+      // fromEntries: dup last-wins, iterable input, short pair, __proto__ own-prop
+      const fe = (Object as unknown as { fromEntries: (e: Iterable<readonly [PropertyKey, unknown]>) => Record<PropertyKey, unknown> }).fromEntries;
+      expect(fe([['a', 1], ['b', 2], ['a', 3]])).toEqual({ a: 3, b: 2 });
+      expect(fe(new Map([['x', 1]]))).toEqual({ x: 1 });
+      expect(fe([['onlykey'] as unknown as readonly [PropertyKey, unknown]])).toEqual({ onlykey: undefined });
+      const proto = fe([['__proto__', 7]]);
+      expect(Object.getPrototypeOf(proto)).toBe(Object.prototype); // no prototype mutation
+      expect(Object.prototype.hasOwnProperty.call(proto, '__proto__')).toBe(true);
+      expect(proto['__proto__']).toBe(7);
+      expect(() => fe(null as never)).toThrow(TypeError);
+      expect(() => fe([null] as never)).toThrow(TypeError);
+      const instSettled = P.allSettled; const instQm = g.queueMicrotask; const instFe = (Object as { fromEntries?: unknown }).fromEntries;
+      expect(installPromiseAllSettledShim()).toBe(true);
+      expect(installQueueMicrotaskShim()).toBe(true);
+      expect(installObjectFromEntriesShim()).toBe(true);
+      expect(P.allSettled).toBe(instSettled);
+      expect(g.queueMicrotask).toBe(instQm);
+      expect((Object as { fromEntries?: unknown }).fromEntries).toBe(instFe);
+    } finally { P.allSettled = origSettled; g.queueMicrotask = origQm; (Object as { fromEntries?: unknown }).fromEntries = origFe; }
+  });
+
+  it('installAbortSignalTimeoutShim also installs Promise.allSettled + queueMicrotask + Object.fromEntries (one choke point, #29953710)', async () => {
+    const P = Promise as unknown as { allSettled?: unknown };
+    const origSettled = P.allSettled;
+    const g = globalThis as { queueMicrotask?: unknown };
+    const origQm = g.queueMicrotask;
+    const origFe = (Object as { fromEntries?: unknown }).fromEntries;
+    P.allSettled = undefined;
+    g.queueMicrotask = undefined;
+    (Object as { fromEntries?: unknown }).fromEntries = undefined;
+    try {
+      expect(promiseAllSettledAvailable()).toBe(false);
+      expect(queueMicrotaskAvailable()).toBe(false);
+      expect(objectFromEntriesAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(promiseAllSettledAvailable()).toBe(true);
+      expect(queueMicrotaskAvailable()).toBe(true);
+      expect(objectFromEntriesAvailable()).toBe(true);
+    } finally { P.allSettled = origSettled; g.queueMicrotask = origQm; (Object as { fromEntries?: unknown }).fromEntries = origFe; }
   });
 
   it('installBroadcastChannelShim: same-name delivery, no self-echo, close semantics; idempotent; no-op when native', async () => {

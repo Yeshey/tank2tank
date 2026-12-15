@@ -189,6 +189,139 @@ export function installPromiseAnyShim(): boolean {
   }
 }
 
+/** `queueMicrotask` is absent before Safari 12.1 (shipped Safari 12.1 /
+ *  Chrome 71 / Firefox 69). The built bundle calls it 16× BARE
+ *  (verified in dist at HEAD `64e1d23`: stream-muxer send-window/
+ *  early-channel drains, circuit-relay + address-manager `close`/
+ *  `listening` emits, gossipsub delivery — only ONE site feature-
+ *  detects it, the other 15 call the bare global). On a pre-12.1
+ *  WebKit each call throws `queueMicrotask is not defined` inside
+ *  async muxer/relay paths — the same silent never-online class
+ *  `.timeout` (#29953693) fixed. Same shape: feature-detect + install
+ *  `Promise.resolve().then(cb)` at the one pre-createLibp2p choke
+ *  point. Semantics mirror the spec surface the bundle uses: the
+ *  callback runs on the microtask queue (never synchronously),
+ *  receives no arguments, and a throwing callback surfaces as an
+ *  unhandled rejection on the internal promise (native errors there
+ *  too). No-op where native (every default browser today). */
+export function queueMicrotaskAvailable(): boolean {
+  return typeof (globalThis as { queueMicrotask?: unknown }).queueMicrotask === 'function';
+}
+
+export function installQueueMicrotaskShim(): boolean {
+  if (queueMicrotaskAvailable()) return true;
+  try {
+    const shim = (callback: () => void): void => {
+      void Promise.resolve().then(() => { callback(); });
+    };
+    Object.defineProperty(globalThis, 'queueMicrotask', { value: shim, configurable: true, writable: true });
+    return queueMicrotaskAvailable();
+  } catch {
+    return false;
+  }
+}
+
+/** `Promise.allSettled` is absent before Safari 13.0 (shipped Safari
+ *  13.0 / Chrome 76 / Firefox 71). The built bundle calls it ×2
+ *  UNGUARDED (verified in dist at HEAD `64e1d23`: a bootstrap-dial
+ *  fan-out `Promise.allSettled(K.map(async …dial…))` and a
+ *  second all-settled drain — neither feature-detected). On a
+ *  pre-13 WebKit each call throws `Promise.allSettled is not a
+ *  function` synchronously inside the dial path — the bootstrap
+ *  fan-out dies before any dial settles and the peer never comes
+ *  online, the same silent class as `Promise.any` (#29953702,
+ *  which shimmed its sibling on the same Safari-14 audit but
+ *  missed this one). Same shape: feature-detect + install at the
+ *  one pre-createLibp2p choke point. Semantics mirror the spec
+ *  (verified Node 24): result array preserves INPUT order
+ *  regardless of settle order; each entry is
+ *  `{status:'fulfilled',value}` / `{status:'rejected',reason}`;
+ *  empty iterable → `[]`; a non-iterable argument REJECTS the
+ *  returned promise with TypeError (it does not throw synchronously
+ *  — probed: `Promise.allSettled(null)` returns a rejected promise).
+ *  No-op where native (every default browser ≥2020). */
+export function promiseAllSettledAvailable(): boolean {
+  return typeof Promise !== 'undefined'
+    && typeof (Promise as { allSettled?: unknown }).allSettled === 'function';
+}
+
+export function installPromiseAllSettledShim(): boolean {
+  if (typeof Promise === 'undefined') return false;
+  if (promiseAllSettledAvailable()) return true;
+  try {
+    const shim = <T,>(iterable: Iterable<T | PromiseLike<T>>): Promise<Array<{ status: 'fulfilled'; value: T } | { status: 'rejected'; reason: unknown }>> => new Promise((resolve, reject) => {
+      let items: Array<T | PromiseLike<T>>;
+      // #29953710 spec probe (Node 24): native allSettled REJECTS on
+      // ANY non-iterable (1/true/{}/null/undefined all TypeError) —
+      // Array.from would silently coerce 1/true/{} to [], so validate
+      // iterability explicitly before collecting.
+      try {
+        if (iterable === null || iterable === undefined || typeof (iterable as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== 'function') throw new TypeError('Promise.allSettled: argument is not iterable');
+        items = Array.from(iterable);
+      } catch (e) { reject(e); return; }
+      if (items.length === 0) { resolve([]); return; }
+      const out: Array<{ status: 'fulfilled'; value: T } | { status: 'rejected'; reason: unknown }> = new Array(items.length);
+      let remaining = items.length;
+      const done = (): void => { remaining -= 1; if (remaining === 0) resolve(out); };
+      items.forEach((item, i) => {
+        Promise.resolve(item).then(
+          (value) => { out[i] = { status: 'fulfilled', value: value as T }; done(); },
+          (reason) => { out[i] = { status: 'rejected', reason }; done(); },
+        );
+      });
+    });
+    Object.defineProperty(Promise, 'allSettled', { value: shim, configurable: true, writable: true });
+    return promiseAllSettledAvailable();
+  } catch {
+    return false;
+  }
+}
+
+/** `Object.fromEntries` is absent before Safari 12.1 (shipped Safari
+ *  12.1 / Chrome 73 / Firefox 63). The built bundle calls it ×2
+ *  UNGUARDED (verified in dist at HEAD `64e1d23`: a React-effect
+ *  settings sync `Object.fromEntries(Object.entries(T).filter(…))`
+ *  and gossipsub `dumpPeerScoreStats` building a stats object from
+ *  `Array.from(this.peerStats.entries())` — neither feature-
+ *  detected). On a pre-12.1 WebKit each call throws
+ *  `Object.fromEntries is not a function` inside the effect/subsync
+ *  paths — same silent class. Same shape: feature-detect + install
+ *  at the one pre-createLibp2p choke point. Semantics mirror the
+ *  spec (verified Node 24): iterate the argument, each entry is
+ *  destructured `[key, value]` (short pair → `undefined` value;
+ *  null/undefined entry → TypeError; null/undefined argument →
+ *  TypeError), keys are `ToPropertyKey`'d (so `__proto__` becomes
+ *  an OWN data property, never a prototype mutation — plain
+ *  assignment would violate this), later duplicates win. No-op
+ *  where native (every default browser today). */
+export function objectFromEntriesAvailable(): boolean {
+  return typeof Object !== 'undefined'
+    && typeof (Object as { fromEntries?: unknown }).fromEntries === 'function';
+}
+
+export function installObjectFromEntriesShim(): boolean {
+  if (typeof Object === 'undefined') return false;
+  if (objectFromEntriesAvailable()) return true;
+  try {
+    const shim = (entries: Iterable<readonly [PropertyKey, unknown]>): Record<PropertyKey, unknown> => {
+      if (entries === null || entries === undefined || typeof (entries as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== 'function') {
+        throw new TypeError('Object.fromEntries: argument is not iterable');
+      }
+      const obj: Record<PropertyKey, unknown> = {};
+      for (const entry of entries) {
+        if (entry === null || entry === undefined) throw new TypeError('Object.fromEntries: entry is null or undefined');
+        const [key, value] = entry as readonly [PropertyKey, unknown];
+        Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
+      }
+      return obj;
+    };
+    Object.defineProperty(Object, 'fromEntries', { value: shim, configurable: true, writable: true });
+    return objectFromEntriesAvailable();
+  } catch {
+    return false;
+  }
+}
+
 /** `BroadcastChannel` is absent on Safari <15.4 (shipped Safari 15.4 /
  *  Chrome 54 / Firefox 38; per MDN the constructor landed in Safari
  *  15.4). The built bundle constructs it UNGUARDED ×2 (verified in
@@ -1119,6 +1252,15 @@ export function installAbortSignalTimeoutShim(): boolean {
   // `new BroadcastChannel` ×2 (peer-store lock), absent before
   // Safari 14 / 15.4 — below the <16 surface floor.
   installPromiseAnyShim();
+  // #29953710: the Promise.any siblings the #29953702 audit missed —
+  // `Promise.allSettled` ×2 (Safari 13.0 gap, bootstrap-dial fan-out)
+  // + bare `queueMicrotask` ×16 (Safari 12.1 gap, stream-muxer/
+  // circuit-relay drains) + `Object.fromEntries` ×2 (Safari 12.1 gap,
+  // settings sync + gossipsub stats) — all unguarded in today's dist,
+  // same silent never-online class, same choke point.
+  installPromiseAllSettledShim();
+  installQueueMicrotaskShim();
+  installObjectFromEntriesShim();
   installBroadcastChannelShim();
   // #29953703: unguarded `new DOMException('AbortError'/'TimeoutError')`
   // ×3 in the bundle (+ our own shim's guarded construction), absent
@@ -1147,6 +1289,15 @@ export function installAbortSignalTimeoutShim(): boolean {
   // leg is Rv-gated today, this covers an upstream minor dropping
   // the gate (same choke point, Uint8Array-only scope).
   installUint8ArrayBase64HexShim();
+  // #29953710: fresh dist token audit (#29953709 follow-up) —
+  // structuredClone/randomUUID/Object.groupBy/URL.canParse/
+  // Promise.try/Array.fromAsync/RegExp.escape/Error.isError/
+  // Iterator.from/Temporal/navigator.locks all 0 hits; ResizeObserver
+  // ×2 upstream-throws-by-design (react-spring requires it);
+  // MessageChannel ×3 both typeof-guarded (setImmediate fallback);
+  // .union( ×5 all three.js Box3/Sphere; .detached Rapier-guarded;
+  // Error.captureStackTrace ×3 all `==null||` guarded. The three
+  // unguarded families above were the residue — now installed.
   // #29953709: Float16Array deliberately NOT installed (see
   // float16ArrayAvailable — no faithful JS fake exists; bundle
   // constructs it zero times). Predicate-only classification.

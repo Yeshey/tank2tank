@@ -821,6 +821,17 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
     // without it; the choke point must NOT resurrect a fake.
     try { delete (globalThis as unknown as Record<string, unknown>).Float16Array; } catch { /* fall through */ }
     try { Object.defineProperty(globalThis, 'Float16Array', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    // #29953710: Promise.allSettled (Safari 13.0 gap, ×2 unguarded in
+    // dist — bootstrap-dial fan-out), bare queueMicrotask (Safari 12.1
+    // gap, ×16 unguarded — muxer/relay drains) and Object.fromEntries
+    // (Safari 12.1 gap, ×2 unguarded — settings sync + gossipsub stats).
+    // All must be shimmed at the choke point; boot+online pinned here.
+    try { delete (Promise as unknown as Record<string, unknown>).allSettled; } catch { /* fall through */ }
+    try { Object.defineProperty(Promise, 'allSettled', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (globalThis as unknown as Record<string, unknown>).queueMicrotask; } catch { /* fall through */ }
+    try { Object.defineProperty(globalThis, 'queueMicrotask', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (Object as unknown as Record<string, unknown>).fromEntries; } catch { /* fall through */ }
+    try { Object.defineProperty(Object, 'fromEntries', { value: undefined, configurable: true }); } catch { /* already undefined */ }
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
@@ -854,6 +865,9 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (Uint8Array as unknown as { fromHex?: unknown }).fromHex)).toBe('undefined');
   expect(await page.evaluate(() => typeof (Uint8Array as unknown as { fromBase64?: unknown }).fromBase64)).toBe('undefined');
   expect(await page.evaluate(() => typeof (globalThis as { Float16Array?: unknown }).Float16Array)).toBe('undefined'); // #29953709 no-fake: stays absent pre-boot
+  expect(await page.evaluate(() => typeof (Promise as unknown as { allSettled?: unknown }).allSettled)).toBe('undefined'); // #29953710 Promise.allSettled family
+  expect(await page.evaluate(() => typeof (globalThis as { queueMicrotask?: unknown }).queueMicrotask)).toBe('undefined'); // #29953710 bare queueMicrotask
+  expect(await page.evaluate(() => typeof (Object as unknown as { fromEntries?: unknown }).fromEntries)).toBe('undefined'); // #29953710 Object.fromEntries
   await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -863,7 +877,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   }, { timeout: 90_000, message: `Safari<16-surface peer never came online via :8453 WSS\nSTART: ${startLines.join(' | ')}\nERRS: ${errs.join(' | ').slice(0, 1500)}` }).toBe(true);
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|findLastIndex is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function|\.toHex is not a function|\.toBase64 is not a function|fromHex is not a function|fromBase64 is not a function|Float16Array is not defined/i.test(e)), errs.join('\n')).toEqual([]);
+  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|findLastIndex is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function|\.toHex is not a function|\.toBase64 is not a function|fromHex is not a function|fromBase64 is not a function|Float16Array is not defined|allSettled is not a function|queueMicrotask is not defined|fromEntries is not a function/i.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs);
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);

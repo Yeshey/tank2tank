@@ -3095,8 +3095,12 @@ describe('cosmetic spring juice (#29953660 Lane 1 — giggly feel, visual only)'
 
   it('differential track spin: signed forward + pivot counter-rotation, never-fed poison reads 0 (#29953712)', () => {
     // Half-track derives from the wheel-centre line the model renders
-    // (TankModel: side*(WHEEL_X_OFFSET + TREAD_THICKNESS - INSET)).
-    expect(WHEEL_TRACK_HALF_WIDTH).toBeCloseTo(WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET, 12);
+    // Half-track derives from the wheel-centre line the model renders
+    // (TankModel: side*(WHEEL_X_OFFSET + TREAD_THICKNESS/2 - INSET)) —
+    // the BAND centreline (#29953746; the old full-thickness form pinned
+    // the pre-fix centre-on-band-face bug, so a revert of either side
+    // now breaks here).
+    expect(WHEEL_TRACK_HALF_WIDTH).toBeCloseTo(WHEEL_X_OFFSET + TREAD_THICKNESS / 2 - TREAD_CENTER_INSET, 12);
     expect(WHEEL_TRACK_HALF_WIDTH).toBeGreaterThan(BODY_WIDTH / 2);
     const out = { left: 0, right: 0 };
     // Straight forward: both tracks equal.
@@ -3605,7 +3609,9 @@ describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => 
   it('the negligible-caster claim quantified: wheel/hub protrude only marginally past the pod face', () => {
     // Measured geometry (this test REPLACED an earlier contained-
     // inside-the-pod claim that was false: the pale wheel deliberately
-    // sits PROUD of the charcoal pod (WHEEL_X_OFFSET + full TREAD_THICKNESS
+    // sits PROUD of the charcoal pod (WHEEL_X_OFFSET + TREAD_THICKNESS/2
+    // vs pod centre — #29953746 centreline fix; the old full-thickness
+    // form centred wheels on the band OUTER face):
     // vs pod centre) so it reads at overview zoom): wheel outer face pokes
     // 0.075u past the pod face, hub cap 0.095u under the old 0.17 disc.
     // #29953689 Lane 1: disc 0.17->0.23 + hub protrusion 0.04->0.06 moves
@@ -3627,6 +3633,20 @@ describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => 
     expect(hubPoke).toBeGreaterThan(wheelPoke);
     expect(hubPoke).toBeCloseTo(wheelPoke + WHEEL_HUB_PROTRUSION / 2, 9); // hub thickness = disc + protrusion, centred: face gains half the extra
     expect(hubPoke).toBeLessThan(0.16); // #29953741: hub poke = 0.08 + half the 0.06 protrusion
+    // #29953746 centreline regression pin (Lane 1, QA @b1c3194 BUG-QA-B1C-1
+    // 'white side panel'): the wheel GROUP centre must sit on the BAND
+    // centreline (BODY_WIDTH/2 + TRACK_BAND_THICKNESS/2 - inset), never
+    // on the band outer face. Pre-fix the position expression used the
+    // FULL TRACK_BAND_THICKNESS, putting the centre 0.24u outboard, so
+    // each disc poked 0.32u (its whole half-thickness) past the band
+    // face and the five pale discs merged into one white strip — the
+    // exact spawn-crop read QA flagged while the constants claimed
+    // 0.08u. The geometry pin above computes poke from the CORRECTED
+    // centre; this source pin stops the expression regressing back.
+    const tmWheel = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    expect(tmWheel).toContain('WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET');
+    expect(tmWheel).not.toContain('WHEEL_X_OFFSET + TRACK_BAND_THICKNESS - TREAD_CENTER_INSET');
+    expect(WHEEL_TRACK_HALF_WIDTH).toBeCloseTo(WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET, 12); // tread-spin half must track the rendered centreline too
     // and vertically the wheel disc is inside the pod slab's span
     expect(WHEEL_RADIUS).toBeLessThan(TREAD_HEIGHT / 2 + 0.02);
   });

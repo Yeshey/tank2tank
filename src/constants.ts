@@ -1357,9 +1357,9 @@ export function decideTurretAim(args: {
 // albedo/geometry steps never moved it. Same distance + FOV + azimuth
 // (tank fraction/span unchanged); only the ray tilts down to the
 // reference elevation so upright slab faces and round wheels read.
-export const CAMERA_X_OFFSET = 19;
-export const CAMERA_Y_OFFSET = 16;
-export const CAMERA_Z_OFFSET = 19;
+export const CAMERA_X_OFFSET = 26;
+export const CAMERA_Y_OFFSET = 22;
+export const CAMERA_Z_OFFSET = 26; // #29953735: 19/16/19 -> 26/22/26 along the same 45°/31° ray (~1.37x distance) so the gap16 plaza reads ~6 slabs in frame like the reference; tank fraction ~0.11
 /** Design viewport aspect (16:9) the landscape framing was tuned at.
  *  Single source (#29953624 Lane 1): `cameraViewHalfExtents`' default
  *  argument and `sunShadowHalfExtentForAspect`'s invalid-aspect
@@ -1656,7 +1656,7 @@ export const RAYCAST_PLANE_Y = -0.05;
 /** Grid-helper vertical offset in `SceneSetup` — just under the
  *  physics top face so the fine tile lines never z-fight the floor. */
 export const GRID_HELPER_Y = -0.01;
-export const SUN_SHADOW_HALF_EXTENT = 30; // covers the pulled-back 45° overview: ground footprint half-extents ≈19.2u (horiz @16:9) / ≈21.0u (vertical, 31° elevation #29953721) + pan + wall-shadow throw + margin (see cameraViewHalfExtents)
+export const SUN_SHADOW_HALF_EXTENT = 40; // #29953735: 30->40 — covers the (26,22,26) overview footprint (horiz ≈26.3u / vert ≈28.8u @16:9) + pan + throw + margin (see cameraViewHalfExtents)
 /** On-demand shadow-map refresh (#29953683 Lane 1, TOP MISSION B tail):
  *  three re-renders the 2048px sun shadow map EVERY frame by default
  *  (`shadowMap.autoUpdate`), even with the scene frozen — the brief's

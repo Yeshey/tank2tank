@@ -144,12 +144,42 @@
 // construction. Lesson (don't re-derive): openness must be judged
 // in the true perspective footprint — the rect-at-tank-depth metric
 // undercounts the visible field ~3x and flattered four rounds.
+//
+// #29953735 (human directive 2026-12-15 ~13:55 CET, WALLS STILL TOO
+// CLOSE — fifth report): gap14's survivors MERGED collinearly into
+// 13.4u bars (the |df|=CELL exemption) and generic poses dropped to
+// 7.3u nearest-surface. Two metric bugs flattered prior rounds and
+// are retired here: (1) pose sweeps passed WORLD coords as CHUNK
+// coords to getChunksAround, so generic poses sampled the wrong
+// chunks; (2) centre-in-footprint counting misses runs whose centre
+// projects off-frame but whose body crosses the frame edge. This
+// sweep projects every wall centre through the SHIPPED camera
+// (19,16,19)/FOV38/16:9 and counts |nx|,|ny|<1 (itself a slight
+// undercount — edge-crossing runs excluded — so treat as floor).
+// Winner: WALL_MIN_GAP 14->16 surface, collinear exemption REMOVED
+// (every candidate thins against every other within lim — no two
+// unit edges survive within 16u surface, so EVERY slab is one 7.4u
+// cell, never a merged bar), WALL_EMIT_RATE kept 0.34 and
+// SPAWN_CLEAR_RADIUS kept 20 (sweeps: emit .34/.55 and plaza 16/20/24
+// at gap16-18 change in-frame counts by <=1; gap18+plaza24 overshot
+// to 2 far-tiny slabs at spawn vs the reference's ~6 readable blocks).
+// Measured (true-projection, 12 poses): spawn (0,0) = 3 runs / 22.2u
+// = 6 presentation blocks, nearest centre 23.4u; generic 1-3 runs,
+// never a void; max run 7.4u everywhere. Clean spawn screenshot
+// (hyrulecastle fps-probe, pose-verified (0,0), 59.9fps/p95 16.7ms):
+// 3 short isolated slabs in frame, ~6 presentation blocks, long
+// sightlines — the reference read. Earlier dense fps frames were
+// taken AFTER the probe's driving leg moved the tank off spawn
+// (pose (0,0)->driven), not at spawn. Thinning only ever removes
+// walls; scan radius R derives from lim, so both peers compute
+// identical geometry with zero state; spanning-tree connectivity,
+// >=3 symmetric boundary openings and spawn overrides preserved.
 export const WORLD_SEED = 1337;
 export const CELL = 6; // world units per maze cell (#29953731: 12->6 — small cells + WALL_EMIT_RATE scatter short isolated slabs; was 9->12 in #29953730, voids+bars)
 export const CHUNK_CELLS = 8; // cells per chunk/block (chunk = 48 units; was 5x12u=60u, #29953731)
 export const WALL_HEIGHT = 2.2;
 export const WALL_THICKNESS = 1.4;
-export const SPAWN_CLEAR_RADIUS = 20; // #29953734: 16->20 — nearest spawn slab surface 12.1u->25.5u (true-footprint sweep; the reference's empty foreground apron)
+export const SPAWN_CLEAR_RADIUS = 20; // #29953735: kept 20 (24 voided the reference's near slabs; sweep below)
 /** Braid: fraction of remaining internal walls knocked out after the spanning
  *  tree (#29953727: 0.22->0.60; #29953729: 0.60->0.85; #29953731: stays 0.85 —
  *  the scatter now comes from CELL 6 + WALL_EMIT_RATE, see header). */
@@ -159,7 +189,7 @@ export const BRAID_REMOVAL_RATE = 0.85;
  *  deterministic hash falls under this rate. Lower = sparser slabs. The
  *  hash is over (seed, orientation, world line, world from) so both peers
  *  and both chunks sharing the edge agree bit-for-bit with zero state. */
-export const WALL_EMIT_RATE = 0.34; // #29953733: 0.20->0.34 — candidate rate back UP; WALL_MIN_GAP thinning (below) now guarantees the spacing, so density no longer trades against voids
+export const WALL_EMIT_RATE = 0.34; // #29953735: kept 0.34 — sweep: emit .34/.55 identical fields at gap16; thinning, not density, sets the field
 /** Minimum surface gap (world units) between separate emitted wall slabs
  *  (#29953733, raised #29953734): a candidate edge is kept only if NO
  *  strictly-lower-priority candidate lies within WALL_MIN_GAP
@@ -169,7 +199,7 @@ export const WALL_EMIT_RATE = 0.34; // #29953733: 0.20->0.34 — candidate rate 
  *  perpendicular edges form one L/T slab and are exempt by the priority
  *  rule's geometry (see header). 0 disables the rule (restores the
  *  pre-#29953733 emit field). */
-export const WALL_MIN_GAP = 14; // #29953734: 8->14 — true-footprint sweep: spawn 6 runs/50u -> 3 runs/22u, generic 2-5 runs, no voids, min surface gap >=14.6u (was 9.2u)
+export const WALL_MIN_GAP = 16; // #29953735: 14->16 surface gap + no collinear-run exemption (below): all-single-7.4u slabs, spawn 3 runs/6 presentation blocks, generic 1-3 runs
 /** Minimum openings on every block boundary (was 2, then 3, then 5, then 4):
  *  shared, both neighbours agree; the connectivity guarantee needs only >=1,
  *  we keep >=3 (#29953731: back to >=3 — at CC=8 that still leaves 5
@@ -416,7 +446,11 @@ function wallEdgeEmitted(seed: number, horizontal: boolean, line: number, from: 
         const line2 = (kc + dk) * CELL;
         const from2 = (mc + dm) * CELL;
         if (!perp && line2 === line && from2 === from) continue; // self
-        if (!perp && line2 === line && Math.abs(from2 - from) === CELL) continue; // same merged run
+        // #29953735: NO collinear-run exemption (was exempting |df|=CELL
+        // neighbours, which let survivors merge into 13.4-19.4u bars — the
+        // complaint shape). Collinear candidates now thin each other too:
+        // only the lowest-priority edge in the window survives, so every
+        // emitted slab is ONE cell (7.4u incl. caps), isolated by >=gap.
         const r2 = edgeCandidatePriority(seed, otherHoriz, line2, from2);
         if (r2 === null) continue;
         const wins = r2 < r || (r2 === r && !otherHoriz && horizontal);

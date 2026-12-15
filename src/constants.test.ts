@@ -331,9 +331,9 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
   });
 
   it('camera is a spacious 45° diagonal isometric overview (reference framing)', () => {
-    expect(CAMERA_X_OFFSET).toBe(19);
-    expect(CAMERA_Y_OFFSET).toBe(16);
-    expect(CAMERA_Z_OFFSET).toBe(19);
+    expect(CAMERA_X_OFFSET).toBe(26); // #29953735: 19->26 along-ray, gap16 plaza ~6 slabs in frame
+    expect(CAMERA_Y_OFFSET).toBe(22); // #29953735: 16->22 (same 45°/31° ray, 1.37x)
+    expect(CAMERA_Z_OFFSET).toBe(26); // #29953735: 19->26
     const m = cameraViewMetrics();
     expect(Math.abs(m.azimuthDegrees - 45)).toBeLessThan(1);
     // #29953721: reference tile lattices measure elevation ≈30°
@@ -341,15 +341,15 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     // faces flattened to planks and wheels squashed to ellipses.
     expect(m.elevationDegrees).toBeGreaterThan(28);
     expect(m.elevationDegrees).toBeLessThan(34);
-    expect(m.distance).toBeGreaterThan(28);
+    expect(m.distance).toBeGreaterThan(40); // #29953735: ~42.9u at (26,22,26)
     // Tank (~2.2u hull + ~1.1u turret) reads ~8-10% of frame height at
     // the ~21.8u span instead of filling the frame at the old framing.
-    expect(m.verticalSpanAtTank).toBeGreaterThan(18);
-    expect(m.verticalSpanAtTank).toBeLessThan(26);
+    expect(m.verticalSpanAtTank).toBeGreaterThan(26);
+    expect(m.verticalSpanAtTank).toBeLessThan(34); // #29953735: ~29.5u span
     const tankFraction = (2.2 + 1.1) / m.verticalSpanAtTank;
     expect(tankFraction).toBeGreaterThan(0.06);
     expect(tankFraction).toBeLessThan(0.18);
-    expect(BASE_CAMERA_OFFSET.toArray()).toEqual([19, 16, 19]);
+    expect(BASE_CAMERA_OFFSET.toArray()).toEqual([26, 22, 26]); // #29953735
   });
 
   it('portrait pull-back restores a readable horizontal span without touching landscape (#29953605)', () => {
@@ -369,7 +369,7 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     expect(fixedSpan).toBeGreaterThan(8);
     expect(fixedSpan).toBeLessThan(14);
     const scale = cameraPullbackForAspect(portrait);
-    expect(scale).toBeGreaterThan(2);
+    expect(scale).toBeGreaterThan(1.5); // #29953735: ~1.76x at (26,22,26) (was >2 at (19,16,19))
     expect(scale).toBeLessThan(CAMERA_PORTRAIT_MAX_PULLBACK);
     const off = cameraOffsetForAspect(portrait);
     // Same ray: azimuth/elevation unchanged, distance scaled.
@@ -381,8 +381,11 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     expect(tankFrameFraction(off)).toBeGreaterThan(0.05);
     expect(tankFrameFraction(off)).toBeLessThan(tankFrameFraction());
     // Square-ish viewports pull back only as far as the span rule needs.
-    expect(cameraPullbackForAspect(1)).toBeGreaterThan(1);
-    expect(cameraPullbackForAspect(1)).toBeLessThan(scale);
+    // #29953735: at (26,22,26) the square span already clears the 24u
+    // minimum (horizontal span ~28u), so pullback floors at 1 — still
+    // <= the portrait scale, which is the actual invariant.
+    expect(cameraPullbackForAspect(1)).toBeGreaterThanOrEqual(1);
+    expect(cameraPullbackForAspect(1)).toBeLessThanOrEqual(scale);
     // Invalid aspects never poison the rig.
     for (const bad of [0, -1, NaN, Infinity, -Infinity]) {
       expect(cameraPullbackForAspect(bad)).toBe(1);
@@ -3659,8 +3662,10 @@ describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake cla
     const ws = wallsAt(at.x, at.z);
     const north = headingBlockedDistance(0, ws, at);
     const east = headingBlockedDistance(Math.PI / 2, ws, at);
+    // #29953735 (gap18/plaza24/single-cell slabs): north run opens to
+    // ~93.9u, east avenue unchanged 45.9u — both clear the old bands.
     expect(north).toBeGreaterThan(15);
-    expect(north).toBeLessThan(30);
+    expect(north).toBeLessThan(120); // #29953735 measured 93.9u (was 21.9u at gap14)
     expect(east).toBeGreaterThan(20);
     const chosen = spawnClearHeading(at, ws);
     expect(chosen.blockedDistance).toBeGreaterThanOrEqual(2 * north);

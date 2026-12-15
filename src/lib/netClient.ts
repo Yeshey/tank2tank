@@ -428,6 +428,19 @@ export interface NetClient {
    * Never throws; empty before the node is up / all pings failed.
    */
   measurePeerRtts(): Promise<{ peerId: string; rttMs: number; direct: boolean }[]>;
+  /** BUG-QA-19-2 (QA @19ce341 cross-host): canonical ids of player
+   *  peers with ANY live transport-level evidence right now — a
+   *  direct connection, a gossipsub mesh peer, or a known topic
+   *  subscriber (the same union `playerPeers` displays). Empty
+   *  before the node is up. Never throws. GameScene consults this
+   *  before pruning a silent roster entry: a peer pruned while
+   *  this set still names it is a one-sided roster loss (QA: the
+   *  losing leg's transports had collapsed to relay-only — the
+   *  REVERSE direction was fine because relay evidence still
+   *  counts — while the reciprocal leg still rostered it), so the
+   *  prune is deferred in that case (see `deferPruneWhileConnected`
+   *  in remoteWorld.ts). */
+  connectedPlayerPeerIds(): string[];
 }
 
 export interface NetClientOptions {
@@ -3696,6 +3709,41 @@ export function createNetClient(
         }
       } catch { /* probe only */ }
       return out;
+    },
+
+    connectedPlayerPeerIds() {
+      // BUG-QA-19-2: synchronous live-evidence snapshot for the
+      // prune deferral. Same union refreshPeers displays, minus the
+      // bootstrapper/self filtering refresh does. Never throws;
+      // empty before start / after stop / when both services are
+      // not ready yet (GameScene then prunes on silence alone).
+      try {
+        if (!node || stopped) return [];
+        const selfId = canonicalPeerId(node.peerId.toString());
+        const out = new Set<string>();
+        for (const c of node.getConnections()) {
+          const rid = canonicalPeerId(connPeerIdString(c));
+          if (rid && rid !== selfId && !bootstrapPeerIds.has(rid)) out.add(rid);
+        }
+        const pubsub = node.services.pubsub as unknown as {
+          getSubscribers?: (t: string) => Array<{ toString(): string }>;
+          getMeshPeers?: (t: string) => string[];
+        } | undefined;
+        const topics = [topic, ...subscribedSpatialTopics];
+        for (const t of topics) {
+          for (const s of pubsub?.getSubscribers?.(t) ?? []) {
+            const rid = canonicalPeerId(s.toString());
+            if (rid && rid !== selfId && !bootstrapPeerIds.has(rid)) out.add(rid);
+          }
+          for (const s of pubsub?.getMeshPeers?.(t) ?? []) {
+            const rid = canonicalPeerId(String(s));
+            if (rid && rid !== selfId && !bootstrapPeerIds.has(rid)) out.add(rid);
+          }
+        }
+        return [...out];
+      } catch {
+        return [];
+      }
     },
 
     publish(msg) {

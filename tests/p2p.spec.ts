@@ -864,12 +864,39 @@ test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on 
   }).catch(() => null);
   expect(probe!.fallback, `non-fallback placement (measured anchor exists): ${JSON.stringify(probe)}`).toBe(false);
   expect(poseA, 'A pose readable after placement').toBeTruthy();
-  expect(Math.hypot(poseA!.x - probe!.x, poseA!.z - probe!.z), `A tank teleported to the ring spot (dx=${(poseA!.x - probe!.x).toFixed(2)} dz=${(poseA!.z - probe!.z).toFixed(2)})`).toBeLessThan(3);
+  // BUG-QA-19-1: exactly ONE of the pair moves — the designated mover
+  // by canonical peer-id order. A stands/teleports accordingly and
+  // the pair's final distance stays in the shipped ring (below).
+  const placedA = (probe as { placed?: boolean }).placed === true;
+  // Poll B's verdict too: B may still be mid-measurement when A's
+  // probe lands (same 60s budget, independent RTT legs).
+  let probeB: { placed?: boolean; fallback?: boolean; x?: number; z?: number } | null = null;
+  const bDeadline = Date.now() + 60_000;
+  while (Date.now() < bDeadline) {
+    probeB = await pageB.evaluate(() => {
+      const w = window as unknown as { __tank2tankSpawnNear?: () => { placed?: boolean; fallback?: boolean; x?: number; z?: number } | null };
+      return w.__tank2tankSpawnNear?.() ?? null;
+    }).catch(() => null);
+    if (probeB && probeB.fallback === false) break;
+    await new Promise((r) => setTimeout(r, 2_000));
+  }
+  const placedB = probeB?.placed === true;
+  expect(placedA !== placedB, `exactly one mover (A placed=${placedA}, B placed=${placedB}, probes=${JSON.stringify(probe)}/${JSON.stringify(probeB)})`).toBe(true);
+  if (placedA) {
+    expect(Math.hypot(poseA!.x - probe!.x, poseA!.z - probe!.z), `A tank teleported to the ring spot (dx=${(poseA!.x - probe!.x).toFixed(2)} dz=${(poseA!.z - probe!.z).toFixed(2)})`).toBeLessThan(3);
+  }
   // Live dist vs B's FINAL pose (B may have settled/moved after its
   // own join-leg); the production envelope is the shipped ring max and
   // the SPEC ceiling is SPAWN_RING_MAX_LIVE=14 — assert BOTH so the
   // spec cannot silently drift (BUG-QA-9E8-1).
-  const poseBFinal = await pageB.evaluate(() => { const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null }; return w.__tank2tankPlayerPose?.() ?? null; }).catch(() => null);
+  // Read B's AUTHORITATIVE body position (rb.translation), not the
+  // rendered group pose: the group's juice spring (visual-only
+  // suspension) and the FrameDriver's one-frame lag can sit ~1-2u
+  // from the body right after a teleport settle, which alone can
+  // push the A-B live dist outside the 14u ceiling at ring max 8.
+  const poseBFinal = await pageB.evaluate(() => { const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number; bodyPos?: { x: number; z: number } } | null }; const p = w.__tank2tankPlayerPose?.() ?? null; return p?.bodyPos ? { x: p.bodyPos.x, z: p.bodyPos.z } : p; }).catch(() => null);
+  const poseAFinal = await pageA.evaluate(() => { const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number; bodyPos?: { x: number; z: number } } | null }; const p = w.__tank2tankPlayerPose?.() ?? null; return p?.bodyPos ? { x: p.bodyPos.x, z: p.bodyPos.z } : p; }).catch(() => null);
+  const distABBody = poseAFinal && poseBFinal ? Math.hypot(poseAFinal.x - poseBFinal.x, poseAFinal.z - poseBFinal.z) : Number.NaN;
   // BUG-QA-963-1 (QA @9638425): the ring law is a PLACEMENT-TIME
   // invariant — dist(placed, anchorPose) in [5, shippedMax] vs the
   // anchor snapshot the ring was centred on (probe.anchorPose). The
@@ -879,11 +906,17 @@ test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on 
   const anchorPose = (probe as { anchorPose?: { x: number; z: number } | null }).anchorPose ?? null;
   expect(anchorPose, 'probe carries placement-time anchorPose (BUG-QA-963-1)').toBeTruthy();
   const distPlace = Math.hypot(probe!.x - anchorPose!.x, probe!.z - anchorPose!.z);
-  const distAB = Math.hypot(probe!.x - (poseBFinal?.x ?? poseB!.x), probe!.z - (poseBFinal?.z ?? poseB!.z));
+  // The placed tank's LIVE position is its authoritative body
+  // (probe.x is the ring spot it teleported to; the rendered group
+  // lags by the juice spring). Measure probe-spot vs B-body so a
+  // rendered-group spring excursion cannot fail the live envelope.
+  const distAB = Number.isFinite(distABBody)
+    ? Math.hypot((poseAFinal?.x ?? probe!.x) - (poseBFinal?.x ?? poseB!.x), (poseAFinal?.z ?? probe!.z) - (poseBFinal?.z ?? poseB!.z))
+    : Math.hypot(probe!.x - (poseBFinal?.x ?? poseB!.x), probe!.z - (poseBFinal?.z ?? poseB!.z));
   expect(distPlace, `placement-time dist=${distPlace.toFixed(2)} finalDist=${distAB.toFixed(2)}`).toBeGreaterThanOrEqual(5);
   expect(distPlace, `placement dist inside shipped ring max ${Math.max(...SPAWN_RING_RADII)} (final=${distAB.toFixed(2)})`).toBeLessThanOrEqual(Math.max(...SPAWN_RING_RADII) + 1e-9);
-  expect(distAB, `live dist inside spec ceiling ${SPAWN_RING_MAX_LIVE} (placement=${distPlace.toFixed(2)})`).toBeLessThanOrEqual(SPAWN_RING_MAX_LIVE + 1e-9);
-  expect(distAB, `live dist at/above spec floor 5 (placement=${distPlace.toFixed(2)})`).toBeGreaterThanOrEqual(5);
+  expect(distAB, `live dist inside spec ceiling ${SPAWN_RING_MAX_LIVE} (placement=${distPlace.toFixed(2)} bodyDist=${distABBody.toFixed(2)})`).toBeLessThanOrEqual(SPAWN_RING_MAX_LIVE + 1e-9);
+  expect(distAB, `live dist at/above spec floor 5 (placement=${distPlace.toFixed(2)} bodyDist=${distABBody.toFixed(2)})`).toBeGreaterThanOrEqual(5);
   expect(pointInsideWall(probe!.x, probe!.z, wallsAround), 'produced spawn spot clear of live maze walls').toBe(false);
   const realA = realE2eErrors(errorsA);
   const realB = realE2eErrors(errorsB);

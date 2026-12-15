@@ -22,6 +22,39 @@ export const REMOTE_TIMEOUT_MS = 20000; // BUG-QA-963-2 (QA @9638425 cross-host)
 // 20s spans several gossipsub heartbeat/graft cycles on the healthy
 // relay leg; a genuinely gone peer vanishes <=20s later (was 6s) —
 // acceptable for fairness (its tank freezes meanwhile anyway).
+// BUG-QA-19-2 (QA @19ce341, at BOTH 6s and 20s): the losing cross-host
+// leg STILL pruned a live peer ~2min in while the reciprocal leg held
+// it — silence alone cannot distinguish "mesh starved but connected"
+// from "gone". The prune therefore takes the transport-level live
+// evidence set (`connectedPlayerPeerIds` in netClient.ts: direct
+// conns ∪ mesh ∪ topic subscribers) and DEFERS a silent peer that is
+// still named there — but only for a bounded grace (`REMOTE_CONNECTED_GRACE_MS`),
+// after which even a connected-but-silent peer prunes (a wedged mesh
+// must not pin a ghost forever). `bye` still removes immediately.
+/** Extra silence budget for a peer that is still transport-connected
+ *  but stopped publishing state (BUG-QA-19-2). Total worst-case
+ *  silence before prune for a connected ghost = TIMEOUT + GRACE. */
+export const REMOTE_CONNECTED_GRACE_MS = 60000;
+/** Prune verdict for ONE roster entry. `prune` keeps its public shape
+ *  (removed ids) and ALSO records the newest verdict here so QA /
+ *  diagnostics can read WHY (timeout vs deferred-connected vs
+ *  connected-grace-expired) — QA @19ce341 asked for prune-reason +
+ *  last-seen-age instrumentation on the probe-visible status. */
+export interface PruneDecision { peerId: string; removed: boolean; reason: 'timeout' | 'connected-deferred' | 'connected-grace-expired'; silentMs: number; }
+/** Should a peer silent for `silentMs` prune, given it is still
+ *  transport-connected? (BUG-QA-19-2). Pure: connected peers get the
+ *  grace extension; the grace is measured from the FIRST
+ *  timeout-crossing (silentMs - timeoutMs), so a peer that stays
+ *  connected-but-silent prunes exactly once, when the grace lapses.
+ *  Non-finite/negative inputs do not defer (a still-connected peer
+ *  with a broken clock prunes at the plain timeout). */
+export function decidePrune(silentMs: number, connected: boolean, timeoutMs: number = REMOTE_TIMEOUT_MS, graceMs: number = REMOTE_CONNECTED_GRACE_MS): PruneDecision['reason'] {
+  if (!Number.isFinite(silentMs) || silentMs < 0) return 'timeout';
+  if (silentMs <= timeoutMs) return 'connected-deferred';
+  if (!connected) return 'timeout';
+  if (!Number.isFinite(graceMs) || graceMs < 0) return 'timeout';
+  return silentMs - timeoutMs > graceMs ? 'connected-grace-expired' : 'connected-deferred';
+}
 
 export class RemoteWorld {
   private tanks = new Map<string, RemoteTank>();
@@ -69,16 +102,41 @@ export class RemoteWorld {
     return this.tanks.delete(canonicalPeerId(peerId));
   }
 
-  /** Drop tanks not heard from within `timeoutMs`. Returns removed ids. */
-  prune(timeoutMs = REMOTE_TIMEOUT_MS): string[] {
+  /** Newest prune verdicts (BUG-QA-19-2 diagnostics): one entry per
+   *  tank examined by the last `prune()` call, with its silence age
+   *  and the reason it was kept/dropped. GameScene exposes this on
+   *  the `__tank2tankRemotePrune` probe so QA's cross-host run can
+   *  read the losing leg's last-seen age at hold end instead of
+   *  inferring it. */
+  lastPruneDecisions: PruneDecision[] = [];
+
+  /** Drop tanks not heard from within `timeoutMs`. `connectedPeerIds`
+   *  (transport-level evidence, netClient.connectedPlayerPeerIds)
+   *  defers a silent-but-connected peer for up to
+   *  `REMOTE_CONNECTED_GRACE_MS` past the timeout (BUG-QA-19-2).
+   *  Returns removed ids. */
+  prune(timeoutMs = REMOTE_TIMEOUT_MS, connectedPeerIds?: ReadonlySet<string> | readonly string[]): string[] {
     const now = this.now();
     const gone: string[] = [];
+    const connected = connectedPeerIds ? new Set([...connectedPeerIds].map((id) => canonicalPeerId(id))) : null;
+    const decisions: PruneDecision[] = [];
     for (const [id, t] of this.tanks) {
-      if (now - t.lastSeenMs > timeoutMs) {
+      const silentMs = now - t.lastSeenMs;
+      const isConnected = connected?.has(id) ?? false;
+      if (silentMs > timeoutMs) {
+        const reason = connected ? decidePrune(silentMs, isConnected, timeoutMs) : 'timeout';
+        if (reason === 'connected-deferred') {
+          decisions.push({ peerId: id, removed: false, reason, silentMs });
+          continue;
+        }
         this.tanks.delete(id);
         gone.push(id);
+        decisions.push({ peerId: id, removed: true, reason, silentMs });
+      } else {
+        decisions.push({ peerId: id, removed: false, reason: 'connected-deferred', silentMs });
       }
     }
+    this.lastPruneDecisions = decisions;
     return gone;
   }
 

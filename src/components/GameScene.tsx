@@ -620,7 +620,11 @@ export function GameScene({ playerName }: GameSceneProps) {
         // state seq — its stream started later); the veteran stands.
         // Eligibility needs both seqs: our own publish seq (seqRef) and
         // the anchor's newest received seq (rt.buffer.latest.seq).
+        // BUG-QA-19-1 refinement: the mover designation itself must be
+        // consensus-safe (peer-id order, see shouldPlaceNearAnchor) —
+        // seqs are recorded on the verdict for diagnostics only.
         const moverEligible = Number.isFinite(seqRef.current) && seqRef.current >= 0;
+        void moverEligible;
         let bestSelfSeq = -1;
         // BUG-QA-799-4 (escalated @7998275, dist 4.66<5 batch / 14.43>14
         // solo): snapshot poses AFTER the RTT await, never before it —
@@ -643,17 +647,21 @@ export function GameScene({ playerName }: GameSceneProps) {
           const r = rttById.get(canonicalPeerId(rt.peerId));
           if (r) candidates.push({ peerId: rt.peerId, rttMs: r.rttMs, direct: r.direct, x: anchorPose.x, z: anchorPose.z });
         }
-        // One-mover gate (BUG-QA-963-1): with no measurable anchor or
-        // a veteran seq, stay put. The verdict probe still records the
-        // would-be placement (recorded below) so QA can observe both
-        // sides, but only the newcomer teleports.
-        const isMover = moverEligible && shouldPlaceNearAnchor(seqRef.current, bestSelfSeq);
+        // One-mover gate (BUG-QA-963-1 / BUG-QA-19-1): with no
+        // measurable anchor, stay put. The verdict probe still records
+        // the would-be placement (recorded below) so QA can observe
+        // both sides, but only the designated mover teleports —
+        // designated by canonical peer-id order so both sides agree
+        // even when mesh lag made a received seq stale (the old
+        // seq comparison let the veteran conclude IT was the
+        // newcomer against a stale belief, so both moved).
         const res = spawnNearClosestPeer({ candidates, selfPeerId: localPeerIdRef.current, others });
+        const isMover = !res.fallback && shouldPlaceNearAnchor(localPeerIdRef.current, res.anchorPeerId);
         spawnNearResultRef.current = res;
         setSpawnNearInfo(res);
         if (spawnNearCancelledRef.current) return;
         if (res.fallback) return; // unmeasurable/ring-exhausted: stay, retry on next roster change
-        if (!isMover) return; // veteran stands — the newcomer places itself (BUG-QA-963-1)
+        if (!isMover) { spawnNearPlacedRef.current = true; return; } // designated stander: verdict recorded, never teleports (BUG-QA-19-1)
         spawnNearPlacedRef.current = true;
         if (!fightersRef.current[localKey]?.alive) return;
         const live = tankRef.current;
@@ -686,10 +694,17 @@ export function GameScene({ playerName }: GameSceneProps) {
   // E2E/diagnostic surface (same class as the sandbox probe): the
   // join-time placement verdict, null until the leg completes.
   useEffect(() => {
-    const w = window as unknown as { __tank2tankSpawnNear?: () => SpawnNearResult | null };
+    const w = window as unknown as {
+      __tank2tankSpawnNear?: () => SpawnNearResult | null;
+      __tank2tankRemotePrune?: () => { peerId: string; removed: boolean; reason: string; silentMs: number }[];
+    };
     w.__tank2tankSpawnNear = () => spawnNearResultRef.current;
-    return () => { delete w.__tank2tankSpawnNear; };
-  }, []);
+    // BUG-QA-19-2 diagnostics (QA @19ce341): the newest prune verdicts
+    // with last-seen ages, so a cross-host hold can read WHY the
+    // losing leg dropped (or deferred) a roster entry.
+    w.__tank2tankRemotePrune = () => remoteWorld.lastPruneDecisions;
+    return () => { delete w.__tank2tankSpawnNear; delete w.__tank2tankRemotePrune; };
+  }, [remoteWorld]);
   // start/stop the libp2p node for the lifetime of the scene
   // (joinEpoch: Retry button restarts the client; unmount cancels)
   useEffect(() => {
@@ -702,7 +717,16 @@ export function GameScene({ playerName }: GameSceneProps) {
     });
     client.start().catch((e) => setNetStatus({ state: 'error', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0, error: String(e) }));
     const pruneId = window.setInterval(() => {
-      if (remoteWorld.prune() .length > 0) refreshRoster();
+      // BUG-QA-19-2: defer pruning a silent peer that still has
+      // transport-level live evidence (direct conn / mesh / topic
+      // subscriber) — the losing cross-host leg collapsed to
+      // relay-only transports and pruned a peer the reciprocal leg
+      // still held. Bounded by REMOTE_CONNECTED_GRACE_MS inside
+      // RemoteWorld; `bye` still removes immediately. The evidence
+      // call is synchronous and cheap (conn list + two set scans).
+      let connected: string[] = [];
+      try { connected = netRef.current?.connectedPlayerPeerIds() ?? []; } catch { connected = []; }
+      if (remoteWorld.prune(undefined, connected).length > 0) refreshRoster();
     }, REMOTE_PRUNE_INTERVAL_MS);
     return () => {
       window.clearInterval(pruneId);

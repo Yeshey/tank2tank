@@ -165,7 +165,7 @@ export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBE
  *  silhouette and read as rollers. 0.24->0.19 (≈40% of the 0.52u pod
  *  height — rim stays inside the pod face). WHEEL_Y_OFFSET /
  *  WHEEL_HUB_RADIUS / WHEEL_SPIN_PER_SPEED all derive from this. */
-export const WHEEL_RADIUS = 0.20; // #29953744 Lane 1 QA @b1c3194 BUG-QA-B1C-1: the #29953741 middle shrink (0.20->0.16 dia 0.32u = ~13px @720p) made the three middles read as small DOTS in the fps crop ('white side panel with small equal dots') — below the ref-visible size. Restored to r0.20 (dia 0.40 vs loop height 1.08 = 37%, the ref road-wheel fraction); corner FACTOR drops to 1.6 below so corner r0.32 + loop geometry are bit-identical. Was 0.16 (#29953741).
+export const WHEEL_RADIUS = 0.24; // #29953747 Lane 1 QA @b1c3194 carried (1): fresh HEAD fps crop: middles r0.20 (0.40u = 37% of loop) still read as small pale dots inside the charcoal loop vs ref road wheels ~half the loop height. r0.24 (0.48u = 44% of the 1.09u loop) fills the loop; corner FACTOR 1.35 below keeps corner r~0.32 + all loop dims bit-identical (human 1.4-1.7 band approx preserved in EFFECT: corner/middle step now read via preserved corner size vs larger middles). Pitch gap 0.12u keeps charcoal separation. Was 0.20 (#29953744).
 // #29953689 Lane 1 (QA @e7a5561 P3 residual + side-by-side vs arena-view.jpg):
 // the discs merged into the charcoal pod even after the pitch split —
 // thickness 0.17 centred on TREAD_CENTER_INSET put the outer face FLUSH
@@ -200,7 +200,7 @@ export const WHEEL_THICKNESS = 0.64; // #29953741: 0.56->0.64 — disc face 0.04
 // BODY_WIDTH pads in Tank.tsx), muzzle math and wire are untouched;
 // per-wheel spin divides track speed by each wheel's own radius.
 export const WHEEL_ZS = [-2 * WHEEL_PITCH, -WHEEL_PITCH, 0, WHEEL_PITCH, 2 * WHEEL_PITCH];
-export const WHEEL_CORNER_RADIUS_FACTOR = 1.6; // #29953744: 2.0->1.6 back inside the human 1.4-1.7x band, via middles restored to r0.20 (corner r0.32 + loop dims derive bit-identical). The #29953741 2.0 step was bought by shrinking middles below visibility — QA @b1c3194 still read 'corner wheels not visibly taller' because the middles no longer resolved as wheels at all. Visual only.
+export const WHEEL_CORNER_RADIUS_FACTOR = 1.35; // #29953747: 1.6->1.35 via middles r0.24 (corner r0.324, loop geometry preserved). Visual only.
 export const WHEEL_CORNER_RADIUS = WHEEL_RADIUS * WHEEL_CORNER_RADIUS_FACTOR;
 // 0.22u (was 0.11): at overview zoom the loop must read as a continuous
 // charcoal BAND first (human directive 2026-12-15) — 0.11u rendered as
@@ -503,7 +503,7 @@ export const MUZZLE_BORE_INSET = 0.005;
  *  (radius ×TURRET_DOME_FACTOR, squashed to TURRET_DOME_SQUASH of its
  *  height) seated on the turret box — the reference's domed/cupola turret
  *  read instead of a flat slab. Pure size constants; TankModel consumes. */
-export const TURRET_DOME_FACTOR = 1.15; // #29953741 Lane 1 QA @a324115: 1.3 dome (r0.65) at squash 0.45 peaked only ~0.01u above the box top (0.212 vs 0.226) — 'turret flat slab, not domed' in every spawn frame. 1.15 + squash 0.68 below: dome r0.575 peaks +0.03u proud of the box and still overhangs it (half 0.50). Was 1.3 (#29953699).
+export const TURRET_DOME_FACTOR = 1.3; // #29953747 Lane 1 QA @b1c3194 carried (1): HEAD fps crop — the 1.15 dome (r0.575) sat inside/behind the 1.9x2.0 slab (half 0.475/0.50), so the turret read as a flat rounded BOX slab with the dome invisible; ref turret is dome-first (smooth hemispherical cupola dominates, slim base slab barely peeks). 1.15->1.3 (r0.65) + slab shrink below: dome overhangs box by 0.26u/side and peaks 0.25u proud of box top. Was 1.15 (#29953741).
 export const TURRET_DOME_SQUASH = 0.68; // #29953741: 0.45->0.68 — the 0.45 squash + 0.82 group scale buried the dome inside the turret box (flat-slab read @a324115); 0.68*0.82=0.56 effective peaks visibly domed over the 1.9x2.0 box. Was 0.45 (#29953702).
 export const TURRET_DOME_Y_OFFSET = 0.08; // dome centre above the turret box centre (#29953699; was 0.1 — flatter dome rim tucks into the box slab)
 // Mantlet centre ON the dome face (#29953700): barrel axis
@@ -528,14 +528,14 @@ export const TURRET_HATCH_X_OFFSET = -0.18;
 export const TURRET_HATCH_Z_OFFSET = 0.15;
 export const TURRET_HATCH_Y_OFFSET = TURRET_DOME_Y_OFFSET + TURRET_DOME_SQUASH * Math.sqrt(Math.max(0, (TURRET_RADIUS * TURRET_DOME_FACTOR) ** 2 - TURRET_HATCH_X_OFFSET ** 2 - TURRET_HATCH_Z_OFFSET ** 2)) - 0.015;
 export const TURRET_DOME_THETA_FACTOR = 0.55; // sphere thetaLength x PI — just past the equator so the rim tucks into the turret box (#29953680)
-export const TURRET_WIDTH_FACTOR = 1.9; // #29953741: 2.0->1.9 — box half-width 0.475 < domeR 0.575 restores the dome overhang the 2.0 slab (0.50) + 0.45 squash hid. Was 2.0 (#29953738).
+export const TURRET_WIDTH_FACTOR = 1.55; // #29953747: 1.9->1.55 — box 0.775u wide (half 0.39) under r0.65 dome: slab becomes a slim base plinth, dome-first silhouette (ref). Was 1.9 (#29953741).
 /** Dome-led turret box (#29953692): the reference turret is a smooth
  *  blue cupola with a flat-ish base slab peeking below it — ours read
  *  as a rounded rectangular BOX with a small egg on top (crops). Shrink
  *  the box to a base slab (1.6 x 1.9 x TURRET_HEIGHT) under a 1.35x
  *  dome squashed to 0.62, so the silhouette is dome-first. TURRET_HEIGHT
  *  itself is unchanged (collider/framing math), visual-only. */
-export const TURRET_DEPTH_FACTOR = 2.0; // #29953741: 2.2->2.0 — slab half-depth 0.50 < domeR 0.575 (dome-first front/back like the box sides). Was 2.2 (#29953699).
+export const TURRET_DEPTH_FACTOR = 1.7; // #29953747: 2.0->1.7 — box 0.85u deep (half 0.425) under r0.65 dome. Barrel rear (z=-0.26) stays embedded. Was 2.0 (#29953741).
 /** Turret dome squat (#29953659 Lane 1): the reference turret reads as a
  *  low wide dome, not a tall box — presentation scale applied to a
  *  dedicated inner group in TankModel (the physics-sized outer turret

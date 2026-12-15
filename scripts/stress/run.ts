@@ -304,6 +304,8 @@ async function main() {
   const firstPeerSamples: number[] = [];
   let joinsCompleted = 0;
   const perWorkerMetrics: { cpuPercent: number; eventLoopLagP95Ms: number }[] = [];
+  // #29953784 profiler: per-shard phase splits (additive, below).
+  const workerProfiles: Record<number, { rampCpuPercent?: number | null; rampLagP95Ms?: number | null; holdCpuPercent?: number | null; holdLagP95Ms?: number | null; rampWallMs?: number | null; holdWallMs?: number | null; msgDiscovery?: number; msgGameplay?: number; msgOther?: number; pubGame?: number; pubBeaconDiscovery?: number; pubBeaconShard?: number }> = {};
   const reportedDone: boolean[] = [];
 
   // #29953778: pubsub/spatial hold must outlive the serial-start window
@@ -384,6 +386,10 @@ async function main() {
             } else if (m.type === 'worker-done') {
               reportedDone[w] = true;
               perWorkerMetrics.push({ cpuPercent: m.cpuPercent ?? 0, eventLoopLagP95Ms: m.lagP95Ms ?? 0 });
+              // #29953784 profiler (additive): stash the shard split;
+              // validity above still reads ONLY cpuPercent/lagP95Ms.
+              const pr = (m as { profile?: Record<string, unknown> }).profile;
+              if (pr && typeof pr === 'object') workerProfiles[w] = pr as never;
             }
           }
         });
@@ -529,6 +535,17 @@ async function main() {
               subsShardMean: Math.round((peerStats.reduce((a, p) => a + (p.subsMine ?? 0), 0) / peerStats.length) * 10) / 10,
               preBarrierDeferredMean: Math.round((peerStats.reduce((a, p) => a + (p.preBarrierDeferred ?? 0), 0) / peerStats.length) * 10) / 10,
             } : undefined,
+            // #29953784 profiler (additive): phase CPU/lag split + topic
+            // buckets, aggregated per peer. Null means no barrier ran
+            // (honest absence), never a fabricated zero.
+            profile: (() => {
+              const arr = Object.values(workerProfiles);
+              if (arr.length === 0) return undefined;
+              const mean = (k: 'rampCpuPercent' | 'holdCpuPercent' | 'rampWallMs' | 'holdWallMs') => { const v = arr.map((x) => x[k]).filter((n): n is number => typeof n === 'number' && Number.isFinite(n)); return v.length ? Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 10) / 10 : null; };
+              const max = (k: 'rampLagP95Ms' | 'holdLagP95Ms') => { const v = arr.map((x) => x[k]).filter((n): n is number => typeof n === 'number' && Number.isFinite(n)); return v.length ? Math.max(...v) : null; };
+              const perPeer = (k: 'msgDiscovery' | 'msgGameplay' | 'msgOther' | 'pubGame' | 'pubBeaconDiscovery' | 'pubBeaconShard') => Math.round((arr.reduce((a, x) => a + (x[k] ?? 0), 0) / Math.max(1, targetPeers)) * 10) / 10;
+              return { rampCpuPercentMean: mean('rampCpuPercent'), rampLagP95MsMax: max('rampLagP95Ms'), holdCpuPercentMean: mean('holdCpuPercent'), holdLagP95MsMax: max('holdLagP95Ms'), rampWallMsMean: mean('rampWallMs'), holdWallMsMean: mean('holdWallMs'), msgDiscoveryPerPeer: perPeer('msgDiscovery'), msgGameplayPerPeer: perPeer('msgGameplay'), msgOtherPerPeer: perPeer('msgOther'), pubGamePerPeer: perPeer('pubGame'), pubBeaconDiscoveryPerPeer: perPeer('pubBeaconDiscovery'), pubBeaconShardPerPeer: perPeer('pubBeaconShard') };
+            })(),
             relayPeak: peak
               ? {
                   connections: peak.connections,

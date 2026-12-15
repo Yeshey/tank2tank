@@ -132,6 +132,48 @@ export function decodeSpatialBeacon(data: Uint8Array | undefined): { shardX: num
   return { shardX: dv.getInt16(1, false), shardZ: dv.getInt16(3, false) };
 }
 
+/**
+ * Lane-0 #29953784 (S2 gate attempt #9, PROFILE slice): WHICH leg
+ * saturates a worker during spatial convergence? Attempts #7/#8
+ * showed 12-peer workers at 85-99% CPU with lag p95 0.25-4.3s even
+ * after pre-barrier dial deferral provably fired — but every policy
+ * change before this was aimed by guess. This profiler splits the
+ * process CPU into ramp (start→barrier-open) vs hold (open→done)
+ * and counts received messages by bucket (discovery topic vs
+ * gameplay topics vs other) + our own publishes, so the next policy
+ * change targets a MEASURED leg. Additive diagnostics only: the
+ * validity gate (report.ts) is untouched and no peer behaviour
+ * changes. Pure helpers below are unit-pinned (profile.test.ts).
+ */
+export type MessageBucket = 'discovery' | 'gameplay' | 'other';
+export function messageBucket(topic: string, isDiscoveryTopic: boolean, isGameplayTopic: boolean): MessageBucket {
+  if (isDiscoveryTopic) return 'discovery';
+  return isGameplayTopic ? 'gameplay' : 'other';
+}
+export interface PhaseAccum { cpuMicros: number; wallMs: number }
+export function phaseCpuPercent(p: PhaseAccum): number {
+  if (!Number.isFinite(p.cpuMicros) || !Number.isFinite(p.wallMs) || p.wallMs <= 0 || p.cpuMicros < 0) return 0;
+  return Math.round((p.cpuMicros / 1000 / p.wallMs) * 100 * 10) / 10;
+}
+// Process-wide profiler state (one worker process = one shard).
+let rampCpuUs = 0; let rampWallMs = 0; let rampLagP95Ms: number | null = null;
+let phaseCpuT0 = process.cpuUsage(); let phaseWallT0 = Date.now();
+let profileClosed = false;
+const msgCounts: Record<MessageBucket, number> = { discovery: 0, gameplay: 0, other: 0 };
+const pubCounts = { game: 0, beaconDiscovery: 0, beaconShard: 0 };
+function closeRampPhase(): void {
+  if (profileClosed) return; profileClosed = true;
+  const now = Date.now(); const c = process.cpuUsage(phaseCpuT0);
+  rampCpuUs = c.user + c.system; rampWallMs = Math.max(1, now - phaseWallT0);
+  rampLagP95Ms = Math.round((lag.percentile(95) / 1e6) * 10) / 10;
+  lag.reset();
+  phaseCpuT0 = process.cpuUsage(); phaseWallT0 = now;
+}
+function holdPhase(): PhaseAccum {
+  const c = process.cpuUsage(phaseCpuT0);
+  return { cpuMicros: c.user + c.system, wallMs: Math.max(1, Date.now() - phaseWallT0) };
+}
+
 const cfg = JSON.parse(process.env.STRESS_WORKER_JSON ?? '{}') as WorkerCfg;
 const send = (m: unknown) => process.stdout.write(`${JSON.stringify(m)}\n`);
 
@@ -288,7 +330,18 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
     // 10000ms. Spatial peers are STATIONARY for the whole run; mesh
     // formation is beacon-driven (see spatialShouldDial). The pubsub
     // profile keeps the product 2s shape the gate measures.
-    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: discoveryTopicsFor(GAME_TOPIC), interval: profile === 'spatial' ? 10_000 : 2000 })] : [],
+    // #29953784 (S2 attempt #9, profile-driven): the spatial profile
+    // broadcasts discovery ONLY on DISCOVERY_TOPIC — NOT on GAME_TOPIC.
+    // Every spatial peer subscribes to DISCOVERY_TOPIC (its beacon leg)
+    // but gameplay rides the shard topics, so a game-topic discovery
+    // broadcast is heard by NOBODY yet still meshed/forwarded by every
+    // node subscribed to GAME_TOPIC (all 120 here: each subscribes to
+    // it before shards). Profiled cost (s2-spatial120-29953784):
+    // 1460 discovery msgs/peer received vs 119 gameplay, hold CPU 87%,
+    // hold lag p95 2674ms — the control-plane flood the product avoids
+    // because browsers dial on state receipt, not on game-topic
+    // discovery broadcasts. Pubsub profile keeps the product shape.
+    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: profile === 'spatial' ? [DISCOVERY_TOPIC] : discoveryTopicsFor(GAME_TOPIC), interval: profile === 'spatial' ? 10_000 : 2000 })] : [],
     services,
   });
   let firstPeerMs: number | null = null;
@@ -644,6 +697,10 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
     ps.addEventListener('message', (evt) => {
       const topic = evt.detail?.topic ?? '';
       const d = evt.detail?.data;
+      // #29953784 profiler: every received message lands in exactly one
+      // bucket — discovery-topic volume is what separates "control-plane
+      // flood" from "gameplay mesh fan-out" in the CPU split.
+      msgCounts[messageBucket(topic, topic === DISCOVERY_TOPIC, gameplayTopics.has(topic))]++; 
       // #29953780 spatial beacon leg (attempt #5): beacons ALSO ride the
       // global DISCOVERY_TOPIC, which is NOT a gameplay topic — handle
       // them BEFORE the gameplay gate so positions are learned via the
@@ -736,6 +793,7 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
       const payload = new Uint8Array(180); // ~12Hz state-sized message
       payload[0] = index & 0xff;
       const topic = profile === 'spatial' ? spatialTopicFor(pos.x, pos.z) : GAME_TOPIC;
+      pubCounts.game++;
       void Promise.resolve(pubsub.publish(topic, payload)).catch(() => undefined);
     }, Math.round(1000 / cfg.publishHz));
     if (phaseMs > 0) { /* first tick lands on the plain interval; phase spreads steady-state alignment across starts */ }
@@ -751,6 +809,7 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
     if (profile === 'spatial') {
       beaconIv = setInterval(() => {
         const bc = encodeSpatialBeacon(Math.floor(pos.x / SPATIAL_SHARD_WORLD), Math.floor(pos.z / SPATIAL_SHARD_WORLD));
+        pubCounts.beaconShard++; pubCounts.beaconDiscovery++;
         void Promise.resolve(pubsub.publish(spatialTopicFor(pos.x, pos.z), bc)).catch(() => undefined);
         void Promise.resolve(pubsub.publish(DISCOVERY_TOPIC, bc)).catch(() => undefined);
       }, 1000);
@@ -815,6 +874,11 @@ async function main() {
     // waits; the hold runs from the open. Failed peers never arrive —
     // the 180s fail-open timeout releases the survivors.
     const barrier = cfg.startBarrier === true ? createStartBarrier(cfg.peerCount) : null;
+    // #29953784 profiler: the ramp phase ends exactly at barrier-open
+    // (the post-barrier convergence the #29953783 read named). Without
+    // a barrier there is no ramp/hold split — closeRampPhase simply
+    // never fires and the report fields stay null (honest absence).
+    if (barrier) barrier.onOpen(() => closeRampPhase());
     for (const i of queue) {
       let started!: (ok: boolean) => void;
       const startedP = new Promise<boolean>((r) => { started = r; });
@@ -856,7 +920,17 @@ async function main() {
   const wallMs = Math.max(1, Date.now() - wallT0);
   const cpuPercent = Math.round((((cpu.user + cpu.system) / 1000) / wallMs) * 100 * 10) / 10;
   const lagP95Ms = Math.round((lag.percentile(95) / 1e6) * 10) / 10;
-  send({ type: 'worker-done', lagP95Ms, lagMeanMs: Math.round(lag.mean / 1e6), cpuPercent });
+  // #29953784 profiler fields (additive): ramp-vs-hold CPU split +
+  // hold-phase lag + per-bucket message/publish counts for the shard.
+  // gate logic in the parent reads ONLY cpuPercent/lagP95Ms (whole-run).
+  const hold = profileClosed ? holdPhase() : null;
+  send({ type: 'worker-done', lagP95Ms, lagMeanMs: Math.round(lag.mean / 1e6), cpuPercent,
+    profile: { rampCpuPercent: profileClosed ? phaseCpuPercent({ cpuMicros: rampCpuUs, wallMs: rampWallMs }) : null,
+      rampWallMs: profileClosed ? rampWallMs : null, rampLagP95Ms,
+      holdCpuPercent: hold ? phaseCpuPercent(hold) : null, holdWallMs: hold ? hold.wallMs : null,
+      holdLagP95Ms: profileClosed ? Math.round((lag.percentile(95) / 1e6) * 10) / 10 : null,
+      msgDiscovery: msgCounts.discovery, msgGameplay: msgCounts.gameplay, msgOther: msgCounts.other,
+      pubGame: pubCounts.game, pubBeaconDiscovery: pubCounts.beaconDiscovery, pubBeaconShard: pubCounts.beaconShard } });
   lag.disable();
 }
 

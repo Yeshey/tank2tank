@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "runId": "s2-spatial120-29953784b",
+  "seed": 42,
+  "scenario": "ramp",
+  "mode": "relay-gossipsub-scale",
+  "startedAt": "2026-12-15T22:00:01.270Z",
+  "durationMs": 45749,
+  "valid": false,
+  "invalidReasons": [
+    "worker 0 event-loop lag p95 658ms > 100ms (generator-bound)",
+    "worker 1 event-loop lag p95 253.5ms > 100ms (generator-bound)",
+    "worker 2 event-loop lag p95 2241.9ms > 100ms (generator-bound)",
+    "worker 3 event-loop lag p95 2608.9ms > 100ms (generator-bound)",
+    "worker 4 event-loop lag p95 2183.1ms > 100ms (generator-bound)",
+    "worker 5 event-loop lag p95 1412.4ms > 100ms (generator-bound)",
+    "worker 6 event-loop lag p95 2984.2ms > 100ms (generator-bound)",
+    "worker 7 event-loop lag p95 2214.6ms > 100ms (generator-bound)",
+    "worker 8 event-loop lag p95 2525ms > 100ms (generator-bound)",
+    "worker 9 event-loop lag p95 3410ms > 100ms (generator-bound)"
+  ],
+  "generator": {
+    "cpuPercent": 77,
+    "eventLoopLagP95Ms": 3410,
+    "workers": 10
+  },
+  "relay": {
+    "relayPeerId": "12D3KooWL258VWuJ6XnQYAQWh46uyCBEDoR5SQ54CDGhrYqvKsB2",
+    "cpuPercent": 0,
+    "rssBytes": 37445632,
+    "openFds": 128,
+    "fdLimit": 65535,
+    "connsInbound": 120,
+    "reservations": 120,
+    "reservationDenials": 0,
+    "noResourcesDenials": 0,
+    "mbpsIn": 0,
+    "mbpsOut": 0,
+    "gameplayBytes": 0,
+    "peak": {
+      "connections": 120,
+      "inbound": 120,
+      "openFds": 128,
+      "fdPercent": 0.2,
+      "cpuPercent": 0,
+      "rssBytes": 37445632,
+      "reservations": 1
+    },
+    "end": {
+      "connections": 21,
+      "inbound": 21,
+      "openFds": 30,
+      "reservations": 1
+    }
+  },
+  "targetPeers": 120,
+  "achievedPeers": 120,
+  "joinsAttempted": 120,
+  "joinsCompleted": 120,
+  "timeToFirstPeerMs": {
+    "p50": null,
+    "p95": null
+  },
+  "timeToDirectMs": {
+    "p50": null,
+    "p95": null
+  },
+  "directUpgradeRate": 0,
+  "frameP95Ms": null,
+  "perClientDownstreamKBs": 0.5,
+  "failures": {
+    "dialTimeout": 0,
+    "dialRefused": 0,
+    "reservationDenied": 0,
+    "noResources": 0,
+    "noiseHandshake": 0,
+    "yamuxReset": 0,
+    "other": 0
+  },
+  "profile": "spatial",
+  "s2": {
+    "measuredDownstreamKBs": 0.5,
+    "isolatedPeers": 18,
+    "gate": "FAIL at 120 peers (0.5KB/s/client, isolated=18, joins=120/120)",
+    "measuredContactPeers": 102,
+    "diag": {
+      "discEmitsMean": 105.3,
+      "dialAttemptsMean": 19.9,
+      "dialledMean": 7.1,
+      "dialOkMean": 4.4,
+      "dialFailMean": 13.2,
+      "beaconsLearnedMean": 115.9,
+      "openConnsMean": 4.8,
+      "subsGameMean": 3,
+      "subsShardMean": 9.1,
+      "preBarrierDeferredMean": 43.7
+    },
+    "profile": {
+      "rampCpuPercentMean": 87.7,
+      "rampLagP95MsMax": 77.5,
+      "holdCpuPercentMean": 76.7,
+      "holdLagP95MsMax": 3410,
+      "rampWallMsMean": 1009.2,
+      "holdWallMsMean": 39609.3,
+      "msgDiscoveryPerPeer": 1488.7,
+      "msgGameplayPerPeer": 142.9,
+      "msgOtherPerPeer": 0,
+      "pubGamePerPeer": 61.7,
+      "pubBeaconDiscoveryPerPeer": 18,
+      "pubBeaconShardPerPeer": 18
+    },
+    "relayPeak": {
+      "connections": 120,
+      "reservations": 1,
+      "openFds": 128,
+      "fdPercent": 0.2,
+      "cpuPercent": 0,
+      "rssMiB": 35.7
+    }
+  }
+}

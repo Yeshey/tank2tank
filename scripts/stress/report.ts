@@ -148,6 +148,26 @@ export interface StressReport {
        *  pre-#29953783 reports). */
       preBarrierDeferredMean?: number;
     };
+    /** #29953784 (S2 attempt #9 profile slice, additive): per-worker
+     *  profiler split — ramp (start→barrier-open) vs hold CPU/lag and
+     *  messages received/published by bucket (discovery topic vs
+     *  gameplay). Names WHICH leg saturates a worker during spatial
+     *  convergence; never feeds the validity/gate rules. Absent on
+     *  reserve runs and pre-#29953784 reports. */
+    profile?: {
+      rampCpuPercentMean: number | null;
+      rampLagP95MsMax: number | null;
+      holdCpuPercentMean: number | null;
+      holdLagP95MsMax: number | null;
+      rampWallMsMean: number | null;
+      holdWallMsMean: number | null;
+      msgDiscoveryPerPeer: number;
+      msgGameplayPerPeer: number;
+      msgOtherPerPeer: number;
+      pubGamePerPeer: number;
+      pubBeaconDiscoveryPerPeer: number;
+      pubBeaconShardPerPeer: number;
+    };
   };
 }
 

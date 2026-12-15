@@ -1533,16 +1533,19 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // Maze walls: deterministic generator in src/lib/maze.ts (legacy random-wall
 // constants removed)
 // =====================================================================
-// Pale studio grey (#29953670 Lane 1, side-by-side vs arena-view.jpg):
-// the reference walls are LIGHT grey slabs — top faces near-white, sides
-// a step darker — separated from the white floor by their soft cast
-// shadows, NOT by a dark fill. The darker #8b95a3 read as heavy mid-grey
-// bars in the latest screenshot. #a9b2bd sits back at the reference
-// lightness while staying clearly below the #c9d1db grid lines (contrast
-// pinned by unit test; the sun-lit top face reads paler still). Earlier
-// pale-wash QA (@ca83ceb/#d9dde2) was at the old tight camera; at the
-// shipped 45° overview the reference proportion is the pale slab.
-export const WALL_COLOR = '#a9b2bd';
+// Pale studio grey (#29953670/#29953677 Lane 1, side-by-side vs
+// arena-view.jpg): the reference walls are LIGHT grey slabs — top faces
+// near-white, sides a step darker — separated from the white floor by
+// their soft cast shadows, NOT by a dark fill. The darker #8b95a3 read
+// as heavy mid-grey bars; #a9b2bd (prior slice) still rendered as
+// distinctly blue-grey slabs in the RTX 2060 fps-probe frame while the
+// reference slabs are near-white pale neutral grey. #bcc5cf moves to
+// that reference lightness (sun-lit top face reads whiter still) while
+// staying clearly below the #c9d1db grid lines and >=0.20 below white
+// (contrast pinned by unit test, so a silent regress dark is caught).
+// Earlier pale-wash QA (@ca83ceb/#d9dde2) was at the old tight camera;
+// at the shipped 45° overview the reference proportion is the pale slab.
+export const WALL_COLOR = '#bcc5cf';
 
 /** Footprint corner radius of maze walls (world units). Side-by-side vs
  *  `docs/reference/arena-view.jpg` (#29953670 follow-up, Lane 1): the

@@ -1,0 +1,96 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  PIN_BANNED_PATTERNS,
+  PIN_REQUIRED_MARKERS,
+  pinAssetNames,
+  verifyPinChunks,
+  verifyPinHtml,
+} from './pinVerify';
+
+// QA BUG-38 (@e216088): the advertised CID chunk PREDATED the BUG-37
+// fade fix while bootstrap.json claimed the fixed commit — nothing in
+// the pipeline inspected the pinned bytes. These pins define the
+// publish-gate marker contract (pure classifier + the shell twin in
+// scripts/verify-pin.mjs that pin.sh runs).
+
+const GOOD_CHUNK = [
+  'const k = "tank2tank-instanced-fade-v1";',
+  's.replace("#include <color_fragment>", "#include <color_fragment>\\n\\tdiffuseColor.a *= vFade;");',
+].join('\n');
+
+// The exact pre-fix shape QA harvested from the stale pinned chunk.
+const STALE_CHUNK = [
+  'frag.replace("void main() {", "void main() { diffuseColor.a *= vFade;");',
+].join('\n');
+
+describe('pinVerify marker contract (BUG-38 publish gate)', () => {
+  it('required markers name the current-fix fade shape', () => {
+    expect(PIN_REQUIRED_MARKERS).toContain('tank2tank-instanced-fade-v1');
+    expect(PIN_REQUIRED_MARKERS).toContain('#include <color_fragment>');
+    expect(PIN_REQUIRED_MARKERS).toContain('diffuseColor.a *=');
+  });
+
+  it('accepts a chunk carrying the fix (no failures)', () => {
+    expect(verifyPinChunks([{ name: 'index-x.js', text: GOOD_CHUNK }])).toEqual([]);
+  });
+
+  it('refuses the stale pre-fix chunk: banned anchor + every missing marker named', () => {
+    const failures = verifyPinChunks([{ name: 'index-x.js', text: STALE_CHUNK }]);
+    expect(failures.length).toBe(PIN_REQUIRED_MARKERS.length + 1);
+    expect(failures.some((f) => f.includes('tank2tank-instanced-fade-v1'))).toBe(true);
+    expect(failures.some((f) => f.includes('index-x.js'))).toBe(true);
+  });
+
+  it('refuses empty / markerless chunks (fail-closed, never fail-open)', () => {
+    expect(verifyPinChunks([]).length).toBeGreaterThan(0);
+    expect(verifyPinChunks([{ name: 'a.js', text: 'console.log(1)' }]).length).toBe(PIN_REQUIRED_MARKERS.length);
+  });
+
+  it('does not false-positive on legit three.js GLSL: bare void main() in template strings is fine', () => {
+    // Bundles contain `void main() {` in GLSL sources — only the
+    // diffuseColor.a-at-function-head injection shape is banned.
+    const glsl = 'const g = `void main() { gl_FragColor = vec4(1.0); }`;';
+    const failures = verifyPinChunks([{ name: 'three.js', text: `${glsl}\n${GOOD_CHUNK}` }]);
+    expect(failures).toEqual([]);
+  });
+
+  it('does not false-positive on REAL three.js fragment heads: vec4 diffuseColor declaration is legit', () => {
+    // Verified live this run against the built vendor-three chunk:
+    // every three.js fragment main starts `void main() {\n\tvec4
+    // diffuseColor = vec4( 1.0 );` — a bare-`diffuseColor` ban
+    // refused the real publish (first verify-pin run on HEAD dist).
+    const realHead = 'void main() {\n\tvec4 diffuseColor = vec4( 1.0 );\n\t#include <clipping_planes_fragment>';
+    const failures = verifyPinChunks([{ name: 'vendor-three.js', text: `${realHead}\n${GOOD_CHUNK}` }]);
+    expect(failures).toEqual([]);
+  });
+
+  it('pinAssetNames: .js refs only, ./ normalised, css/other ignored', () => {
+    const html = '<script type="module" crossorigin src="./assets/index-AbC.js"></script><link rel="stylesheet" href="./assets/index-x.css"><link rel="modulepreload" href="./assets/vendor-y.js">';
+    expect(pinAssetNames(html)).toEqual(['assets/index-AbC.js', 'assets/vendor-y.js']);
+    expect(pinAssetNames('<p>none</p>')).toEqual([]);
+  });
+
+  it('verifyPinHtml: missing chunk supply and no-assets both refuse', () => {
+    const html = '<script src="./assets/index-AbC.js"></script>';
+    expect(verifyPinHtml(html, {}).some((f) => f.includes('not supplied'))).toBe(true);
+    expect(verifyPinHtml('<p>x</p>', {}).length).toBeGreaterThan(0);
+    expect(verifyPinHtml(html, { 'assets/index-AbC.js': GOOD_CHUNK })).toEqual([]);
+  });
+
+  it('shell twin scripts/verify-pin.mjs carries the identical marker lists (no drift)', () => {
+    const mjs = readFileSync(resolve(process.cwd(), 'scripts/verify-pin.mjs'), 'utf8');
+    for (const marker of PIN_REQUIRED_MARKERS) expect(mjs).toContain(marker);
+    for (const pattern of PIN_BANNED_PATTERNS) expect(mjs).toContain(pattern.source);
+    expect(mjs).toContain('#include <color_fragment>');
+  });
+
+  it('pin.sh wires the gate: pre-pin local verify + post-pin gateway verify', () => {
+    const sh = readFileSync(resolve(process.cwd(), 'scripts/pin.sh'), 'utf8');
+    expect(sh).toContain('verify-pin.mjs');
+    expect(sh).toContain('--gateway');
+    // pre-pin gate must sit BEFORE the ipfs add (fail before publish)
+    expect(sh.indexOf('verify-pin.mjs')).toBeLessThan(sh.indexOf('ipfs --api'));
+  });
+});

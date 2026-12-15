@@ -15,6 +15,15 @@
 # dirty-on-build-inputs tree (or a dist/ older than the newest input),
 # so a CID always names the committed tree that produced it.
 # Override (deliberate dirty pin, e.g. local experiment): PIN_ALLOW_DIRTY=1.
+#
+# QA BUG-38 (@e216088) PUBLISH GATE: the advertised CID once pointed at a
+# chunk PREDATING the BUG-37 fade fix while bootstrap.json claimed the
+# fixed commit — nothing inspected the pinned bytes. pin.sh now runs
+# scripts/verify-pin.mjs (src/lib/pinVerify.ts marker contract) on the
+# local dist BEFORE `ipfs add` (stale/hookless chunk refuses loudly) and,
+# when IPFS_GATEWAY is set, again on the PINNED gateway copy after pinning
+# (proves the bytes players receive carry the fix). PIN_SKIP_VERIFY=1 is
+# the deliberate-experiment override (never for a real publish).
 set -eu
 DIR="${1:-dist}"
 API="${IPFS_API:-/dns4/127.0.0.1/tcp/5001}"   # multiaddr form for `ipfs --api`
@@ -46,8 +55,19 @@ if [ -z "${PIN_ALLOW_DIRTY:-}" ]; then
     fi
   fi
 fi
+# BUG-38 pre-pin gate: refuse to publish a chunk without the current-fix
+# markers (or with the banned pre-fix anchor) — BEFORE anything is pinned.
+if [ -z "${PIN_SKIP_VERIFY:-}" ]; then
+  node "$(dirname "$0")/verify-pin.mjs" "$DIR"
+fi
 CID=$(ipfs --api "$API" add -r -q --cid-version=1 --quieter "$DIR" | tail -1)
 ipfs --api "$API" pin add --progress=false "$CID" >/dev/null
 ipfs --api "$API" pin ls --type=recursive >/dev/null
+# BUG-38 post-pin gate: verify the PINNED bytes through the gateway when
+# one is configured (the dashboard/bootstrap publish step must not run
+# on a CID whose chunk fails this).
+if [ -n "${IPFS_GATEWAY:-}" ] && [ -z "${PIN_SKIP_VERIFY:-}" ]; then
+  node "$(dirname "$0")/verify-pin.mjs" --gateway "$IPFS_GATEWAY" "$CID"
+fi
 echo "pinned $DIR -> $CID"
 echo "$CID"

@@ -1775,8 +1775,19 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
     // juice-idle census) vs the reference tops ~240 / flanks 200-235 — the
     // albedo + WALL_ENVMAP_INTENSITY cut is pins' job now. Still paler than
     // the prior #a9b2bd blue-grey read and still below the grid lines.
-    expect(WALL_COLOR).toBe('#9fb0c0'); // #29953697 measured slab grey (two census-driven steps)
+    expect(WALL_COLOR).toBe('#a9b0b4'); // #29953697 measured slab grey (two census-driven steps)
     expect(wall).toBeGreaterThan(luminance('#8b95a3')); // #29953697: paler than the heavy #8b95a3 bars, darker than the clipped #bfc7d5
+    // #29953697 census (juice-idle vs arena-view.jpg, same-frame): ours wall
+    // median (220,222,227) B-R=+7 rendered but albedo B-R was +33 (#9fb0c0) —
+    // the blue cast is albedo-borne (warm sun washes it back out). NEUTRAL
+    // step: #a9b0b4 keeps the SAME 0.68 luminance (tops stay <250 un-clipped)
+    // at B-R=+11, in the ref wall band (~+8). NC: #9fb0c0 fails B-R pin.
+    const wc = WALL_COLOR.replace('#', '');
+    const wbr = parseInt(wc.slice(4, 6), 16) - parseInt(wc.slice(0, 2), 16); // raw sRGB channels (THREE.Color would give linear-space)
+    expect(wbr).toBeLessThanOrEqual(14);
+    expect(wbr).toBeGreaterThanOrEqual(4); // faint cool, not warm-grey
+    expect(wall).toBeGreaterThanOrEqual(luminance('#9fb0c0') - 0.02); // no darker than the clipped-step grey
+    expect(wall).toBeLessThanOrEqual(luminance('#9fb0c0') + 0.02); // ...and no paler (clip guard)
   });
 });
 
@@ -2079,7 +2090,8 @@ describe('chrome rgba() colours single-source (#29953638 Lane 1)', () => {
 
 describe('scene-clear/Hud-ink/touch-label colours single-source (#29953636 Lane 1)', () => {
   it('published literals are byte-identical to the retired private ones (zero visual change)', () => {
-    expect(SCENE_CLEAR_COLOR).toBe('#ffffff');
+    expect(SCENE_CLEAR_COLOR).toBe('#eef1f4'); // #29953697: ref fill census median (238,240,245) lum 0.94 — was '#ffffff' clipping 42% of floor pixels at 255 (NC: white fails lum pin below)
+    { const h = SCENE_CLEAR_COLOR.replace('#', ''); const r = parseInt(h.slice(0, 2), 16) / 255, g = parseInt(h.slice(2, 4), 16) / 255, b = parseInt(h.slice(4, 6), 16) / 255; const l = 0.2126 * r + 0.7152 * g + 0.0722 * b; expect(l).toBeGreaterThan(0.90); expect(l).toBeLessThan(0.97); expect((b - r) * 255).toBeLessThanOrEqual(10); } // fill sits in the ref 0.94 band, faintly cool, never clipped white (raw sRGB channels)
     expect(HUD_PILL_TEXT_COLOR).toBe('#2b3440');
     expect(HUD_HP_TRACK_COLOR).toBe('#e4e8ee');
     expect(HUD_RELOAD_TRACK_COLOR).toBe('#eef1f5');
@@ -2716,7 +2728,11 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // Line colour measured vs reference (arena-view.jpg floor crop): fill lum ~0.947,
     // line pixels ~0.67. Previous #c9d1db (lum 0.816) blended to gap 0.16 vs ref 0.24
     // and read near-white at overview; #a7b4c2 (lum ~0.70) restores the ref gap.
-    expect(GRID_COLOR).toBe(0xa7b4c2);
+    // #29953697 census: rendered line bucket median (170,179,191) B-R=+21 vs
+    // ref (163,171,178) B-R=+15 at the same luminance — albedo B-R was +27.
+    // #b9c0c6 keeps lum 0.70 (gap preserved) at B-R=+13. NC: #a7b4c2 fails.
+    expect(GRID_COLOR).toBe(0xb9c0c6);
+    { const br = ((GRID_COLOR >> 0 & 255) - (GRID_COLOR >> 16 & 255)); expect(br).toBeLessThanOrEqual(16); expect(br).toBeGreaterThanOrEqual(6); } // #29953697: ref line B-R ~+15 (was +27 blue cast)
     const r = (GRID_COLOR >> 16 & 255) / 255, g = (GRID_COLOR >> 8 & 255) / 255, b = (GRID_COLOR & 255) / 255;
     const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b; // sRGB-space, vs ref line 0.67 / fill 0.95
     expect(lum).toBeGreaterThan(0.62);

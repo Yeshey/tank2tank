@@ -45,12 +45,12 @@ relay daemon therefore locks **udp/4101 on BOTH IPv4 and IPv6** (OCI
 UDP 4101 ingress FINALIZED by human, see above) + **`127.0.0.1:4102` loopback
 behind Caddy TLS for WSS — 4102 deliberately has NO OCI ingress rule**.
 
-- ⚠️ **Known gap to close before prod:** the staging daemon currently
-  mounts only TCP+WS transports (`main.go`: "DefaultTransports' QUIC/
-  WebTransport/WebRTC need extra listeners + certhash handling the S1
-  gate does not measure"). Prod requires adding `webtransport.New` +
-  `webrtc.NewTransport` (pion) listeners on udp/4101 and re-running the
-  S1 gate against WT/WSS dial shapes. Tracked as prod-diff TODO #1.
+- Daemon transports **done in code (ship-freeze, this branch)**: WT +
+  WebRTC-Direct on udp/4101 (v4+v6) + WS loopback, persistent identity
+  (`STRESS_RELAY_IDENTITY`), prod caps as defaults — build + live-bind
+  verified (certhash addrs emitted, PeerID stable across restarts).
+  Remaining before prod: re-run the S1/load gate against WT/WSS dial
+  shapes on staging (TODO #1), then human approval to apply.
 
 ### 2. TLS: NO `libp2p.direct` AutoTLS dependency
 
@@ -105,22 +105,47 @@ behind Caddy TLS for WSS — 4102 deliberately has NO OCI ingress rule**.
   loopback :4102; certs rotate automatically (~6 days).
 
   **Empty-SNI / per-IP cert selection (browsers omit SNI on literal-IP
-  `wss://` URLs, RFC 6066):** Caddy selects the serving cert by SNI name
-  first, then falls back to the *default* certificate for the listen
-  address. With one vhost per literal IP as spec'd above
-  (`143.47.53.175` and the IPv6 literal as separate site blocks, each
-  with its own `shortlived` issuer block → per-IP cert), an empty-SNI
-  ClientHello arriving on :443 is served that address's site — i.e. the
-  cert whose SAN is the IP the client dialed, which is exactly what
-  browsers validate for `wss://<IP>/`. Belt-and-braces (do BOTH in prod):
-  (1) set the global `default_sni 143.47.53.175` so any empty-SNI hello
-  that matches no site still presents the IPv4 IP cert instead of
-  Caddy's internal placeholder; (2) keep the per-IP site blocks so
-  SNI-bearing and IP-literal connects each land on the right cert.
-  Verify post-deploy with `openssl s_client -connect 143.47.53.175:443
-  -noservername` (expect the LE shortlived IP cert, CN/SAN = the IP)
-  and the same against `[2603:…]:443` (IPv6 cert). NoClientAuth /
-  `on_demand` not needed; HTTP-01 on :80 must stay reachable for renewals.
+  `wss://` URLs, RFC 6066) — VERIFIED in certmagic source 2026-12-16:**
+  `getCertificateFromCache` (handshake.go) on empty SNI does, in order:
+  (1) **local-IP match first** — `localIPFromConn(hello.Conn)` →
+  `selectCert(hello, <local IP of the socket>)` — i.e. the cert whose
+  SAN is the IP the client actually dialed wins BEFORE any default;
+  (2) only if no IP cert matches does `DefaultServerName`
+  (`default_sni`) apply. **Therefore a global `default_sni
+  143.47.53.175` does NOT override IPv6 selection** — an IPv6-literal
+  client with empty SNI gets the IPv6 cert via step (1) regardless of
+  the global default. The earlier "belt-and-braces" framing was wrong
+  about ordering; corrected spec: keep per-IP site blocks (each with
+  its own `shortlived` issuer block → per-IP cert; `bind` per-IP if you
+  want hard separation), set `default_sni 143.47.53.175` ONLY as a
+  last-resort fallback for hellos matching nothing (it is unreachable
+  for correctly-dialed literal IPs), and **never** rely on it for IPv6.
+  Exact Caddyfile shape:
+
+  ```caddyfile
+  {
+      default_sni 143.47.53.175
+  }
+  143.47.53.175 {
+      bind 143.47.53.175
+      tls {
+          issuer acme { profile shortlived; disable_tlsalpn_challenge }
+      }
+      reverse_proxy 127.0.0.1:4102
+  }
+  [2603:c027:8700:c37e:0:531d:cd87:4b3f] {
+      bind 2603:c027:8700:c37e:0:531d:cd87:4b3f
+      tls {
+          issuer acme { profile shortlived; disable_tlsalpn_challenge }
+      }
+      reverse_proxy 127.0.0.1:4102
+  }
+  ```
+
+  Verify post-deploy: `openssl s_client -connect 143.47.53.175:443
+  -noservername` → LE shortlived cert SAN=`143.47.53.175`; same against
+  `[2603:c027:8700:c37e:0:531d:cd87:4b3f]:443` → SAN=the IPv6 literal.
+  HTTP-01 on :80 must stay reachable for renewals.
 
   **Client check
   (verified in installed sources 2026-12-15):** upstream
@@ -128,10 +153,11 @@ behind Caddy TLS for WSS — 4102 deliberately has NO OCI ingress rule**.
   `/ip4/<IP>/tcp/443/tls/ws` and `/ip6/<IP>/tcp/443/tls/ws` natively
   (`WebSocketsSecure` matcher includes the `/tls/ws` branch over
   `_IP_OR_DOMAIN|TCP|…`; no DNS requirement), and tank2tank's
-  `isBrowserDialableBootstrapAddr` admits both IP forms (only
-  `/ip4/…/webtransport/` is dropped). Lane 0 to add a unit pin for both
-  IP forms. A DNS-name variant remains possible later but is NOT the
-  prod default.
+  `isBrowserDialableBootstrapAddr` admits both IP forms. (Its old
+  blanket `/ip4/…/webtransport/` drop was scoped to Kubo's dead
+  udp/4001 in #29953789, so the relay's udp/4101 WT form passes too.)
+  Unit pins for all of these are in `netClient.test.ts`. A DNS-name
+  variant remains possible later but is NOT the prod default.
 
 ### 3. Identity: persistent PeerID under StateDirectory
 
@@ -142,8 +168,10 @@ behind Caddy TLS for WSS — 4102 deliberately has NO OCI ingress rule**.
   unit lesson: soft was 1024).
 - `libp2p.Identity(privKey)` option; PeerID then stable across restarts →
   the multiaddr baked into the three bootstrap sources never changes on
-  daemon restart. (Staging daemon today: ephemeral key per boot — prod
-  MUST wire the file; tracked as prod-diff TODO #2.)
+  daemon restart. **Implemented + live-verified in code (ship-freeze):**
+  `loadOrCreateIdentity` + `libp2p.Identity(...)`; PeerID identical
+  across two test boots, certhash addrs re-emitted every boot (see
+  `docs/DEPLOY_TONIGHT.md` step 2 — re-read after each deploy).
 
 ### 4. Concrete prod caps (replace staging MaxInt32)
 
@@ -151,7 +179,7 @@ Env/defaults for the prod unit (staging keep MaxInt32 — loopback shares
 one IP; every other environment must set these):
 
 ```ini
-STRESS_MAX_RESERVATIONS=2500
+STRESS_MAX_RESERVATIONS=3000     # daemon default now 3000 (was 2500 staging)
 STRESS_MAX_RES_PER_IP=128        # carrier-NAT egress sharing headroom
 STRESS_MAX_RES_PER_ASN=512
 STRESS_MAX_RES_PER_PEER=4        # (daemon default, keep)
@@ -165,8 +193,9 @@ LimitNOFILE=65535
 
 Rationale: per-IP 128 absorbs CGNAT/university egress clusters without
 letting one source squat the table; per-ASN 512 bounds a single network's
-share; total 2500 leaves headroom over the proven 2000 gate while FD/CPU
-stay in the measured envelope (FD 3.1% at 2000).
+share; total 3000 leaves headroom over the proven 2000 gate while FD/CPU
+stay in the measured envelope (FD 3.1% at 2000). These are now the
+DAEMON's built-in defaults too (staging overrides via env).
 
 ### 5. Client bootstrap (after daemon live + gate re-run on WT/WSS)
 
@@ -175,9 +204,11 @@ Add daemon multiaddrs to the three mirrored sources (`DEFAULT_BOOTSTRAP`,
 Kubo**, transports in browser-dial order:
 
 ```
-/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/…/p2p/<RELAY_ID>   (primary)
+/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/…/p2p/<RELAY_ID>   (primary, v4+certhash — admitted by the gate since #29953789)
 /ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/…/p2p/<RELAY_ID>
-/dns4/<relay-host>/tcp/443/wss/p2p/<RELAY_ID>                                  (UDP-blocked fallback; or /ip4/143.47.53.175/tcp/443/wss/… with shortlived cert)
+/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/…/p2p/<RELAY_ID>
+/ip4/143.47.53.175/tcp/443/tls/ws/p2p/<RELAY_ID>                              (UDP-blocked fallback; shortlived IP cert — no DNS name needed)
+/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/<RELAY_ID>
 ```
 
 (`<RELAY_ID>` + certhashes come from the daemon's first-boot `RELAY_READY`
@@ -201,11 +232,19 @@ networking.firewall.allowedTCPPorts = [ 8181 4001 4002 443 ];  # +443 Caddy WSS
 | `docs/stress/*`, `docs/cdn.md`, `public/_headers`, `.github/workflows/cdn-deploy.yml` | evidence + CDN prep |
 | *(prod, unapplied)* NixOS unit for daemon + Caddy vhost | specs in §§1–4 above |
 
-## Prod-diff TODOs before this can be applied
+## Prod-diff TODOs before this can be applied (updated ship-freeze)
 
-1. Daemon: add WebTransport + WebRTC-Direct transports on udp/4101; re-run S1 gate (WT + WSS shapes).
-2. Daemon: persistent identity file (`STRESS_RELAY_IDENTITY`) wiring.
-3. Human decisions: DNS name vs shortlived IP cert for Caddy; final `MaxReservations` sizing; WSS host name for bootstrap sources.
+- ~~Daemon WT/WebRTC-Direct transports + persistent identity~~ **DONE in
+  code** (this branch; build + live-bind + restart-stability verified).
+  Remaining: re-run S1 gate against WT/WSS dial shapes on staging.
+- ~~DNS name vs shortlived IP cert~~ **DECIDED: shortlived IP certs** (§2).
+- Still open: final `MaxReservations` sizing review at apply time;
+  QA PASS on exact `main` SHA + S2 gate (prod-apply gates, unchanged).
+
+1. ~~Daemon WT/WebRTC-Direct transports + persistent identity~~ DONE in
+   code (see above); re-run S1 gate (WT + WSS shapes) on staging.
+2. ~~DNS name vs shortlived IP cert~~ DECIDED: shortlived IP certs (§2).
+3. Final `MaxReservations` sizing review at apply time (default 3000).
 4. QA green on `main` + S2 gate pass (branch discipline: no prod merge before both).
 
 ## Rollback

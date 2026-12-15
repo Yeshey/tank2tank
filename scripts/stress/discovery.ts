@@ -66,7 +66,11 @@ export function dialAddrsFromDiscovery(
     if (!endpoint || endpoint !== relayId) continue;
     if (peerId === relayId) continue;
     if (relayHost && !a.startsWith(relayHost)) continue;
-    const bare = `${tail}/p2p-circuit`;
+    // `tail` may end `/p2p/<peerId>` (complete circuit form): the
+    // seed is the BARE relay circuit addr (strip the trailing peer
+    // segment) — worker dials BY ID and the queue appends it.
+    const stripped = tail.endsWith(`/p2p/${peerId}`) ? tail.slice(0, -(peerId.length + 5)) : tail;
+    const bare = `${stripped}/p2p-circuit`;
     if (!out.includes(bare)) out.push(bare);
   }
   return out;

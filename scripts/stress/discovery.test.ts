@@ -50,7 +50,8 @@ describe('dialAddrsFromDiscovery (S2 generator mesh leg)', () => {
 
   it('dedupes and preserves order; empty/garbage input -> []', () => {
     const a = `${RELAY}/p2p/${PEER}/p2p-circuit`;
-    expect(dialAddrsFromDiscovery(PEER, [a, a, 'garbage', ''], RELAY, SELF)).toEqual([a]);
+    // Complete form normalizes to the bare seed (queue appends /p2p/<id>).
+    expect(dialAddrsFromDiscovery(PEER, [a, a, 'garbage', ''], RELAY, SELF)).toEqual([`${RELAY}/p2p-circuit`]);
     expect(dialAddrsFromDiscovery('', [a], RELAY, SELF)).toEqual([]);
     expect(dialAddrsFromDiscovery(PEER, [], RELAY, SELF)).toEqual([]);
   });

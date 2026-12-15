@@ -27,12 +27,13 @@ import { gossipsub } from '@libp2p/gossipsub';
 import { pubsubPeerDiscovery } from '@libp2p/pubsub-peer-discovery';
 import { circuitRelayTransport } from '@libp2p/circuit-relay-v2';
 import { multiaddr } from '@multiformats/multiaddr';
+import { peerIdFromString } from '@libp2p/peer-id';
 import { FaultTolerance } from '@libp2p/interface';
 // S2 (#29953770): the generator runs the PRODUCT mesh config (pinned
 // in netClient.GOSSIPSUB_OPTS) so the gate measures what players run.
 // The spatial helpers are pure (no browser deps) — importing them here
 // keeps generator sharding and product sharding bit-identical.
-import { GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor } from '../../src/lib/netClient';
+import { GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, discoveryTopicsFor, DISCOVERY_TOPIC } from '../../src/lib/netClient';
 import { dialAddrsFromDiscovery } from './discovery';
 
 interface WorkerCfg {
@@ -143,7 +144,10 @@ async function runPeer(index: number, rand: () => number) {
     // broadcasting on tank2tank/v1 deadlocks: the relay never joins
     // the game topic, so getSubscribers('tank2tank/v1') at every peer
     // stays 0 and _broadcast skips forever (s2-pubsub60-006/-007).
-    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ interval: 2000 })] : [],
+    // #29953772: broadcast on the PRODUCT discovery channel set
+    // (global discovery topic + game topic) — the global leg is what
+    // survives a relay that does not subscribe to tank2tank/v1.
+    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: discoveryTopicsFor('tank2tank/v1'), interval: 2000 } as Parameters<typeof pubsubPeerDiscovery>[0])] : [],
     services,
   });
   let firstPeerMs: number | null = null;
@@ -173,7 +177,9 @@ async function runPeer(index: number, rand: () => number) {
     diallingIds.add(discId);
     void (async () => {
       await node.peerStore.merge(info!.id!, { multiaddrs: addrs.map((s) => multiaddr(s)) }).catch(() => undefined);
-      await node.dial(discId).catch(() => undefined);
+      // dial() needs a PeerId object, not a string (getPeerAddress
+      // calls .getComponents on non-PeerId inputs — #29953772 probe).
+      await node.dial(peerIdFromString(discId)).catch(() => undefined);
     })()
       .then(() => { dialledIds.add(discId); })
       .catch(() => { dialledIds.add(discId); })
@@ -210,7 +216,7 @@ async function runPeer(index: number, rand: () => number) {
   if (pubsub) {
     node.addEventListener('peer:discovery', onPeer);
     pubsub.subscribe('tank2tank/v1');
-    pubsub.subscribe('_peer-discovery._p2p._pubsub');
+    pubsub.subscribe(DISCOVERY_TOPIC);
     if (profile === 'spatial') for (const t of spatialTopicsFor(pos.x, pos.z)) pubsub.subscribe(t);
     // S2 measurement: every received message counts distinct senders +
     // bytes (the gate's per-client downstream + partition signals).

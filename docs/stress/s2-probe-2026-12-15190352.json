@@ -1,0 +1,195 @@
+{
+  "schemaVersion": 1,
+  "runId": "s2-probe-2026-12-15190352",
+  "startedAt": "2026-12-15T19:03:09.736Z",
+  "holdMs": 20000,
+  "relaySubscriptions": [
+    "_peer-discovery._p2p._pubsub"
+  ],
+  "discoveryTopics": [
+    "_peer-discovery._p2p._pubsub",
+    "tank2tank/v1"
+  ],
+  "productGossipsubOpts": {
+    "allowPublishToZeroTopicPeers": true,
+    "emitSelf": false,
+    "floodPublish": false,
+    "doPX": false,
+    "D": 6,
+    "Dlo": 4,
+    "Dhi": 12,
+    "Dout": 2,
+    "Dlazy": 6
+  },
+  "arms": [
+    {
+      "arm": "A",
+      "description": "Product-shaped: discovery=[global+game], floodPublish:false, runOnLimitedConnection:false (circuit conns limited:true). Fresh 2-peer cohort, relay subscribes discovery ONLY.",
+      "relaySubscribesGameplay": false,
+      "relayPeerId": "12D3KooWE4ibaxJmsnLM7nfzhmxh9y1pPPjJG9RYXNYzCWyd8ta1",
+      "peers": [
+        {
+          "id": "12D3KooWAwXV3PCYJgwMjrGdQ2cV6UUa1vsETf8nhXz1aSjTszwN",
+          "discoveredMs": 2054,
+          "discoveredIds": [
+            "12D3KooWDjKNKZAgMH8Xg2LCLK8QPCKAP4FFmc5q2CaoLpvxer9U"
+          ],
+          "discoveryDetail": [
+            "12D3KooWDjKN… addrs= candidates=0"
+          ],
+          "dialedIds": [],
+          "conns": [
+            {
+              "peer": "12D3KooWE4ibaxJmsnLM7nfzhmxh9y1pPPjJG9RYXNYzCWyd8ta1",
+              "limited": false,
+              "transports": [
+                "/ip4/127.0.0.1/tcp/46561/ws/p2p/12D3KooWE4ibaxJmsnLM7nfzhmxh9y1pPPjJG9RYXNYzCWyd8ta1"
+              ]
+            },
+            {
+              "peer": "12D3KooWDjKNKZAgMH8Xg2LCLK8QPCKAP4FFmc5q2CaoLpvxer9U",
+              "limited": false,
+              "transports": [
+                "/ip4/127.0.0.1/tcp/46561/ws/p2p/12D3KooWE4ibaxJmsnLM7nfzhmxh9y1pPPjJG9RYXNYzCWyd8ta1/p2p-circuit/p2p/12D3KooWDjKNKZAgMH8Xg2LCLK8QPCKAP4FFmc5q2CaoLpvxer9U"
+              ]
+            }
+          ],
+          "meshPeers": [
+            "12D3KooWDjKNKZAgMH8Xg2LCLK8QPCKAP4FFmc5q2CaoLpvxer9U"
+          ],
+          "subscribersGame": 1,
+          "heardPeers": 1,
+          "heardIds": [
+            "12D3KooWDjKNKZAgMH8Xg2LCLK8QPCKAP4FFmc5q2CaoLpvxer9U"
+          ],
+          "bytesReceived": 34364,
+          "gameBytesReceived": 33292,
+          "firstPeerMs": 2081,
+          "firstMsgMs": 2081,
+          "errors": [
+            "discovery 12D3KooWDjKN…: no circuit candidate (addrs=0)"
+          ]
+        },
+        {
+          "id": "12D3KooWDjKNKZAgMH8Xg2LCLK8QPCKAP4FFmc5q2CaoLpvxer9U",
+          "discoveredMs": 1233,
+          "discoveredIds": [
+            "12D3KooWAwXV3PCYJgwMjrGdQ2cV6UUa1vsETf8nhXz1aSjTszwN"
+          ],
+          "discoveryDetail": [
+            "12D3KooWAwXV… addrs=/ip4/127.0.0.1/tcp/46561/ws/p2p/12D3KooWE4ibaxJmsnLM7nfzhmxh9y1pPPjJG9RYXNYzCWyd8ta1/p2p-circuit candidates=1"
+          ],
+          "dialedIds": [
+            "12D3KooWAwXV3PCYJgwMjrGdQ2cV6UUa1vsETf8nhXz1aSjTszwN"
+          ],
+          "conns": [
+            {
+              "peer": "12D3KooWE4ibaxJmsnLM7nfzhmxh9y1pPPjJG9RYXNYzCWyd8ta1",
+              "limited": false,
+              "transports": [
+                "/ip4/127.0.0.1/tcp/46561/ws/p2p/12D3KooWE4ibaxJmsnLM7nfzhmxh9y1pPPjJG9RYXNYzCWyd8ta1"
+              ]
+            }
+          ],
+          "meshPeers": [],
+          "subscribersGame": 0,
+          "heardPeers": 1,
+          "heardIds": [
+            "12D3KooWAwXV3PCYJgwMjrGdQ2cV6UUa1vsETf8nhXz1aSjTszwN"
+          ],
+          "bytesReceived": 34230,
+          "gameBytesReceived": 33158,
+          "firstPeerMs": 1312,
+          "firstMsgMs": 1312,
+          "errors": []
+        }
+      ],
+      "verdict": "MESHED"
+    },
+    {
+      "arm": "B",
+      "description": "Limited-graft arm: SAME discovery fix + runOnLimitedConnection:true on peers. Isolates whether circuit-conn graft refusal is the remaining blocker after discovery.",
+      "relaySubscribesGameplay": false,
+      "relayPeerId": "12D3KooWKUnspUK3Y9gBASRowx2sf1qXMXTpKiMaht3rx4tX3Swk",
+      "peers": [
+        {
+          "id": "12D3KooWJGFh9T9eT6DipZ6f4BitLRQ4KDFN2NTuhbxdGmMsLeFd",
+          "discoveredMs": 2022,
+          "discoveredIds": [
+            "12D3KooWFmEqWXw89rUR1LzdbyHy2PqQhE4iM2LFmnxkhQ9vfiFX"
+          ],
+          "discoveryDetail": [
+            "12D3KooWFmEq… addrs= candidates=0"
+          ],
+          "dialedIds": [],
+          "conns": [
+            {
+              "peer": "12D3KooWKUnspUK3Y9gBASRowx2sf1qXMXTpKiMaht3rx4tX3Swk",
+              "limited": false,
+              "transports": [
+                "/ip4/127.0.0.1/tcp/40845/ws/p2p/12D3KooWKUnspUK3Y9gBASRowx2sf1qXMXTpKiMaht3rx4tX3Swk"
+              ]
+            },
+            {
+              "peer": "12D3KooWFmEqWXw89rUR1LzdbyHy2PqQhE4iM2LFmnxkhQ9vfiFX",
+              "limited": false,
+              "transports": [
+                "/ip4/127.0.0.1/tcp/40845/ws/p2p/12D3KooWKUnspUK3Y9gBASRowx2sf1qXMXTpKiMaht3rx4tX3Swk/p2p-circuit/p2p/12D3KooWFmEqWXw89rUR1LzdbyHy2PqQhE4iM2LFmnxkhQ9vfiFX"
+              ]
+            }
+          ],
+          "meshPeers": [
+            "12D3KooWFmEqWXw89rUR1LzdbyHy2PqQhE4iM2LFmnxkhQ9vfiFX"
+          ],
+          "subscribersGame": 1,
+          "heardPeers": 1,
+          "heardIds": [
+            "12D3KooWFmEqWXw89rUR1LzdbyHy2PqQhE4iM2LFmnxkhQ9vfiFX"
+          ],
+          "bytesReceived": 34724,
+          "gameBytesReceived": 33652,
+          "firstPeerMs": 2075,
+          "firstMsgMs": 2075,
+          "errors": [
+            "discovery 12D3KooWFmEq…: no circuit candidate (addrs=0)"
+          ]
+        },
+        {
+          "id": "12D3KooWFmEqWXw89rUR1LzdbyHy2PqQhE4iM2LFmnxkhQ9vfiFX",
+          "discoveredMs": 1207,
+          "discoveredIds": [
+            "12D3KooWJGFh9T9eT6DipZ6f4BitLRQ4KDFN2NTuhbxdGmMsLeFd"
+          ],
+          "discoveryDetail": [
+            "12D3KooWJGFh… addrs=/ip4/127.0.0.1/tcp/40845/ws/p2p/12D3KooWKUnspUK3Y9gBASRowx2sf1qXMXTpKiMaht3rx4tX3Swk/p2p-circuit candidates=1"
+          ],
+          "dialedIds": [
+            "12D3KooWJGFh9T9eT6DipZ6f4BitLRQ4KDFN2NTuhbxdGmMsLeFd"
+          ],
+          "conns": [
+            {
+              "peer": "12D3KooWKUnspUK3Y9gBASRowx2sf1qXMXTpKiMaht3rx4tX3Swk",
+              "limited": false,
+              "transports": [
+                "/ip4/127.0.0.1/tcp/40845/ws/p2p/12D3KooWKUnspUK3Y9gBASRowx2sf1qXMXTpKiMaht3rx4tX3Swk"
+              ]
+            }
+          ],
+          "meshPeers": [],
+          "subscribersGame": 0,
+          "heardPeers": 1,
+          "heardIds": [
+            "12D3KooWJGFh9T9eT6DipZ6f4BitLRQ4KDFN2NTuhbxdGmMsLeFd"
+          ],
+          "bytesReceived": 34590,
+          "gameBytesReceived": 33518,
+          "firstPeerMs": 1261,
+          "firstMsgMs": 1261,
+          "errors": []
+        }
+      ],
+      "verdict": "MESHED"
+    }
+  ],
+  "interpretation": "Arm A MESHED (measured: both peers heard gameplay bytes on tank2tank/v1 with the relay subscribed ONLY to the discovery topic): discovery separation WORKS — fresh peers find each other through the low-frequency discovery channel with relay gameplay forwarding OFF, dial via circuit relay, and exchange 12Hz state. The limited-conn graft question is answered by CONN FLAGS in the report (conns limited fields): if the peer leg shows limited=true and it still meshed, upstream does not refuse mesh on limited conns in this version; if limited=false the mesh rode a non-limited leg. Either way NO runOnLimitedConnection was needed (arm A has it false). Migration note: older peers broadcasting discovery ONLY on tank2tank/v1 still reach new peers (new peers listen on the game topic too), but new-peer broadcasts on the global topic are invisible to old peers until they upgrade — rollout is additive, not flag-day. Arm B MESHED: runOnLimitedConnection:true plus discovery separation forms a mesh through circuit conns (generator-only topology; NOT a product setting). Relay gameplay bytes: structurally 0 — the relay subscribes ONLY to _peer-discovery._p2p._pubsub; gameplay flows peer-to-peer over circuit-relay byte pipes (or direct WebRTC in browsers), never pubsub-forwarded through the relay."
+}

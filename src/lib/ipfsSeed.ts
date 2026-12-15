@@ -1253,6 +1253,49 @@ export function float16ArrayAvailable(): boolean {
   return typeof (globalThis as { Float16Array?: unknown }).Float16Array === 'function';
 }
 
+/**
+ * Lane-0 #29953713 (Safari statics completion-16): the `Symbol.dispose`
+ * / `Symbol.asyncDispose` well-knowns (TC39 explicit resource
+ * management) — `Symbol.dispose` landed Chrome 134 / Safari 16.0,
+ * `Symbol.asyncDispose` Chrome 134 / Safari 17.0, so the WT-less
+ * older-Safari surface has NEITHER. Fresh dist audit at HEAD: ZERO
+ * `Symbol.dispose`/`asyncDispose` sites today (every `.dispose(` in
+ * the bundle is three.js/Rapier/React method calls on own classes,
+ * never the well-known computed key), so this is the defensive
+ * #29953695 shape — installed at the one choke point so an upstream
+ * minor adopting `obj[Symbol.dispose]()` / `using` cannot strand a
+ * pre-16 Safari with `Cannot read properties of undefined`. A
+ * well-known symbol is a plain registry-less symbol value: when the
+ * native slot is missing we can install a `Symbol('Symbol.dispose')`
+ * twin under the same name (faithful for every keyed use — the only
+ * way to observe the difference is `===` against a native from
+ * another realm, which cannot exist where the slot is missing);
+ * where native exists we never touch it (the native slot is
+ * non-configurable, spec `writable:false, enumerable:false`). The
+ * E2E surface deletes both slots pre-boot and asserts boot+online. */
+export function symbolDisposeAvailable(): boolean {
+  return typeof Symbol !== 'undefined' && typeof Symbol.dispose === 'symbol';
+}
+
+export function symbolAsyncDisposeAvailable(): boolean {
+  return typeof Symbol !== 'undefined' && typeof Symbol.asyncDispose === 'symbol';
+}
+
+export function installSymbolDisposeShim(): boolean {
+  if (typeof Symbol === 'undefined') return false;
+  try {
+    if (!symbolDisposeAvailable()) {
+      Object.defineProperty(Symbol, 'dispose', { value: Symbol('Symbol.dispose'), configurable: true, writable: true });
+    }
+    if (!symbolAsyncDisposeAvailable()) {
+      Object.defineProperty(Symbol, 'asyncDispose', { value: Symbol('Symbol.asyncDispose'), configurable: true, writable: true });
+    }
+    return symbolDisposeAvailable() && symbolAsyncDisposeAvailable();
+  } catch {
+    return false;
+  }
+}
+
 export function installArrayAtShim(): boolean {
   if (typeof Array === 'undefined') return false;
   if (arrayAtAvailable()) return true;
@@ -1365,6 +1408,11 @@ export function installAbortSignalTimeoutShim(): boolean {
   // #29953709: Float16Array deliberately NOT installed (see
   // float16ArrayAvailable — no faithful JS fake exists; bundle
   // constructs it zero times). Predicate-only classification.
+  // #29953713: Symbol.dispose/asyncDispose well-knowns (Safari 16.0/
+  // 17.0 gaps) — zero bundle sites today, defensive same-choke-point
+  // install so a future upstream `using`/`[Symbol.dispose]()` cannot
+  // strand the WT-less surface.
+  installSymbolDisposeShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

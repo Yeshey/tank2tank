@@ -842,6 +842,14 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
     try { Object.defineProperty(globalThis, 'queueMicrotask', { value: undefined, configurable: true }); } catch { /* already undefined */ }
     try { delete (Object as unknown as Record<string, unknown>).fromEntries; } catch { /* fall through */ }
     try { Object.defineProperty(Object, 'fromEntries', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    // #29953713: Symbol.dispose/asyncDispose well-knowns (Safari
+    // 16.0/17.0 gaps) — zero bundle sites today; defensive install
+    // at the choke point so a future upstream `using` cannot strand
+    // this surface. Deleted here; the twin must resurrect both.
+    try { delete (Symbol as unknown as Record<string, unknown>).dispose; } catch { /* fall through */ }
+    try { Object.defineProperty(Symbol, 'dispose', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (Symbol as unknown as Record<string, unknown>).asyncDispose; } catch { /* fall through */ }
+    try { Object.defineProperty(Symbol, 'asyncDispose', { value: undefined, configurable: true }); } catch { /* already undefined */ }
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
@@ -878,6 +886,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (Promise as unknown as { allSettled?: unknown }).allSettled)).toBe('undefined'); // #29953710 Promise.allSettled family
   expect(await page.evaluate(() => typeof (globalThis as { queueMicrotask?: unknown }).queueMicrotask)).toBe('undefined'); // #29953710 bare queueMicrotask
   expect(await page.evaluate(() => typeof (Object as unknown as { fromEntries?: unknown }).fromEntries)).toBe('undefined'); // #29953710 Object.fromEntries
+  expect(await page.evaluate(() => typeof (Symbol as unknown as { dispose?: unknown }).dispose)).toBe('symbol'); // #29953713 choke-point twin resurrects the well-known after boot
   await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -894,7 +903,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   }, { timeout: 90_000, message: `Safari<16-surface peer never came online via :8453 WSS\nSTART: ${startLines.join(' | ')}\nERRS: ${errs.join(' | ').slice(0, 1500)}` }).toBe(true);
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|findLastIndex is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function|\.toHex is not a function|\.toBase64 is not a function|fromHex is not a function|fromBase64 is not a function|Float16Array is not defined|allSettled is not a function|queueMicrotask is not defined|fromEntries is not a function|AggregateError is not defined/i.test(e)), errs.join('\n')).toEqual([]);
+  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|findLastIndex is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function|\.toHex is not a function|\.toBase64 is not a function|fromHex is not a function|fromBase64 is not a function|Float16Array is not defined|allSettled is not a function|queueMicrotask is not defined|fromEntries is not a function|AggregateError is not defined|Symbol\.dispose|Symbol\.asyncDispose|dispose is not a function/i.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs);
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);

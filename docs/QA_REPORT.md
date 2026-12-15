@@ -1,88 +1,101 @@
-# QA Report — Tank2Tank @ `d33d094`
+# QA Report — Tank2Tank @ `bca4052`
 
-- **Tested commit:** `d33d094f520edb37ec10416ddd2d5fd0df292bc6` (branch `t3/0411b38e`)
-- **Hosts:** primary **`hyrulecastle`** (RTX 2060 `chromium-gpu`, 12 threads) via `/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh` slots `qa-d33-build`, `qa-d33-visual3`, `qa-d33-p2p`, `qa-d33-xcastle`; **`skyloft`** (`flock -w 300 /tmp/tank2tank-browser.lock` + `nix develop`) for sky leg of cross-host. `ssh -o ConnectTimeout=4 yeshey@hyrulecastle true` OK at start.
-- **Pinned CID tested:** live `:8451/bootstrap.json` reports `commit: d33d094`, CID `bafybeih5rrj25a2qwjq2w4kwbkii5yk3wuqdg3tojjkxkidui4c5v4o6rm`; served 200 on `:8181` and `https://skyloft.tailb6874b.ts.net:8452/ipfs/<CID>/`, still pinned at audit end. Delegated routing (`https://delegated-ipfs.dev/routing/v1/providers/<CID>`) returns skyloft Kubo as provider.
-- **Kubo `/hop`:** present in `Protocols` (`circuit/relay/0.2.0/hop`) at start (5th consecutive audit).
+- **Tested commit:** `bca4052925188711a7bd1c837ee9a98be63f5da5` (branch `t3/b431239d`)
+- **Hosts:** primary **`hyrulecastle`** (RTX 2060 `chromium-gpu`, 12 threads) via `/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh` slots `qa-bca-build`, `qa-bca-visual`, `qa-bca-visual2`, `qa-bca-p2p`, `qa-bca-xcast2`; **`skyloft`** (`flock -w 300 /tmp/tank2tank-browser.lock` + `nix develop --command`, after local `npm ci`) for sky leg of cross-host. `ssh -o ConnectTimeout=4 yeshey@hyrulecastle true` OK at start.
+- **Pinned CID tested:** live `https://skyloft.tailb6874b.ts.net:8451/bootstrap.json` reports `commit: bca4052`, CID `bafybeielm7ijfek4x5lprarppcsjcekfkizpgefm7awxbbx2bpseekl3zm`; served **200** on `:8181` and `:8452`. Delegated routing (`https://delegated-ipfs.dev/routing/v1/providers/<CID>`) returns skyloft Kubo as provider.
+- **Kubo `/hop`:** present in `Protocols` (`circuit/relay/0.2.0/hop`) — 6th consecutive audit.
 - **Reference policy:** compared **only** against `docs/reference/arena-view.jpg` (only file in `docs/reference/`).
-- **Screenshots (committed):** `latest-d33d094.png` (smoke end-state — see nit), `fps-d33d094.png` + `fps-d33d094-mobile.png` (hyrulecastle fps-probe frames).
+- **Screenshots (committed):** `fps-bca4052.png` (desktop fps-probe spawn/drive frame), `fps-bca4052-mobile.png` (390×844 fps-probe), `latest-bca4052.png` (smoke end-state — see nit), `ref-pose-bca4052.png` (smoke juice-idle copy).
 
 ## Verdict: **PARTIAL**
 
-Functionally this is the cleanest audit yet: build/lint/unit **609/609**, visual batch **36/36** (FPS 59.9, p95 16.7 ms desktop+mobile+drive on RTX 2060), P2P batch **14/14** (p2p full incl. remote-hit alignErr 0.001 + direct `webrtc`; prod-kubo incl. the two-browser Kubo mesh with the new narrow fleet-DoH allowlist; prod-kubo-bitswap strict seeding; public-bootstrap 2/2), and a **reciprocal cross-host pair** skyloft↔hyrulecastle on the pinned CID (castle rostered sky +26.2s, sky rostered castle +13.5s, direct `webrtc` both legs, errors=0 both). Maze openness is visibly fixed: `WALL_MIN_GAP=8u` thinning (#29953733) makes the spawn frame sparse slabs in open floor, like the reference. Two things keep this from PASS: **(1) visual fidelity of the tank/walls/grid still does not match `arena-view.jpg`** — the human's 2026-12-15 directives (continuous track wrapping tall corner wheels, chunky saturated toy tank, domed turret, thick short barrel; slimmer slabs; fine diamond grid) have not landed in `TankModel`/presentation (no TankModel change in `85b07ea..d33d094`); at spawn zoom the tank still reads as a pale-blue slab + flat plate + stick barrel on a black pod. **(2) the prod-kubo relay poll is still an exact-`'1'` predicate** (`tests/prod-kubo.spec.ts:79,83`) even though its comment says `>=1` — it passed this audit only because the poll window won the race before publics connected (cross-host legs read `relayPeers=5`); at `85b07ea` the same predicate failed deterministically as BUG-QA85-1. The DoH allowlist fix (#29953753, QA94-1) is verified working in the passing mesh test, but the relay predicate remains a latent flaky gate. Tooling noise (not product): reused runner slots hit stale `.e2e-preview-port` → `ERR_CONNECTION_REFUSED` and one webServer exit-143; fresh slot + `npm ci` + pinned `TANK2TANK_E2E_PORT` ran clean (below).
+Functionally the strongest audit yet: build/lint/unit **627/627**, P2P batch **14/14** (full `p2p.spec` incl. remote-hit alignErr 0.002 + direct `webrtc` + hop exactly-once; `prod-kubo` 10/10 incl. the relay-predicate fix and WebKit/Safari-class legs; `prod-kubo-bitswap` strict seeding; `public-bootstrap` 2/2), FPS **59.9 / p95 16.7–16.8 ms** desktop+mobile+drive on RTX 2060, and a **reciprocal cross-host pair** skyloft↔hyrulecastle on the pinned CID (castle rostered sky +16.2s, sky rostered castle +21.1s, direct `webrtc` both legs, errors=0 both). Maze openness improved again: single-cell slabs (`gap16`) + camera `(26,22,26)` — spawn frame is now sparse isolated slabs in open floor like the reference.
 
-### vs prior audit (`85b07ea` PARTIAL)
-- **Cleared:** BUG-QA85-1's downstream DoH assertion — `nonFleetExternalRequests` allowlist (#29953753) lets prod-kubo mesh complete and pass external-requests gate. WALL spacing (#29953733, `WALL_MIN_GAP=8`, candidates back to 0.34, spawn R16) verified in unit (609) + spawn screenshots. Post-walk broker-drop pin fixes (#29953754/#29953755) — pin + announce live for the `d33d094` CID (§ delegated providers = skyloft).
-- **Still open:** exact-`'1'` relay predicate at `prod-kubo.spec.ts:79,83` (passed by race this time; failed `5 relay` at 85b07ea); tank/wall/grid visual fidelity vs reference; smoke `latest.png` end-state is still the injected BUG-34 error pill; `/hop` still incidental (AutoNAT), now 5th audit present.
-- **Tooling noise (not product):** first visual attempts on reused slot `qa-d33-visual` died `net::ERR_CONNECTION_REFUSED` (stale port file / webServer exit 143) and a fresh slot without `npm ci` died `@playwright/test` not found; clean rerun on fresh slot `qa-d33-visual3` with pinned port `41841` passed 36/36. Same class as prior audits — runner still needs the `npm ci` + fresh-port discipline.
+Two things keep this from PASS: **(1) one deterministic E2E failure** — `mobile-touch.spec.ts:82` still gates portrait pullback `> 2` (line 129) from the old `(19,16,19)` camera; at `(26,22,26)` the live value is **1.760** (unit suite was updated to `>1.5 … ~1.76x`, the E2E gate was not). Reproduced twice (full batch + isolated rerun). The downstream span/projection asserts never execute because of it. **(2) tank visual fidelity still does not read like `arena-view.jpg` at spawn zoom** — `TankModel` does now contain the continuous track loop + 1.6× corner wheels + dome/mantlet/thickish barrel in code, but in `fps-bca4052.png` the tank is a small navy slab with a thin stick barrel; treads/wheels/corn wheels are not legible at this framing, and the hull does not read saturated chunky toy-blue. Openness/slab spacing is fixed; tank silhouette is the remaining human-directive gap. Carried nit: smoke `latest.png` end-state is still the injected BUG-34 error pill.
+
+### vs prior audit (`d33d094` PARTIAL)
+- **Cleared:** BUG-QA-D33-2 exact-`'1'` relay predicate — now `p2pStatusRelayPeersAtLeastOne` (`>=1`), prod-kubo 10/10. Delegated-routing allowlist + `verify-published --check-delegated` hold (skyloft provider 200 for live CID). Bitswap strict PASS. WALL openness advanced (gap16 single-cell slabs, spawn 3 runs/6 blocks).
+- **New:** BUG-QA-BCA-1 portrait-pullback E2E gate stale vs new camera (deterministic fail, see below).
+- **Still open:** tank silhouette legibility vs reference at spawn zoom; smoke `latest.png` BUG-34 end-state; `/hop` incidental (6th audit present, AutoNAT).
 
 ## Check Matrix
 
 | Area | Result | Host / Evidence |
 |---|---|---|
-| Nix + build + lint | ✅ PASS | **hyrulecastle** `qa-d33-build`: `npm ci` + build (chunk-size warnings only) + lint clean + unit **609/609** (11 files, +10 vs 85b07ea). **skyloft** `nix develop` OK (node 24.22.3) for cross-host sky leg. |
-| Visual fidelity vs `arena-view.jpg` | ⚠️ PARTIAL | `fps-d33d094.png`: elevated iso overview, white grid, circular radar, pill HUD, blue tank. Openness now matches reference (sparse upright slabs, most of frame open floor, long sightlines ✓). Fails human 2026-12-15 directives: tank is a pale-blue slab with flat diamond plate + thin stick barrel on a flat black pod — no continuous track band wrapping tall corner wheels, no domed turret, no thick short barrel (reference: saturated chunky toy tank); walls still thick cream bars towering vs reference slim slabs ≈ tank height; grid coarse graph-paper vs reference fine diamond tiles. `latest-d33d094.png` end-state is the injected BUG-34 pill (smoke timing nit). Zero console/page errors in passing legs. |
-| Infinite maze | ✅ PASS | Maze unit tests in 609 incl. `WALL_MIN_GAP` spacing (≥8u surface gap) + connectivity; BUG-28 agreement phase PASS in p2p (+3.1s). Deterministic same-world both peers. |
-| Minimap / radar | ✅ PASS | Circular radar in desktop+mobile screenshots; mobile-touch radar asserts pass in 36/36. |
-| Combat (local) | ✅ PASS | `combat-loop.spec.ts` + `smoke.spec.ts` (mouse-slew 180°/917ms) in 36/36 visual batch, zero page errors. |
-| Mobile touch | ✅ PASS | `mobile-touch.spec.ts` in 36/36 (floating sticks, screen-relative drive, FIRE button, HUD no-clip). |
-| Performance (FPS) | ✅ PASS | **hyrulecastle RTX 2060**: desktop `{median 16.7ms, 59.9fps, p95 16.7ms, dpr 1.5, ANGLE RTX 2060}`; mobile 390×844 `{59.9fps, p95 16.7ms}`; drive-probe `{59.9fps, p95 16.7ms, over20=0}`. Meets ≥55fps / p95≤20ms. |
-| IPFS fetch (`/ipfs/<CID>/`) | ✅ PASS | `:8181` and `:8452` both 200 (relative `./assets/...`); CID `bafybeih…4c5v4o6rm` pinned at audit end; delegated routing returns skyloft provider for this CID. |
-| IPFS browser seeding (Helia/Bitswap) | ✅ PASS | `prod-kubo-bitswap.spec.ts` PASS: B seeded from A alone (gateway cut), A `blocksServed>0`, zero errors. Cross-host legs: 51 blocks fetched both. |
-| Same-host P2P (local relay) | ✅ PASS | `p2p.spec.ts` full PASS: both-online +3.1s, mesh+roster+BUG-28 +3.1s, generic-fire +5.1s, avenue +12.7s, **remote-hit shot#1 alignErr 0.001 seen=true**, direct `webrtc`, hop=yes exactly-once +25.1s. |
-| Same-host P2P (prod Kubo) | ✅ PASS w/ latent flake | `prod-kubo.spec.ts` 10/10 PASS incl. two-browser mesh (now reaches + passes GAP-1/webrtc and narrow-DoH external-requests assertions, #29953753). **Latent:** lines 79/83 still require `relayPeers==='1'` — passed by poll race; fleet peers legitimately read 5 (see BUG-QA-D33-2). |
+| Nix + build + lint | ✅ PASS | **hyrulecastle** `qa-bca-build`: `npm ci` + build (chunk-size warnings only) + lint clean + unit **627/627** (11 files). **skyloft** `nix develop` OK (node 24.22.3) for cross-host sky leg. |
+| Visual fidelity vs `arena-view.jpg` | ⚠️ PARTIAL | `fps-bca4052.png`: white grid, sparse upright slabs in mostly-open floor, circular radar, pill HUD ✓ openness/sightlines now match reference. Tank still fails human 2026-12-15 read: small navy slab hull, thin stick barrel, track band + corner wheels illegible at spawn zoom (code has loop/dome/mantlet, but silhouette/colour/scale vs saturated chunky reference tank do not land in-frame). Walls read as thick cream bars, taller than reference slim slabs. Grid still coarse vs reference fine diamond tiles. |
+| Infinite maze | ✅ PASS | Maze unit tests in 627 incl. gap16 spacing/connectivity; BUG-28 agreement phase PASS in p2p (+3.9s). Deterministic same-world both peers. |
+| Minimap / radar | ✅ PASS | Radar visible desktop+mobile screenshots; mobile-touch radar asserts pass except the one pullback-gated test (BUG-QA-BCA-1). |
+| Combat (local) | ✅ PASS | `combat-loop.spec.ts` + `smoke.spec.ts` (mouse-slew 180°/920ms) in visual batch, zero page errors in passing legs. |
+| Mobile touch | ⚠️ PARTIAL | 30/31 mobile-touch tests PASS (floating sticks, screen-relative drive, FIRE, HUD no-clip). 1 deterministic FAIL: `mobile-touch.spec.ts:82` pullback `>2` got `1.760` (BUG-QA-BCA-1). |
+| Performance (FPS) | ✅ PASS | **hyrulecastle RTX 2060**: desktop `{median 16.7ms, 59.9fps, p95 16.8ms, dpr 1.5, ANGLE RTX 2060}`; mobile 390×844 `{59.9fps, p95 16.7ms}`; drive-probe `{59.9fps, p95 16.8ms, over20=0}`. Meets ≥55fps / p95≤20ms. |
+| IPFS fetch (`/ipfs/<CID>/`) | ✅ PASS | `:8181` and `:8452` both 200 for CID `bafybeiel…3zm`; `:8451/bootstrap.json` commit=`bca4052` matches HEAD; delegated routing returns skyloft provider for this CID. |
+| IPFS browser seeding (Helia/Bitswap) | ✅ PASS | `prod-kubo-bitswap.spec.ts` PASS: B seeded from A alone (gateway cut), A `blocksServed>0`, zero errors. Cross-host legs: castle 51 blocks fetched, sky up to 30. |
+| Same-host P2P (local relay) | ✅ PASS | `p2p.spec.ts` full PASS: both-online +3.8s, mesh+roster+BUG-28 +3.9s, generic-fire +5.9s, avenue +35.0s, **remote-hit shot#1 alignErr 0.002 seen=true**, direct `webrtc`, hop=yes exactly-once +47.6s. |
+| Same-host P2P (prod Kubo) | ✅ PASS | `prod-kubo.spec.ts` 10/10 PASS incl. two-browser mesh, HTTPS mesh, `:8453` WSS-only, Safari-class (no WT), RTC-less+WT-less, WebKit engine, Safari<16 surface, hung-IDB fallback. Relay predicate `>=1` fix verified (BUG-QA-D33-2 cleared). |
 | Public-fleet slice | ✅ PASS | `public-bootstrap.spec.ts` 2/2 PASS: skyloft REMOVED → publics mesh; delegated-routing providers in browser context. |
-| Cross-host P2P `skyloft`↔`hyrulecastle` | ✅ PASS (reciprocal) | Simultaneous `cross-host-probe.mjs` pair on pinned CID, 120s hold: `QACastleD33` rostered `QASkyD33` **+26.2s** (one 5s flap at +31s while a foreign `Probe` peer churned, re-rostered +36.2s, held to FINAL +121.3s rostered=true, 51 blocks, direct `webrtc`, errors=0, rc=0); `QASkyD33` rostered castle **+13.5s**, held through +108s (direct `webrtc`, 51 blocks, errors=0); its FINAL rostered=false at +125s is after the castle leg's 120s hold expired and its browser closed — peer-shutdown artefact, not churn during overlap. rc=1 on sky leg for that reason only. |
+| Cross-host P2P `skyloft`↔`hyrulecastle` | ✅ PASS (reciprocal, 2nd pair) | Simultaneous `cross-host-probe.mjs` pair on pinned CID, 120s hold: `QACastleBca` (hyrulecastle RTX slot `qa-bca-xcast2`, after in-slot `npm ci`) rostered `QASkyBca2` **+16.2s** (one 5s flap +21.2s, re-rostered +26.2s, held to FINAL +121.4s rostered=true, 51 blocks, `webrtc` seen, errors=0); `QASkyBca2` (skyloft flock) rostered castle **+21.1s**, held through +118.2s (`webtransport,wss,webrtc`, errors=0); its FINAL rostered=false at +124s is castle's 120s hold expiring — shutdown artefact. First pair attempt failed tooling-side only (castle slot missing `@playwright/test` → exit 2; sky leg alone read foreign `SpawnShot` from a parallel builder probe). |
 | Maze agreement between peers | ✅ PASS | BUG-28 phase in p2p + shared-seed unit tests + cross-host reciprocal rostering. |
-| Maintainability audit | ✅ PASS | No `patch-package`/`patches/`/overrides/`file:` deps (checked `package.json`); exact upstream pins held (`libp2p 3.5.6`, `helia 7.2.1`, `@libp2p/*` exact, `@helia/*` exact). Fleet uses upstream surfaces only (dnsaddrResolver, delegated routing). Deadline guards wrap upstream calls, no protocol fork, no js-libp2p patch. |
+| Maintainability audit | ✅ PASS | No `patch-package`/`patches/`/overrides/`file:` deps; exact upstream pins held (`libp2p 3.5.6`, `helia 7.2.1`, `@libp2p/*`/`@helia/*` exact). Fleet uses upstream surfaces only (dnsaddrResolver, delegated routing, `FaultTolerance.NO_FATAL` class guards). No js-libp2p patch/fork found. |
 
 ## Defects (exact repro, prioritized)
 
-### BUG-QA-D33-1 (P1 visual, human's #1 directive) — tank/walls/grid still don't read like `arena-view.jpg`
-```text
-hyrulecastle qa-d33-visual3 fps-probe screenshot (fps-d33d094.png) vs docs/reference/arena-view.jpg:
-- Tank: pale-blue slab hull + flat diamond plate turret + thin stick barrel on flat black pod,
-  5 small equal discs barely legible at spawn zoom. Reference/human directive 2026-12-15 13:45:
-  saturated chunky toy-blue hull, low wide DOMED turret, short THICK barrel with mantlet,
-  CONTINUOUS charcoal track band (stadium loop) wrapping BIGGER corner wheels (~1.4-1.7x middle),
-  3-4 smaller pale road wheels inside the loop. None of this is in TankModel (unchanged 85b07ea..d33d094).
-- Walls: thick cream inflated bars, taller/wider than reference slim upright slabs (~1.2-1.6x tank height, flat top).
-- Grid: coarse graph-paper lines vs reference fine diamond tile pattern.
-```
-Spawn openness itself is now correct (WALL_MIN_GAP) — do not regress it. Fix is Lane-1 visual-only remodel (pooled geometry + constants; collider/physics/muzzle math unchanged), judged in the spawn screenshot at ~8–10% tank frame height, same-pose heading screen-left vs reference.
-
-### BUG-QA-D33-2 (P1 test, latent flake) — prod-kubo relay poll still exact-`'1'`
+### BUG-QA-BCA-1 (P1 test, deterministic) — mobile portrait pullback gate `> 2` stale vs `(26,22,26)` camera
 ```bash
-grep -n "split(':')\[4\] === '1'" tests/prod-kubo.spec.ts   # lines 79, 83 — comment at :74 says relayPeers>=1, code still ==='1'
-# Passed this audit (14/14 batch) only by race: poll succeeds at relayPeers=1 before the 4 Amino
-# publics connect. Cross-host legs in the same audit read relayPeers=5 (status=online:…:5:…).
-# At 85b07ea this predicate failed deterministically (BUG-QA85-1, snapshot '5 relay').
+# hyrulecastle slot qa-bca-visual (full batch) and qa-bca-visual2 (isolated rerun), both:
+TANK2TANK_E2E_PORT=41853 npx playwright test tests/mobile-touch.spec.ts:82
+# Error: expect(received).toBeGreaterThan(expected)  Expected: > 2  Received: 1.7601549241753618
+#   at tests/mobile-touch.spec.ts:129 (30s poll timeout)
+grep -n "toBeGreaterThan(2)" tests/mobile-touch.spec.ts        # :129
+grep -n "cameraPullbackForAspect(portrait)" -A3 src/constants.test.ts  # unit updated: expect(scale).toBeGreaterThan(1.5) // ~1.76x at (26,22,26)
+sed -n '1445,1455p' src/constants.ts  # scale = 24 / (aspect * verticalSpan); larger base offset => smaller scale, same absolute framing
 ```
-Fix: parse int and require `>= 1` at lines 79/83, aligning code with its own comment. Product behaviour is correct ("5 relay" HUD is truthful); only the test predicate is wrong. DoH allowlist (#29953753) is verified — do not reopen QA94-1.
+Root cause: commit `f918def` moved `BASE_CAMERA_OFFSET (19,16,19)->(26,22,26)` (~1.37× distance) and updated the unit pin to `>1.5`, but the E2E gate at `mobile-touch.spec.ts:129` still requires `>2` from the old framing. Absolute portrait framing is preserved (1.37×1.76 ≈ 2.41 vs old 2.39) and unit asserts `wideSpan >= CAMERA_MIN_HORIZONTAL_SPAN`; however the E2E's own downstream span/projection asserts (lines ~130–160) now never run, so portrait framing has **no live-browser proof** this commit. Fix: align gate to `>1.5` (matching unit) *and* keep/strengthen the span+projection asserts below it — or replace the absolute gate with the span assert directly. Do not just lower blindly without the projection check executing.
 
-### Nit (P3, carried) — smoke `latest.png` end-state is the injected-error pill
-`tests/smoke.spec.ts:969` screenshots `latest.png` after BUG-34 injection (`UnsupportedListenAddressesError` pill, HP 66/100, "Hit by E2E!"). Assertions correct; screenshot timing wrong for visual judgment. Fix: capture clean arena earlier / clear + re-shot. Judge visuals from `fps-d33d094.png` meanwhile. (`latest.png` itself is gitignored/working-file; committed copy is `latest-d33d094.png`.)
+### BUG-QA-BCA-2 (P1 visual, human's #1 directive, carried) — tank silhouette still doesn't read like reference at spawn zoom
+```text
+fps-bca4052.png (hyrulecastle fps-probe) vs docs/reference/arena-view.jpg:
+- Openness FIXED: ~4 isolated slabs, most of frame open white floor, long sightlines (gap16 + (26,22,26)).
+- Tank: small navy slab, thin stick barrel pointing screen-left, turret reads flat.
+  Reference/human 2026-12-15 13:45: saturated chunky toy-blue hull, low wide DOMED turret,
+  short THICK barrel+mantlet, CONTINUOUS charcoal track band wrapping BIGGER corner wheels.
+  Code DOES contain pooledTrackLoopGeometry + WHEEL_CORNER_RADIUS_FACTOR 1.6 + dome + mantlet
+  + BARREL_RADIUS 0.19 (TankModel.tsx, constants.ts) — but at the shipped spawn framing none
+  of track-band/corner-wheel/dome reads in-frame; tank fraction also looks <8-10% in this frame.
+- Walls: thick cream bars taller than reference slim slabs (~1.2-1.6x tank height).
+- Grid: coarse lines vs reference fine diamond tiles.
+```
+Fix is Lane-1 visual-only (silhouette/colour/scale at the actual spawn framing, judged same-pose heading screen-left vs reference). Keep gap16 openness + FPS 59.9 + collider/muzzle math unchanged. A close-up crop alone is not acceptance — judge in the spawn screenshot.
 
-### Watch (P2 host/tooling) — runner slots still need `npm ci` + fresh pinned port
-Reused slot: `net::ERR_CONNECTION_REFUSED` on stale `.e2e-preview-port`; fresh slot w/o `npm ci`: `@playwright/test` not found; one webServer start exit 143. Clean path (fresh slot + `npm ci` + `TANK2TANK_E2E_PORT=<unique>`) passed 36/36 + 14/14. Runner-side fix: always `npm ci` in-slot and clear/pin port per slot. Not product.
+### Nit (P3, carried) — smoke `latest.png` end-state is still the injected-error pill
+`tests/smoke.spec.ts:966-969` screenshots `latest.png` right after BUG-34 injection (`latest-bca4052.png`: ERROR pill `UnsupportedListenAddressesError…`, HP 66/100, "Hit by E2E!"). Assertions correct; screenshot timing wrong for visual judgment. Fix: capture clean arena earlier / clear + re-shot. (`latest.png` is gitignored; committed copy is `latest-bca4052.png`.)
 
-### Watch (P2 host) — `/hop` durability still config-unproven
-`/hop` present at start (5th consecutive audit) but still incidental (AutoNAT), not config-pinned. Keep human watcher request open. Not blocking: prod mesh + cross-host pass via WebTransport/WSS even in no-hop case.
+### Watch (P2 tooling) — fresh runner slot needs in-slot `npm ci` for probe scripts too
+First cross-host castle leg (`qa-bca-xcast`, no `npm ci`): `cross-host-probe.mjs` exited 2 `Cannot find package '@playwright/test'`. Rerun with in-slot `npm ci` (`qa-bca-xcast2`) passed reciprocally. Same class as prior audits' fresh-slot discipline. Runner-side fix: always `npm ci`/link cached deps in-slot when the command imports `@playwright/test` directly.
 
-## Cleared / holding since `85b07ea`
-- ✅ QA94-1 DoH decision implemented + verified (narrow fleet-TXT allowlist, prod-kubo mesh passes end-to-end); QA85-1's downstream assertions now execute.
-- ✅ WALL_MIN_GAP openness (unit 609 + spawn screenshots: sparse slabs, long sightlines); pin-time announce live (delegated providers = skyloft for `d33d094` CID); Bitswap strict PASS; p2p full PASS (alignErr 0.001, hop exactly-once); public-bootstrap 2/2; FPS 59.9 all probes; cross-host reciprocal (direct `webrtc`, 51 blocks both legs); `/hop` present (5th audit); no js-libp2p patches.
+### Watch (P2 shared-arena hygiene) — parallel builder probes visible in live arena
+During cross-host legs both scoreboards also showed foreign `SpawnShot` / `DriveProbe` peers from concurrent builder work on the same live CID arena. Rostering of the QA pair was unaffected, but concurrent probes on the production arena can flap rosters (castle 5s flap at +21.2s). Consider namespacing/short holds for builder spawn shots on the live CID, or judging cross-host on a quiet window.
+
+### Watch (P2 host) — `/hop` durability still config-unproven (6th audit)
+`/hop` present at start (6th consecutive audit) but still incidental (AutoNAT), not config-pinned. Keep human watcher request open. Not blocking: prod mesh + cross-host pass via WebTransport/WSS/WebRTC even in no-hop case.
+
+## Cleared / holding since `d33d094`
+- ✅ BUG-QA-D33-2 relay predicate fixed (`>=1`, unit-pinned) — prod-kubo 10/10, no exact-'1' flake.
+- ✅ Delegated-routing allowlist + `verify-published --check-delegated` — skyloft provider 200 for live `bca4052` CID through the gate.
+- ✅ WALL openness advanced (gap16 single-cell slabs + (26,22,26) camera; spawn frame sparse like reference).
+- ✅ Bitswap strict PASS; p2p full PASS (alignErr 0.002, hop exactly-once); public-bootstrap 2/2; FPS 59.9 all probes; cross-host reciprocal (direct `webrtc`, 51 blocks castle leg); `/hop` present (6th audit); no js-libp2p patches.
 
 ## Prioritized Fixes for the Builder
-1. **Lane 1 (human #1):** tank remodel per 2026-12-15 13:45 directive — continuous track loop + tall corner wheels, domed turret, thick short barrel, saturated chunky hull; slim walls to ~1.2–1.6× tank height; fine diamond grid. Judge by same-pose spawn screenshot vs `arena-view.jpg`. Keep WALL_MIN_GAP openness + FPS 59.9.
-2. **Lane 0:** prod-kubo relay predicate `>= 1` (lines 79/83) — one-line test fix, removes the latent flake that bit at 85b07ea.
+1. **Test owner (quick):** fix `mobile-touch.spec.ts:129` pullback gate to match `(26,22,26)` (`>1.5`, aligned with `constants.test.ts`) and ensure the span/projection asserts below execute live — portrait framing currently has unit proof only.
+2. **Lane 1 (human #1):** tank silhouette at spawn framing — saturated chunky hull, legible continuous track + tall corner wheels, domed turret, thick short barrel; slim walls toward ~1.2–1.6× tank height; finer grid. Judge same-pose vs `arena-view.jpg` in the spawn screenshot. Keep gap16 openness + FPS 59.9.
 3. **Smoke screenshot timing (nit):** clean `latest.png` before BUG-34 injection.
-4. **Host/Kubo watcher (human):** make AutoNAT Public + `/hop` config-durable (watch item, 5th audit).
-5. **Runner tooling:** fold `npm ci` + per-slot pinned port into fresh-slot path in `tank2tank-run-remote.sh`.
-6. **Keep (regression-guard):** fps asserts (59.9/p95 16.7); `verify-published`==HEAD gate — live pointer already at `d33d094`.
+4. **Runner tooling:** in-slot `npm ci` (or cached-deps link) for direct `@playwright/test` probe scripts on fresh slots.
+5. **Host/Kubo watcher (human):** make AutoNAT Public + `/hop` config-durable (watch item, 6th audit).
+6. **Shared-arena hygiene:** namespace/time-box builder probes hitting the live CID so QA cross-host windows stay clean.
+7. **Keep (regression-guard):** fps asserts (59.9/p95 16.7); unit 627; `verify-published`==HEAD gate — live pointer already at `bca4052`.
 
 ## Human Requests
-- **Lane 1:** execute the 2026-12-15 tank-remodel directive (continuous track + tall corner wheels + domed turret + thick barrel) and wall-slimming/grid-fidelity work; openness/WALL_MIN_GAP is now correct — keep it.
-- **Lane 0:** fix the exact-`'1'` relay predicate to `>=1` (`tests/prod-kubo.spec.ts:79,83`) so the fleet-era mesh can't flake the gate again.
-- **Host/Kubo watcher:** `/hop` held 5th consecutive audit — make it config-durable across restarts.
-- **Runner owner:** fresh slots need `npm ci` + a fresh/pinned preview port (stale `.e2e-preview-port` → `ERR_CONNECTION_REFUSED` recurred) — fold into runner or document the prefix.
+- **Test owner:** align the portrait-pullback E2E gate (`tests/mobile-touch.spec.ts:129`) with the `(26,22,26)` camera and restore live span/projection proof.
+- **Lane 1:** execute the tank-silhouette read at spawn zoom (continuous track + tall corner wheels legible in-frame, domed turret, thick barrel, saturated chunky hull); openness/gap16 is now correct — keep it.
+- **Host/Kubo watcher:** `/hop` held 6th consecutive audit — make it config-durable across restarts.
+- **Runner owner:** fresh slots need in-slot `npm ci` for `cross-host-probe.mjs`-style direct imports (exit 2 recurred on `qa-bca-xcast`).

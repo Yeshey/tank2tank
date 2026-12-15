@@ -4414,6 +4414,15 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(gs).toContain('holdControls={false}');
     expect(gs).toContain('<SandboxPen');
     expect(gs).toContain('sandboxWallBoxes(sandboxWallHp, !sandboxActive)');
+    // QA @f36c850 BUG-QA-F36-2 (Safari<16 canvas never mounts): the
+    // sandboxWallHp useState initializer called Object.fromEntries
+    // at RENDER time, before the netClient shim choke point runs;
+    // on the deleted-API surface that throws and kills the tree.
+    // Pin: no Object.fromEntries anywhere in GameScene render paths
+    // (the shim in ipfsSeed only covers post-start() legs).
+    expect(gs).not.toContain('Object.fromEntries(');
+    const rt = readFileSync(resolve(process.cwd(), 'src/components/game/RemoteTanks.tsx'), 'utf8');
+    expect(rt).not.toContain('Object.fromEntries(');
     expect(gs).toContain('data-testid="sandbox-points-value"');
     expect(gs).toContain('if (!joinStateRef.current.unlocked) return;');
     expect(gs).toContain('setJoinEpoch((e) => e + 1)');

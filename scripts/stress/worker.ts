@@ -34,7 +34,7 @@ import { FaultTolerance } from '@libp2p/interface';
 // The spatial helpers are pure (no browser deps) — importing them here
 // keeps generator sharding and product sharding bit-identical.
 import { GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, GAME_TOPIC, spatialTopicFor, spatialTopicsFor, discoveryTopicsFor, DISCOVERY_TOPIC } from '../../src/lib/netClient';
-import { dialAddrsFromDiscovery, shouldDialDiscovered, spatialShouldDial, peerHash01, neighbourDialGrantForBeacon } from './discovery';
+import { dialAddrsFromDiscovery, shouldDialDiscovered, spatialShouldDial, shouldDialUnknownPreBarrier, peerHash01, neighbourDialGrantForBeacon } from './discovery';
 
 interface WorkerCfg {
   relayAddr: string;
@@ -187,20 +187,29 @@ export const BARRIER_OPEN_TIMEOUT_MS = 180_000;
  * The hold then runs from the OPEN, cohort-wide, instead of from
  * each peer's staggered acquisition (#29953781).
  */
-export function createStartBarrier(expected: number, timeoutMs: number = BARRIER_OPEN_TIMEOUT_MS): { arriveAndWait: () => Promise<void>; opened: () => boolean; arrived: () => number } {
+export function createStartBarrier(expected: number, timeoutMs: number = BARRIER_OPEN_TIMEOUT_MS): { arriveAndWait: () => Promise<void>; opened: () => boolean; arrived: () => number; onOpen: (cb: () => void) => void } {
   const want = Number.isFinite(expected) && expected > 0 ? Math.ceil(expected) : 1;
   const to = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : BARRIER_OPEN_TIMEOUT_MS;
   let n = 0; let open = false;
   const waiters: Array<() => void> = [];
+  const openCbs: Array<() => void> = [];
   const timer = setTimeout(() => release(), to); timer.unref?.();
-  function release(): void { if (open) return; open = true; clearTimeout(timer); for (const w of waiters.splice(0)) w(); }
+  function release(): void {
+    if (open) return; open = true; clearTimeout(timer);
+    for (const w of waiters.splice(0)) w();
+    // #29953783 (attempt #8): open listeners (deferred-dial drain in
+    // runPeer) fire after waiters resume, so the post-barrier policy
+    // re-evaluates every deferred candidate once, cohort-wide.
+    for (const cb of openCbs.splice(0)) { try { cb(); } catch { /* drain is self-contained */ } }
+  }
   return {
     arriveAndWait: () => { n++; if (n >= want) release(); return open ? Promise.resolve() : new Promise<void>((r) => { waiters.push(r); }); },
     opened: () => open, arrived: () => n,
+    onOpen: (cb) => { if (open) { try { cb(); } catch { /* drain is self-contained */ } } else openCbs.push(cb); },
   };
 }
 
-async function runPeer(index: number, rand: () => number, opts?: { reportFailures?: boolean; onStarted?: (ok: boolean) => void; onBarrier?: () => Promise<void> }): Promise<boolean> {
+async function runPeer(index: number, rand: () => number, opts?: { reportFailures?: boolean; onStarted?: (ok: boolean) => void; onBarrier?: () => Promise<void>; barrierState?: () => ReturnType<typeof createStartBarrier> | null }): Promise<boolean> {
   const start = Date.now();
   const profile = cfg.profile ?? 'pubsub';
   const circuitListen = `${cfg.relayAddr}/p2p-circuit`;
@@ -385,10 +394,38 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
   // grant 0, repeat neighbour beacons grant 0 (transition-only).
   const dialCeilings = new Map<string, number>();
   const dialCapFor = (id: string): number => dialCeilings.get(id) ?? MAX_DISCOVERY_DIALS;
+  // #29953783 (S2 attempt #8): beacon-gated pre-barrier deferral. While
+  // THIS SHARD's start barrier is still closed (cohort still acquiring),
+  // spatial UNKNOWN-position candidates use the ballast-only policy
+  // (shouldDialUnknownPreBarrier) and known non-neighbours never dial;
+  // beacon-proven neighbours use the normal dial-until-24 leg. Rejected
+  // candidates are PARKED in deferredDiscovered (not dropped) and the
+  // barrier-open drain re-evaluates them under the full legacy policy —
+  // the safe-deferral property the barrier buys. Pubsub profile is
+  // untouched (no shard knowledge exists to gate on; its shapes are the
+  // #29953775/#29953778 regressions). `barrierFn` is set by main() via
+  // opts before runPeer's first discovery can arrive (see runPeer opts
+  // wiring below): late-registered peers after an open see opened()=true
+  // and take the legacy path immediately. Diag: preBarrierDeferred counts
+  // DISTINCT peers parked at least once (peer-stats additive field).
+  let barrierFn: (() => { opened: () => boolean } | null) | null = null;
+  let preBarrierDeferred = 0;
+  const parkDeferred = (discId: string) => {
+    if (!deferredDiscovered.has(discId) && !dialledIds.has(discId) && !diallingIds.has(discId)) preBarrierDeferred++;
+    deferredDiscovered.add(discId);
+  };
   const shouldDialNow = (discId: string): boolean => {
     if (profile === 'spatial' && beaconState.myTopicSet && beaconState.topicsFn) {
       const known = beaconState.table.get(discId);
       const knownNeighbour = known ? beaconState.myTopicSet.has(spatialTopicFor(known.shardX * SPATIAL_SHARD_WORLD + 48, known.shardZ * SPATIAL_SHARD_WORLD + 48)) : null;
+      const barrier = barrierFn?.();
+      if (barrier && !barrier.opened()) {
+        if (knownNeighbour === true) return spatialShouldDial({ knownNeighbour, currentConnections: peerConnectionCount(), peerHash01: peerHash01(discId), keepFraction: DISCOVERY_KEEP_FRACTION });
+        if (knownNeighbour === false) { parkDeferred(discId); return false; }
+        const ballast = shouldDialUnknownPreBarrier({ currentConnections: peerConnectionCount(), peerHash01: peerHash01(discId), keepFraction: DISCOVERY_KEEP_FRACTION });
+        if (!ballast) parkDeferred(discId);
+        return ballast;
+      }
       return spatialShouldDial({ knownNeighbour, currentConnections: peerConnectionCount(), peerHash01: peerHash01(discId), keepFraction: DISCOVERY_KEEP_FRACTION });
     }
     return shouldDialDiscovered({
@@ -451,7 +488,7 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
           if (concurrentDiscoveryDials >= MAX_CONCURRENT_DISCOVERY_DIALS) break;
           if (dialledIds.has(discId) || diallingIds.has(discId)) { deferredDiscovered.delete(discId); continue; }
           if ((dialAttempts.get(discId) ?? 0) >= dialCapFor(discId)) { deferredDiscovered.delete(discId); continue; }
-          if (!shouldDialNow(discId)) { deferredDiscovered.delete(discId); continue; }
+          if (!shouldDialNow(discId)) { /* #29953783: pre-barrier rejects stay parked for the barrier-open drain; post-barrier hash drops are terminal (rebroadcast re-offers them) */ const bNow = barrierFn?.(); if (!bNow || bNow.opened()) deferredDiscovered.delete(discId); continue; }
           deferredDiscovered.delete(discId);
           const fromStore = dialAddrsFromDiscovery(discId, await storedAddrsFor(discId), cfg.relayAddr, node.peerId.toString());
           tryDialDiscovered(discId, fromStore.length > 0 ? fromStore : [`${cfg.relayAddr}/p2p-circuit`]);
@@ -465,7 +502,7 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
     // #29953777: bounded concurrency — defer (don't drop) candidates
     // that arrive while this node already has 8 dials in flight.
     if (concurrentDiscoveryDials >= MAX_CONCURRENT_DISCOVERY_DIALS) {
-      deferredDiscovered.add(discId);
+      parkDeferred(discId); // #29953783: counted like other barrier parks (diag only)
       return;
     }
     diallingIds.add(discId);
@@ -522,6 +559,14 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
     tryDialDiscovered(discId, addrs);
   };
   if (hasPubsub) node.addEventListener('peer:discovery', onDiscovery as never);
+  // #29953783: wire the shard barrier into this peer: (1) barrierFn gates
+  // shouldDialNow pre-barrier; (2) onOpen drains every parked candidate
+  // under the full legacy policy the moment the cohort is acquired.
+  if (opts?.barrierState) {
+    barrierFn = opts.barrierState;
+    const b = opts.barrierState();
+    b?.onOpen(() => drainDeferredDiscovery());
+  }
   // Duck-typed like netClient (node.services is ServiceMap-generic; the
   // gossipsub service shape is what we call — cast at this one boundary).
   const pubsub = (hasPubsub
@@ -623,7 +668,7 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
           const grant = neighbourDialGrantForBeacon(wasNeighbour, isNeighbour);
           if (grant > 0) {
             dialCeilings.set(fromId, dialCapFor(fromId) + grant);
-            deferredDiscovered.add(fromId);
+            parkDeferred(fromId); // #29953783: beacon transition parks for the drain (diag)
             drainDeferredDiscovery();
           }
         }
@@ -722,7 +767,7 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
   }
   // S2 measurement snapshot: distinct senders heard + payload bytes
   // received over the hold. Parent aggregates per-client KB/s + isolates.
-  send({ type: 'peer-stats', peer: index, heardPeers, bytesReceived, holdMs: cfg.holdMs, expectedNeighbours, discEmits, dialAttemptsTotal: [...dialAttempts.values()].reduce((a, b) => a + b, 0), dialledCount: dialledIds.size, dialOk, dialFail, beaconsLearned: beaconState.table.size, openConns: peerConnectionCount(), subsGame: pubsub ? pubsub.getSubscribers(GAME_TOPIC).length : 0, subsMine: pubsub ? myTopics.reduce((a, t) => a + pubsub.getSubscribers(t).length, 0) : 0, unhandledRejections });
+  send({ type: 'peer-stats', peer: index, heardPeers, bytesReceived, holdMs: cfg.holdMs, expectedNeighbours, discEmits, dialAttemptsTotal: [...dialAttempts.values()].reduce((a, b) => a + b, 0), dialledCount: dialledIds.size, dialOk, dialFail, beaconsLearned: beaconState.table.size, openConns: peerConnectionCount(), subsGame: pubsub ? pubsub.getSubscribers(GAME_TOPIC).length : 0, subsMine: pubsub ? myTopics.reduce((a, t) => a + pubsub.getSubscribers(t).length, 0) : 0, unhandledRejections, preBarrierDeferred });
   await node.stop().catch(() => undefined);
   return true;
 }
@@ -774,12 +819,15 @@ async function main() {
       let started!: (ok: boolean) => void;
       const startedP = new Promise<boolean>((r) => { started = r; });
       runners.push((async () => {
+        // #29953783: the barrier arrival lives INSIDE runPeer (onBarrier),
+        // past peer-up; starting the next serial peer fires only on the
+        // acquisition signal, so the arrival-past-barrier shape is kept.
         let ok = false;
         for (let attempt = 0; attempt < 3 && !ok; attempt++) {
           if (attempt > 0) await new Promise((r) => setTimeout(r, 500 * 2 ** (attempt - 1)));
           const last = attempt === 2;
           try {
-            ok = await runPeer(i, rand, { reportFailures: last ? true : false, onStarted: started, onBarrier: barrier ? () => barrier.arriveAndWait() : undefined });
+            ok = await runPeer(i, rand, { reportFailures: last ? true : false, onStarted: started, onBarrier: barrier ? () => barrier.arriveAndWait() : undefined, barrierState: barrier ? () => barrier : undefined });
           } catch {
             ok = false;
             if (last) send({ type: 'failure', worker: process.pid, peer: i, kind: 'other', message: 'runPeer threw on final start attempt' });

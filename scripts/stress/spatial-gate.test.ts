@@ -10,7 +10,7 @@
 // cannot drift, and pin the world shape the gate measured.
 import { describe, it, expect } from 'vitest';
 import { spatialPosFor, expectedSpatialNeighbours, spatialWorldSide, encodeSpatialBeacon, decodeSpatialBeacon, createStartBarrier, BARRIER_OPEN_TIMEOUT_MS } from './worker';
-import { spatialShouldDial, neighbourDialGrantForBeacon, NEIGHBOUR_BEACON_DIAL_GRANT } from './discovery';
+import { spatialShouldDial, shouldDialUnknownPreBarrier, PRE_BARRIER_UNKNOWN_MIN_CONNECTIONS, neighbourDialGrantForBeacon, NEIGHBOUR_BEACON_DIAL_GRANT, peerHash01 as discoveryPeerHash01 } from './discovery';
 import { SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor } from '../../src/lib/netClient';
 
 const isolated = (heardPeers: number, expectedNeighbours: number, profile: string): boolean =>
@@ -145,5 +145,26 @@ describe('S2 start barrier: hold decoupled from serial ramp (#29953782)', () => 
     expect(b.opened()).toBe(true);
     await b.arriveAndWait(); // late: immediate
     expect(BARRIER_OPEN_TIMEOUT_MS).toBe(180_000);
+  });
+  it('pre-barrier unknown ballast (#29953783): only hash-kept peers below a 2-conn floor dial; onOpen fires once', async () => {
+    expect(PRE_BARRIER_UNKNOWN_MIN_CONNECTIONS).toBe(2);
+    expect(shouldDialUnknownPreBarrier({ currentConnections: 0, peerHash01: 0.05, keepFraction: 0.1 })).toBe(true);
+    expect(shouldDialUnknownPreBarrier({ currentConnections: 0, peerHash01: 0.5, keepFraction: 0.1 })).toBe(false);
+    expect(shouldDialUnknownPreBarrier({ currentConnections: 2, peerHash01: 0.0, keepFraction: 1 })).toBe(false);
+    expect(shouldDialUnknownPreBarrier({ currentConnections: 99, peerHash01: 0.0, keepFraction: 1 })).toBe(false);
+    expect(shouldDialUnknownPreBarrier({ currentConnections: NaN, peerHash01: NaN, keepFraction: NaN })).toBe(true);
+    let kept = 0;
+    for (let i = 0; i < 120; i++) if (discoveryPeerHash01(`12D3KooW${i}`) < 0.1) kept++;
+    expect(kept).toBeLessThan(40);
+    const b2 = createStartBarrier(2, 60_000);
+    let opens = 0;
+    b2.onOpen(() => { opens++; });
+    void b2.arriveAndWait();
+    expect(opens).toBe(0);
+    await b2.arriveAndWait();
+    expect(b2.opened()).toBe(true);
+    expect(opens).toBe(1);
+    b2.onOpen(() => { opens++; });
+    expect(opens).toBe(2);
   });
 });

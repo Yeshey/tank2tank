@@ -78,6 +78,45 @@ export function spatialShouldDial(args: {
 }
 
 /**
+ * Lane-0 #29953783 (S2 attempt #8): UNKNOWN-position dial policy BEFORE
+ * the shard start barrier opens. Attempts #6/#7 measured the cost of the
+ * pre-barrier period under the legacy unknown policy (floor-12 + hash):
+ * while the serial ramp was still acquiring later peers, every early peer
+ * burned its discovery budget on unknown peers (~108 emits, 15.5 dial
+ * attempts at ~25% success per peer at 120) and saturated its event loop
+ * (CPU 85-90%, lag p95 0.6-2.8s => run INVALID generator-bound) BEFORE the
+ * measured hold even began. The barrier (#29953782) makes deferral safe:
+ * nothing is measured until it opens, and at open the full legacy policy
+ * applies to everything deferred.
+ *
+ * Pre-barrier, an unknown peer is dialled ONLY as bootstrap ballast:
+ * while this node holds fewer than PRE_BARRIER_UNKNOWN_MIN_CONNECTIONS
+ * AND the peer ranks in the hash-kept subset. Expected unknown dials per
+ * node ≈ minConns × (cohort above floor…) — in practice ≤2 handshakes
+ * before beacons (which ride the relay-meshed discovery topic from 1Hz)
+ * prove who the real neighbours are; beacon-proven neighbours use the
+ * normal spatialShouldDial dial-until-24 leg pre-barrier too (they are
+ * the graft pool — few of them, ~8 median at 300). Known NON-neighbours
+ * are never dialled pre-barrier (their legacy floor-4 safety leg runs
+ * post-barrier). Deferred candidates are re-evaluated at barrier open
+ * (worker onOpen drain), never dropped. Pure + exported for unit pins.
+ * Invalid hash reads 0 (dial, fail-open toward meshing — matches
+ * spatialShouldDial); invalid keepFraction reads 1 (dial-all ballast).
+ */
+export const PRE_BARRIER_UNKNOWN_MIN_CONNECTIONS = 2;
+export function shouldDialUnknownPreBarrier(args: {
+  currentConnections: number;
+  peerHash01: number;
+  keepFraction: number;
+}): boolean {
+  const conns = Number.isFinite(args.currentConnections) && args.currentConnections > 0 ? args.currentConnections : 0;
+  if (conns >= PRE_BARRIER_UNKNOWN_MIN_CONNECTIONS) return false;
+  const keep = Number.isFinite(args.keepFraction) && args.keepFraction > 0 ? Math.min(1, args.keepFraction) : 1;
+  const h = Number.isFinite(args.peerHash01) ? args.peerHash01 : 0;
+  return h < keep;
+}
+
+/**
  * Lane-0 #29953780 (S2 gate attempt #5): fresh dial budget granted when a
  * spatial beacon first proves a peer is a shard NEIGHBOUR. The
  * #29953779 runs proved the two failure legs this fixes:

@@ -305,11 +305,19 @@ export function shouldDenyDial(
   // this browser cannot dial (no WebTransport / RTCPC global) can
   // only fail — deny it at the gater so no dial path burns a round
   // or flashes `bootstrap dial failed` in the pill. Deliberately
-  // narrow: `/webrtc` and `/p2p-circuit` addrs stay allowed (those
-  // transports register unconditionally; a deny there would break
-  // the DCUtR upgrade on WT-less browsers).
+  // narrow: `/p2p-circuit` addrs stay allowed (that transport
+  // registers unconditionally; a deny there would break the DCUtR
+  // upgrade on WT-less browsers).
+  // #29953681 (Safari residual): `/webrtc` dials need
+  // RTCPeerConnection too — @libp2p/webrtc (DCUtR) registers
+  // unconditionally, but without the global every webrtc dial is a
+  // guaranteed failure (peerstore redials, the upgrade batch, the
+  // dial-only retry listen leg). Deny iff RTC is absent; WT-less
+  // RTC-present browsers (Safari/iOS <26.4) keep `/webrtc` exactly
+  // as before — the DCUtR upgrade depends on it there.
   if (/\/webtransport(\/|$)/.test(addr) && !caps.webTransport) return true;
   if (/\/webrtc-direct(\/|$)/.test(addr) && !caps.rtcPeerConnection) return true;
+  if (/\/webrtc(\/|$)/.test(addr) && !caps.rtcPeerConnection) return true;
   return false;
 }
 
@@ -1002,6 +1010,29 @@ export function startupListenAddrs(
 }
 
 /**
+ * #29953681 (Safari residual): the listen set for the
+ * `UnsupportedListenAddressesError` dial-only RETRY — the leg that
+ * saves node start when every configured listen fails. It was
+ * hardcoded `['/webrtc']`: on a browser WITHOUT RTCPeerConnection
+ * the @libp2p/webrtc listener can never succeed (no RTCPeerConnection
+ * global — same capability class as the WebTransport gate), so the
+ * retry listen was stillborn there. Dial-only with NO listens at all
+ * is legal under `FaultTolerance.NO_FATAL` (a dial-only node is
+ * legal; zero listens succeed vacuously and nothing throws) — the
+ * node still carries gameplay over bootstrap WSS/WebTransport
+ * dials. RTC-present browsers keep the bare `/webrtc` leg exactly
+ * as before (DCUtR inbound signaling). Pure (caps in, addrs out) +
+ * unit-pinned; wired into BOTH the retry `createLibp2p` call and
+ * the `startDiagnosticsLine` dialOnly branch so the trace always
+ * names the listens actually started.
+ */
+export function dialOnlyListenAddrs(
+  caps: BrowserCapabilities = defaultBrowserCapabilities(),
+): string[] {
+  return caps.rtcPeerConnection ? ['/webrtc'] : [];
+}
+
+/**
  * BUG-35 classification (#29953675): does the relay peer's identify
  * data advertise the circuit-relay HOP protocol? `@libp2p/circuit-
  * relay-v2@4.2.20`'s `#createReservation` opens a stream on
@@ -1640,9 +1671,13 @@ export function createNetClient(
         if (stopped || !isUnsupportedListenError(e)) throw e;
         dialOnlyStart = true;
         console.info('[netClient] node start hit UnsupportedListenAddressesError — retrying dial-only (bare /webrtc listen):', e instanceof Error ? e.message.slice(0, 180) : String(e).slice(0, 180));
+        // #29953681: the retry listen set is capability-gated via
+        // dialOnlyListenAddrs — RTC-absent browsers retry with ZERO
+        // listens (legal dial-only under NO_FATAL) instead of a
+        // stillborn `/webrtc` listen that can never succeed there.
         node = await createLibp2p({
           ...libp2pOptions,
-          addresses: { listen: ['/webrtc'] },
+          addresses: { listen: dialOnlyListenAddrs(browserCaps) },
           transportManager: { faultTolerance: FaultTolerance.NO_FATAL },
         });
       }
@@ -1654,7 +1689,7 @@ export function createNetClient(
       // deferredListenLine) — this line reflects bare-only at boot
       // (specificCircuit=0) until identify proves hop, then the
       // `peer:update` leg below late-starts them.
-      console.info(startDiagnosticsLine(dialOnlyStart ? ['/webrtc'] : startupListenAddrs(bootstrapList, pageProtocol, browserCaps), dialOnlyStart));
+      console.info(startDiagnosticsLine(dialOnlyStart ? dialOnlyListenAddrs(browserCaps) : startupListenAddrs(bootstrapList, pageProtocol, browserCaps), dialOnlyStart));
 
       // BUG-35 (#29953679, QA @494ec1c ask): identify-gated reservation.
       // The specific circuit listens are NOT in the startup set — a

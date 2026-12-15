@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -349,8 +349,9 @@ describe('isInsecureWsAddr / shouldDenyDial (BUG-19)', () => {
   });
   // #29953668: peerstore WT addrs on WT-less browsers are undialable
   // — deny at the gater (every origin) so no dial path burns a round.
-  // /webrtc + /p2p-circuit stay ALLOWED: those transports register
-  // unconditionally and the DCUtR upgrade depends on them.
+  // /webrtc stays ALLOWED on RTC-present browsers (incl. WT-less
+  // Safari — the DCUtR upgrade depends on it there); #29953681:
+  // /webrtc is denied iff RTCPeerConnection is absent.
   it('shouldDenyDial denies WT addrs iff no WebTransport capability; webrtc/circuit stay allowed', () => {
     expect(shouldDenyDial(WT, 'https:', NO_WT)).toBe(true);
     expect(shouldDenyDial(WT, 'http:', NO_WT)).toBe(true);
@@ -362,6 +363,18 @@ describe('isInsecureWsAddr / shouldDenyDial (BUG-19)', () => {
     expect(shouldDenyDial(WRD, 'https:', FULL)).toBe(false);
     // omitted caps = real globals (Node: no WT global → denied)
     expect(shouldDenyDial(WT, 'https:')).toBe(true);
+  });
+  it('shouldDenyDial denies /webrtc iff no RTCPeerConnection; /p2p-circuit + wss stay allowed (#29953681)', () => {
+    const NO_RTC = { webTransport: true, rtcPeerConnection: false };
+    const NO_BOTH = { webTransport: false, rtcPeerConnection: false };
+    expect(shouldDenyDial('/webrtc', 'https:', NO_RTC)).toBe(true);
+    expect(shouldDenyDial('/webrtc', 'https:', NO_WT)).toBe(false); // RTC present (Safari-class): kept
+    expect(shouldDenyDial('/webrtc', 'https:', FULL)).toBe(false);
+    expect(shouldDenyDial(`${WSS}/p2p-circuit/webrtc/p2p/12D3KooWpeer`, 'https:', NO_RTC)).toBe(true); // relayed webrtc form needs RTC too
+    expect(shouldDenyDial(`${WSS}/p2p-circuit/webrtc/p2p/12D3KooWpeer`, 'https:', NO_WT)).toBe(false);
+    expect(shouldDenyDial(WSS, 'https:', NO_BOTH)).toBe(false); // wss bootstrap dial unaffected
+    expect(shouldDenyDial('/p2p-circuit', 'https:', NO_BOTH)).toBe(false); // bare circuit listen/dial leg unaffected
+    expect(shouldDenyDial('/webrtc', 'http:', NO_RTC)).toBe(true); // every origin, like the WT leg
   });
   it('usableBootstrap keeps the same /ws boundary (trailing /ws dropped, /wss kept)', () => {
     expect(usableBootstrap(['/ip4/1.2.3.4/tcp/4002/ws', WSS], 'https:', FULL)).toEqual([WSS]);
@@ -714,8 +727,27 @@ describe('isUnsupportedListenError (#29953669 start-failure fallback predicate)'
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src).toContain('isUnsupportedListenError(e)');
     expect(src).toContain('retrying dial-only');
-    expect(src).toContain("addresses: { listen: ['/webrtc'] }");
+    // #29953681: the retry listen set is the pure capability-gated
+    // builder (RTC-present → ['/webrtc'], RTC-absent → []), never a
+    // hardcoded stillborn `/webrtc` on RTC-less browsers.
+    expect(src).toContain('addresses: { listen: dialOnlyListenAddrs(browserCaps) }');
+    expect(src).not.toContain("addresses: { listen: ['/webrtc'] }");
     expect(src).toContain('faultTolerance: FaultTolerance.NO_FATAL');
+  });
+  // #29953681: dialOnlyListenAddrs matrix — RTC-present keeps the bare
+  // /webrtc leg; RTC-absent retries with ZERO listens (legal dial-only
+  // under NO_FATAL; a /webrtc listen can never succeed without
+  // RTCPeerConnection). Omitted caps = real globals (Node = RTC-less).
+  it('dialOnlyListenAddrs: RTC present → [/webrtc], RTC absent → [] (https × WT present/absent)', () => {
+    expect(dialOnlyListenAddrs({ webTransport: true, rtcPeerConnection: true })).toEqual(['/webrtc']);
+    expect(dialOnlyListenAddrs({ webTransport: false, rtcPeerConnection: true })).toEqual(['/webrtc']); // Safari-class
+    expect(dialOnlyListenAddrs({ webTransport: false, rtcPeerConnection: false })).toEqual([]);
+    expect(dialOnlyListenAddrs({ webTransport: true, rtcPeerConnection: false })).toEqual([]);
+    expect(dialOnlyListenAddrs()).toEqual([]); // Node has no RTCPeerConnection global
+    // the start-diagnostics dialOnly branch reads the SAME builder, so
+    // the trace names the listens actually started on both paths
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('dialOnlyStart ? dialOnlyListenAddrs(browserCaps) : startupListenAddrs(bootstrapList, pageProtocol, browserCaps)');
   });
   // #29953670: the node-start config itself must stay capability-gated —
   // listens built via circuitListenAddrs (never the raw bootstrap list),

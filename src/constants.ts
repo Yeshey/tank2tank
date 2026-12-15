@@ -929,6 +929,31 @@ export function burstVisual(
   return burstVisualCore(ageSeconds, lifeSeconds, out ?? { t: 0, opacity: 0, ringScale: 0, sphereScale: 0 });
 }
 
+/** Per-instance burst opacity under the shared fade curve (#29953679
+ *  Lane 1): bursts used to be up to IMPACT_BURST_MAX React components,
+ *  each with its own material + useFrame + a setState per hit/expiry.
+ *  Now ONE instanced sphere pool + ONE instanced ring pool whose per-
+ *  instance alpha attribute is written from this pure step — same
+ *  `burstVisual` curve scaled by the layer's base opacity
+ *  (IMPACT_SPHERE_BASE_OPACITY / IMPACT_RING_BASE_OPACITY), zero React
+ *  state churn, zero per-frame alloc. A non-finite base opacity reads
+ *  as 0 (invisible) rather than NaN-poisoning the attribute; a NaN
+ *  write index is a no-op. Pure. */
+export function burstAlphaStep(
+  out: Float32Array | undefined,
+  index: number,
+  ageSeconds: number,
+  baseOpacity: number,
+  lifeSeconds: number = IMPACT_BURST_LIFE_SECONDS,
+): Float32Array {
+  const arr = out ?? new Float32Array(1);
+  if (Number.isInteger(index) && index >= 0) {
+    const base = Number.isFinite(baseOpacity) ? baseOpacity : 0;
+    arr[index] = base * burstVisual(ageSeconds, lifeSeconds).opacity;
+  }
+  return arr;
+}
+
 // =====================================================================
 // Tank Movement Physics (Tweaked for "Fun")
 // =====================================================================

@@ -1904,21 +1904,26 @@ describe('quieter nameplates (QA P3 @ca83ceb)', () => {
   });
 });
 
-describe('rounded maze wall corners (bulkhead bullnose vs arena-view.jpg, #29953672 follow-up)', () => {
-  it('canonical wall gets the chunky bullnose footprint radius, not the squarer 0.16 slab', () => {
-    // lane-owned maze geometry: CELL-tall runs, WALL_THICKNESS thick, WALL_HEIGHT tall.
-    // Side-by-side vs arena-view.jpg: reference corners span ~40% of the 1.4u
-    // thickness; the #29953670 0.16 read as sharp-cut boxes (QA nit @131155d).
-    expect(WALL_CORNER_RADIUS).toBe(0.55);
-    expect(WALL_CORNER_RADIUS / 1.4).toBeGreaterThanOrEqual(0.35); // chunky bullnose share of thickness
-    expect(WALL_CORNER_RADIUS).toBeLessThan(1.4 / 2); // < half-thickness: straight flanks survive between arcs
+describe('rounded maze wall corners (flat slab ends vs arena-view.jpg, #29953711)', () => {
+  it('canonical wall gets a small corner radius: flat end faces, not semicircular pills', () => {
+    // Same-pose discriminator (#29953711): ref wall ends (top band +
+    // foreground slab crops) are flat-faced blocks with a corner arc
+    // ~15-20% of the face thickness. The old 0.55 cap clamped to half
+    // the slim 0.72u face (0.36) so every end rendered as a half-
+    // cylinder capsule — the fat-bar read. 0.18 = 25% of the 0.72u
+    // presentation face, 13% of the 1.4u collider thickness.
+    expect(WALL_CORNER_RADIUS).toBe(0.18);
+    expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.2);
+    expect(WALL_CORNER_RADIUS / WALL_PRESENTATION_THICKNESS).toBeLessThanOrEqual(0.3); // never half-face (pill end)
+    expect(WALL_CORNER_RADIUS / 1.4).toBeLessThan(0.2);
     expect(wallCornerRadius([6, 2.2, 1.4])).toBe(WALL_CORNER_RADIUS);
     expect(wallCornerRadius([1.4, 2.2, 6])).toBe(WALL_CORNER_RADIUS);
   });
   it('clamps to half the smallest side so thin/short walls stay valid geometry', () => {
-    expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(0.2); // half-thickness binds before the 0.55 cap
-    expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(0.25); // half-height binds
-    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.4); // half-thickness binds
+    expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(0.18); // 0.18 cap binds before half-thickness (0.2)
+    expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(0.18); // cap binds before half-height (0.25)
+    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.18); // cap binds before half-thickness (0.4)
+    expect(wallCornerRadius([0.2, 2.2, 6])).toBeCloseTo(0.1); // half-thickness binds below the cap
   });
   it('degenerate dimensions render sharp (0) instead of propagating NaN', () => {
     expect(wallCornerRadius([0, 2.2, 1.4])).toBe(0);
@@ -2646,10 +2651,10 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.8);
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(1.4 / 2);
     // visual-slim split (#29953679 Lane 1): rendered thin axis is the slim
-    // presentation thickness (0.72u, #29953691), radius clamps to half of it (0.36) so
-    // the ends read fully pillowed like the reference bullnose slabs.
+    // presentation thickness (0.72u, #29953691); corner radius is the small
+    // 0.18 cap (#29953711 flat slab ends) — never half the face
     expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS]);
-    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(WALL_PRESENTATION_THICKNESS / 2);
+    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(WALL_CORNER_RADIUS); // 0.18 flat-end cap (#29953711)
   });
   it('chunky saturated toy tank: wider/shorter hull, short thick barrel, dome turret', () => {
     expect(TANK_HULL_COLOR).toBe('#084186'); // #29953680 measured reference blue
@@ -3051,9 +3056,9 @@ describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright sla
     expect(WALL_PRESENTATION_THICKNESS / 1.4).toBeCloseTo(0.72 / 1.4);
     expect(WALL_PRESENTATION_THICKNESS).toBeLessThan(1.4);
     expect((1.4 - WALL_PRESENTATION_THICKNESS) / 2).toBeCloseTo(0.34); // #29953691
-    // bullnose clamps to exactly half the slim face -> ends fully pillowed
-    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(0.36); // half of 0.72
-    expect(wallCornerRadius(wallPresentationSize([1.4, 2.2, 6]))).toBeCloseTo(0.36);
+    // small flat-end radius (#29953711): 0.18 cap, straight end faces survive
+    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(0.18);
+    expect(wallCornerRadius(wallPresentationSize([1.4, 2.2, 6]))).toBeCloseTo(0.18);
   });
   it('never fattens a thinner wall and never propagates NaN: degenerate axes fall back to the presentation thickness', () => {
     expect(wallPresentationSize([6, 2.2, 0.6])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.6]); // thinner stays thinner
@@ -3067,7 +3072,7 @@ describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright sla
     const horiz = wallGeometryBucketKey([6, 2.2, 1.4]);
     const vert = wallGeometryBucketKey([1.4, 2.2, 6]);
     expect(horiz).not.toBe(vert); // orientation in the key
-    expect(horiz).toContain('6x1.65x0.72r0.36'); // long run + presentation height + slim thickness + clamped radius
+    expect(horiz).toContain('6x1.65x0.72r0.18'); // long run + presentation height + slim thickness + flat-end radius
     expect(vert).toContain('0.72x1.65x6');
     expect(wallGeometryBucketKey([6, 2.2, 1.41])).toBe(horiz); // generator thickness never leaks into the rendered bucket
   });

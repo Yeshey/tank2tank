@@ -34,17 +34,22 @@ export const BODY_WIDTH = 1.62;
 /** Road-wheel pitch: wheel discs sit at z = pitch*{-2,-1,0,1,2} over the
  *  1.95u tread run, so the family spans the pod (WHEEL_ZS derived). */
 export const WHEEL_PITCH = 0.41;
-export const BODY_HEIGHT = 0.62; // Keep base height
+export const BODY_HEIGHT = 0.68; // chunkier hull (#29953680 reference remodel; collider half-height derives)
 export const BODY_DEPTH = 2.05;
-export const BODY_EDGE_RADIUS = 0.22; // chunky toy fillet (reference hull)
+export const BODY_EDGE_RADIUS = 0.27; // chunky toy fillet (reference hull, #29953680)
 export const BODY_SMOOTHNESS = 4;
 /** Saturated toy-blue local-player hull colour — single source for
  *  Tank/TankModel defaults and the HUD HP bar (was a dead export while
  *  all three hardcoded '#5dade2'; #29953622 Lane 1). Deepened
  *  #1e88e5 -> #0b6fd4 (#29953673 Lane 1, TOP MISSION A): under the
  *  pale studio rig the old value washed out to sky-blue at overview
- *  zoom, far paler than the reference tank's saturated blue. */
-export const TANK_HULL_COLOR = '#0b6fd4';
+ *  zoom, far paler than the reference tank's saturated blue.
+ *  #29953680 Lane 1 (TOP MISSION A, pixel-measured): sampled blues
+ *  median RGB (141,203,239) in ours vs (69,136,193) in arena-view.jpg
+ *  — the wash is white specular/env light (metalness + hot ambient),
+ *  so hex deepens to #0d5cb8 AND hull/turret metalness goes to 0 with
+ *  roughness up (matte toy paint); the rig softens to match. */
+export const TANK_HULL_COLOR = '#0d5cb8';
 
 export const TURRET_RADIUS = 0.5;
 export const TURRET_HEIGHT = 0.55;
@@ -52,15 +57,15 @@ export const TURRET_HEIGHT = 0.55;
 // --- Barrel Changes ---
 /** Dark barrel steel + near-black muzzle bore (TankModel; was private
  *  literals bypassing constants — single-sourced #29953623 Lane 1). */
-export const BARREL_COLOR = '#3c434c';
+export const BARREL_COLOR = '#22262d'; // charcoal like the reference cannon (#29953680; was blue-grey steel)
 export const MUZZLE_BORE_COLOR = '#0b0d10';
 /** Short thick barrel (#29953673 Lane 1, TOP MISSION A): the reference
  *  cannon is a stubby fat tube barely longer than the turret is deep;
  *  ours read as a long thin stick at overview zoom. Radius 0.16->0.19,
  *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
  *  muzzle world pos moves with the mesh, shell spawn math is separate. */
-export const BARREL_RADIUS = 0.19;
-export const BARREL_LENGTH = 0.62;
+export const BARREL_RADIUS = 0.215; // fatter stub (#29953680 reference remodel)
+export const BARREL_LENGTH = 0.56;
 export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box
 export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH);
 
@@ -71,17 +76,17 @@ export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBE
  *  silhouette and read as rollers. 0.24->0.19 (≈40% of the 0.52u pod
  *  height — rim stays inside the pod face). WHEEL_Y_OFFSET /
  *  WHEEL_HUB_RADIUS / WHEEL_SPIN_PER_SPEED all derive from this. */
-export const WHEEL_RADIUS = 0.19;
-export const WHEEL_THICKNESS = 0.15; // How wide the wheel is
+export const WHEEL_RADIUS = 0.215; // chunky pale discs filling more of the pod face (#29953680)
+export const WHEEL_THICKNESS = 0.17; // How wide the wheel is
 // 5 road wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
 // (the old unused spacing export was deleted — the array is the
 // geometry source TankModel consumes, #29953622 Lane 1).
 export const WHEEL_ZS = [-2 * WHEEL_PITCH, -WHEEL_PITCH, 0, WHEEL_PITCH, 2 * WHEEL_PITCH];
 export const WHEEL_Y_OFFSET = -(BODY_HEIGHT / 2) + WHEEL_RADIUS * 0.8; // Position wheels slightly below the body center
 export const WHEEL_X_OFFSET = BODY_WIDTH / 2; // Position wheels at the edge of the body width
-export const TREAD_LENGTH = 1.95;
-export const TREAD_HEIGHT = 0.52;
-export const TREAD_THICKNESS = 0.36;
+export const TREAD_LENGTH = 2.2; // pods run slightly proud of the hull like the reference (#29953680)
+export const TREAD_HEIGHT = 0.56;
+export const TREAD_THICKNESS = 0.4;
 export const TREAD_CENTER_INSET = 0.04; // tread/wheel centre sits this far in from the hull-half edge
 // Road-wheel legibility (QA P3 @0c27431: "charcoal treads read as solid
 // slab — 5 wheels not discernible at gameplay zoom"). In the reference
@@ -113,7 +118,7 @@ export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION;
 // the local player (TankModel default TANK_HULL_COLOR only covers the
 // no-prop path) — the two must stay identical inside the family.
 // #29953673 Lane 1: #1e88e5 -> #0b6fd4 (see TANK_HULL_COLOR).
-export const PLAYER_COLORS = ['#0b6fd4', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3'];
+export const PLAYER_COLORS = ['#0d5cb8', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3']; // [0] = TANK_HULL_COLOR (#29953680)
 
 // --- Combat ---
 export const MAX_HP = 100;
@@ -283,8 +288,8 @@ export const WALL_METALNESS = 0.05;
 export const WALL_ROUGHNESS = 0.85;
 /** @deprecated #29953670: uniform RoundedBox walls retired (flat-top slabs); kept for any legacy guard. */
 export const WALL_SMOOTHNESS = 2;
-export const HULL_METALNESS = 0.15;
-export const HULL_ROUGHNESS = 0.55;
+export const HULL_METALNESS = 0; // matte toy paint — metalness washed the blue to sky (#29953680)
+export const HULL_ROUGHNESS = 0.6;
 export const TREAD_METALNESS = 0.1;
 export const TREAD_ROUGHNESS = 0.9;
 export const TREAD_EDGE_RADIUS = 0.16;
@@ -297,12 +302,12 @@ export const WHEEL_HUB_METALNESS = 0.3;
 export const WHEEL_HUB_ROUGHNESS = 0.6;
 export const TURRET_EDGE_RADIUS = 0.24;
 export const TURRET_SMOOTHNESS = 4;
-export const TURRET_METALNESS = 0.2;
-export const TURRET_ROUGHNESS = 0.5;
+export const TURRET_METALNESS = 0; // matte toy paint (#29953680)
+export const TURRET_ROUGHNESS = 0.6;
 export const BARREL_END_RADIUS_FACTOR = 1.25;
 export const BARREL_SEGMENTS = 16;
-export const BARREL_METALNESS = 0.55;
-export const BARREL_ROUGHNESS = 0.4;
+export const BARREL_METALNESS = 0.3; // dark charcoal cannon, low sheen (#29953680)
+export const BARREL_ROUGHNESS = 0.45;
 export const BARREL_Y_OFFSET = 0.03;
 export const MUZZLE_BORE_RADIUS_FACTOR = 0.62;
 export const MUZZLE_BORE_THICKNESS = 0.02;
@@ -322,9 +327,10 @@ export const MUZZLE_BORE_INSET = 0.005;
  *  (radius ×TURRET_DOME_FACTOR, squashed to TURRET_DOME_SQUASH of its
  *  height) seated on the turret box — the reference's domed/cupola turret
  *  read instead of a flat slab. Pure size constants; TankModel consumes. */
-export const TURRET_DOME_FACTOR = 1.25;
-export const TURRET_DOME_SQUASH = 0.55;
-export const TURRET_DOME_Y_OFFSET = 0.18; // dome centre above the turret box centre
+export const TURRET_DOME_FACTOR = 1.05; // hemisphere cap radius x TURRET_RADIUS (#29953680)
+export const TURRET_DOME_SQUASH = 0.78;
+export const TURRET_DOME_Y_OFFSET = 0.14; // dome centre above the turret box centre
+export const TURRET_DOME_THETA_FACTOR = 0.55; // sphere thetaLength x PI — just past the equator so the rim tucks into the turret box (#29953680)
 export const TURRET_WIDTH_FACTOR = 1.95;
 export const TURRET_DEPTH_FACTOR = 2.3;
 /** Turret dome squat (#29953659 Lane 1): the reference turret reads as a
@@ -1287,8 +1293,8 @@ export const SUN_OFFSET: [number, number, number] = (() => {
  *  `SUN_OFFSET` at spawn (0,0), so the rig's first snap is a no-op and
  *  a `SUN_OFFSET` re-tune cannot drift the initial light away from it). */
 export const SUN_INITIAL_POSITION = SUN_OFFSET;
-export const SUN_LIGHT_INTENSITY = 2.6;
-export const AMBIENT_LIGHT_INTENSITY = 0.7;
+export const SUN_LIGHT_INTENSITY = 1.6; // softer studio sun (#29953680 reference lighting)
+export const AMBIENT_LIGHT_INTENSITY = 0.3;
 export const SUN_SHADOW_MAP_SIZE = 2048;
 export const SUN_SHADOW_BIAS = -0.0004;
 /** Blur passed to `pmrem.fromScene(new RoomEnvironment(), blur)` when
@@ -1570,7 +1576,7 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // (contrast pinned by unit test, so a silent regress dark is caught).
 // Earlier pale-wash QA (@ca83ceb/#d9dde2) was at the old tight camera;
 // at the shipped 45° overview the reference proportion is the pale slab.
-export const WALL_COLOR = '#bcc5cf';
+export const WALL_COLOR = '#bfc7d5'; // paler neutral slab (#29953680; reference grey lum ~0.87 sRGB)
 
 /** RENDERED wall thickness (world units) — the visual-slim split
  *  (#29953679 Lane 1 follow-up, side-by-side vs arena-view.jpg): every
@@ -1727,7 +1733,7 @@ export const MINIMAP_VIEW_RANGE_RADIUS = 55; // Radar range in world units
 // #c9ced6 on a white disc washed out). Wall grey now sits well below the
 // white background (pinned by unit test) so the maze reads on the radar;
 // background keeps the near-white disc look the hardcoded fill already had.
-export const MINIMAP_PLAYER_DOT_COLOR = '#0b6fd4'; // = PLAYER_COLORS[0] / TANK_HULL_COLOR family (#29953673)
+export const MINIMAP_PLAYER_DOT_COLOR = '#0d5cb8'; // = PLAYER_COLORS[0] / TANK_HULL_COLOR family (#29953680)
 export const MINIMAP_PLAYER_DOT_SIZE_PX = 10; // centre-dot diameter (radius 5, as before)
 export const MINIMAP_WALL_DOT_COLOR = '#788597'; // mid grey walls on the white radar disc
 export const MINIMAP_WALL_DOT_MIN_SIZE_PX = 3;

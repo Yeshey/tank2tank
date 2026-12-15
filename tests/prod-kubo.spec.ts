@@ -27,7 +27,10 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
     // (resolved listens + dialOnly flag) so a dead GAP-1 reservation
     // classifies in the same trace: dialOnly=yes=wss? client rebuild,
     // specificCircuit=1 wssCircuit=yes dialOnly=no = host-no-hop.
-    p.on('console', (m) => { if (m.type() === 'error') errs.push(`${n} console: ${m.text()}`); if (m.text().includes('[netClient] upgrade') || m.text().includes('[netClient] start')) (n === 'A' ? traceA : traceB).push(m.text().slice(0, 320)); });
+    // BUG-35 (#29953680): also harvest the `[netClient] specific` lines —
+    // identify evidence (deferred …: no|yes) + the hop=yes late-start line
+    // — so a GAP-1 trace distinguishes never-fired from fired-but-pending.
+    p.on('console', (m) => { if (m.type() === 'error') errs.push(`${n} console: ${m.text()}`); if (m.text().includes('[netClient] upgrade') || m.text().includes('[netClient] start') || m.text().includes('[netClient] specific')) (n === 'A' ? traceA : traceB).push(m.text().slice(0, 320)); });
     p.on('requestfailed', (r) => errs.push(`${n} reqfail: ${r.url()} ${r.failure()?.errorText}`));
   }
   const ext: string[] = [];

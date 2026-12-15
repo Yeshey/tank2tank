@@ -17,7 +17,7 @@ test.afterAll(async () => {
   await relay?.stop();
 });
 
-async function join(page: import('@playwright/test').Page, name: string, trace?: string[]) {
+async function join(page: import('@playwright/test').Page, name: string, trace?: string[], startLines?: string[]) {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {
@@ -29,7 +29,10 @@ async function join(page: import('@playwright/test').Page, name: string, trace?:
     // peer stuck connecting:0 with zero bootstrap lines in the
     // trace was unclassifiable (the failure lived in status.error/
     // HUD only); now the trace shows the actual dial errors.
-    if (trace && (m.text().includes('[netClient] upgrade') || m.text().includes('[netClient] bootstrap dial'))) trace.push(m.text().slice(0, 200));
+    if (trace && (m.text().includes('[netClient] upgrade') || m.text().includes('[netClient] bootstrap dial') || m.text().includes('[netClient] specific'))) trace.push(m.text().slice(0, 200));
+    // BUG-35 (#29953680): harvest start/deferred lines (prod-kubo.spec pattern)
+    // so the hop=yes leg below can pin the late-start attempt exactly.
+    if (startLines && (m.text().includes('[netClient] start') || m.text().includes('[netClient] specific'))) startLines.push(m.text());
   });
   await page.goto(`/${bootstrapQuery(relay!.addr)}`);
   await page.getByPlaceholder('Tank Commander').fill(name);
@@ -60,8 +63,10 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   const pageB = await ctxB.newPage();
   const traceA: string[] = [];
   const traceB: string[] = [];
-  const errorsA = await join(pageA, 'Alpha', traceA);
-  const errorsB = await join(pageB, 'Bravo', traceB);
+  const startLinesA: string[] = [];
+  const startLinesB: string[] = [];
+  const errorsA = await join(pageA, 'Alpha', traceA, startLinesA);
+  const errorsB = await join(pageB, 'Bravo', traceB, startLinesB);
   // Manual trace poll (#29953644, pattern from prod-kubo-bitswap.spec):
   // expect.poll's `message` must be static in this Playwright version
   // and its failure shows only the locator — useless for classifying
@@ -650,7 +655,21 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     return ta.split(':')[2]?.includes('webrtc') || tb.split(':')[2]?.includes('webrtc');
   });
 
-  phase('remote-hit asserts passed, webrtc direct');
+  // BUG-35 hop=yes leg (#29953680): the local test relay DOES advertise
+  // /hop, so identify must classify yes, the specifics must late-start
+  // exactly once (claimDeferredLateStart), and the boot line must show the
+  // deferred bare-only set. A missing late-start line = the deferred path
+  // never fired (upgrade then rides bare discovery only); >1 = the
+  // no-dedupe transportManager.listen double-reserve this slice guards.
+  for (const [name, lines] of [['A', startLinesA], ['B', startLinesB]] as const) {
+    expect(lines.some((l) => l.includes('specificCircuit=0')), `${name} boot line must show deferred specifics: ${lines.join(' | ')}`).toBe(true);
+    expect(lines.some((l) => l.includes('specific circuit listens deferred until relay identify: yes')), `${name} must classify hop=yes against the local relay: ${lines.join(' | ')}`).toBe(true);
+    const lateStarts = lines.filter((l) => l.includes('specific circuit listens late-started after hop proven'));
+    expect(lateStarts.length, `${name} late-start must fire exactly once: ${lines.join(' | ')}`).toBe(1);
+    expect(lateStarts[0]).toContain('/p2p/');
+    expect(lateStarts[0]).toContain('/p2p-circuit');
+  }
+  phase('remote-hit asserts passed, webrtc direct, hop=yes late-start exactly-once');
   mkdirSync('docs/screenshots', { recursive: true });
   await pageA.screenshot({ path: 'docs/screenshots/p2p-a.png', timeout: 15_000 }).catch(() => undefined);
   await pageB.screenshot({ path: 'docs/screenshots/p2p-b.png', timeout: 15_000 }).catch(() => undefined);

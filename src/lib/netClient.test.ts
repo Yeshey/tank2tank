@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -1177,7 +1177,7 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
   it('source guard: start() installs the AbortSignal.timeout shim before createLibp2p (#29953693)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     const installAt = src.indexOf('installAbortSignalTimeoutShim();');
-    const createAt = src.indexOf('node = await createLibp2p(libp2pOptions);');
+    const createAt = src.indexOf('withNodeStartDeadline(() => createLibp2p(libp2pOptions))');
     expect(installAt).toBeGreaterThan(-1);
     expect(createAt).toBeGreaterThan(installAt);
   });
@@ -1256,6 +1256,35 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src).toContain('libp2p node stop timed out after');
     expect(src).toContain('await withNodeStopDeadline(() => Promise.resolve(node!.stop()));');
+  });
+
+  // #29953729 (boot leg): createLibp2p raced against NODE_START_DEADLINE_MS —
+  // fast settle passes through, create rejections propagate UNCHANGED (the
+  // UnsupportedListenAddressesError dial-only retry depends on them), a hung
+  // create rejects with the named timeout (start-failure path, not a silent
+  // strand), and the late-landing node is stopped so it cannot ghost-squat.
+  it('withNodeStartDeadline: fast settle passes, reject propagates, hung create bounds + stops late node (#29953729)', async () => {
+    const fakeNode = { stop: async () => { calls.push('stop'); } };
+    const calls: string[] = [];
+    const err = new Error('UnsupportedListenAddressesError: dial-only retry bait');
+    err.name = 'UnsupportedListenAddressesError';
+    await expect(withNodeStartDeadline(async () => fakeNode, 1000)).resolves.toBe(fakeNode);
+    await expect(withNodeStartDeadline(async () => { throw err; }, 1000)).rejects.toBe(err);
+    let lateStop = false;
+    let release!: (v: { stop(): Promise<void> }) => void;
+    const lateP = new Promise<{ stop(): Promise<void> }>((res) => { release = res; });
+    const hung = withNodeStartDeadline(() => lateP, 40);
+    await expect(hung).rejects.toMatchObject({ name: 'NodeStartTimeoutError' });
+    release({ stop: async () => { lateStop = true; } });
+    // late-landing cleanup: flush microtasks + the bounded stop race
+    await new Promise((r) => setTimeout(r, 60));
+    expect(lateStop).toBe(true);
+    expect(NODE_START_DEADLINE_MS).toBe(45_000);
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('withNodeStartDeadline(() => createLibp2p(libp2pOptions))');
+    expect(src).toMatch(/withNodeStartDeadline\(\(\) => createLibp2p\(\{/);
+    expect(src).not.toContain('node = await createLibp2p(');
+    expect(src).toContain('libp2p node start timed out after');
   });
 });
 

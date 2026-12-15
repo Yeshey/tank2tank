@@ -53,6 +53,68 @@ export const GAME_TOPIC = 'tank2tank/v1';
  *  unit-tested with injected stop fns. */
 export const NODE_STOP_DEADLINE_MS = 10_000;
 
+/** Lane-0 #29953729 (Safari-chain boot leg): libp2p node START
+ *  deadline. The deadline chain closed store-open (#29953720),
+ *  Helia mount (#29953724), seeding walk (#29953725), Helia stop
+ *  (#29953727) and node stop (#29953728) — but `start()` still
+ *  awaited `createLibp2p` UNBOUNDED on both paths (primary +
+ *  the UnsupportedListenAddressesError dial-only retry). A hung
+ *  create (wedged transport/listener constructor, stalled service
+ *  start — the Safari-class shapes this chain exists for) strands
+ *  start() forever: no node, no retry, no reuse — the tab sits at
+ *  CONNECTING with zero console errors and zero recovery (caller
+ *  finally runs only on settle; React sees a pending promise
+ *  forever, unmount cannot interrupt it). Healthy starts land in
+ *  0.1–3s even under SwiftShader load; past the deadline we warn,
+ *  stop the late node when it lands (abandoned ghost otherwise),
+ *  and surface ONE named error through the normal start-failure
+ *  path so the in-game hint can name the missing capability
+ *  instead of a silent nothing. Deadline is generous because a
+ *  slow-but-healthy start under load must never be killed. */
+export const NODE_START_DEADLINE_MS = 45_000;
+
+/** Race `create()` against the start deadline (#29953729).
+ *  Resolves with the created node when create settles in time
+ *  (create rejections propagate unchanged — the
+ *  UnsupportedListenAddressesError retry depends on them);
+ *  on timeout, warns, best-effort stops the late-landing node
+ *  (so an abandoned ghost cannot squat listens/ghost-publish),
+ *  and rejects with a named `NodeStartTimeoutError` whose
+ *  message carries the deadline + `UnsupportedListenAddresses`
+ *  context for the start-failure classifier. Never hangs. */
+export async function withNodeStartDeadline<T extends { stop(): Promise<void> | void }>(
+  create: () => Promise<T>,
+  deadlineMs: number = NODE_START_DEADLINE_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const createP = Promise.resolve().then(create);
+  // Late-landing node cleanup: attached BEFORE the race so a node
+  // landing after the deadline is stopped even though the caller
+  // already moved on (bounded #29953728 stop shape — never hangs
+  // the cleanup itself; rejection swallowed: start already failed).
+  createP.then(async (late) => {
+    if (timedOut) { try { await withNodeStopDeadline(async () => { await late.stop(); }); } catch { /* start already surfaced */ } }
+  }, () => undefined).catch(() => undefined);
+  let timedOut = false;
+  try {
+    return await Promise.race([
+      createP,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          console.warn(`[netClient] libp2p node start timed out after ${deadlineMs}ms — surfacing start failure (late node will be stopped)`);
+          const e = new Error(`NodeStartTimeoutError: createLibp2p did not settle within ${deadlineMs}ms (possible UnsupportedListenAddressesError-class stall: no listen completed)`);
+          e.name = 'NodeStartTimeoutError';
+          reject(e);
+        }, deadlineMs);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export async function withNodeStopDeadline(
   stop: () => Promise<void>,
   deadlineMs: number = NODE_STOP_DEADLINE_MS,
@@ -2042,7 +2104,7 @@ export function createNetClient(
       installAbortSignalTimeoutShim();
       let dialOnlyStart = false;
       try {
-        node = await createLibp2p(libp2pOptions);
+        node = await withNodeStartDeadline(() => createLibp2p(libp2pOptions));
       } catch (e) {
         if (stopped || !isUnsupportedListenError(e)) throw e;
         dialOnlyStart = true;
@@ -2051,11 +2113,11 @@ export function createNetClient(
         // dialOnlyListenAddrs — RTC-absent browsers retry with ZERO
         // listens (legal dial-only under NO_FATAL) instead of a
         // stillborn `/webrtc` listen that can never succeed there.
-        node = await createLibp2p({
+        node = await withNodeStartDeadline(() => createLibp2p({
           ...libp2pOptions,
           addresses: { listen: dialOnlyListenAddrs(browserCaps) },
           transportManager: { faultTolerance: FaultTolerance.NO_FATAL },
-        });
+        }));
       }
       // BUG-35 probe (#29953674): resolved listen set at node start —
       // dialOnly=yes (specific circuits dropped by the rebuild, so no

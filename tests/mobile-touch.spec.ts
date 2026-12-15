@@ -156,6 +156,53 @@ async function calibrateTurnToPlusZ(page: Page) {
     }
     if (!settled) await steer();
   }
+  if (!settled) {
+    // QA @9e8ec89 note (load-sensitivity, NOT a direction regression):
+    // under 4-way parallel GPU load the continuous-hold steer above
+    // overshoots between its 250ms polls by more than the 0.15 rad
+    // deadband (hull yaw rate ~2.5 rad/s x poll+game latency), the
+    // settle loop exhausts its 4 attempts, and the final poll below
+    // then faces a hull still rotating through the band — its 15s
+    // timeout is the exact failure QA recorded (title failed before
+    // any direction assertion; solo 10/10). Finisher: tap-creep —
+    // short 80ms key pulses in the correct direction with a full
+    // brake/settle read between pulses — whose per-pulse step
+    // (~0.1-0.2 rad even at load) can NEVER overshoot past the band
+    // the way a held key does, and which only runs when the quiet-
+    // host path above has already failed, so solo behaviour and
+    // every assertion downstream are unchanged. posKey/negKey here
+    // are the probes' already-verified increasing/decreasing keys,
+    // re-derived from the first tap by the same growing-error sign
+    // check as steer(); the target band is the SAME <0.25 rad the
+    // final poll asserts (strictness unchanged, only the route).
+    let creepPosKey = posKey;
+    let creepNegKey = negKey;
+    let prevAbs = Infinity;
+    let signVerified = false;
+    const creepDeadline = Date.now() + 60_000;
+    while (Date.now() < creepDeadline) {
+      const cur = await poseOf();
+      if (!cur) break;
+      const err = wrapPi(Math.PI - cur.hullYaw);
+      if (Math.abs(err) < 0.2) { settled = true; break; }
+      const tapKey = err > 0 ? creepPosKey : creepNegKey;
+      await page.keyboard.down(tapKey);
+      await page.waitForTimeout(80);
+      await page.keyboard.up(tapKey);
+      await page.waitForTimeout(600); // brake + settle read between taps
+      const after = await poseOf();
+      if (after) {
+        const absAfter = Math.abs(wrapPi(Math.PI - after.hullYaw));
+        if (!signVerified && absAfter > prevAbs + 0.05 && Math.abs(err) > 0.35) {
+          [creepPosKey, creepNegKey] = [creepNegKey, creepPosKey];
+        }
+        if (absAfter < Math.abs(err)) signVerified = true;
+        prevAbs = absAfter;
+        if (absAfter < 0.2) { settled = true; break; }
+      }
+    }
+    expect(settled, 'calibrateTurnToPlusZ: tap-creep finisher never landed hullYaw within 0.2 rad of +Z (continuous-hold steer overshoot under parallel load; see QA @9e8ec89 note)').toBe(true);
+  }
   await expect.poll(async () => {
     const cur = await poseOf();
     return cur ? Math.abs(wrapPi(Math.PI - cur.hullYaw)) : Infinity;

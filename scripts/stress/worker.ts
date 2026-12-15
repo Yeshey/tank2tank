@@ -166,23 +166,36 @@ async function runPeer(index: number, rand: () => number) {
   // outstanding dial per discovered id, attempted ids remembered so
   // the 2s rebroadcast can't re-dial. Dial failures are expected
   // noise (peer already gone) — never fatal, never peer failures.
+  // #29953773 (s2-pubsub12-008): a FIRST dial raced before the peer's
+  // reservation landed permanently isolated 2/12 peers (dialledIds
+  // poisoned on a failed first attempt; discovery rebroadcasts every
+  // 2s never retried). Bounded retries: up to MAX_DISCOVERY_DIALS
+  // attempts per id, and a successful dial counts connected peers
+  // from node.getConnections() (a dial() resolving with an existing
+  // conn must not poison either). Browsers self-heal via gossipsub
+  // PRUNE/backoff + upgrade dials; the generator mirrors that intent.
+  const MAX_DISCOVERY_DIALS = 5;
+  const dialAttempts = new Map<string, number>();
   const dialledIds = new Set<string>();
   const diallingIds = new Set<string>();
   const onDiscovery = (evt: unknown) => {
     const info = (evt as { detail?: { id?: { toString(): string }; multiaddrs?: readonly { toString(): string }[] } }).detail;
     const discId = info?.id?.toString();
     if (!discId || dialledIds.has(discId) || diallingIds.has(discId)) return;
+    if ((dialAttempts.get(discId) ?? 0) >= MAX_DISCOVERY_DIALS) return;
     const addrs = dialAddrsFromDiscovery(discId, (info?.multiaddrs ?? []).map((m) => m.toString()), cfg.relayAddr, node.peerId.toString());
     if (addrs.length === 0) return;
     diallingIds.add(discId);
+    dialAttempts.set(discId, (dialAttempts.get(discId) ?? 0) + 1);
     void (async () => {
       await node.peerStore.merge(info!.id!, { multiaddrs: addrs.map((s) => multiaddr(s)) }).catch(() => undefined);
       // dial() needs a PeerId object, not a string (getPeerAddress
       // calls .getComponents on non-PeerId inputs — #29953772 probe).
       await node.dial(peerIdFromString(discId)).catch(() => undefined);
+      const connected = (node.getConnections(peerIdFromString(discId)) ?? []).filter((c) => c.stat?.status === 'OPEN').length;
+      if (connected > 0) dialledIds.add(discId);
     })()
-      .then(() => { dialledIds.add(discId); })
-      .catch(() => { dialledIds.add(discId); })
+      .catch(() => { /* next discovery rebroadcast retries (bounded) */ })
       .finally(() => { diallingIds.delete(discId); });
   };
   if (hasPubsub) node.addEventListener('peer:discovery', onDiscovery as never);
@@ -224,9 +237,17 @@ async function runPeer(index: number, rand: () => number) {
     // ({from, topic, data}) — NOT {data, from} nested. (The first S2
     // run read 0 bytes/2-isolated on a shape mismatch, not a silent
     // mesh; the shape is pinned by the report.test.ts gate tests.)
-    const ps = node.services.pubsub as unknown as { addEventListener: (t: string, cb: (e: { detail: { data?: Uint8Array; from?: { toString(): string } } }) => void) => void };
+    const ps = node.services.pubsub as unknown as { addEventListener: (t: string, cb: (e: { detail: { data?: Uint8Array; from?: { toString(): string }; topic?: string } }) => void) => void };
     const heard = new Set<string>();
+    // S2 gate measurement (#29953773): ONLY gameplay topics count —
+    // discovery-topic broadcasts (`_peer-discovery._p2p._pubsub`, emitted
+    // by pubsubPeerDiscovery) are NOT gameplay senders. Counting them
+    // would fake a formed mesh with ~0 gameplay bytes. Spatial profile:
+    // the peer's 3x3 shard topics ARE its gameplay topics.
+    const gameplayTopics = new Set(profile === 'spatial' ? spatialTopicsFor(pos.x, pos.z) : ['tank2tank/v1']);
     ps.addEventListener('message', (evt) => {
+      const topic = evt.detail?.topic ?? '';
+      if (!gameplayTopics.has(topic)) return;
       const d = evt.detail?.data;
       if (d) bytesReceived += d.byteLength;
       const from = evt.detail?.from?.toString();
@@ -307,8 +328,19 @@ async function main() {
     // runners so the mesh forms while later peers still dial.
     for (const i of queue) {
       runners.push((async () => {
-        try { await runPeer(i, rand); } catch (e) {
-          send({ type: 'failure', worker: process.pid, peer: i, kind: classifyFailure(e), message: failureMessage(e) });
+        // #29953773 retry-once: p2p12-009 lost 3/12 peers at START to
+        // the known same-process noise-EOF race (identify handshakes
+        // against siblings still starting). One bounded retry with a
+        // 500ms backoff absorbs the transient without masking a
+        // deterministic failure (a second throw still reports). Only
+        // the START leg can throw here — runPeer stops its own node on
+        // dial failure and returns; reserve-denied peers return
+        // without throwing, so this never double-joins a live peer.
+        try { await runPeer(i, rand); } catch {
+          await new Promise((r) => setTimeout(r, 500));
+          try { await runPeer(i, rand); } catch (e2) {
+            send({ type: 'failure', worker: process.pid, peer: i, kind: classifyFailure(e2), message: failureMessage(e2) });
+          }
         }
       })());
       // wait until THIS runner reports peer-up/failure before starting

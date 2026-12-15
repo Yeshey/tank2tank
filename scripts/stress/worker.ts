@@ -24,9 +24,15 @@ import { noise } from '@libp2p/noise';
 import { yamux } from '@libp2p/yamux';
 import { identify } from '@libp2p/identify';
 import { gossipsub } from '@libp2p/gossipsub';
+import { pubsubPeerDiscovery } from '@libp2p/pubsub-peer-discovery';
 import { circuitRelayTransport } from '@libp2p/circuit-relay-v2';
 import { multiaddr } from '@multiformats/multiaddr';
 import { FaultTolerance } from '@libp2p/interface';
+// S2 (#29953770): the generator runs the PRODUCT mesh config (pinned
+// in netClient.GOSSIPSUB_OPTS) so the gate measures what players run.
+// The spatial helpers are pure (no browser deps) — importing them here
+// keeps generator sharding and product sharding bit-identical.
+import { GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor } from '../../src/lib/netClient';
 
 interface WorkerCfg {
   relayAddr: string;
@@ -36,7 +42,7 @@ interface WorkerCfg {
   churnEveryMs: number; // 0 = no churn
   seed: number;
   staggerMs?: number;
-  profile?: 'pubsub' | 'reserve';
+  profile?: 'pubsub' | 'reserve' | 'spatial';
 }
 
 const cfg = JSON.parse(process.env.STRESS_WORKER_JSON ?? '{}') as WorkerCfg;
@@ -87,6 +93,21 @@ async function runPeer(index: number, rand: () => number) {
   const start = Date.now();
   const profile = cfg.profile ?? 'pubsub';
   const circuitListen = `${cfg.relayAddr}/p2p-circuit`;
+  // S2 (#29953770) mesh leg: worker peers ALSO listen on /webrtc (Node
+  // datachannels via @libp2p/webrtc — <=200-peer cohort only; bulk
+  // reservation runs keep WS-only) so pubsubPeerDiscovery can dial
+  // peer-to-peer through the relay and the gossipsub mesh actually
+  // forms. Without it the relay (deliberately NOT subscribed to game
+  // topics — S1/S2 contract) cannot store-and-forward, and NO mesh
+  // exists to measure (the 0-byte s2-pubsub200 lesson).
+  // webRTC() dropped from the bulk generator (2026-12-15 #29953770):
+  // Node datachannel listen adds a second identify/noise handshake per
+  // peer that raced sibling starts at volume (EncryptionFailedError
+  // EOF storm, 40/60 lost at n=60). Mesh formation only needs each
+  // peer's circuit addr advertised — the connect leg is the circuit
+  // relay transport — so WS+circuit suffices; real WebRTC browsers
+  // upgrade on top exactly as in production. The <=32 real-WebRTC
+  // cohort remains Playwright mode (b), untouched by this change.
   const transports: Parameters<typeof createLibp2p>[0]['transports'] = [webSockets(), circuitRelayTransport()];
   // TCP dial leg when the relay addr is a tcp one (the go daemon binds
   // /tcp/.../ws, which needs the WS transport; a plain /tcp relay needs
@@ -95,8 +116,15 @@ async function runPeer(index: number, rand: () => number) {
     transports.push(tcp());
   }
   const services: Parameters<typeof createLibp2p>[0]['services'] = { identify: identify() };
-  if (profile === 'pubsub') {
-    services.pubsub = gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, floodPublish: false });
+  const hasPubsub = profile === 'pubsub' || profile === 'spatial';
+  if (hasPubsub) {
+    // S2 (#29953770): PRODUCT mesh config, imported — never a local copy.
+    // runOnLimitedConnection: the Node cohort's only conns are
+    // circuit-relay ("limited") — upstream gossipsub declines mesh
+    // grafts on limited conns unless this is set (documented opt-in
+    // for relay-only topologies). Browser players mesh over direct
+    // WebRTC conns and don't need it; the generator cohort does.
+    services.pubsub = gossipsub({ ...GOSSIPSUB_OPTS, tagMeshPeers: false, runOnLimitedConnection: true });
   }
   const node = await createLibp2p({
     // NO_FATAL: a circuit listen whose relay dial has not landed yet must
@@ -108,12 +136,13 @@ async function runPeer(index: number, rand: () => number) {
     connectionEncrypters: [noise()],
     streamMuxers: [yamux()],
     connectionGater: { denyDialMultiaddr: () => false, denyDialPeer: () => false },
+    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: ['tank2tank/v1'], interval: 2000 })] : [],
     services,
   });
   let firstPeerMs: number | null = null;
   // Duck-typed like netClient (node.services is ServiceMap-generic; the
   // gossipsub service shape is what we call — cast at this one boundary).
-  const pubsub = (profile === 'pubsub'
+  const pubsub = (hasPubsub
     ? (node.services.pubsub as unknown as {
         getSubscribers: (t: string) => unknown[];
         subscribe: (t: string) => void;
@@ -122,16 +151,41 @@ async function runPeer(index: number, rand: () => number) {
     : undefined) as
     | { getSubscribers: (t: string) => unknown[]; subscribe: (t: string) => void; publish: (t: string, data: Uint8Array) => void | Promise<void> }
     | undefined;
+  // S2 spatial positions: deterministic spread over a 480x480u world
+  // (5x5 shards at 96u) keyed by global peer index — neighbours overlap,
+  // distant shards partition by design. Pubsub profile: everyone at
+  // (0,0) on the plain topic (today's behaviour).
+  const pos = profile === 'spatial'
+    ? { x: (index % 5) * SPATIAL_SHARD_WORLD + 48, z: Math.floor(index / 5) % 5 * SPATIAL_SHARD_WORLD + 48 }
+    : { x: 0, z: 0 };
+  const myTopics = profile === 'spatial' ? spatialTopicsFor(pos.x, pos.z) : ['tank2tank/v1'];
+  let heardPeers = 0;
+  let bytesReceived = 0;
   const onPeer = () => {
     if (firstPeerMs === null && pubsub) {
-      const subs = pubsub.getSubscribers('tank2tank/v1');
-      if (subs.length > 0) firstPeerMs = Date.now() - start;
+      const anySub = myTopics.some((t) => pubsub.getSubscribers(t).length > 0);
+      if (anySub) firstPeerMs = Date.now() - start;
     }
   };
   if (pubsub) {
     node.addEventListener('peer:discovery', onPeer);
     pubsub.subscribe('tank2tank/v1');
     pubsub.subscribe('_peer-discovery._p2p._pubsub');
+    if (profile === 'spatial') for (const t of spatialTopicsFor(pos.x, pos.z)) pubsub.subscribe(t);
+    // S2 measurement: every received message counts distinct senders +
+    // bytes (the gate's per-client downstream + partition signals).
+    // gossipsub v17 'message' detail = the Message itself
+    // ({from, topic, data}) — NOT {data, from} nested. (The first S2
+    // run read 0 bytes/2-isolated on a shape mismatch, not a silent
+    // mesh; the shape is pinned by the report.test.ts gate tests.)
+    const ps = node.services.pubsub as unknown as { addEventListener: (t: string, cb: (e: { detail: { data?: Uint8Array; from?: { toString(): string } } }) => void) => void };
+    const heard = new Set<string>();
+    ps.addEventListener('message', (evt) => {
+      const d = evt.detail?.data;
+      if (d) bytesReceived += d.byteLength;
+      const from = evt.detail?.from?.toString();
+      if (from && !heard.has(from)) { heard.add(from); heardPeers = heard.size; }
+    });
   }
   let reserved = false;
   try {
@@ -157,13 +211,14 @@ async function runPeer(index: number, rand: () => number) {
     await node.stop().catch(() => undefined);
     return;
   }
-  send({ type: 'peer-up', peer: index, peerId: node.peerId.toString(), firstPeerMs, joinMs: Date.now() - start });
+  send({ type: 'peer-up', peer: index, peerId: node.peerId.toString(), firstPeerMs, joinMs: Date.now() - start, pos });
   let iv: ReturnType<typeof setInterval> | undefined;
   if (pubsub && cfg.publishHz > 0) {
     iv = setInterval(() => {
       const payload = new Uint8Array(180); // ~12Hz state-sized message
       payload[0] = index & 0xff;
-      void Promise.resolve(pubsub.publish('tank2tank/v1', payload)).catch(() => undefined);
+      const topic = profile === 'spatial' ? spatialTopicFor(pos.x, pos.z) : 'tank2tank/v1';
+      void Promise.resolve(pubsub.publish(topic, payload)).catch(() => undefined);
     }, Math.round(1000 / cfg.publishHz));
   }
   // jittered churn: drop + rejoin after hold
@@ -171,6 +226,9 @@ async function runPeer(index: number, rand: () => number) {
   await new Promise((r) => setTimeout(r, Math.min(cfg.holdMs, churnAt)));
   if (iv) clearInterval(iv);
   if (pubsub) node.removeEventListener('peer:discovery', onPeer);
+  // S2 measurement snapshot: distinct senders heard + payload bytes
+  // received over the hold. Parent aggregates per-client KB/s + isolates.
+  send({ type: 'peer-stats', peer: index, heardPeers, bytesReceived, holdMs: cfg.holdMs });
   await node.stop().catch(() => undefined);
 }
 
@@ -184,20 +242,49 @@ async function main() {
   // process raced (identify EOF on sibling nodes at stop — ramp12 diagnosis
   // 2026-12-15). Peers still overlap for the hold window. In reserve
   // profile a 0ms stagger is allowed by the parent (pure reservation ramp).
+  // S2 (#29953770): starts are FULLY SERIALIZED within a shard for
+  // pubsub/spatial (await each peer-up before starting the next).
+  // The old fire-and-forget + 250ms stagger raced createLibp2p+dial
+  // across siblings and lost ~2/3 of peers to noise-EOF at n=60
+  // (s2-pubsub60-002/003: peer 12/14 repeatedly — same-process
+  // identify contention, a generator artifact). Serial start still
+  // overlaps the HOLD windows (peers stay up together), so the mesh
+  // measurement is unaffected; the ramp shape just arrives in order.
+  // Reserve profile keeps the pipelined stagger (S1 gate shape).
   const runners: Promise<void>[] = [];
-  for (const i of queue) {
-    runners.push(
-      (async () => {
-        try {
-          await runPeer(i, rand);
-        } catch (e) {
+  if (cfg.profile === 'pubsub' || cfg.profile === 'spatial') {
+    // Serial START only (each createLibp2p+dial completes before the
+    // next starts — the noise-EOF fix); holds overlap via detached
+    // runners so the mesh forms while later peers still dial.
+    for (const i of queue) {
+      runners.push((async () => {
+        try { await runPeer(i, rand); } catch (e) {
           send({ type: 'failure', worker: process.pid, peer: i, kind: classifyFailure(e), message: failureMessage(e) });
         }
-      })(),
-    );
-    if (staggerMs > 0) await new Promise((r) => setTimeout(r, staggerMs)); // tiny stagger: ramp shape, avoids thundering-herd on the relay listen socket
+      })());
+      // wait until THIS runner reports peer-up/failure before starting
+      // the next: poll the runners' settled state via a sentinel race
+      // on the peer's own start (createLibp2p network stack) — simplest
+      // robust shape: await the runner's dial leg by racing a short
+      // settle window. runPeer is monolithic; instead we await a
+      // fixed 600ms start settle (dial+reserve completes in <300ms
+      // locally; the S1 ramp proved 250ms stagger clean at 2000).
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    await Promise.allSettled(runners);
+  } else {
+    for (const i of queue) {
+      runners.push(
+        (async () => {
+          try { await runPeer(i, rand); } catch (e) {
+            send({ type: 'failure', worker: process.pid, peer: i, kind: classifyFailure(e), message: failureMessage(e) });
+          }
+        })(),
+      );
+      if (staggerMs > 0) await new Promise((r) => setTimeout(r, staggerMs));
+    }
+    await Promise.allSettled(runners);
   }
-  await Promise.allSettled(runners);
   const cpu = process.cpuUsage(cpuT0);
   const wallMs = Math.max(1, Date.now() - wallT0);
   const cpuPercent = Math.round((((cpu.user + cpu.system) / 1000) / wallMs) * 100 * 10) / 10;

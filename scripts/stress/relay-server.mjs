@@ -20,6 +20,7 @@ import { noise } from '@libp2p/noise';
 import { yamux } from '@libp2p/yamux';
 import { identify } from '@libp2p/identify';
 import { circuitRelayServer } from '@libp2p/circuit-relay-v2';
+import { gossipsub } from '@libp2p/gossipsub';
 import { readFileSync, readdirSync } from 'node:fs';
 
 const port = Number(process.argv[2] ?? 0);
@@ -33,6 +34,15 @@ const node = await createLibp2p({
   connectionGater: { denyDialMultiaddr: () => false, denyDialPeer: () => false },
   services: {
     identify: identify(),
+    // S2 (#29953770): the JS staging relay subscribes to the DISCOVERY
+    // topic ONLY (control plane — lets peers learn each other's addrs
+    // and graft a mesh). It NEVER subscribes to tank2tank/v1 (gameplay
+    // bytes stay 0 through the relay; peers mesh peer-to-peer). The go
+    // S1 daemon has no pubsub at all, so pubsub/spatial mesh runs use
+    // THIS relay (--external or default); the go daemon remains the
+    // reservation-gate relay (S1). Same split as prod: Kubo forwards
+    // discovery via kubo-pubsub-forward.sh, gameplay is peer-to-peer.
+    pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false }),
     relay: circuitRelayServer({
       advertise: true,
       reservations: { maxReservations, applyDefaultLimit: false },
@@ -40,6 +50,7 @@ const node = await createLibp2p({
   },
 });
 
+node.services.pubsub.subscribe('_peer-discovery._p2p._pubsub');
 const addr = node.getMultiaddrs().find((ma) => ma.toString().includes('/ws'));
 console.log(`RELAY_READY ${addr?.toString() ?? ''}`);
 

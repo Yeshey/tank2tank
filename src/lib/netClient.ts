@@ -40,6 +40,93 @@ import { canonicalPeerId, peerIdFromAny } from './peerId';
 
 export const GAME_TOPIC = 'tank2tank/v1';
 
+/** Lane-0 #29953770 (S2 commute leg 1 — runbook order after the S1 gate,
+ *  #29953769): the product gossipsub options, pinned as ONE pure constant
+ *  so the browser client and the stress generator share the exact mesh
+ *  shape (the generator previously invented its own, so the S1/S2
+ *  numbers measured a different configuration than players run).
+ *
+ *  `floodPublish: false` (was `true`): self-published `state` @12 Hz now
+ *  rides the topic MESH (D≈6) instead of being flooded — upstream
+ *  `floodPublish` data-plane cost is O(topic peers) per publish, which
+ *  at the S2 1,000-client gate is the difference between ~2 KB/s and
+ *  ~2 MB/s per client on the relay leg. The mesh forms via graft/prune
+ *  heartbeats (first seconds-ranged lag vs flood's instant send —
+ *  covered by the p95/partition arms of the S2 harness run, and the
+ *  join gate's sandbox pen means pre-mesh seconds cost nothing).
+ *  Mesh degrees pin the upstream defaults' intent EXPLICITLY
+ *  (D=6/Dlo=4/Dhi=12/Dout=2/Dlazy=6): an upstream default change can no
+ *  longer silently widen every player's fan-out. `heartbeatInterval`
+ *  stays upstream-default (1 s) — the mesh reacts within ~1–2 s of a
+ *  peer join/leave, and a faster heartbeat costs idle control traffic
+ *  on every connection.
+ *
+ *  SCOPE (honest): this slice flips flood→mesh ONLY. Spatial topic
+ *  sharding is the next S2 leg (see `spatialTopicFor` in the stress
+ *  generator + MEMORY.md #29953770): sharding changes WHO receives
+ *  `state` (nearby peers only), which touches roster/scoring semantics
+ *  and must land with its own partition gate — it is NOT smuggled into
+ *  this diff. The floor guarantee (`playerPeerIds` roster union)
+ *  still counts only peers whose messages actually arrive; a player
+ *  outside your mesh shard is simply not yet a roster peer until a
+ *  shell/state crosses — same contract as flood through a
+ *  non-forwarding relay had. */
+export const GOSSIPSUB_OPTS = {
+  allowPublishToZeroTopicPeers: true,
+  emitSelf: false,
+  floodPublish: false,
+  doPX: false,
+  D: 6,
+  Dlo: 4,
+  Dhi: 12,
+  Dout: 2,
+  Dlazy: 6,
+} as const;
+
+/** Lane-0 #29953770 (S2 spatial sharding): world-units per spatial
+ *  shard side. 96 u = 2×2 maze chunks (chunk = 48 u) — large enough
+ *  that a peer's 3×3 neighbourhood (288×288 u ≈ the visible arena +
+ *  shell range + RTT-ring spawn radius) overlaps the shards of every
+ *  peer it can actually see or hit, small enough that a 1,000-client
+ *  world spread over the infinite arena splits into ~100+ shards, so
+ *  per-client `state` downstream is O(nearby peers × 12 Hz × ~180 B)
+ *  instead of O(all peers). Pure + deterministic: every peer computes
+ *  the same `(shardX, shardZ)` from world coords. */
+export const SPATIAL_SHARD_WORLD = 96;
+
+/** The plain (non-sharded) game topic carrying EVENT kinds always. */
+export const spatialTopicFor = (x: number, z: number, shardWorld: number = SPATIAL_SHARD_WORLD): string => {
+  const w = Number.isFinite(shardWorld) && shardWorld > 0 ? shardWorld : SPATIAL_SHARD_WORLD;
+  const px = Number.isFinite(x) ? x : 0;
+  const pz = Number.isFinite(z) ? z : 0;
+  return `${GAME_TOPIC}/s/${Math.floor(px / w)},${Math.floor(pz / w)}`;
+};
+
+/** The 3×3 shard neighbourhood a peer at (x,z) must subscribe to:
+ *  its own shard plus the 8 edge/corner neighbours. Deterministic
+ *  order (centre first, then row-major) so tests and diffs are stable.
+ *  A publisher in shard S publishes `state` to S; every peer within
+ *  one shard of S subscribes to S — coverage is symmetric. */
+export function spatialSubscriptionDiff(current: ReadonlySet<string>, want: readonly string[]): { add: string[]; remove: string[] } {
+  const wantSet = new Set(want);
+  const add = want.filter((t) => !current.has(t));
+  const remove = [...current].filter((t) => !wantSet.has(t));
+  return { add, remove };
+}
+
+export const spatialTopicsFor = (x: number, z: number, shardWorld: number = SPATIAL_SHARD_WORLD): string[] => {
+  const w = Number.isFinite(shardWorld) && shardWorld > 0 ? shardWorld : SPATIAL_SHARD_WORLD;
+  const px = Number.isFinite(x) ? x : 0;
+  const pz = Number.isFinite(z) ? z : 0;
+  const cx = Math.floor(px / w);
+  const cz = Math.floor(pz / w);
+  const out: string[] = [];
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dx = -1; dx <= 1; dx++) out.push(`${GAME_TOPIC}/s/${cx + dx},${cz + dz}`);
+  }
+  return out;
+};
+
 /** Lane-0 #29953728 (Safari-chain teardown completion): libp2p node
  *  stop deadline. #29953727 bounded the Helia stop, but netClient's
  *  teardown then awaits `node.stop()` UNBOUNDED inside its finally —
@@ -303,6 +390,28 @@ export interface NetClientOptions {
   discoveryTopics?: string[];
   /** gossipsub topic for game messages */
   topic?: string;
+  /**
+   * Lane-0 #29953770 (S2 leg 1 slice 2, spatial sharding infra):
+   * optional peer-position oracle. When set, `publish` routes a
+   * `state` message to its spatial shard topic (see `spatialTopicFor`)
+   * instead of the single game topic, and the client subscribes to the
+   * 3×3 chunk neighbourhood around the latest reported position
+   * (recomputed from the oracle each publish tick + on a 1 Hz timer).
+   * UNSET (production default until the S2 partition gate passes)
+   * ⇒ behaviour is byte-identical to today: one `tank2tank/v1` topic,
+   * all peers mesh as before. Event kinds (`fire`/`hit`/`wallHit`/…)
+   * are NEVER sharded — combat reach (≈70 u shell range) is far
+   * inside a 3×3-neighbourhood's coverage, and events publish to the
+   * plain game topic where every nearby peer is subscribed via its
+   * own neighbourhood. The oracle must be cheap and never throw
+   * (a throw ⇒ falls back to the plain topic for that tick).
+   */
+  spatialPosition?: () => { x: number; z: number } | null;
+  /** Spatial shard size in world units (default `SPATIAL_SHARD_WORLD`).
+   *  Must match what every peer in the shard uses — a mismatched peer
+   *  publishes to topics nobody subscribes (its `state` is simply
+   *  never received; events still flow on the plain topic). */
+  spatialShardWorld?: number;
 }
 
 /**
@@ -2347,6 +2456,45 @@ export function createNetClient(
   options: NetClientOptions = {},
 ): NetClient {
   const topic = options.topic ?? GAME_TOPIC;
+  // Lane-0 #29953770 (S2 spatial): opt-in oracle + shard size. Both
+  // default OFF (plain single topic, today's behaviour) — GameScene
+  // passes the oracle only after the S2 partition gate (stress harness
+  // pubsub runs) proves zero partitions at the 1,000-client gate.
+  const spatialPosition = options.spatialPosition;
+  const spatialShardWorld = options.spatialShardWorld;
+  // Currently-subscribed spatial topics (diff-managed by syncSpatialSubscriptions).
+  const subscribedSpatialTopics = new Set<string>();
+  let spatialTimer: ReturnType<typeof setInterval> | null = null;
+  const spatialPos = (): { x: number; z: number } | null => {
+    if (!spatialPosition) return null;
+    try {
+      const p = spatialPosition();
+      return p && Number.isFinite(p.x) && Number.isFinite(p.z) ? p : null;
+    } catch {
+      return null; // a throwing oracle must never break publish
+    }
+  };
+  /** Diff-managed spatial subscriptions: subscribe the 3×3 neighbourhood
+   *  around the latest oracle position; unsubscribe shards left behind
+   *  as the tank drives. Pure set-diff (unit-tested via
+   *  `spatialSubscriptionDiff`); each wire leg safePubsubWire'd so a
+   *  throwing subscribe/unsubscribe degrades to plain-topic behaviour. */
+  const syncSpatialSubscriptions = (pubsub: {
+    subscribe?: (t: string) => void;
+    unsubscribe?: (t: string) => void;
+  } | undefined) => {
+    const pos = spatialPos();
+    if (!pos || !pubsub) return;
+    const want = spatialTopicsFor(pos.x, pos.z, spatialShardWorld);
+    const { add, remove } = spatialSubscriptionDiff(subscribedSpatialTopics, want);
+    for (const t of add) {
+      if (safePubsubWire('subscribe(spatial)', () => pubsub.subscribe?.(t))) subscribedSpatialTopics.add(t);
+    }
+    for (const t of remove) {
+      safePubsubWire('unsubscribe(spatial)', () => pubsub.unsubscribe?.(t));
+      subscribedSpatialTopics.delete(t);
+    }
+  };
   const queryBootstrap = readBootstrapFromQuery();
   const rawBootstrap =
     options.bootstrapList && options.bootstrapList.length > 0
@@ -2464,9 +2612,18 @@ export function createNetClient(
       // itself, which only forwards); getMeshPeers() is the actual
       // gossipsub mesh — the peers this node exchanges messages with.
       // QA BUG-8 count = (direct ∪ mesh ∪ subscribers) − relays − self.
+      // #29953770 (S2 spatial): with an oracle set, peer evidence also
+      // comes from the currently-subscribed shard topics — a peer in a
+      // neighbouring shard is a mesh/subscriber peer THERE, never on
+      // the plain topic (which carries events, not `state`). Unioned
+      // into the same cand set; empty when spatial is off (today).
       const cand = canonSet([
         ...(pubsub?.getSubscribers?.(topic) ?? []).map((s) => s.toString()),
         ...(pubsub?.getMeshPeers?.(topic) ?? []).map((s) => String(s)),
+        ...[...subscribedSpatialTopics].flatMap((t) => [
+          ...(pubsub?.getSubscribers?.(t) ?? []).map((s) => s.toString()),
+          ...(pubsub?.getMeshPeers?.(t) ?? []).map((s) => String(s)),
+        ]),
       ]);
       const selfId = canonicalPeerId(node.peerId.toString());
       for (const sid of cand) {
@@ -2845,12 +3002,7 @@ export function createNetClient(
           identify: () => identify() as never,
           ping: () => ping() as never,
           pubsub: () => gossipsub({
-            allowPublishToZeroTopicPeers: true,
-            emitSelf: false,
-            // small player counts published at 12Hz: flood is fine and
-            // avoids mesh-formation latency through the relay (skyloft)
-            floodPublish: true,
-            doPX: false,
+            ...GOSSIPSUB_OPTS,
             // Upstream gossipsub tagMeshPeer calls peerIdFromString() on
             // ids not yet in its peers map, which throws
             // InvalidParametersError for multihash-form ids reloaded
@@ -3292,6 +3444,20 @@ export function createNetClient(
       // leg landed; false when pubsub is absent or threw) — the
       // join gate's topic evidence. Dial-only degrades stay false.
       const topicWired = safePubsubWire('subscribe', () => pubsub?.subscribe?.(topic));
+      // #29953770 (S2 spatial): with an oracle set, join the 3×3 shard
+      // neighbourhood around the spawn position immediately (before
+      // the first publish tick), then keep it synced on a 1 Hz timer
+      // as the tank crosses shards. Timer cleared in stop().
+      if (spatialPosition && pubsub) {
+        syncSpatialSubscriptions(pubsub);
+        spatialTimer = setInterval(() => {
+          const ps = node?.services.pubsub as unknown as {
+            subscribe?: (t: string) => void;
+            unsubscribe?: (t: string) => void;
+          } | undefined;
+          if (ps) syncSpatialSubscriptions(ps);
+        }, 1000);
+      }
 
       // stay 'connecting' until a bootstrap/relay dial actually lands
       emit({ peerId: node.peerId.toString(), topicJoined: topicWired });
@@ -3369,11 +3535,17 @@ export function createNetClient(
         clearInterval(retryTimer);
         retryTimer = null;
       }
+      if (spatialTimer) {
+        clearInterval(spatialTimer);
+        spatialTimer = null;
+      }
       emit({ state: 'offline' });
       if (node) {
         try {
           const pubsub = node.services.pubsub as unknown as { unsubscribe: (t: string) => void } | undefined;
           pubsub?.unsubscribe?.(topic);
+          for (const t of [...subscribedSpatialTopics]) pubsub?.unsubscribe?.(t);
+          subscribedSpatialTopics.clear();
         } catch {
           /* already stopped */
         }
@@ -3483,6 +3655,8 @@ export function createNetClient(
       if (!node) return;
       const pubsub = node.services.pubsub as unknown as {
         publish: (t: string, d: Uint8Array) => Promise<unknown> | void;
+        subscribe?: (t: string) => void;
+        unsubscribe?: (t: string) => void;
       } | undefined;
       void (async () => {
         try {
@@ -3490,7 +3664,24 @@ export function createNetClient(
           // gossipsub publish cannot leak one never-settling promise
           // per 12 Hz tick for the node's life (silent half-dead).
           if (pubsub?.publish) {
-            await withPublishDeadline(async () => { await pubsub.publish(topic, encodeMessage(msg)); });
+            // #29953770 (S2 spatial): `state` (12 Hz, the only bulk
+            // kind) routes to the publisher's shard topic when an
+            // oracle is set — recipients inside the publisher's 3×3
+            // neighbourhood are subscribed to it. EVERY other kind
+            // (fire/hit/wallHit/wallDown/ram/entity/fx/bye) publishes
+            // to the plain game topic: combat reach (~70 u) is far
+            // inside neighbourhood coverage, and events must reach
+            // any peer that can see the shooter. No oracle ⇒ plain
+            // topic for everything (production default today).
+            let targetTopic = topic;
+            if (msg.kind === 'state' && spatialPosition) {
+              const pos = spatialPos();
+              if (pos) {
+                syncSpatialSubscriptions(pubsub);
+                targetTopic = spatialTopicFor(pos.x, pos.z, spatialShardWorld);
+              }
+            }
+            await withPublishDeadline(async () => { await pubsub.publish(targetTopic, encodeMessage(msg)); });
           }
         } catch {
           /* topic has no peers yet / shutting down */

@@ -97,6 +97,21 @@ export interface StressReport {
   failures: FailureCounts;
   /** Which generator profile produced this run (default pubsub). */
   profile?: GeneratorProfile;
+  /** S2 gate fields (#29953770): measured, never estimated. Present on
+   *  pubsub/spatial runs; absent on legacy reports (render skips). */
+  s2?: {
+    /** Mean per-client downstream KB/s measured at the generator
+     *  (gossipsub `message` listener byte sum ÷ peers ÷ seconds).
+     *  S2 gate: ≤50 at 1,000 clients. Null when no bytes were counted
+     *  (reserve profile reads honest 0 via perClientDownstreamKBs). */
+    measuredDownstreamKBs: number | null;
+    /** Publishers>0 per (topic) — partitions: peers that never heard
+     *  any peer. A healthy mesh run keeps this at ~0 for topic peers
+     *  that joined before the hold window closed. */
+    isolatedPeers: number;
+    /** S2 gate string, judged in run.ts (zero partitions + bytes). */
+    gate: string;
+  };
 }
 
 /**
@@ -168,6 +183,9 @@ export function renderSummary(r: StressReport): string {
       ? [`- relay peak: ${r.relay.peak.connections} conns (${r.relay.peak.inbound ?? '-'} inbound), FD ${r.relay.peak.openFds} (${r.relay.peak.fdPercent}%), CPU ${r.relay.peak.cpuPercent}%, RSS ${(r.relay.peak.rssBytes / 1048576).toFixed(1)}MiB, reservations ${r.relay.peak.reservations}`]
       : []),
     ...(r.relay.end ? [`- relay end (post-drain): ${r.relay.end.connections} conns, FD ${r.relay.end.openFds}, reservations ${r.relay.end.reservations}`] : []),
+    ...(r.s2
+      ? [`- S2: measured downstream ${r.s2.measuredDownstreamKBs ?? '-'}KB/s/client, isolated peers ${r.s2.isolatedPeers}, gate: ${r.s2.gate}`]
+      : []),
     `- failures ${JSON.stringify(r.failures)}`,
     ``,
   ];

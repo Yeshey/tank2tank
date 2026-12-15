@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -1091,7 +1091,7 @@ describe('nextBootstrapDialTargets (BUG-26: single-flight bootstrap dials)', () 
     } finally { warnSpy.mockRestore(); }
     expect(PUBLISH_HARD_DEADLINE_MS).toBeGreaterThan(0);
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
-    expect(src).toContain('await withPublishDeadline(async () => { await pubsub.publish(topic, encodeMessage(msg)); })');
+    expect(src).toContain('await withPublishDeadline(async () => { await pubsub.publish(targetTopic, encodeMessage(msg)); })'); // #29953770: routed topic (plain default, shard for state+oracle)
     expect(src).not.toContain('await pubsub?.publish?.(topic, encodeMessage(msg));');
     expect(src).toContain('publish hard deadline exceeded after');
   });
@@ -2233,7 +2233,7 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     // #29953746: publish read stays optional-chained; the call itself
     // is raced (see withPublishDeadline test) so no bare await remains.
     expect(src).toContain('if (pubsub?.publish)');
-    expect(src).toContain('await withPublishDeadline(async () => { await pubsub.publish(topic, encodeMessage(msg)); })');
+    expect(src).toContain('await withPublishDeadline(async () => { await pubsub.publish(targetTopic, encodeMessage(msg)); })'); // #29953770: routed topic (plain default, shard for state+oracle)
   });
   // #29953749 (TOP Safari residual, post-start pubsub leg): the
   // #29953740 `?.` chains guard a MISSING pubsub, but the PRESENT
@@ -2262,7 +2262,7 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     expect(safePubsubWire('subscribe', () => { throw new Error('x'); }, warn)).toBe(false);
     expect(safePubsubWire('addEventListener(message)', () => { done.push('msg'); }, warn)).toBe(true);
     expect(done).toEqual(['msg']);
-    // Wiring: all five post-create legs route through the guard and
+    // Wiring: all post-create legs (5 + 2 spatial, #29953770) route through the guard and
     // no bare invocation remains in start().
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src).toContain("safePubsubWire('subscribe', () => pubsub?.subscribe?.(topic))");
@@ -2270,8 +2270,9 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     expect(src).toContain("safePubsubWire('addEventListener(subscription-change)'");
     expect(src).toContain("safePubsubWire('addEventListener(gossipsub:graft)'");
     expect(src).toContain("safePubsubWire('addEventListener(gossipsub:prune)'");
-    // exactly five call sites (the helper def + comment mentions excluded)
-    expect(src.match(/safePubsubWire\('/g)?.length).toBe(5);
+    // exactly seven call sites: the five post-create legs above + the two
+    // spatial sync legs (#29953770: subscribe/unsubscribe(spatial))
+    expect(src.match(/safePubsubWire\('/g)?.length).toBe(7);
     expect(src).not.toContain("\n      pubsub?.subscribe?.(topic);");
     expect(src).not.toContain("\n      pubsub?.addEventListener?.('message'");
   });
@@ -2339,5 +2340,76 @@ describe('expansion dedup (#29953764: wallHit/wallDown/ram/entity/fx)', () => {
     expect(claimEntitySeq(seen, A, 'boss-1', NaN)).toBe(false);
     expect(claimEntitySeq(seen, A, 'boss-1', -1)).toBe(false);
     expect(claimEntitySeq(seen, A, 'boss-1', 7)).toBe(true); // garbage never claimed a slot
+  });
+});
+
+// Lane-0 #29953770 (S2 leg 1): flood→mesh flip + spatial sharding infra.
+// Product gossipsub opts are ONE pinned constant (floodPublish:false —
+// O(topic) fan-out per publish at 1,000 clients was the S2 gate risk);
+// spatial routing is OPT-IN via NetClientOptions.spatialPosition and
+// defaults to today's single-topic behaviour.
+describe('S2 gossipsub commute (#29953770): GOSSIPSUB_OPTS + spatial sharding', () => {
+  it('GOSSIPSUB_OPTS pins floodPublish:false + bounded mesh degrees', () => {
+    expect(GOSSIPSUB_OPTS.floodPublish).toBe(false);
+    expect(GOSSIPSUB_OPTS.allowPublishToZeroTopicPeers).toBe(true);
+    expect(GOSSIPSUB_OPTS.emitSelf).toBe(false);
+    expect(GOSSIPSUB_OPTS.doPX).toBe(false);
+    // Mesh degrees: D within [Dlo, Dhi], Dout < Dlo (upstream invariants).
+    expect(GOSSIPSUB_OPTS.D).toBe(6);
+    expect(GOSSIPSUB_OPTS.Dlo).toBeLessThanOrEqual(GOSSIPSUB_OPTS.D);
+    expect(GOSSIPSUB_OPTS.D).toBeLessThanOrEqual(GOSSIPSUB_OPTS.Dhi);
+    expect(GOSSIPSUB_OPTS.Dout).toBeLessThan(GOSSIPSUB_OPTS.Dlo);
+    expect(GOSSIPSUB_OPTS.Dhi).toBe(12);
+    expect(GOSSIPSUB_OPTS.Dlazy).toBe(6);
+  });
+
+  it('spatialTopicFor / spatialTopicsFor: deterministic shards + 3x3 neighbourhood', () => {
+    expect(SPATIAL_SHARD_WORLD).toBe(96);
+    expect(spatialTopicFor(0, 0)).toBe('tank2tank/v1/s/0,0');
+    expect(spatialTopicFor(95.9, -0.1)).toBe('tank2tank/v1/s/0,-1');
+    expect(spatialTopicFor(96, 96)).toBe('tank2tank/v1/s/1,1');
+    expect(spatialTopicFor(-96, -97)).toBe('tank2tank/v1/s/-1,-2');
+    // invalid coords fall back to shard 0,0 (never a throw / NaN topic)
+    expect(spatialTopicFor(NaN, Infinity)).toBe('tank2tank/v1/s/0,0');
+    // every peer in a shard computes the same topic (agreement)
+    expect(spatialTopicFor(10, 10)).toBe(spatialTopicFor(90, 90));
+    const nb = spatialTopicsFor(100, 100);
+    expect(nb).toHaveLength(9);
+    expect(nb).toContain('tank2tank/v1/s/1,1'); // centre
+    expect(nb).toContain('tank2tank/v1/s/0,0'); // corners included
+    expect(nb).toContain('tank2tank/v1/s/2,2');
+    expect(new Set(nb).size).toBe(9);
+    // symmetry: a peer in the neighbouring shard subscribes BACK to ours
+    expect(spatialTopicsFor(150, 100)).toContain('tank2tank/v1/s/1,1');
+  });
+
+  it('spatialSubscriptionDiff adds only new, removes only departed', () => {
+    const cur = new Set(['a', 'b', 'c']);
+    expect(spatialSubscriptionDiff(cur, ['b', 'c', 'd'])).toEqual({ add: ['d'], remove: ['a'] });
+    expect(spatialSubscriptionDiff(cur, ['a', 'b', 'c'])).toEqual({ add: [], remove: [] });
+    expect(spatialSubscriptionDiff(new Set<string>(), ['x'])).toEqual({ add: ['x'], remove: [] });
+    expect(spatialSubscriptionDiff(cur, [])).toEqual({ add: [], remove: ['a', 'b', 'c'] });
+  });
+
+  it('wiring: start() builds pubsub from GOSSIPSUB_OPTS (no bare floodPublish remains)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('...GOSSIPSUB_OPTS,');
+    expect(src).toContain('floodPublish: false,');
+    expect(src).not.toContain('floodPublish: true');
+  });
+
+  it('wiring: spatial routing is opt-in (oracle unset ⇒ plain topic byte-identical path)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    // option + oracle guards
+    expect(src).toContain('spatialPosition?:');
+    expect(src).toContain("msg.kind === 'state' && spatialPosition");
+    // state routes to the shard; everything else stays on the plain topic
+    expect(src).toContain('targetTopic = spatialTopicFor(pos.x, pos.z, spatialShardWorld);');
+    expect(src).toContain('await pubsub.publish(targetTopic, encodeMessage(msg))');
+    // subscriptions sync on start + 1Hz timer, cleared on stop
+    expect(src).toContain('syncSpatialSubscriptions(pubsub)');
+    expect(src).toContain('clearInterval(spatialTimer)');
+    // topicJoined stays the plain-topic subscribe verdict (join gate unchanged)
+    expect(src).toContain('topicJoined: topicWired');
   });
 });

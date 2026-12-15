@@ -17,6 +17,19 @@ test.afterAll(async () => {
   await relay?.stop();
 });
 
+// QA Nit-2 (evidence hygiene, @43e35ee): a failure BEFORE the in-body
+// `latest.png` write used to lose the visual entirely. Capture a
+// failure frame on teardown instead — `testInfo` is the only signal
+// visible here, `page` is still live in this hook, and a failed
+// screenshot must never mask the real assertion (catch → swallow).
+// Success path is untouched: the in-body final `latest.png` stands.
+test.afterEach(async ({ page }, testInfo) => {
+  if (testInfo.status !== testInfo.expectedStatus) {
+    mkdirSync('docs/screenshots', { recursive: true });
+    await page.screenshot({ path: 'docs/screenshots/latest-failure.png' }).catch(() => {});
+  }
+});
+
 test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));

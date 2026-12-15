@@ -1188,6 +1188,56 @@ export async function withPeerStoreGetDeadline<T>(
  * harmless and `self:peer:update` still picks it up). Timer unref'd,
  * cleared on settle. Pure race, unit-tested with injected fns. */
 export const DEFERRED_LISTEN_HARD_DEADLINE_MS = 30_000;
+
+/** Lane-0 #29953746 (Safari-chain publish leg): gossipsub publish
+ *  HARD deadline. The deferred-listen race above bounds a listen;
+ *  the same class remained at the LAST bare await in this module:
+ *  publish() awaited pubsub.publish(...) unbounded inside its
+ *  fire-and-forget async wrapper. publish() runs at ~12 Hz (state
+ *  ticks) plus fire/hit legs, so a wedged publish (wedged gossipsub
+ *  mesh / stalled stream to the relay on a WT-less Safari) leaked
+ *  one never-settling promise per call — unbounded closure/memory
+ *  growth for the node's life, zero console errors, and the player
+ *  silently goes dark (no state leaves) while status still reads
+ *  online. Fix: race each publish at 5s (a healthy mesh publish
+ *  lands in ms); on expiry WARN (throttled to 1/30s so a wedged
+ *  mesh cannot console-flood at 12 Hz) and resolve — the caller
+ *  already catches, and a dropped tick self-heals on the next
+ *  12 Hz state. The abandoned publish is left to settle (upstream
+ *  gossipsub state; a late arrival of a stale tick is harmless —
+ *  receivers interpolate). Late rejections are swallowed (noop
+ *  catch) so the cure never manufactures an unhandled rejection.
+ *  Pure race, unit-tested with injected publish fns. */
+export const PUBLISH_HARD_DEADLINE_MS = 5_000;
+let lastPublishDeadlineWarnMs = -Infinity;
+export async function withPublishDeadline<T>(
+  publish: () => Promise<T>,
+  deadlineMs: number = PUBLISH_HARD_DEADLINE_MS,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pubP = Promise.resolve().then(publish);
+  pubP.catch(() => undefined);
+  try {
+    return await Promise.race([
+      pubP,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => {
+          const now = Date.now();
+          if (now - lastPublishDeadlineWarnMs >= 30_000) {
+            lastPublishDeadlineWarnMs = now;
+            console.warn(`[netClient] publish hard deadline exceeded after ${deadlineMs}ms \u2014 dropping tick (gossipsub publish hung)`);
+          }
+          resolve(undefined);
+        }, deadlineMs);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 export async function withDeferredListenDeadline<T>(
   listen: () => Promise<T>,
   deadlineMs: number = DEFERRED_LISTEN_HARD_DEADLINE_MS,
@@ -2968,7 +3018,12 @@ export function createNetClient(
       } | undefined;
       void (async () => {
         try {
-          await pubsub?.publish?.(topic, encodeMessage(msg));
+          // #29953746: raced at PUBLISH_HARD_DEADLINE_MS so a wedged
+          // gossipsub publish cannot leak one never-settling promise
+          // per 12 Hz tick for the node's life (silent half-dead).
+          if (pubsub?.publish) {
+            await withPublishDeadline(async () => { await pubsub.publish(topic, encodeMessage(msg)); });
+          }
         } catch {
           /* topic has no peers yet / shutting down */
         }

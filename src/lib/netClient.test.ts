@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -1033,6 +1033,39 @@ describe('nextBootstrapDialTargets (BUG-26: single-flight bootstrap dials)', () 
     expect(src).toContain('DeferredListenTimeoutError: transportManager.listen did not settle');
   });
 
+  // #29953746 (publish leg): the LAST bare await in netClient --
+  // publish() awaited pubsub.publish unbounded at ~12 Hz. A wedged
+  // gossipsub publish leaked one never-settling promise per tick
+  // (unbounded growth, silent dark player). Now raced at 5s: fast
+  // settle passes, rejection degrades to undefined (caller already
+  // catches), hung publish resolves undefined (dropped tick) with
+  // late rejections swallowed, and the warn is throttled 1/30s.
+  it('withPublishDeadline: fast settle passes, reject degrades, hung publish bounds + throttled warn (#29953746)', async () => {
+    await expect(withPublishDeadline(async () => 'sent', 1000)).resolves.toBe('sent');
+    const err = new Error('topic has no peers yet');
+    await expect(withPublishDeadline(async () => { throw err; }, 1000)).resolves.toBeUndefined();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const t0 = Date.now();
+      await expect(withPublishDeadline(() => new Promise(() => undefined), 40)).resolves.toBeUndefined();
+      expect(Date.now() - t0).toBeLessThan(2000); // bounded, not stranded
+      // Throttle: a second hung publish inside 30s must NOT warn again.
+      const warnsAfterFirst = warnSpy.mock.calls.filter((c) => String(c[0]).includes('publish hard deadline')).length;
+      await withPublishDeadline(() => new Promise(() => undefined), 40);
+      const warnsAfterSecond = warnSpy.mock.calls.filter((c) => String(c[0]).includes('publish hard deadline')).length;
+      // First call in this test process may have been throttled by a
+      // prior warn only if some other test fired it -- none does, so
+      // exactly one warn across the two hung publishes.
+      expect(warnsAfterFirst).toBeLessThanOrEqual(1);
+      expect(warnsAfterSecond).toBe(warnsAfterFirst);
+    } finally { warnSpy.mockRestore(); }
+    expect(PUBLISH_HARD_DEADLINE_MS).toBeGreaterThan(0);
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('await withPublishDeadline(async () => { await pubsub.publish(topic, encodeMessage(msg)); })');
+    expect(src).not.toContain('await pubsub?.publish?.(topic, encodeMessage(msg));');
+    expect(src).toContain('publish hard deadline exceeded after');
+  });
+
   // QA BUG-26 (#29953648): the per-address signal is the real cap.
   // DialQueue wraps each address in AbortSignal.timeout(
   // addressDialTimeout) (upstream default 6s) merged with our
@@ -2039,6 +2072,9 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     expect(src).toContain('pubsub?.unsubscribe?.(topic)');
     expect(src).toContain('pubsub?.getSubscribers?.(topic)');
     expect(src).toContain('pubsub?.getMeshPeers?.(topic)');
-    expect(src).toContain('pubsub?.publish?.(topic');
+    // #29953746: publish read stays optional-chained; the call itself
+    // is raced (see withPublishDeadline test) so no bare await remains.
+    expect(src).toContain('if (pubsub?.publish)');
+    expect(src).toContain('await withPublishDeadline(async () => { await pubsub.publish(topic, encodeMessage(msg)); })');
   });
 });

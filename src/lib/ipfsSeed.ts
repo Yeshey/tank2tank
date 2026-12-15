@@ -847,6 +847,194 @@ export function installTypedArrayMethodsShim(): boolean {
   }
 }
 
+/** ES2026 `Uint8Array` base64/hex conversion family (Baseline 2025 —
+ *  Chrome 140 / Safari 18.2 / Firefox 133; absent on every older
+ *  engine, including ALL Safari <18.2 — the WT-less browsers this
+ *  chain targets). The built bundle calls `.toHex(` ×3 and
+ *  `Uint8Array.fromHex(` ×1 — noble-curves' PEM/fingerprint hex
+ *  render guarded behind the `Rv` flag (`typeof
+ *  Uint8Array.from([]).toHex=="function"`) with a manual-loop
+ *  fallback — so NO live site throws today; this is the #29953695
+ *  defensive shape: an upstream minor dropping the Rv gate (or a
+ *  direct `.toHex()` on a buffer in a dial/identify path) strands
+ *  every pre-2025 engine in `x.toHex is not a function`, and the
+ *  Array bodies would be wrong for it anyway (string-order joins
+ *  vs fixed-width hex pairs; `fromHex` is a Uint8Array-STATIC the
+ *  Array family never carries). Semantics per spec/MDN (verified
+ *  by the native-equivalence matrix in ipfsSeed.test.ts against a
+ *  reference engine that has them): `toHex()` lowercase, two chars
+ *  per byte; `Uint8Array.fromHex(s)` accepts upper+lowercase, odd
+ *  length or a non-hex char throws SyntaxError; `toBase64({alphabet:
+ *  'base64url', omitPadding})` default standard/padded, `stopAfter
+ *  Padding` ignores trailing chars after padding; `fromBase64(s,
+ *  {alphabet, lastChunkHandling:'strict'|'stop-before-insufficient'
+ *  |'loose'})` default STRICT (SyntaxError on invalid length/chars);
+ *  `setFromBase64`/`setFromHex` write into the receiver and return
+ *  `{read, written}` (setFromHex writes the valid prefix before a
+ *  later invalid pair throws — spec behaviour, pinned).
+ *  Scope: ONLY `Uint8Array` (spec: these six members exist solely on
+ *  `Uint8Array` + its static — verified: Int8/Float64/BigInt64
+ *  prototypes carry none). Instance `toHex`/`toBase64`/`setFrom*` go
+ *  on `Uint8Array.prototype` itself (NOT the shared
+ *  %TypedArray%.prototype — engines put them only on the concrete
+ *  Uint8 prototype); statics on the `Uint8Array` constructor.
+ *  Each independently feature-detected, no-op where native;
+ *  installed at the one pre-createLibp2p choke point. */
+export function uint8ArrayBase64HexAvailable(): boolean {
+  if (typeof Uint8Array === 'undefined') return false;
+  const p = Uint8Array.prototype as unknown as Record<string, unknown>;
+  const c = Uint8Array as unknown as Record<string, unknown>;
+  return typeof p.toHex === 'function'
+    && typeof p.toBase64 === 'function'
+    && typeof p.setFromHex === 'function'
+    && typeof p.setFromBase64 === 'function'
+    && typeof c.fromHex === 'function'
+    && typeof c.fromBase64 === 'function';
+}
+
+export function installUint8ArrayBase64HexShim(): boolean {
+  if (typeof Uint8Array === 'undefined') return false;
+  if (uint8ArrayBase64HexAvailable()) return true;
+  try {
+    const HEX = '0123456789abcdef';
+    const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const hexVal = (code: number): number => {
+      if (code >= 48 && code <= 57) return code - 48;
+      if (code >= 97 && code <= 102) return code - 87;
+      if (code >= 65 && code <= 70) return code - 55;
+      return -1;
+    };
+    const b64ValOf = (alphabet: string): Map<number, number> => {
+      const m = new Map<number, number>();
+      for (let i = 0; i < 64; i += 1) m.set(alphabet.charCodeAt(i), i);
+      return m;
+    };
+    type B64Opts = { alphabet?: string; omitPadding?: boolean; lastChunkHandling?: string; stopAfterPadding?: boolean };
+    const alphabetOf = (o: B64Opts | undefined): string => (o?.alphabet === 'base64url' ? B64URL : B64);
+
+    const toHex = function toHex(this: Uint8Array): string {
+      let out = '';
+      for (let i = 0; i < this.length; i += 1) { const b = this[i]; out += HEX[b >> 4] + HEX[b & 15]; }
+      return out;
+    };
+    const toBase64 = function toBase64(this: Uint8Array, options?: B64Opts): string {
+      const alpha = alphabetOf(options);
+      let out = '';
+      for (let i = 0; i < this.length; i += 3) {
+        const a = this[i]; const b = i + 1 < this.length ? this[i + 1] : 0; const c = i + 2 < this.length ? this[i + 2] : 0;
+        out += alpha[a >> 2];
+        out += alpha[((a & 3) << 4) | (b >> 4)];
+        out += i + 1 < this.length ? alpha[((b & 15) << 2) | (c >> 6)] : '=';
+        out += i + 2 < this.length ? alpha[c & 63] : '=';
+      }
+      if (options?.omitPadding) out = out.replace(/=+$/, '');
+      return out;
+    };
+    const decodeHexRange = (str: string, write: (byte: number) => void): number => {
+      if (str.length % 2 !== 0) throw new SyntaxError('String ' + str + ' is not a valid hex string: odd length');
+      for (let i = 0; i < str.length; i += 2) {
+        const hi = hexVal(str.charCodeAt(i)); const lo = hexVal(str.charCodeAt(i + 1));
+        if (hi < 0 || lo < 0) throw new SyntaxError('String ' + str + ' is not a valid hex string at index ' + i);
+        write((hi << 4) | lo);
+      }
+      return str.length / 2;
+    };
+    const setFromHex = function setFromHex(this: Uint8Array, string: string): { read: number; written: number } {
+      const str = String(string);
+      let written = 0;
+      // Writes the valid prefix before a later invalid pair throws
+      // (spec: decode-into-receiver is incremental — pinned).
+      const writtenCount = decodeHexRange(str, (b) => { if (written < this.length) { this[written] = b; } written += 1; });
+      return { read: str.length, written: Math.min(writtenCount, this.length) };
+    };
+    const decodeBase64 = (str: string, options: B64Opts | undefined, out: { bytes: number[]; read: number }): void => {
+      const alpha = alphabetOf(options);
+      const vals = b64ValOf(alpha);
+      const mode = options?.lastChunkHandling ?? 'strict';
+      let s = str;
+      let extraRead = 0;
+      // stopAfterPadding: ignore everything after the first pad run.
+      if (options?.stopAfterPadding) {
+        const padAt = s.indexOf('=');
+        if (padAt >= 0) { extraRead = s.length - padAt; s = s.slice(0, padAt); }
+      }
+      const rem = s.length % 4;
+      let body = s;
+      // A pad-truncated body (stopAfterPadding cut at the first '=')
+      // is a SHORT final quad by construction — the strict length
+      // check must not re-fault it (rem 2/3 below decodes via the
+      // '='-valued slots that read as -1 in decodeQuad).
+      const padTruncated = options?.stopAfterPadding === true && extraRead > 0;
+      if (rem === 1) {
+        if (mode === 'loose') { body = s.slice(0, s.length - 1); extraRead += 1; }
+        else if (mode === 'stop-before-insufficient') { body = s.slice(0, s.length - 1); extraRead += 1; }
+        else throw new SyntaxError('String ' + str + ' is not a valid base64 string: invalid length');
+      } else if (rem !== 0 && mode === 'strict' && !padTruncated) {
+        // Strict requires length % 4 == 0 (padding included).
+        throw new SyntaxError('String ' + str + ' is not a valid base64 string: invalid length');
+      } else if (rem !== 0 && mode === 'stop-before-insufficient') {
+        body = s.slice(0, s.length - rem); extraRead += rem;
+      }
+      // rem 2/3 in loose mode: decode the short tail as if padded.
+      const decodeQuad = (q: string, isTail: boolean): void => {
+        const v = [0, 0, 0, 0];
+        for (let k = 0; k < q.length; k += 1) {
+          const ch = q[k];
+          if (ch === '=') { v[k] = -1; continue; }
+          const val = vals.get(ch.charCodeAt(0));
+          if (val === undefined) throw new SyntaxError('String ' + str + ' is not a valid base64 string: invalid character ' + ch);
+          v[k] = val;
+        }
+        if (q.length >= 2 && v[0] >= 0 && v[1] >= 0) out.bytes.push((v[0] << 2) | (v[1] >> 4));
+        if (q.length >= 3 && v[1] >= 0 && v[2] >= 0) out.bytes.push(((v[1] & 15) << 4) | (v[2] >> 2));
+        if (q.length >= 4 && v[2] >= 0 && v[3] >= 0) out.bytes.push(((v[2] & 3) << 6) | v[3]);
+        void isTail;
+      };
+      for (let i = 0; i < body.length; i += 4) decodeQuad(body.slice(i, i + 4), false);
+      out.read = str.length - extraRead;
+    };
+    const fromHex = function fromHex(string: string): Uint8Array {
+      const str = String(string);
+      const bytes: number[] = [];
+      decodeHexRange(str, (b) => bytes.push(b));
+      return Uint8Array.from(bytes);
+    };
+    const fromBase64 = function fromBase64(string: string, options?: B64Opts): Uint8Array {
+      const out = { bytes: [] as number[], read: 0 };
+      decodeBase64(String(string), options, out);
+      return Uint8Array.from(out.bytes);
+    };
+    const setFromBase64 = function setFromBase64(this: Uint8Array, string: string, options?: B64Opts): { read: number; written: number } {
+      const str = String(string);
+      const out = { bytes: [] as number[], read: 0 };
+      decodeBase64(str, options, out);
+      const n = Math.min(out.bytes.length, this.length);
+      for (let i = 0; i < n; i += 1) this[i] = out.bytes[i];
+      return { read: out.read, written: n };
+    };
+    const defineProto = (name: string, fn: (...args: never[]) => unknown): void => {
+      if (typeof (Uint8Array.prototype as unknown as Record<string, unknown>)[name] !== 'function') {
+        Object.defineProperty(Uint8Array.prototype, name, { value: fn, configurable: true, writable: true });
+      }
+    };
+    const defineStatic = (name: string, fn: (...args: never[]) => unknown): void => {
+      if (typeof (Uint8Array as unknown as Record<string, unknown>)[name] !== 'function') {
+        Object.defineProperty(Uint8Array, name, { value: fn, configurable: true, writable: true });
+      }
+    };
+    defineProto('toHex', toHex as never);
+    defineProto('toBase64', toBase64 as never);
+    defineProto('setFromHex', setFromHex as never);
+    defineProto('setFromBase64', setFromBase64 as never);
+    defineStatic('fromHex', fromHex as never);
+    defineStatic('fromBase64', fromBase64 as never);
+    return uint8ArrayBase64HexAvailable();
+  } catch {
+    return false;
+  }
+}
+
 export function installArrayAtShim(): boolean {
   if (typeof Array === 'undefined') return false;
   if (arrayAtAvailable()) return true;
@@ -927,6 +1115,12 @@ export function installAbortSignalTimeoutShim(): boolean {
   // `x.with is not a function` on <16 engines; conversion-faithful
   // same-type bodies, no-op where native.
   installTypedArrayMethodsShim();
+  // #29953708: ES2026 Uint8Array base64/hex family (toHex/fromHex/
+  // toBase64/fromBase64/setFrom*) — Baseline 2025, absent on every
+  // pre-18.2 Safari incl. the WT-less surface; bundle's noble hex
+  // leg is Rv-gated today, this covers an upstream minor dropping
+  // the gate (same choke point, Uint8Array-only scope).
+  installUint8ArrayBase64HexShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

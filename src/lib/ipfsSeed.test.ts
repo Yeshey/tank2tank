@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, typedArrayMethodsAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -958,6 +958,116 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(installTypedArrayMethodsShim()).toBe(true);
       expect((Uint8Array.prototype as unknown as { with?: unknown }).with).toBe(installed); // idempotent
     } finally { (Uint8Array.prototype as { at?: unknown }).at = origUAt; }
+  });
+
+  // #29953708: ES2026 Uint8Array base64/hex family (Baseline 2025 —
+  // Chrome 140 / Safari 18.2 / Firefox 133; absent on EVERY pre-18.2
+  // Safari incl. all WT-less browsers). Bundle audit: `.toHex(` ×3 +
+  // `Uint8Array.fromHex(` ×1, both noble legs behind the `Rv`
+  // feature flag with manual fallbacks — defensive #29953695 shape:
+  // an upstream minor dropping the Rv gate strands pre-2025 engines
+  // in `x.toHex is not a function`. Node 24 here has NONE of the six
+  // (verified: prototype+static undefined), so this test exercises
+  // the shim and cross-checks semantics against btoa/atob + manual
+  // hex (the two independent references available in this engine).
+  it('installUint8ArrayBase64HexShim: toHex/fromHex/toBase64/fromBase64/setFrom* semantics, SyntaxErrors, prefix-write, Uint8Array-only scope, idempotent', () => {
+    const proto = Uint8Array.prototype as unknown as Record<string, unknown>;
+    const ctor = Uint8Array as unknown as Record<string, unknown>;
+    const orig = {
+      toHex: proto.toHex, toBase64: proto.toBase64, setFromHex: proto.setFromHex, setFromBase64: proto.setFromBase64,
+      fromHex: ctor.fromHex, fromBase64: ctor.fromBase64,
+    };
+    // Node 24: genuinely absent natively (verified this run:
+    // prototype+static undefined) — but a PRIOR test in this file may
+    // have installed the shim via the choke point, so first delete
+    // all six to reach the honest pre-install state this test pins.
+    for (const n of ['toHex', 'toBase64', 'setFromHex', 'setFromBase64']) proto[n] = undefined;
+    ctor.fromHex = undefined; ctor.fromBase64 = undefined;
+    expect(uint8ArrayBase64HexAvailable()).toBe(false);
+    expect(proto.toHex).toBeUndefined();
+    try {
+      expect(installUint8ArrayBase64HexShim()).toBe(true);
+      expect(uint8ArrayBase64HexAvailable()).toBe(true);
+      const u8 = (proto.toHex as (this: Uint8Array) => string);
+      const toB64 = (proto.toBase64 as (this: Uint8Array, o?: { alphabet?: string; omitPadding?: boolean }) => string);
+      const setHex = (proto.setFromHex as (this: Uint8Array, s: string) => { read: number; written: number });
+      const setB64 = (proto.setFromBase64 as (this: Uint8Array, s: string, o?: { alphabet?: string; lastChunkHandling?: string }) => { read: number; written: number });
+      const fromHex = ctor.fromHex as (s: string) => Uint8Array;
+      const fromB64 = ctor.fromBase64 as (s: string, o?: { alphabet?: string; lastChunkHandling?: string; stopAfterPadding?: boolean }) => Uint8Array;
+      const vec = new Uint8Array([72, 101, 108, 108, 111, 0, 255, 16]);
+      expect(u8.call(vec)).toBe('48656c6c6f00ff10'); // lowercase, zero-padded pairs
+      expect(u8.call(new Uint8Array([]))).toBe('');
+      expect([...fromHex('48656C6C6F00FF10')]).toEqual([...vec]); // upper accepted
+      expect(() => fromHex('abc')).toThrow(SyntaxError); // odd length
+      expect(() => fromHex('zz')).toThrow(SyntaxError); // non-hex
+      expect(() => fromHex('4g')).toThrow(SyntaxError);
+      // base64 cross-check vs btoa/atob (independent reference)
+      const bin = String.fromCharCode(...vec);
+      expect(toB64.call(vec)).toBe(btoa(bin));
+      expect([...fromB64(btoa(bin))]).toEqual([...vec]);
+      expect(toB64.call(vec, { alphabet: 'base64url' })).toBe(btoa(bin).split('+').join('-').split('/').join('_'));
+      expect(toB64.call(vec, { omitPadding: true })).toBe(btoa(bin).replace(/=+$/, ''));
+      expect([...fromB64(btoa(bin).split('+').join('-').split('/').join('_'), { alphabet: 'base64url' })]).toEqual([...vec]);
+      // strict default: bad length / bad char throw SyntaxError
+      expect(() => fromB64('SGVsbG8')).toThrow(SyntaxError); // len%4==3, strict
+      expect(() => fromB64('SGVs$G8=')).toThrow(SyntaxError);
+      expect(() => fromB64('A')).toThrow(SyntaxError); // len%4==1
+      // loose decodes the short tail; stop-before-insufficient drops it
+      expect([...fromB64('SGVsbG8', { lastChunkHandling: 'loose' })]).toEqual([72, 101, 108, 108, 111]);
+      expect([...fromB64('SGVsbG9xQQ', { lastChunkHandling: 'stop-before-insufficient' })]).toEqual([72, 101, 108, 108, 111, 113]); // 'SGVsbG9x' complete quads kept, tail 'QQ' dropped
+      // stopAfterPadding ignores trailing garbage
+      expect([...fromB64('SGVsbG8=trailing!', { stopAfterPadding: true })]).toEqual([72, 101, 108, 108, 111]);
+      // setFromHex: writes into receiver, {read, written}; capacity clamp
+      const dst = new Uint8Array([9, 9, 9, 9, 9]);
+      expect(setHex.call(dst, 'aabbcc')).toEqual({ read: 6, written: 3 });
+      expect([...dst]).toEqual([0xaa, 0xbb, 0xcc, 9, 9]);
+      const small = new Uint8Array([0, 0]);
+      expect(setHex.call(small, 'aabbccdd')).toEqual({ read: 8, written: 2 });
+      expect([...small]).toEqual([0xaa, 0xbb]);
+      // setFromHex prefix-write on error (spec-incremental decode)
+      const partial = new Uint8Array([7, 7, 7]);
+      expect(() => setHex.call(partial, 'aabbzz')).toThrow(SyntaxError);
+      expect([...partial]).toEqual([0xaa, 0xbb, 7]);
+      // setFromBase64 round-trip
+      const dst2 = new Uint8Array(8);
+      const res = setB64.call(dst2, btoa(bin)); // vec's true base64 (btoa cross-checked above)
+      expect(res.written).toBe(8);
+      expect([...dst2]).toEqual([...vec]);
+      // Scope pin: ONLY Uint8Array carries the six (spec) — no other
+      // TypedArray kind gains them from this shim.
+      for (const C of [Int8Array, Uint8ClampedArray, Int16Array, Float64Array, BigInt64Array]) {
+        expect((C.prototype as unknown as Record<string, unknown>).toHex).toBeUndefined();
+        expect((C as unknown as Record<string, unknown>).fromHex).toBeUndefined();
+      }
+      const installed = proto.toHex;
+      expect(installUint8ArrayBase64HexShim()).toBe(true);
+      expect(proto.toHex).toBe(installed); // idempotent
+    } finally {
+      proto.toHex = orig.toHex; proto.toBase64 = orig.toBase64; proto.setFromHex = orig.setFromHex; proto.setFromBase64 = orig.setFromBase64;
+      ctor.fromHex = orig.fromHex; ctor.fromBase64 = orig.fromBase64;
+    }
+  });
+
+  it('installAbortSignalTimeoutShim also installs the Uint8Array base64/hex family (one choke point, #29953708)', () => {
+    const proto = Uint8Array.prototype as unknown as Record<string, unknown>;
+    const ctor = Uint8Array as unknown as Record<string, unknown>;
+    const names = ['toHex', 'toBase64', 'setFromHex', 'setFromBase64'] as const;
+    const origP = Object.fromEntries(names.map((n) => [n, proto[n]]));
+    const origC = { fromHex: ctor.fromHex, fromBase64: ctor.fromBase64 };
+    // Install first so orig captures the shimmed state honestly if a
+    // prior test left it in place; then delete all six and drive the
+    // choke point.
+    installUint8ArrayBase64HexShim();
+    for (const n of names) proto[n] = undefined;
+    ctor.fromHex = undefined; ctor.fromBase64 = undefined;
+    try {
+      expect(uint8ArrayBase64HexAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(uint8ArrayBase64HexAvailable()).toBe(true);
+    } finally {
+      for (const n of names) proto[n] = origP[n];
+      ctor.fromHex = origC.fromHex; ctor.fromBase64 = origC.fromBase64;
+    }
   });
 
   // #29953702: Promise.any ×4 + AggregateError ×10 (Safari 14 gap) +

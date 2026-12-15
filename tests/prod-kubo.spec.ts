@@ -795,6 +795,25 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
         try { Object.defineProperty(tap, m, { value: undefined, configurable: true }); } catch { /* already undefined */ }
       }
     } catch { /* fall through */ }
+    // #29953708: ES2026 Uint8Array base64/hex family (toHex/fromHex/
+    // toBase64/fromBase64/setFromHex/setFromBase64 — Baseline 2025,
+    // absent on every Safari <18.2 incl. the whole WT-less surface).
+    // Bundle noble legs are Rv-gated today (×3 toHex / ×1 fromHex);
+    // defensive #29953695 shape — an upstream minor dropping the
+    // gate strands pre-2025 engines. Deleted here; must be shimmed
+    // at the choke point (Uint8Array-only scope, pinned in unit).
+    try { delete (Uint8Array.prototype as unknown as Record<string, unknown>).toHex; } catch { /* fall through */ }
+    try { Object.defineProperty(Uint8Array.prototype, 'toHex', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (Uint8Array.prototype as unknown as Record<string, unknown>).toBase64; } catch { /* fall through */ }
+    try { Object.defineProperty(Uint8Array.prototype, 'toBase64', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (Uint8Array.prototype as unknown as Record<string, unknown>).setFromHex; } catch { /* fall through */ }
+    try { Object.defineProperty(Uint8Array.prototype, 'setFromHex', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (Uint8Array.prototype as unknown as Record<string, unknown>).setFromBase64; } catch { /* fall through */ }
+    try { Object.defineProperty(Uint8Array.prototype, 'setFromBase64', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (Uint8Array as unknown as Record<string, unknown>).fromHex; } catch { /* fall through */ }
+    try { Object.defineProperty(Uint8Array, 'fromHex', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (Uint8Array as unknown as Record<string, unknown>).fromBase64; } catch { /* fall through */ }
+    try { Object.defineProperty(Uint8Array, 'fromBase64', { value: undefined, configurable: true }); } catch { /* already undefined */ }
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
@@ -823,6 +842,10 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (String.prototype as unknown as { replaceAll?: unknown }).replaceAll)).toBe('undefined');
   expect(await page.evaluate(() => typeof (Uint8Array.prototype as unknown as { with?: unknown }).with)).toBe('undefined'); // #29953707 TA family via %TypedArray%.prototype
   expect(await page.evaluate(() => typeof (Uint8Array.prototype as unknown as { toSorted?: unknown }).toSorted)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (Uint8Array.prototype as unknown as { toHex?: unknown }).toHex)).toBe('undefined'); // #29953708 ES2026 base64/hex family
+  expect(await page.evaluate(() => typeof (Uint8Array.prototype as unknown as { toBase64?: unknown }).toBase64)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (Uint8Array as unknown as { fromHex?: unknown }).fromHex)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (Uint8Array as unknown as { fromBase64?: unknown }).fromBase64)).toBe('undefined');
   await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -832,7 +855,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   }, { timeout: 90_000, message: `Safari<16-surface peer never came online via :8453 WSS\nSTART: ${startLines.join(' | ')}\nERRS: ${errs.join(' | ').slice(0, 1500)}` }).toBe(true);
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|findLastIndex is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function/i.test(e)), errs.join('\n')).toEqual([]);
+  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|findLastIndex is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function|\.toHex is not a function|\.toBase64 is not a function|fromHex is not a function|fromBase64 is not a function/i.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs);
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);

@@ -9,7 +9,10 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import * as THREE from 'three';
 import { InfiniteGridHelper } from '../../helpers/InfiniteGridHelper'; // ADJUST PATH AS NEEDED
-import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect, cameraOffsetForAspect, GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE, SUN_INITIAL_POSITION, SUN_LIGHT_INTENSITY, AMBIENT_LIGHT_INTENSITY, SUN_SHADOW_MAP_SIZE, SUN_SHADOW_BIAS, SUN_SHADOW_RADIUS, ENVIRONMENT_BLUR, PHYSICS_GROUND_HALF_THICKNESS, PHYSICS_GROUND_Y, RAYCAST_PLANE_Y, GRID_HELPER_Y } from '../../constants';
+import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect, cameraOffsetForAspect, GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE, SUN_INITIAL_POSITION, SUN_LIGHT_INTENSITY, AMBIENT_LIGHT_INTENSITY, SUN_SHADOW_MAP_SIZE, SUN_SHADOW_BIAS, SUN_SHADOW_RADIUS, ENVIRONMENT_BLUR, PHYSICS_GROUND_HALF_THICKNESS, PHYSICS_GROUND_Y, RAYCAST_PLANE_Y, GRID_HELPER_Y, shadowRefreshDue, nowSeconds } from '../../constants';
+import { angleDelta } from '../../lib/protocol';
+import { remoteShadowActive } from '../../helpers/shadowActivity';
+import { shellShadowActive } from '../game/Shells';
 import type { TankRef } from '../game/Tank';
 
 // --- tankRef is optional: when wired, the studio sun follows the tank ---
@@ -81,11 +84,35 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
         const sunTargetRef = useRef<THREE.Object3D>(null!);
         const sunRigKey = useRef('');
         const sunWorldPos = useRef(new THREE.Vector3());
+        // On-demand shadow refresh (#29953683): `shadowMap.autoUpdate`
+        // is off (GameScene Canvas) — this gate flags `needsUpdate`
+        // only when a caster moved. Local signals come from the tank
+        // ref each frame; peer/shell signals are module flags their
+        // owners raise while active (see helpers/shadowActivity).
+        const shadowPrev = useRef({ x: 0, z: 0, yaw: 0, seeded: false, lastRefresh: -Infinity, count: 0 });
         useFrame(() => {
             const light = sunRef.current;
             const target = sunTargetRef.current;
             const group = tankRef?.current?.group;
             if (!light || !target || !group) return;
+            group.getWorldPosition(sunWorldPos.current);
+            const sp = shadowPrev.current;
+            const now = nowSeconds();
+            const dx = sp.seeded ? sunWorldPos.current.x - sp.x : 1;
+            const dz = sp.seeded ? sunWorldPos.current.z - sp.z : 1;
+            const yawNow = tankRef?.current?.getHullYaw?.() ?? 0;
+            // Wrap-aware yaw delta: a parked tank at the ±pi seam must
+            // not read as a ~2pi turn every frame (angleDelta, protocol).
+            const dyaw = sp.seeded ? angleDelta(sp.yaw, yawNow) : 1;
+            sp.x = sunWorldPos.current.x; sp.z = sunWorldPos.current.z; sp.yaw = yawNow; sp.seeded = true;
+            const j = tankRef?.current?.getJuice?.();
+            const juiceAmp = j ? Math.max(Math.abs(j.pitch), Math.abs(j.roll), Math.abs(j.bob), Math.abs(j.squash), Math.abs(j.recoil)) : 0;
+            if (shadowRefreshDue({ localX: dx, localZ: dz, localYaw: dyaw, rigKey: sunRigKey.current, peerActive: remoteShadowActive(), shellLive: shellShadowActive(), juiceAmp, nowSeconds: now, lastRefreshSeconds: sp.lastRefresh })) {
+                gl.shadowMap.needsUpdate = true;
+                sp.lastRefresh = now;
+                sp.count++;
+                (window as unknown as { __tank2tankShadowRefreshes?: number }).__tank2tankShadowRefreshes = sp.count;
+            }
             // QA BUG-14: the tank group is nested inside a Rapier RigidBody
             // that syncs its WORLD transform — group.position (local) stays
             // ~origin forever, so the rig never followed past spawn. Must use
@@ -94,6 +121,15 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
             const p = sunWorldPos.current;
             const key = `${Math.round(p.x)}:${Math.round(p.z)}`;
             if (key === sunRigKey.current) return;
+            // Rig crossed a snap cell: force the map (shadowRefreshDue
+            // has no rig signal — a cell crossing IS caster motion for
+            // the streamed walls). The gate below already stamped
+            // lastRefresh when due; this stamp keeps the next gate
+            // honest when the cell crossed on an otherwise-still frame.
+            gl.shadowMap.needsUpdate = true;
+            sp.lastRefresh = nowSeconds();
+            sp.count++;
+            (window as unknown as { __tank2tankShadowRefreshes?: number }).__tank2tankShadowRefreshes = sp.count;
             sunRigKey.current = key;
             const rig = sunRigForTarget(p.x, p.z);
             light.position.set(...rig.lightPosition);

@@ -7,6 +7,14 @@ import { BURST_TANK_COLOR, BURST_WALL_COLOR, IMPACT_BURST_MAX, SHELL_COLOR, SHEL
 import { pooledSphereGeometry, pooledStandardMaterial } from '../../helpers/pooledGeometry';
 
 export type Burst = BurstRecord;
+
+/** On-demand shadow signal (#29953683): true while a shell is live.
+ *  Shells don't cast shadows themselves, but a live shell means fire
+ *  happened nearby — recoil/muzzle motion may follow, so the sun map
+ *  refreshes until the field clears. Polled by SceneSetup. */
+let shellLive = false;
+// eslint-disable-next-line react-refresh/only-export-components
+export function shellShadowActive(): boolean { return shellLive; }
 import { ImpactBurstPool, type BurstRecord } from './Effects';
 
 export interface Shell {
@@ -67,6 +75,7 @@ export function Shells({ shells, walls, targets, onExpire, onImpact, onKill }: S
   boxesRef.current = wallBoxes;
 
   useFrame(({ clock }, delta) => {
+    shellLive = shells.length > 0;
     // Expire impact bursts in place even when no shells are in flight
     // (identity prune — the shared array is mutated only when a record
     // actually expired, matching pruneBursts' keep-identity contract).

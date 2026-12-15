@@ -5,7 +5,8 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import type { RemoteWorld } from '../../lib/remoteWorld';
 import { angleDelta } from '../../lib/protocol';
-import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, type SpringState } from '../../constants';
+import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, type SpringState } from '../../constants';
+import { setRemoteShadowActive } from '../../helpers/shadowActivity';
 
 export interface RemoteRosterEntry {
   peerId: string;
@@ -102,6 +103,9 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
 
   useFrame((_state, delta) => {
     const now = nowSeconds();
+    // On-demand shadow signal (#29953683): raised while any peer's
+    // pose actually changed or its juice is still oscillating.
+    let anyActive = false;
     for (const { tank, pose } of world.poses()) {
       const v = visuals.current.get(tank.peerId);
       if (!v?.group) continue;
@@ -123,6 +127,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
         const peerId = tank.peerId;
         setMovingByPeer((prev) => (prev[peerId] === moving ? prev : { ...prev, [peerId]: moving }));
       }
+      if (prevPoseX !== null && prevPoseZ !== null && (pose.x !== prevPoseX || pose.z !== prevPoseZ)) anyActive = true;
       v.group.position.set(pose.x, TANK_GROUND_Y, pose.z);
       v.group.rotation.set(0, pose.hullYaw - Math.PI, 0);
       if (v.turret) v.turret.rotation.set(0, angleDelta(pose.hullYaw, pose.turretYaw), 0);
@@ -153,6 +158,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
       springStepInto(v.bob, v.bob, v.tgt.bob, dt);
       v.prevVx = vx; v.prevVz = vz;
       springStepInto(v.recoilState, v.recoilState, 0, dt, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
+      if (!anyActive && (Math.abs(v.pitch.x) > SHADOW_JUICE_AMP || Math.abs(v.roll.x) > SHADOW_JUICE_AMP || Math.abs(v.bob.x) > SHADOW_JUICE_AMP || Math.abs(v.recoilState.x) > SHADOW_JUICE_AMP)) anyActive = true;
       v.wheelAngle += speed * WHEEL_SPIN_PER_SPEED * dt;
       if (v.juiceGroup) { v.juiceGroup.rotation.set(v.pitch.x, 0, v.roll.x); v.juiceGroup.position.set(0, v.bob.x, 0); }
       if (v.barrel) v.barrel.rotation.set(v.recoilState.x, 0, 0);
@@ -167,6 +173,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
       v.group.scale.setScalar(Math.max(0, scale));
       v.group.visible = scale > 0;
     }
+    setRemoteShadowActive(anyActive);
   });
 
   return (

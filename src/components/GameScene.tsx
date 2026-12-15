@@ -842,6 +842,10 @@ export function GameScene({ playerName }: GameSceneProps) {
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' }} data-testid="game-root">
       <Canvas
+        // On-demand shadow map (#29953683): three would otherwise
+        // re-render the 2048px sun map every frame; SceneSetup flags
+        // needsUpdate only when a caster actually moved (heartbeat
+        // floor keeps dummy sweeps / missed signals self-healing).
         shadows
         {...(USE_ORTHOGRAPHIC_CAMERA
           ? { orthographic: true, camera: orthographicCameraProps }
@@ -851,6 +855,9 @@ export function GameScene({ playerName }: GameSceneProps) {
         dpr={dpr}
         onCreated={({ gl }) => {
           gl.setClearColor(SCENE_CLEAR_COLOR);
+          // On-demand shadow map (#29953683): SceneSetup's gate flags
+          // needsUpdate only when a caster moved (0.5s heartbeat floor).
+          gl.shadowMap.autoUpdate = false;
         }}
       >
         {SHOW_FPS_STATS && <Stats />}

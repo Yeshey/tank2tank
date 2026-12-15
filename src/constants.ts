@@ -1317,6 +1317,50 @@ export const RAYCAST_PLANE_Y = -0.05;
  *  physics top face so the fine tile lines never z-fight the floor. */
 export const GRID_HELPER_Y = -0.01;
 export const SUN_SHADOW_HALF_EXTENT = 30; // covers the pulled-back 45° overview: ground footprint half-extents ≈19.5u (horiz @16:9) / ≈15.7u (vertical) + pan + wall-shadow throw + margin (see cameraViewHalfExtents)
+/** On-demand shadow-map refresh (#29953683 Lane 1, TOP MISSION B tail):
+ *  three re-renders the 2048px sun shadow map EVERY frame by default
+ *  (`shadowMap.autoUpdate`), even with the scene frozen — the brief's
+ *  named suspect for 'very slow/laggy' at 1.5x DPR. The Canvas now sets
+ *  `shadowMap.autoUpdate=false` and SceneSetup flags `needsUpdate=true`
+ *  only when `shadowRefreshDue` says something cast into the frame
+ *  actually changed: the local tank moved/turned (or its visual juice
+ *  springs are still oscillating — see SHADOW_JUICE_AMP), any remote
+ *  peer is active (pose-timestamp advanced — RemoteTanks owns the
+ *  flag), a shell is live, or the sun rig crossed a snap cell (walls
+ *  streamed). The HEARTBEAT floor re-renders at least this often so
+ *  dummy-turret sweeps (no position signal on their own) and any
+ *  missed signal self-heal instead of freezing a shadow forever.
+ *  Pure decision + unit-tested; the wiring is source-guarded. */
+export const SHADOW_HEARTBEAT_SECONDS = 0.5;
+/** Juice amplitude (rad / scale units) under which a settled spring is
+ *  treated as at-rest for shadow purposes: below this the visual
+ *  shadow displacement is sub-texel at 2048px over the ±30u box
+ *  (~0.03u/texel), so skipping the refresh is invisible. */
+export const SHADOW_JUICE_AMP = 0.002;
+/** Per-frame local-motion epsilon: Rapier bodies jitter at rest
+ *  (contact solver micro-motion ~1e-4 u/frame) and the juice-free yaw
+ *  read carries float noise; below this a parked tank is parked.
+ *  0.001u/frame = 0.06u/s — a genuinely creeping tank still crosses
+ *  it every frame, and the 0.5s heartbeat covers anything slower. */
+export const SHADOW_MOTION_EPSILON = 0.001;
+export interface ShadowMotionState {
+  localX: number; localZ: number; localYaw: number;
+  rigKey: string; peerActive: boolean; shellLive: boolean;
+  juiceAmp: number; nowSeconds: number;
+  lastRefreshSeconds: number;
+}
+export function shadowRefreshDue(s: ShadowMotionState): boolean {
+  // First frame (nothing stamped yet) always renders: without a map
+  // the first frame is unshadowed. The caller seeds lastRefreshSeconds
+  // = -Infinity; a poisoned clock reads as due (fail-open to the
+  // old every-frame behaviour, never a permanently frozen frame).
+  if (!(s.nowSeconds - s.lastRefreshSeconds >= 0)) return true;
+  if (s.peerActive || s.shellLive) return true;
+  if (Math.abs(s.localX) > SHADOW_MOTION_EPSILON || Math.abs(s.localZ) > SHADOW_MOTION_EPSILON || Math.abs(s.localYaw) > SHADOW_MOTION_EPSILON) return true;
+  if (Number.isFinite(s.juiceAmp) && Math.abs(s.juiceAmp) > SHADOW_JUICE_AMP) return true;
+  if (s.nowSeconds - s.lastRefreshSeconds >= SHADOW_HEARTBEAT_SECONDS) return true;
+  return false;
+}
 export const SUN_SHADOW_FAR = 80;
 /** Widest viewport aspect the shadow box is grown for (32:9 super-
  *  ultrawide). Beyond this the box stops growing — shadows at the

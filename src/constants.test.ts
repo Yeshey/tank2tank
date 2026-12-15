@@ -156,6 +156,7 @@ import {
   RAYCAST_PLANE_Y,
   GRID_HELPER_Y,
   SUN_SHADOW_HALF_EXTENT,
+  SHADOW_HEARTBEAT_SECONDS, SHADOW_JUICE_AMP, SHADOW_MOTION_EPSILON, shadowRefreshDue,
   SUN_SHADOW_MAX_ASPECT,
   sunShadowHalfExtentForAspect,
   SUN_SHADOW_FAR,
@@ -2800,6 +2801,44 @@ describe('cosmetic spring juice (#29953660 Lane 1 — giggly feel, visual only)'
     expect(kickBlock).not.toContain('setLinvel');
     expect(kickBlock).not.toContain('setAngvel');
     expect(tank).toContain('juiceGroupRef');
+  });
+});
+
+describe('on-demand shadow refresh (#29953683 Lane 1, TOP MISSION B tail)', () => {
+  const base = { localX: 0, localZ: 0, localYaw: 0, rigKey: '0:0', peerActive: false, shellLive: false, juiceAmp: 0, nowSeconds: 10, lastRefreshSeconds: 10 };
+  it('still scene: no refresh until the heartbeat floor (dummy sweeps self-heal)', () => {
+    expect(SHADOW_HEARTBEAT_SECONDS).toBeGreaterThan(0);
+    expect(SHADOW_HEARTBEAT_SECONDS).toBeLessThanOrEqual(1);
+    expect(shadowRefreshDue(base)).toBe(false);
+    expect(shadowRefreshDue({ ...base, nowSeconds: 10 + SHADOW_HEARTBEAT_SECONDS - 0.01 })).toBe(false);
+    expect(shadowRefreshDue({ ...base, nowSeconds: 10 + SHADOW_HEARTBEAT_SECONDS })).toBe(true);
+  });
+  it('any caster motion forces a refresh (tank move/turn, juice, peer, shell)', () => {
+    expect(shadowRefreshDue({ ...base, localX: 0.01 })).toBe(true);
+    expect(shadowRefreshDue({ ...base, localZ: -0.01 })).toBe(true);
+    expect(shadowRefreshDue({ ...base, localYaw: 0.01 })).toBe(true);
+    // Rapier rest jitter (~1e-4 u/frame) + yaw float noise is NOT
+    // motion: at/below the epsilon the gate stays closed.
+    expect(SHADOW_MOTION_EPSILON).toBeGreaterThan(0);
+    expect(shadowRefreshDue({ ...base, localX: SHADOW_MOTION_EPSILON })).toBe(false);
+    expect(shadowRefreshDue({ ...base, localYaw: SHADOW_MOTION_EPSILON / 2 })).toBe(false);
+    expect(shadowRefreshDue({ ...base, juiceAmp: SHADOW_JUICE_AMP + 0.001 })).toBe(true);
+    expect(shadowRefreshDue({ ...base, juiceAmp: SHADOW_JUICE_AMP })).toBe(false); // at-rest epsilon
+    expect(shadowRefreshDue({ ...base, peerActive: true })).toBe(true);
+    expect(shadowRefreshDue({ ...base, shellLive: true })).toBe(true);
+  });
+  it('first frame + poisoned clock fail open to a refresh (never a frozen unshadowed frame)', () => {
+    expect(shadowRefreshDue({ ...base, lastRefreshSeconds: -Infinity })).toBe(true);
+    expect(shadowRefreshDue({ ...base, nowSeconds: NaN })).toBe(true);
+    expect(shadowRefreshDue({ ...base, nowSeconds: 5 })).toBe(true); // clock rewound
+  });
+  it('wiring: Canvas disables autoUpdate, SceneSetup gates needsUpdate on shadowRefreshDue', () => {
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    const ss = readFileSync(resolve(process.cwd(), 'src/components/scene/SceneSetup.tsx'), 'utf8');
+    expect(gs).toContain('gl.shadowMap.autoUpdate = false');
+    expect(ss).toContain('shadowRefreshDue');
+    expect(ss).toContain('needsUpdate = true');
+    expect(ss).toContain('__tank2tankShadowRefreshes');
   });
 });
 

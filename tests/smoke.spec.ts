@@ -276,6 +276,43 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     await page.keyboard.up('w');
   }
 
+  // On-demand shadow refresh (#29953683 Lane 1, TOP MISSION B tail):
+  // shadowMap.autoUpdate=false — the 2048px sun map re-renders only
+  // when a caster moved (heartbeat floor 0.5s). READY: park, wait out
+  // the heartbeat (2.5s) so the counter is at rest; a still 1.2s
+  // window must bump it by at most the floor (~3). MOVING: holding W
+  // must bump it frame-rate-many times. A frozen-map regression
+  // (nothing ever refreshes) fails the moving half; the old
+  // every-frame render fails the still half by ~60x.
+  {
+    const readShadow = () => page.evaluate(() => {
+      const w = window as unknown as { __tank2tankShadowRefreshes?: number };
+      return w.__tank2tankShadowRefreshes ?? -1;
+    });
+    await expect.poll(async () => (await readShadow()) > 0, { timeout: 30_000, message: '__tank2tankShadowRefreshes surface never appeared (shadow gate not wired?)' }).toBe(true);
+    // Brake to a true stop first: the tread phase above released W
+    // nose-against-a-wall, where Rapier contact jitter + juice kicks
+    // legitimately keep the gate open. Poll the counter until it
+    // flatlines between heartbeat windows (<=4 in 1.2s), then measure.
+    await page.waitForTimeout(2500);
+    let s0 = await readShadow();
+    await expect.poll(async () => {
+      await page.waitForTimeout(1200);
+      const s1 = await readShadow();
+      const flat = s1 - s0 <= 4;
+      s0 = s1;
+      return flat;
+    }, { timeout: 30_000, message: 'shadow counter never flatlined at rest (caster signal stuck live?)' }).toBe(true);
+    const s1 = await readShadow();
+    expect(s1 - s0, `still scene re-rendered the shadow map ${s1 - s0} times in 1.2s (heartbeat floor is 0.5s — autoUpdate leaked back on?)`).toBeLessThanOrEqual(4);
+    await page.keyboard.down('w');
+    const m0 = await readShadow();
+    await page.waitForTimeout(1200);
+    const m1 = await readShadow();
+    await page.keyboard.up('w');
+    expect(m1 - m0, `moving scene refreshed the shadow map only ${m1 - m0} times in 1.2s (gate frozen?)`).toBeGreaterThan(10);
+  }
+
 
 
   // Adaptive DPR (#29953667 Lane 1, TOP MISSION B tail): the Canvas

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -980,6 +980,33 @@ describe('nextBootstrapDialTargets (BUG-26: single-flight bootstrap dials)', () 
     // The single-flight release stays the batch finally — the wrap
     // must not come with a parallel/unconditional slot delete.
     expect(src).toContain('upgradeInFlight.delete(peerIdStr);');
+  });
+
+  // #29953735 (peerstore leg): every peerStore.get raced at a 5s hard
+  // deadline so a wedged datastore read degrades to the known peerstore-
+  // miss path instead of latching state. The load-bearing site is the
+  // upgrade batch: its dials hang behind `.finally(doDial)` — a hung get
+  // never ran doDial (constructed circuitUpgradeAddr targets never
+  // dialled) and latched upgradeInFlight forever. The hop-evidence bail
+  // fallback and the deferred-listen read-back get the same race.
+  it('withPeerStoreGetDeadline: fast settle passes, reject propagates, hung get bounds (#29953735)', async () => {
+    await expect(withPeerStoreGetDeadline(async () => 'peer', 1000)).resolves.toBe('peer');
+    const err = new Error('peer not found');
+    await expect(withPeerStoreGetDeadline(async () => { throw err; }, 1000)).rejects.toBe(err);
+    const t0 = Date.now();
+    await expect(withPeerStoreGetDeadline(() => new Promise(() => undefined), 40))
+      .rejects.toMatchObject({ name: 'PeerStoreGetTimeoutError' });
+    expect(Date.now() - t0).toBeLessThan(2000); // bounded, not stranded
+    expect(PEERSTORE_GET_HARD_DEADLINE_MS).toBeGreaterThan(0);
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    // All three get sites wired through the race; no raw peerStore.get left.
+    expect(src.match(/withPeerStoreGetDeadline\(\(\) => node!\.peerStore\.get\(/g)?.length).toBe(3);
+    expect(src).not.toContain('void node.peerStore.get(parsedRelay)');
+    expect(src).not.toContain('? node.peerStore.get(parsedPeerId)');
+    expect(src).toContain('peerStore.get hard deadline exceeded after');
+    // The batch contract is untouched: doDial still runs via finally,
+    // so a raced (rejected) get lands in the same .catch miss path.
+    expect(src).toContain('.finally(doDial)');
   });
 
   // QA BUG-26 (#29953648): the per-address signal is the real cap.

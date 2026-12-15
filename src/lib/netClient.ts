@@ -1114,6 +1114,55 @@ export async function withUpgradeDialDeadline<T>(
     if (timer !== undefined) clearTimeout(timer);
   }
 }
+/** Lane-0 #29953735 (Safari-chain peerstore leg): peerStore.get HARD
+ *  deadline. Every read races this bound — the reads themselves look
+ *  like local-store lookups, but the peerstore can be backed by a
+ *  datastore whose read never settles (wedged IDB transaction / wedged
+ *  tracker lock — the same signal-ignoring-hang class the dial legs
+ *  #29953731/#29953734 closed, and IDB is the Safari-class storage
+ *  layer this chain hunts). Two of the three call sites are
+ *  slot/claim-critical: (a) the upgrade batch hangs its ENTIRE dial
+ *  behind `peerStore.get(...).catch(...).finally(doDial)` — a hung get
+ *  means `finally` never fires, `doDial` never runs (the constructed
+ *  `circuitUpgradeAddr` targets, which need NO peerstore, never dial),
+ *  and the `upgradeInFlight` single-flight slot latches for the node's
+ *  life — direct WebRTC upgrade dead for that peer, zero console
+ *  errors; (b) the hop-evidence bail's fallback get never logs its
+ *  `hop=unknown` classification, so a GAP-1 trace just goes silent.
+ *  The third (read-back for the deferred specific listens) is
+ *  claim-critical the other way: a hung get means hop evidence is
+ *  NEVER reassessed and the deferred `:8453` WSS circuit listen never
+ *  late-starts. Fix: race each get at 5s (a healthy in-memory/IDB read
+ *  lands in ms); on expiry REJECT with a named
+ *  `PeerStoreGetTimeoutError` so every caller's existing `.catch`
+ *  sees the same shape as a peerstore miss (batch still runs doDial
+ *  on the constructed addrs, bail still logs hop=unknown, read-back
+ *  still fails open) — the deadline degrades to the already-proven
+ *  miss path, never to a new one. Timer unref'd, cleared on settle.
+ *  Pure race, unit-tested with injected get fns. */
+export const PEERSTORE_GET_HARD_DEADLINE_MS = 5_000;
+export async function withPeerStoreGetDeadline<T>(
+  get: () => Promise<T>,
+  deadlineMs: number = PEERSTORE_GET_HARD_DEADLINE_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(get),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          console.warn(`[netClient] peerStore.get hard deadline exceeded after ${deadlineMs}ms — continuing without it (peerstore read hung)`);
+          const e = new Error(`PeerStoreGetTimeoutError: peerStore.get did not settle within ${deadlineMs}ms (peerstore read hung)`);
+          e.name = 'PeerStoreGetTimeoutError';
+          reject(e);
+        }, deadlineMs);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 /**
  * QA BUG-26 (#29953648, dial-queue source read @libp2p 3.5.6):
  * the OUTER dial budget above is not the whole story — DialQueue
@@ -2026,7 +2075,7 @@ export function createNetClient(
         } else {
           const parsedRelay = relayId ? peerIdFromAny(relayId) : undefined;
           if (parsedRelay) {
-            void node.peerStore.get(parsedRelay)
+            void withPeerStoreGetDeadline(() => node!.peerStore.get(parsedRelay))
               .then((peer) => {
                 const ev = hopEvidenceFromProtocols([...(peer.protocols ?? [])]);
                 if (relayId && ev !== 'unknown') relayHopEvidence.set(relayId, ev);
@@ -2147,7 +2196,7 @@ export function createNetClient(
     // peerStore.get THROWS for unknown peers (v3) — catch per-branch so a
     // peerstore miss never aborts the constructed-addr dials above.
     void (parsedPeerId
-      ? node.peerStore.get(parsedPeerId)
+      ? withPeerStoreGetDeadline(() => node!.peerStore.get(parsedPeerId))
       : Promise.resolve(undefined))
       .then((peer) => {
         for (const a of peer?.addresses ?? []) {
@@ -2415,7 +2464,7 @@ export function createNetClient(
       for (const relayIdStr of bootstrapPeerIds) {
         const parsedRelay = peerIdFromAny(relayIdStr);
         if (!parsedRelay) continue;
-        void node.peerStore.get(parsedRelay)
+        void withPeerStoreGetDeadline(() => node!.peerStore.get(parsedRelay))
           .then((peer) => maybeStartDeferredListens(relayIdStr, [...(peer.protocols ?? [])]))
           .catch(() => undefined);
       }

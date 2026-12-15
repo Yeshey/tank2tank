@@ -4091,6 +4091,14 @@ describe('kinematic dead-park cannot free-fall (BUG-QAE677-1, Lane 1 #29953722)'
     expect(tank).not.toContain('__tank2tankLegs');
     expect(tank).not.toContain('__tank2tankTankState');
   });
+  it('Tank RigidBody userData is identity-stable (BUG-QA966-1: fresh-object prop re-fires the rapier options effect and stomps the respawned body back to the park pose)', () => {
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    expect(tank).toContain('const rigidBodyUserData = useMemo(() => ({ type: \'tank\', name }), [name]);');
+    expect(tank).toContain('userData={rigidBodyUserData}');
+    expect(tank).not.toContain("userData={{ type: 'tank', name }}");
+    // The death-window diagnostic surface stays wired (smoke failure dumps).
+    expect(tank).toContain('getDeadDbg');
+  });
   it('GameScene.respawn restores Dynamic before its teleport writes', () => {
     const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
     const at = gs.indexOf('ref.rigidBody.setBodyType(0, true)');

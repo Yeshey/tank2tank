@@ -155,6 +155,13 @@ export function GameScene({ playerName }: GameSceneProps) {
   useEffect(() => {
     const w = window as unknown as {
       __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number; bodyYaw?: number; renderedYaw?: number; bodyQuat?: unknown; bodyPos?: unknown } | null;
+      __tank2tankDeadDbg?: () => unknown;
+    };
+    w.__tank2tankDeadDbg = () => {
+      const t = tankRef.current;
+      const local = t?.getDeadDbg?.() ?? null;
+      const dummies = [...dummyRefs.current.values()].map((d) => d?.getDeadDbg?.() ?? null);
+      return { local, dummies };
     };
     w.__tank2tankPlayerPose = () => {
       const tank = tankRef.current;

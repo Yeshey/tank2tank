@@ -1181,6 +1181,15 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     expect(installAt).toBeGreaterThan(-1);
     expect(createAt).toBeGreaterThan(installAt);
   });
+  it('source guard: start() installs the Uint8Array base64/hex shim at the one choke point before createLibp2p (#29953708)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('installUint8ArrayBase64HexShim'); // imported + re-exported
+    expect(src).toContain('uint8ArrayBase64HexAvailable');
+    expect(src).not.toContain('.toHex(');
+    expect(src).not.toContain('.toBase64(');
+    expect(src).not.toContain('Uint8Array.fromHex(');
+    expect(src).not.toContain('Uint8Array.fromBase64(');
+  });
   it('source guard: tryUpgradeToWebRTC gates on the dialable reservation predicate (#29953690)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src).toContain('if (!canAttemptUpgradeDialable(node.getMultiaddrs().map((ma) => ma.toString()), browserCaps))');

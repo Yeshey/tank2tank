@@ -155,6 +155,22 @@ export function phaseCpuPercent(p: PhaseAccum): number {
   if (!Number.isFinite(p.cpuMicros) || !Number.isFinite(p.wallMs) || p.wallMs <= 0 || p.cpuMicros < 0) return 0;
   return Math.round((p.cpuMicros / 1000 / p.wallMs) * 100 * 10) / 10;
 }
+/**
+ * Lane-0 #29953787 (S2 attempt #12): which lag did the worker measure?
+ * `lagP95Ms` (whole-run) is read by the parent's validity gate
+ * (report.ts). The whole-run monitor spans the RAMP (serial libp2p
+ * acquisition per peer) as well as the measured HOLD, so a worker can
+ * read generator-bound from ramp-phase main-thread occupancy even
+ * when hold-phase lag is clean. This pure selector names the binding
+ * window honestly: whole-run when there is no profile split (reserve
+ * / legacy shapes), the worst of (ramp, hold) when a barrier split
+ * exists. It never lowers a verdict — max(whole, phases) — it only
+ * makes the reason attributable. Exported for unit pins.
+ */
+export function bindingLagP95Ms(wholeRunLagP95Ms: number, rampLagP95Ms: number | null, holdLagP95Ms: number | null): number {
+  const clean = (v: number | null): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+  return Math.max(clean(wholeRunLagP95Ms), clean(rampLagP95Ms), clean(holdLagP95Ms));
+}
 // Process-wide profiler state (one worker process = one shard).
 let rampCpuUs = 0; let rampWallMs = 0; let rampLagP95Ms: number | null = null;
 let phaseCpuT0 = process.cpuUsage(); let phaseWallT0 = Date.now();
@@ -1034,16 +1050,20 @@ async function main() {
   const cpu = process.cpuUsage(cpuT0);
   const wallMs = Math.max(1, Date.now() - wallT0);
   const cpuPercent = Math.round((((cpu.user + cpu.system) / 1000) / wallMs) * 100 * 10) / 10;
-  const lagP95Ms = Math.round((lag.percentile(95) / 1e6) * 10) / 10;
+  const wholeRunLagP95Ms = Math.round((lag.percentile(95) / 1e6) * 10) / 10;
   // #29953784 profiler fields (additive): ramp-vs-hold CPU split +
   // hold-phase lag + per-bucket message/publish counts for the shard.
-  // gate logic in the parent reads ONLY cpuPercent/lagP95Ms (whole-run).
+  // #29953787: the parent gate reads `lagP95Ms`; it is now the binding
+  // (worst) window via bindingLagP95Ms so the verdict stays at least
+  // as strict as the old whole-run read while naming its phase.
   const hold = profileClosed ? holdPhase() : null;
-  send({ type: 'worker-done', lagP95Ms, lagMeanMs: Math.round(lag.mean / 1e6), cpuPercent,
+  const holdLagP95Ms = profileClosed ? Math.round((lag.percentile(95) / 1e6) * 10) / 10 : null;
+  const lagP95Ms = bindingLagP95Ms(wholeRunLagP95Ms, rampLagP95Ms, holdLagP95Ms);
+  send({ type: 'worker-done', lagP95Ms, wholeRunLagP95Ms, lagMeanMs: Math.round(lag.mean / 1e6), cpuPercent,
     profile: { rampCpuPercent: profileClosed ? phaseCpuPercent({ cpuMicros: rampCpuUs, wallMs: rampWallMs }) : null,
       rampWallMs: profileClosed ? rampWallMs : null, rampLagP95Ms,
       holdCpuPercent: hold ? phaseCpuPercent(hold) : null, holdWallMs: hold ? hold.wallMs : null,
-      holdLagP95Ms: profileClosed ? Math.round((lag.percentile(95) / 1e6) * 10) / 10 : null,
+      holdLagP95Ms,
       msgDiscovery: msgCounts.discovery, msgGameplay: msgCounts.gameplay, msgOther: msgCounts.other,
       pubGame: pubCounts.game, pubBeaconDiscovery: pubCounts.beaconDiscovery, pubBeaconShard: pubCounts.beaconShard,
       // #29953786 additive profiler fields: upstream pubdisc gate fires

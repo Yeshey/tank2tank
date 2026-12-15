@@ -98,3 +98,23 @@ test-relay history). Emits `RELAY_STATS` JSON every 2s (conns, FDs via
 and is the S1/S2 measurement relay; the JS relay remains the S0
 baseline comparator (its ~17-peer EOF ceiling is the known js-relay
 limit).
+
+## S2 gate shape (#29953787)
+
+Attempts #7–#11 (120 peers / 10 workers = 12 per process) were all
+INVALID generator-bound in hold (CPU 85–92%, lag p95 0.6–3.3s) even
+after both discovery legs were throttled and proven firing — the
+residual load is the formed mesh itself (gossipsub validation/
+forwarding of ~800 discovery + ~570 gameplay msgs/peer/hold), so
+per-process load scales with peers-per-worker. The S0 lever for that
+is sharding: more workers, fewer peers per process, and a quiet host.
+#29953787 tries 120/20w (6 peers/process) on hyrulecastle at HEAD
+plus the mandatory 2-peer probe re-verification; the 1000-client gate
+still needs a two-host generator split (20+ worker processes on a
+12-thread host oversubscribe the scheduler), which is recorded
+rather than faked.
+
+```sh
+npx tsx scripts/stress/run.ts --go --profile spatial --scenario ramp \
+  --target 120 --workers 20 --seed 42 --run-id s2-spatial120-29953787
+```

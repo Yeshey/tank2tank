@@ -28,8 +28,20 @@ export const DEFAULT_SPAWN = { x: 0, z: 0 } as const;
 
 /** Ring radii probed around the anchor, nearest first. 8u is ~4 tank
  *  lengths — close enough to play together immediately, far enough
- *  that hulls (half-depth ~1u + collider pad) can never overlap. */
-export const SPAWN_RING_RADII = [8, 11, 14] as const;
+ *  that hulls (half-depth ~1u + collider pad) can never overlap.
+ *  Max is 11u, NOT 14u: the anchor cannot hold perfectly still while
+ *  the joiner places (physics settle drift, its own concurrent
+ *  spawn-near teleport, a driving player). QA BUG-QA-9E8-1 measured
+ *  live dist overshooting the 14u ring spec by ~1-2u in 4 consecutive
+ *  audits (14.43/14.49/14.71/15.88 — the 15.88 run had ZERO anchor
+ *  motion, so the drift is in the joiner's belief: the newest
+ *  received snapshot still lags the anchor's applied teleport by
+ *  the snapshot publish cadence). 11u max keeps the live envelope
+ *  inside [5,14] with >=3u of headroom for that belief lag. */
+export const SPAWN_RING_RADII = [8, 9.5, 11] as const;
+/** Live-distance envelope the QA/product spec guarantees for a
+ *  placed joiner: (SPAWN_MIN_PEER_DISTANCE, SPAWN_RING_MAX_LIVE]. */
+export const SPAWN_RING_MAX_LIVE = 14;
 /** Angular candidates per radius (16 = a candidate every 22.5°). */
 export const SPAWN_RING_STEPS = 16;
 /** Centre-to-wall-face clearance: hull half-diagonal (~1.5u) + margin,
@@ -118,6 +130,29 @@ export function pickSpawnAnchor(
     if (next.rttMs === best.rttMs && next.peerId < best.peerId) best = next;
   }
   return best;
+}
+
+/** Final ring-envelope clamp (BUG-QA-9E8-1): pull a candidate toward
+ *  the anchor so its distance lands inside the live spec envelope
+ *  [SPAWN_MIN_PEER_DISTANCE, SPAWN_RING_MAX_LIVE]. The ring radii are
+ *  already <= SPAWN_RING_MAX_LIVE, so this is identity for the shipped
+ *  scan — it guards injected/buggy radii and pins the invariant at the
+ *  return site. Non-finite / degenerate geometry is returned unchanged
+ *  (the caller treats it as illegal and falls back). Pure. */
+export function clampToRingEnvelope(
+  x: number, z: number,
+  anchor: { x: number; z: number },
+  minDist: number = SPAWN_MIN_PEER_DISTANCE,
+  maxDist: number = SPAWN_RING_MAX_LIVE,
+): { x: number; z: number } {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.z)
+    || !Number.isFinite(minDist) || !Number.isFinite(maxDist) || minDist < 0 || maxDist < minDist) return { x, z };
+  const dx = x - anchor.x, dz = z - anchor.z;
+  const d = Math.hypot(dx, dz);
+  if (d === 0 || !Number.isFinite(d)) return { x, z };
+  if (d >= minDist && d <= maxDist) return { x, z };
+  const target = d < minDist ? minDist : maxDist;
+  return { x: anchor.x + (dx / d) * target, z: anchor.z + (dz / d) * target };
 }
 
 /** Point-in-expanded-wall test (same slab convention as
@@ -231,7 +266,19 @@ export function spawnNearClosestPeer(opts: {
       if (dx * dx + dz * dz < minDist * minDist) { clear = false; break; }
     }
     if (!clear) continue;
-    return { x: cand.x, z: cand.z, anchorPeerId: anchor.peerId, anchorRttMs: anchor.rttMs, radius: cand.radius, fallback: false };
+    // Final envelope guarantee: clamp the winner into the spec band
+    // (identity for the shipped radii, active for injected ones), then
+    // re-verify legality so the clamp can never move a spot INTO a
+    // wall / another hull — a re-check failure keeps scanning.
+    const clamped = clampToRingEnvelope(cand.x, cand.z, anchor, minDist);
+    if (pointInsideWall(clamped.x, clamped.z, walls, clearance)) continue;
+    let clear2 = true;
+    for (const h of hulls) {
+      const dx = clamped.x - h.x, dz = clamped.z - h.z;
+      if (dx * dx + dz * dz < minDist * minDist) { clear2 = false; break; }
+    }
+    if (!clear2) continue;
+    return { x: clamped.x, z: clamped.z, anchorPeerId: anchor.peerId, anchorRttMs: anchor.rttMs, radius: cand.radius, fallback: false };
   }
   return fallbackTo(anchor);
 }

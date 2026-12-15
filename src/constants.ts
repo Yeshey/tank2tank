@@ -60,7 +60,7 @@ export const BODY_WIDTH = 1.62;
  *  0.05u, disc 0.46 vs pod height 0.62 = 74%) on a lengthened pod
  *  (TREAD_LENGTH 2.2->2.6, family rim 1.25 < 1.3 half-run). Visual
  *  only — collider keeps BODY_DEPTH, spin derives from radius. */
-export const WHEEL_PITCH = 0.6; // #29953738: 0.56->0.60 — bigger corner discs/longer loop per the ref crop (corner wheels read taller). // #29953736: 0.51->0.56 — middle-disc gap pitch-r*2 0.11->0.16u so the three middles separate inside the loop at overview zoom (corner discs at ±2*pitch now clear the middles by 0.24u); loop lengthens 2.56->2.76u (TREAD_LENGTH derives). Visual only.
+export const WHEEL_PITCH = 0.68; // #29953757 Lane 1 QA @755e6ec BUG-QA-755-1: pitch 0.60 left the corner-disc->adjacent-middle charcoal gap at only pitch-cornerR-middleR = 0.064u (vs 0.18u middle-to-middle), so the big corners + neighbouring middles merged into one pale scalloped strip at spawn zoom ('corner discs not visibly taller') even with the grey discs (be014f6). 0.60->0.68 restores the corner-side gap to 0.145u ≈ the 0.16u middle separation that reads (loop lengthens 3.49->3.81u, corner centre ±1.36 — the band already protruded 0.50u past the hull half-depth at 0.60 and now reads proportionally; collider keeps BODY_DEPTH). WHEEL_ZS/loop/spin all derive. Prior: 0.56->0.60 (#29953738). // #29953736: 0.51->0.56 — middle-disc gap pitch-r*2 0.11->0.16u so the three middles separate inside the loop at overview zoom (corner discs at ±2*pitch now clear the middles by 0.24u); loop lengthens 2.56->2.76u (TREAD_LENGTH derives). Visual only.
 export const BODY_HEIGHT = 0.68; // chunkier hull (#29953680 reference remodel; collider half-height derives)
 export const BODY_DEPTH = 2.05;
 export const BODY_EDGE_RADIUS = 0.32; // #29953751 Lane 1 QA @aab7d77 BUG-QA-AAB-5: hull read 'boxy slab' vs ref chunky toy — fillet 0.27->0.32 (0.47x half-height 0.34, still capped by RoundedBoxGeometry radius<=min/2). Visual only. Was 0.27 (#29953680)
@@ -1647,7 +1647,7 @@ export const SUN_OFFSET: [number, number, number] = (() => {
  *  `SUN_OFFSET` at spawn (0,0), so the rig's first snap is a no-op and
  *  a `SUN_OFFSET` re-tune cannot drift the initial light away from it). */
 export const SUN_INITIAL_POSITION = SUN_OFFSET;
-export const SUN_LIGHT_INTENSITY = 1.6; // softer studio sun (#29953680 reference lighting)
+export const SUN_LIGHT_INTENSITY = 1.6; // #29953757 Lane 1 QA @755e6ec BUG-QA-755-1 (shadows weaker/flatter than ref studio soft shadows): kept at 1.6 — shadow DARKNESS on the floor is sun-vs-fill ratio; raising the sun alone blows the white floor/tops. Strengthened via fill reduction instead (HEMISPHERE 0.30->0.24 below, sun unchanged; tops stay <250 verified by the >0.30 tread-gap + lum pins). Was 1.6 (#29953680 softer studio sun).
 export const AMBIENT_LIGHT_INTENSITY = 0.12; // flat floor only (#29953696: hemisphere now carries the fill)
 /** Hemisphere fill (#29953696 Lane 1, TOP MISSION A.4): the reference
  *  is a bright studio rig — white sky bounce onto top faces, pale blue-
@@ -1659,7 +1659,7 @@ export const AMBIENT_LIGHT_INTENSITY = 0.12; // flat floor only (#29953696: hemi
  *  SceneSetup wires `<hemisphereLight args={[SKY, GROUND, INTENSITY]} />`. */
 export const HEMISPHERE_SKY_COLOR = '#ffffff';
 export const HEMISPHERE_GROUND_COLOR = '#dfe6ee';
-export const HEMISPHERE_LIGHT_INTENSITY = 0.3; // #29953738: 0.22->0.30 — lifts the unlit camera-facing flanks off navy toward the ref saturated-blue flank (total fill 0.42 still sun-modelled; tops verified <250 in spawn shot). Was 0.22 (#29953696).
+export const HEMISPHERE_LIGHT_INTENSITY = 0.24; // #29953757 Lane 1 QA @755e6ec BUG-QA-755-1: 0.30->0.24 — less fill => deeper, more visible cast shadows approaching the ref studio read (total fill 0.36 still sun-modelled, flanks lift retained). Was 0.30 (#29953738 flank lift from 0.22 #29953696).
 /** Sun shadow-map resolution. #29953719 Lane 1 (TOP MISSION B re-measure
  *  at HEAD b5b6983, hyrulecastle RTX 2060): quiet-slot fps-probe idle +
  *  driving now sit at median 16.7ms / p95 16.8ms desktop AND mobile —

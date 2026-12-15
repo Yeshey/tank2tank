@@ -143,6 +143,12 @@ import {
   AMBIENT_LIGHT_INTENSITY,
   SUN_SHADOW_MAP_SIZE,
   SUN_SHADOW_BIAS,
+  SUN_SHADOW_RADIUS,
+  SUN_HEIGHT,
+  SUN_HORIZONTAL_MAGNITUDE,
+  SUN_SHADOW_SCREEN_RIGHT,
+  SUN_SHADOW_SCREEN_DOWN,
+  sunHorizontalForCamera,
   ENVIRONMENT_BLUR,
   PHYSICS_GROUND_HALF_THICKNESS,
   PHYSICS_GROUND_Y,
@@ -262,8 +268,10 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     const far = sunRigForTarget(500, -300);
     expect(near.targetPosition).toEqual([0, 0, 0]);
     expect(far.targetPosition).toEqual([500, 0, -300]);
-    expect(far.lightPosition[0] - far.targetPosition[0]).toBe(SUN_OFFSET[0]);
-    expect(far.lightPosition[2] - far.targetPosition[2]).toBe(SUN_OFFSET[2]);
+    // (toBeCloseTo: SUN_OFFSET is now a derived float — far.x + offset loses
+    // the last ulp at x=500; the rig delta is exact to 12 decimals.)
+    expect(far.lightPosition[0] - far.targetPosition[0]).toBeCloseTo(SUN_OFFSET[0], 12);
+    expect(far.lightPosition[2] - far.targetPosition[2]).toBeCloseTo(SUN_OFFSET[2], 12);
     // light stays well above the arena so the shadow camera looks down at it
     expect(far.lightPosition[1]).toBeGreaterThan(0);
   });
@@ -2271,8 +2279,15 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
 
 describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () => {
   it('literals are byte-identical to the former private values', () => {
-    expect(SUN_INITIAL_POSITION).toEqual([12, 20, 4]);
+    // #29953677 Lane 1: reference high-left sun — SUN_OFFSET is now derived
+    // from the 45° camera (was hand-placed [12,20,4], screen-right/down of
+    // frame, shadows falling up-left — the reference mirror). Height pinned
+    // here; the derivation + screen-direction contract is pinned below.
     expect(SUN_INITIAL_POSITION).toEqual(SUN_OFFSET);
+    expect(SUN_OFFSET[1]).toBe(SUN_HEIGHT);
+    expect(SUN_HEIGHT).toBe(24);
+    expect(SUN_HORIZONTAL_MAGNITUDE).toBe(12);
+    expect(SUN_SHADOW_RADIUS).toBe(4);
     expect(SUN_LIGHT_INTENSITY).toBe(2.6);
     expect(AMBIENT_LIGHT_INTENSITY).toBe(0.7);
     expect(SUN_SHADOW_MAP_SIZE).toBe(2048);
@@ -2289,7 +2304,7 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
   it('SceneSetup consumes the names — no raw literals left (#29953643)', () => {
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     const ss = read('src/components/scene/SceneSetup.tsx');
-    for (const n of ['SUN_INITIAL_POSITION', 'SUN_LIGHT_INTENSITY', 'AMBIENT_LIGHT_INTENSITY', 'SUN_SHADOW_MAP_SIZE', 'SUN_SHADOW_BIAS', 'ENVIRONMENT_BLUR', 'PHYSICS_GROUND_HALF_THICKNESS', 'PHYSICS_GROUND_Y', 'RAYCAST_PLANE_Y', 'GRID_HELPER_Y']) {
+    for (const n of ['SUN_INITIAL_POSITION', 'SUN_LIGHT_INTENSITY', 'AMBIENT_LIGHT_INTENSITY', 'SUN_SHADOW_MAP_SIZE', 'SUN_SHADOW_BIAS', 'SUN_SHADOW_RADIUS', 'ENVIRONMENT_BLUR', 'PHYSICS_GROUND_HALF_THICKNESS', 'PHYSICS_GROUND_Y', 'RAYCAST_PLANE_Y', 'GRID_HELPER_Y']) {
       expect(ss, `SceneSetup must consume ${n}`).toContain(n);
     }
     expect(ss).not.toMatch(/position=\{\[10, 18, 6\]\}/);
@@ -2302,6 +2317,51 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     expect(ss).not.toMatch(/\[0, -0\.1, 0\]/);
     expect(ss).not.toMatch(/\[0, -0\.05, 0\]/);
     expect(ss).not.toMatch(/^ *0\.1, \/\/ Keep thickness/m);
+    expect(ss).toContain('shadow-radius={SUN_SHADOW_RADIUS}');
+  });
+  it('reference high-left sun: shadows fall screen-right/down-screen at the live camera (#29953677)', () => {
+    // The reference sun is high-left of frame: cast shadows land to
+    // screen-right and slightly down-screen. Project the sun's ground
+    // shadow direction (-SUN_OFFSET horizontal, normalised) onto the
+    // camera basis and pin both signs + the right-dominant ratio, plus
+    // the magnitude/height contract (throw for a 1.65u wall <1u).
+    const basis = cameraPanBasis();
+    const [hx, , hz] = SUN_OFFSET;
+    const mag = Math.hypot(hx, hz);
+    expect(mag).toBeCloseTo(SUN_HORIZONTAL_MAGNITUDE, 9);
+    const shadowDir = [-hx / mag, -hz / mag];
+    const alongRight = shadowDir[0] * basis.right[0] + shadowDir[1] * basis.right[1];
+    const alongUp = shadowDir[0] * basis.screenUp[0] + shadowDir[1] * basis.screenUp[1];
+    expect(alongRight).toBeGreaterThan(0.5); // screen-right dominant
+    expect(alongUp).toBeLessThan(-0.2); // and down-screen (-screenUp)
+    expect(Math.abs(alongRight) / Math.abs(alongUp)).toBeCloseTo(SUN_SHADOW_SCREEN_RIGHT / SUN_SHADOW_SCREEN_DOWN, 6);
+    // Shorter throw than the old [12,20,4] sun (1.04u): 1.65 * 12/24.
+    expect((WALL_PRESENTATION_HEIGHT * mag) / SUN_HEIGHT).toBeLessThan(0.9);
+    expect(SUN_OFFSET[1]).toBeGreaterThan(mag); // elevation steep enough the shadow camera stays sane
+    // Pure derivation agrees with the exported offset (no hand drift).
+    const derived = sunHorizontalForCamera();
+    expect(derived[0]).toBeCloseTo(hx, 12);
+    expect(derived[1]).toBeCloseTo(hz, 12);
+  });
+  it('sun derivation follows the camera azimuth and survives degenerate offsets (#29953677)', () => {
+    // Legacy straight-behind camera (0,10,8): right=+x, screenUp=-z, so
+    // shadows fall +x/down-screen(+z) and the sun sits at -x/-z.
+    const legacy = sunHorizontalForCamera(new THREE.Vector3(0, 10, 8));
+    expect(legacy[0]).toBeLessThan(0);
+    expect(legacy[1]).toBeLessThan(0);
+    expect(Math.hypot(legacy[0], legacy[1])).toBeCloseTo(SUN_HORIZONTAL_MAGNITUDE, 9);
+    // Opposite azimuth flips the sun with it (screen-relative, not world-fixed).
+    const flipped = sunHorizontalForCamera(new THREE.Vector3(-16, 22, -16));
+    const live = sunHorizontalForCamera();
+    expect(flipped[0]).toBeCloseTo(-live[0], 9);
+    expect(flipped[1]).toBeCloseTo(-live[1], 9);
+    // Top-down / NaN offsets fall back to the legacy basis direction —
+    // finite, full magnitude, never NaN geometry in the light rig.
+    for (const bad of [new THREE.Vector3(0, 30, 0), new THREE.Vector3(Number.NaN, 22, 16)]) {
+      const got = sunHorizontalForCamera(bad);
+      expect(Number.isFinite(got[0]) && Number.isFinite(got[1])).toBe(true);
+      expect(Math.hypot(got[0], got[1])).toBeCloseTo(SUN_HORIZONTAL_MAGNITUDE, 9);
+    }
   });
 });
 

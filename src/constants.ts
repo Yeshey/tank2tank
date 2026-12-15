@@ -1173,7 +1173,52 @@ export function dampingFactor(ratePerSecond: number, deltaSeconds: number): numb
 // dozen units out silently loses every wall/tank shadow (reference demands
 // soft studio shadows everywhere). The rig snaps to a 1u grid so the shadow
 // map does not shimmer/crawl as the tank moves smoothly.
-export const SUN_OFFSET: [number, number, number] = [12, 20, 4];
+//
+// REFERENCE SUN (#29953677 Lane 1, TOP MISSION A.4 residual): side-by-side
+// vs docs/reference/arena-view.jpg, the reference sun sits HIGH-LEFT of
+// frame — every wall/tank shadow falls to screen-right and slightly
+// down-screen, and the lit faces are the left/top faces. The pre-#29953677
+// offset [12,20,4] sits screen-RIGHT of the 45° camera (its ground
+// components project +5.7u along camera-right / -11.3u along screen-up),
+// so shadows fell up-left — the mirror image of the reference. Derive the
+// horizontal sun offset from the camera instead of hand-placing it in
+// world space: shadows must fall along `right*SUN_SHADOW_SCREEN_RIGHT -
+// screenUp*SUN_SHADOW_SCREEN_DOWN` (screen-right + down-screen), so the
+// sun sits opposite that vector. At the live (16,22,16) camera this lands
+// on [-11.88, 24, 1.70]: elevation ~63° (was ~58°), wall-shadow throw
+// 0.83u for a 1.65u wall (was 1.04u — shorter, softer contact read, like
+// the reference). Degenerate camera offsets (top-down / NaN) fall back
+// to the legacy cameraPanBasis basis, exactly like the mouse pan.
+export const SUN_HEIGHT = 24;
+export const SUN_HORIZONTAL_MAGNITUDE = 12;
+/** Ground shadow direction in camera screen space: how far shadows fall
+ *  along camera-right vs down-screen (weights need not be unit — the
+ *  derived offset normalises through SUN_HORIZONTAL_MAGNITUDE). */
+export const SUN_SHADOW_SCREEN_RIGHT = 0.8;
+export const SUN_SHADOW_SCREEN_DOWN = 0.6;
+/** Shadow penumbra blur (three.js `shadow.radius`, texels) wired onto the
+ *  sun in SceneSetup (VSM-free PCFSoft: radius mildly softens the edge).
+ *  4 texels of the 2048px map ≈ the reference's soft contact falloff. */
+export const SUN_SHADOW_RADIUS = 4;
+/** Horizontal [x,z] sun offset for a camera at `cameraOffset` (default
+ *  the live BASE_CAMERA_OFFSET): the sun sits opposite the desired
+ *  ground-shadow direction so shadows fall screen-right/down-screen at
+ *  ANY camera azimuth. Pure; a degenerate offset yields the legacy
+ *  cameraPanBasis fallback direction. Steps: shadowDir =
+ *  right*R - screenUp*D (down-screen = -screenUp); sunHoriz =
+ *  -shadowDir.normalised * SUN_HORIZONTAL_MAGNITUDE. */
+export function sunHorizontalForCamera(cameraOffset: THREE.Vector3 = BASE_CAMERA_OFFSET): [number, number] {
+  const basis = cameraPanBasis(cameraOffset);
+  const sx = basis.right[0] * SUN_SHADOW_SCREEN_RIGHT - basis.screenUp[0] * SUN_SHADOW_SCREEN_DOWN;
+  const sz = basis.right[1] * SUN_SHADOW_SCREEN_RIGHT - basis.screenUp[1] * SUN_SHADOW_SCREEN_DOWN;
+  const len = Math.hypot(sx, sz);
+  if (!(len > 0) || !Number.isFinite(len)) return [-SUN_HORIZONTAL_MAGNITUDE, 0];
+  return [(-sx / len) * SUN_HORIZONTAL_MAGNITUDE, (-sz / len) * SUN_HORIZONTAL_MAGNITUDE];
+}
+export const SUN_OFFSET: [number, number, number] = (() => {
+  const [hx, hz] = sunHorizontalForCamera();
+  return [hx, SUN_HEIGHT, hz];
+})();
 /** First-frame sun placement in `SceneSetup` (byte-identical to the
  *  former private `[10, 18, 6]` restatement — the constant matches
  *  `SUN_OFFSET` at spawn (0,0), so the rig's first snap is a no-op and

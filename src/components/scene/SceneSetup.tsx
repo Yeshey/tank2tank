@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import * as THREE from 'three';
 import { InfiniteGridHelper } from '../../helpers/InfiniteGridHelper'; // ADJUST PATH AS NEEDED
-import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect, cameraOffsetForAspect, GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE, SUN_INITIAL_POSITION, SUN_LIGHT_INTENSITY, AMBIENT_LIGHT_INTENSITY, SUN_SHADOW_MAP_SIZE, SUN_SHADOW_BIAS, ENVIRONMENT_BLUR, PHYSICS_GROUND_HALF_THICKNESS, PHYSICS_GROUND_Y, RAYCAST_PLANE_Y, GRID_HELPER_Y } from '../../constants';
+import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect, cameraOffsetForAspect, GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE, SUN_INITIAL_POSITION, SUN_LIGHT_INTENSITY, AMBIENT_LIGHT_INTENSITY, SUN_SHADOW_MAP_SIZE, SUN_SHADOW_BIAS, SUN_SHADOW_RADIUS, ENVIRONMENT_BLUR, PHYSICS_GROUND_HALF_THICKNESS, PHYSICS_GROUND_Y, RAYCAST_PLANE_Y, GRID_HELPER_Y } from '../../constants';
 import type { TankRef } from '../game/Tank';
 
 // --- tankRef is optional: when wired, the studio sun follows the tank ---
@@ -147,6 +147,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
                     shadow-camera-top={shadowHalfExtent}
                     shadow-camera-bottom={-shadowHalfExtent}
                     shadow-bias={SUN_SHADOW_BIAS}
+                    shadow-radius={SUN_SHADOW_RADIUS}
                 />
                 {/* sun target object, moved with the light by the rig above */}
                 <object3D ref={sunTargetRef} position={[0, 0, 0]} />

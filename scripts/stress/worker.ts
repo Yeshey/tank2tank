@@ -33,6 +33,7 @@ import { FaultTolerance } from '@libp2p/interface';
 // The spatial helpers are pure (no browser deps) — importing them here
 // keeps generator sharding and product sharding bit-identical.
 import { GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor } from '../../src/lib/netClient';
+import { dialAddrsFromDiscovery } from './discovery';
 
 interface WorkerCfg {
   relayAddr: string;
@@ -136,10 +137,49 @@ async function runPeer(index: number, rand: () => number) {
     connectionEncrypters: [noise()],
     streamMuxers: [yamux()],
     connectionGater: { denyDialMultiaddr: () => false, denyDialPeer: () => false },
-    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: ['tank2tank/v1'], interval: 2000 })] : [],
+    // S2 (#29953771): discovery rides the DEFAULT discovery topic
+    // (_peer-discovery._p2p._pubsub) — the topic the staging relay
+    // subscribes to as the Kubo-forwarder analogue. The diag proved
+    // broadcasting on tank2tank/v1 deadlocks: the relay never joins
+    // the game topic, so getSubscribers('tank2tank/v1') at every peer
+    // stays 0 and _broadcast skips forever (s2-pubsub60-006/-007).
+    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ interval: 2000 })] : [],
     services,
   });
   let firstPeerMs: number | null = null;
+  // S2 (#29953771): dial discovered peers by ID via their CIRCUIT
+  // seed through the staging relay — the mesh-formation leg the
+  // cohort was missing. pubsubPeerDiscovery only EMITS
+  // peer:discovery; nothing dials it (the browser product dials
+  // explicitly in netClient, which is why browsers mesh and the
+  // Node cohort sat at mesh=0/subscribers=0 in s2-pubsub60-006).
+  // Diag-proven dial shape (s2-diag-001): seed the BARE circuit addr
+  // into the peerstore, then `node.dial(peerId)` — the dial queue
+  // appends /p2p/<id> itself. Dialling the bare MULTIADDR directly
+  // fails NoValidAddressesError (unknown peer), and the mid-addr
+  // `/p2p/<peer>/p2p-circuit` form fails the queue's last-/p2p/
+  // filter. Single-flight per peer + capped fan-out: one
+  // outstanding dial per discovered id, attempted ids remembered so
+  // the 2s rebroadcast can't re-dial. Dial failures are expected
+  // noise (peer already gone) — never fatal, never peer failures.
+  const dialledIds = new Set<string>();
+  const diallingIds = new Set<string>();
+  const onDiscovery = (evt: unknown) => {
+    const info = (evt as { detail?: { id?: { toString(): string }; multiaddrs?: readonly { toString(): string }[] } }).detail;
+    const discId = info?.id?.toString();
+    if (!discId || dialledIds.has(discId) || diallingIds.has(discId)) return;
+    const addrs = dialAddrsFromDiscovery(discId, (info?.multiaddrs ?? []).map((m) => m.toString()), cfg.relayAddr, node.peerId.toString());
+    if (addrs.length === 0) return;
+    diallingIds.add(discId);
+    void (async () => {
+      await node.peerStore.merge(info!.id!, { multiaddrs: addrs.map((s) => multiaddr(s)) }).catch(() => undefined);
+      await node.dial(discId).catch(() => undefined);
+    })()
+      .then(() => { dialledIds.add(discId); })
+      .catch(() => { dialledIds.add(discId); })
+      .finally(() => { diallingIds.delete(discId); });
+  };
+  if (hasPubsub) node.addEventListener('peer:discovery', onDiscovery as never);
   // Duck-typed like netClient (node.services is ServiceMap-generic; the
   // gossipsub service shape is what we call — cast at this one boundary).
   const pubsub = (hasPubsub
@@ -225,7 +265,10 @@ async function runPeer(index: number, rand: () => number) {
   const churnAt = cfg.churnEveryMs > 0 ? cfg.holdMs + Math.floor(rand() * cfg.churnEveryMs) : Number.POSITIVE_INFINITY;
   await new Promise((r) => setTimeout(r, Math.min(cfg.holdMs, churnAt)));
   if (iv) clearInterval(iv);
-  if (pubsub) node.removeEventListener('peer:discovery', onPeer);
+  if (pubsub) {
+    node.removeEventListener('peer:discovery', onPeer);
+    node.removeEventListener('peer:discovery', onDiscovery as never);
+  }
   // S2 measurement snapshot: distinct senders heard + payload bytes
   // received over the hold. Parent aggregates per-client KB/s + isolates.
   send({ type: 'peer-stats', peer: index, heardPeers, bytesReceived, holdMs: cfg.holdMs });

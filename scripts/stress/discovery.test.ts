@@ -1,0 +1,57 @@
+// S2 discovery-dial filter: circuit-only candidates through THIS staging
+// relay, never self, never the relay itself, never another relay's circuit.
+import { describe, expect, it } from 'vitest';
+import { dialAddrsFromDiscovery, peerIdOfAddr } from './discovery';
+
+const RELAY = '/ip4/127.0.0.1/tcp/4001/ws/p2p/12D3KooWRelay';
+const SELF = '12D3KooWSelf';
+const PEER = '12D3KooWPeer';
+
+describe('peerIdOfAddr', () => {
+  it('extracts the tail id', () => {
+    expect(peerIdOfAddr(`${RELAY}/p2p-circuit`)).toBe('12D3KooWRelay');
+    expect(peerIdOfAddr('/ip4/127.0.0.1/tcp/4001/ws')).toBe('');
+  });
+});
+
+describe('dialAddrsFromDiscovery (S2 generator mesh leg)', () => {
+  it('keeps the staging-relay circuit addr of a discovered peer (normalized to bare seed form)', () => {
+    const a = `${RELAY}/p2p/${PEER}/p2p-circuit`;
+    expect(dialAddrsFromDiscovery(PEER, [a], RELAY, SELF)).toEqual([`${RELAY}/p2p-circuit`]);
+  });
+
+  it('never dials self (own broadcast echo)', () => {
+    expect(dialAddrsFromDiscovery(SELF, [`${RELAY}/p2p/${SELF}/p2p-circuit`], RELAY, SELF)).toEqual([]);
+  });
+
+  it('drops direct /webrtc and /ws addrs (unreachable across workers; burns timeouts)', () => {
+    expect(dialAddrsFromDiscovery(PEER, [
+      `/ip4/10.0.0.9/tcp/5001/ws/p2p/${PEER}`,
+      `/ip4/10.0.0.9/udp/5002/webrtc/p2p/${PEER}`,
+    ], RELAY, SELF)).toEqual([]);
+  });
+
+  it('bare broadcast form passes through as the peerstore seed (diag s2-diag-001)', () => {
+    // Wire shape from pubsubPeerDiscovery: ends /p2p-circuit, NO peer id.
+    // Worker seeds this addr + dials BY ID; queue appends /p2p/<id>.
+    expect(dialAddrsFromDiscovery(PEER, [`${RELAY}/p2p-circuit`], RELAY, SELF))
+      .toEqual([`${RELAY}/p2p-circuit`]);
+  });
+
+  it('drops the relay own circuit addr as TARGET (dialling reaches the relay, not a peer)', () => {
+    expect(dialAddrsFromDiscovery('12D3KooWRelay', [`${RELAY}/p2p-circuit`], RELAY, SELF)).toEqual([]);
+    expect(dialAddrsFromDiscovery('12D3KooWRelay', [`${RELAY}/p2p/12D3KooWRelay/p2p-circuit`], RELAY, SELF)).toEqual([]);
+  });
+
+  it('drops circuit addrs routed via a DIFFERENT relay (cohort shares one staging relay)', () => {
+    const foreign = `/ip4/127.0.0.1/tcp/4002/ws/p2p/12D3KooWOther/p2p/${PEER}/p2p-circuit`;
+    expect(dialAddrsFromDiscovery(PEER, [foreign], RELAY, SELF)).toEqual([]);
+  });
+
+  it('dedupes and preserves order; empty/garbage input -> []', () => {
+    const a = `${RELAY}/p2p/${PEER}/p2p-circuit`;
+    expect(dialAddrsFromDiscovery(PEER, [a, a, 'garbage', ''], RELAY, SELF)).toEqual([a]);
+    expect(dialAddrsFromDiscovery('', [a], RELAY, SELF)).toEqual([]);
+    expect(dialAddrsFromDiscovery(PEER, [], RELAY, SELF)).toEqual([]);
+  });
+});

@@ -1985,6 +1985,25 @@ describe('Helia mount deadline + retry (#29953724)', () => {
     await expect(mountHeliaWithDeadline(mount, { isStopped: () => true })).resolves.toBeNull();
     expect(mount).not.toHaveBeenCalled();
   });
+  // #29953761: the mount retry pause was the last plain-setTimeout
+  // inter-attempt sleep (seedWithRetries got the abortable retryPause
+  // in #29953760; this twin was missed) — a stop flipped during the
+  // 15s mount pause was only honoured after it elapsed. Now the
+  // pause goes through retryPause and the loop-top re-check returns
+  // null without mounting again.
+  it('honours a stop flipped during the mount-retry pause without remounting (#29953761)', async () => {
+    const mount = vi.fn(async () => { throw new Error('chunk load failed'); });
+    let stopped = false;
+    const t0 = Date.now();
+    setTimeout(() => { stopped = true; }, 80);
+    await expect(mountHeliaWithDeadline(mount, { maxAttempts: 3, retryDelayMs: 5_000, deadlineMs: 1000, isStopped: () => stopped })).resolves.toBeNull();
+    expect(Date.now() - t0).toBeLessThan(2_000); // stopped promptly, did not ride out the 5s pause
+    expect(mount).toHaveBeenCalledTimes(1); // no remount after the stop
+    const { readFileSync } = await import('node:fs');
+    const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
+    expect(seed).toContain('await retryPause(delayMs, opts.isStopped);');
+    expect(seed).not.toContain('await new Promise((res) => setTimeout(res, delayMs));\n    }\n  }\n  return null;');
+  });
   // #29953737: startIpfsSeed's three dynamic-import legs were the last
   // unwrapped awaits in the mount chain — the outer 60s mount race
   // bounded the attempt but a hung blockstore-idb chunk never reached

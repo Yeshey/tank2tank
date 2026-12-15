@@ -1844,7 +1844,9 @@ export async function withHeliaStopDeadline(
  *  libp2p node — upstream `helia.stop()` never stops our node,
  *  see startIpfsSeed) so a late mount cannot leak a second
  *  Bitswap handler onto the node, then retries with the same
- *  stopped-check discipline as seedWithRetries. Fire-and-forget
+ *  stopped-check discipline as seedWithRetries (inter-attempt pause
+ *  through the shared abortable `retryPause` since #29953761).
+ *  Fire-and-forget
  *  friendly: resolves with the handle on success, resolves null on
  *  exhaustion (never throws). */
 export const HELIA_MOUNT_DEADLINE_MS = 60_000;
@@ -1915,7 +1917,16 @@ export async function mountHeliaWithDeadline<T extends { stop(): Promise<void> }
       const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
       console.warn(`[ipfsSeed] helia mount attempt ${attempt}/${maxAttempts} failed (${msg.slice(0, 200)}) — ${attempt < maxAttempts ? 'retrying' : 'giving up (gameplay continues WSS-only)'}`);
       if (attempt >= maxAttempts || opts.isStopped?.()) return null;
-      await new Promise((res) => setTimeout(res, delayMs));
+      // #29953761: the mount retry pause was the last plain-setTimeout
+      // inter-attempt sleep (the walk retry got the abortable
+      // `retryPause` in #29953760; this twin was missed — a stop
+      // flipped during the 15s mount pause was only honoured after
+      // it elapsed, and the loop-top check below then returned null
+      // anyway, so the only cost was paying the full pause on the
+      // teardown path). Pause through the shared abortable helper;
+      // the loop-top isStopped re-check then returns null without
+      // mounting again.
+      await retryPause(delayMs, opts.isStopped);
     }
   }
   return null;

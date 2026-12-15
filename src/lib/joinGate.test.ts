@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  JOIN_DEADLINE_MS, initialJoinGate, joinGateFromStatus, joinGateView, parseJoinDeadlineMs, reduceJoinGate,
+  JOIN_DEADLINE_MS, initialJoinGate, joinGateFromStatus, joinGateView, parseJoinDeadlineMs, reduceJoinGate, withJoinDiag,
   type JoinGateState,
 } from './joinGate';
+import { emptyJoinDiag } from './joinDiag';
 
 const drive = (events: Parameters<typeof reduceJoinGate>[1][], start = 0): JoinGateState =>
   events.reduce<JoinGateState>((s, e) => reduceJoinGate(s, e), initialJoinGate(start));
@@ -187,5 +188,52 @@ describe('joinGate wiring guards (netClient status surface)', () => {
     const s = src();
     expect(s).toContain('__tank2tankNetStatus');
     expect(s).toContain('delete w.__tank2tankNetStatus');
+  });
+});
+
+describe('joinDiag display-only carry (#29953767: diag never gates)', () => {
+  it('snapshots carrying a diag ready identically to snapshots without one', () => {
+    const diag = emptyJoinDiag('self-peer');
+    diag.bootstraps = [{ peerId: 'x', label: 'skyloft', kind: 'skyloft', state: 'connected', addr: '/x' }];
+    const withDiag = joinGateFromStatus(initialJoinGate(0), { state: 'online', peerId: 'self', topicJoined: true, joinDiag: diag }, 10);
+    const without = joinGateFromStatus(initialJoinGate(0), { state: 'online', peerId: 'self', topicJoined: true }, 10);
+    expect(joinGateView(withDiag, 10).ready).toBe(joinGateView(without, 10).ready);
+    expect(joinGateView(withDiag, 10)).toMatchObject({ ready: true, stage: 'ready' });
+    expect(joinGateView(withDiag, 10).diag).toBe(diag);
+    expect(joinGateView(without, 10).diag).toBeNull();
+  });
+  it('a scary diag (hop=no, zero bootstraps, unseeded) can never block a ready join', () => {
+    const diag = emptyJoinDiag();
+    diag.reservation = { reserved: false, hop: 'no' };
+    const s = joinGateFromStatus(initialJoinGate(0), { state: 'online', peerId: 'self', topicJoined: true, joinDiag: diag }, 10);
+    const view = joinGateView(s, 10);
+    expect(view.ready).toBe(true);
+    expect(view.blocked).toBe(false);
+  });
+  it('a happy diag can never ready a join missing its evidence flags', () => {
+    const diag = emptyJoinDiag('self');
+    diag.reservation = { reserved: true, hop: 'yes' };
+    diag.bootstraps = [{ peerId: 'k', label: 'skyloft', kind: 'skyloft', state: 'connected', addr: '/x' }];
+    const s = joinGateFromStatus(initialJoinGate(0), { state: 'connecting', joinDiag: diag }, 10);
+    const view = joinGateView(s, 10);
+    expect(view.ready).toBe(false);
+    expect(view.stage).toBe('scene'); // no MOUNTED/NODE_STARTED yet — diag never advances the stage
+    expect(view.diag).toBe(diag); // carried for display even pre-ready
+  });
+  it('the vehicle itself is inert: reduceJoinGate transitions ignore diag-filled states', () => {
+    const diag = emptyJoinDiag();
+    let s = withJoinDiag(initialJoinGate(0), diag);
+    s = reduceJoinGate(s, { type: 'NODE_STARTED', atMs: 5 });
+    expect(joinGateView(s, 5)).toMatchObject({ stage: 'bootstrap', ready: false });
+    expect(s.diag).toBe(diag);
+    const s2 = reduceJoinGate(s, { type: 'DEADLINE_EXCEEDED', atMs: 6 });
+    expect(joinGateView(s2, 6).blocked).toBe(true);
+  });
+  it('withJoinDiag(null/undefined) is a no-op identity (snapshot without diag keeps the last)', () => {
+    const diag = emptyJoinDiag();
+    const s = withJoinDiag(initialJoinGate(0), diag);
+    expect(withJoinDiag(s, null)).toBe(s);
+    expect(withJoinDiag(s, undefined)).toBe(s);
+    expect(withJoinDiag(s, emptyJoinDiag('new')).diag?.peerId).toBe('new');
   });
 });

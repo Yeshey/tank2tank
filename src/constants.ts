@@ -3283,6 +3283,55 @@ export function sandboxDamageWall(hpLeft: number, damage: number): number {
 
 /** Can the player afford + apply an upgrade purchase? Pure result
  *  (new points/levels or unchanged when unaffordable/maxed). */
+/** ---- Sandbox target dummies (0a2 slice 3, Lane 1 #29953748):
+ *  parked training tanks INSIDE the pen so the waiting room has
+ *  real targets — earns the kill points toward the first upgrade
+ *  (100/kill vs the 150 damage track) without firing at a wall.
+ *  They ride the existing dummy pipeline (Tank `dummy` + fighter
+ *  state + shell sweep); GameScene mounts them ONLY while the
+ *  sandbox is active and force-spawns their fighters (they must
+ *  exist before the first target build, so a shell can never hit a
+ *  missing key), then they dissolve with the pen on ready. Pure
+ *  geometry + identity below is unit-pinned: strictly inside the
+ *  pen ring (|coord| + tank half < SANDBOX_PEN_HALF), clear of the
+ *  spawn disc, off the spawn heading lane (the local tank spawns
+ *  at yaw −π/4 driving SE; a target on that ray — or its opposite,
+ *  where the smoke spec's W-drive goes — pins the tank nose-first;
+ *  run-2 diag had B at (−5.5,+5.5) exactly on the drive ray), off
+ *  both rays, and clear of the
+ *  ext-east breakout lane (|z| >= 2 keeps the x-axis gap path open
+ *  toward the extension chamber). Positions are world XZ; the
+ *  GameScene defs add y = TANK_GROUND_Y. */
+export interface SandboxTargetDef {
+  key: string;
+  name: string;
+  color: string;
+  x: number;
+  z: number;
+}
+export const SANDBOX_TARGETS: readonly SandboxTargetDef[] = [
+  { key: 'sandbox-target-a', name: 'Pen Target A', color: PLAYER_COLORS[3], x: 5.5, z: -5.5 },
+  { key: 'sandbox-target-b', name: 'Pen Target B', color: PLAYER_COLORS[4], x: -5.5, z: -2.5 },
+];
+
+/** Sandbox kill points: a parked pen target pays less than a real
+ *  range dummy (SANDBOX_POINTS_PER_KILL) — it is a waiting-room
+ *  warm-up, so the first damage upgrade (150) still takes a wall
+ *  break or two kills plus hits, not one free shot. */
+export const SANDBOX_POINTS_PER_TARGET_KILL = 75;
+
+/** Pure predicate: is this target position a legal in-pen spot?
+ *  Inside the ring with tank-radius margin, off spawn centre, and
+ *  off the east breakout lane. Unit-pinned against SANDBOX_TARGETS. */
+export function sandboxTargetInPen(x: number, z: number): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
+  const lim = SANDBOX_PEN_HALF - 1.5; // tank half ~1 + margin
+  if (Math.abs(x) > lim || Math.abs(z) > lim) return false;
+  if (Math.hypot(x, z) < 3) return false; // clear of the spawn point
+  if (Math.abs(z) < 2) return false; // keep the ext-east breakout lane open
+  return true;
+}
+
 export interface SandboxEconomy {
   points: number;
   damageLevel: number;

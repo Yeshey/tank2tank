@@ -130,8 +130,106 @@ test('sandbox breakout: cracks telegraph, points accrue, upgraded gun breaks pen
   expect(realConsoleErrors(errors), errors.join('\n')).toEqual([]);
 });
 
-test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-test('held join on mobile 390x844: overlay fits, diagnostics visible, zero errors', async ({ page }) => {
+// 0a2 slice 3 (Lane 1 #29953748): parked Pen Targets INSIDE the
+// sandbox pen — real aimed shells (closed-loop on the live target
+// probe + camera projection, same class as combat-loop) kill a
+// target pre-ready, pay the pen kill rate, and the target respawns
+// in-pen. Desktop viewport (the describe's beforeEach viewport is
+// the Playwright default 1280x720 for this file). NOTE: must be
+// declared BEFORE the mobile test.use() below scopes the file tail
+// (test.use AFTER this test does NOT retro-scope it — verified by
+// diag run: this test ran at 390x844 touch, aim x=397 off-canvas).
+test('sandbox pen targets: aimed kill pre-ready pays points, target respawns in-pen', async ({ page }) => {
+  test.setTimeout(300_000);
+  const errors = await startAndSettle(page, `${bootstrapQuery(relay!.addr)}&holdJoin=1`);
+  await expect(page.getByTestId('joining-overlay')).toBeVisible({ timeout: 30_000 });
+  type Tgt = { key: string; name: string; x: number; z: number; hp: number; alive: boolean };
+  const targets = () => page.evaluate(() => {
+    const w = window as unknown as { __tank2tankSandboxTargets?: () => Tgt[] };
+    return w.__tank2tankSandboxTargets?.() ?? null;
+  });
+  const project = (t: Tgt) => page.evaluate(([x, z]) => {
+    const w = window as unknown as { __tank2tankProject?: (x: number, y: number, z: number) => { x: number; y: number; z: number } };
+    return w.__tank2tankProject?.(x, 0.5, z) ?? null;
+  }, [t.x, t.z] as [number, number]);
+  const points = async () => Number(((await page.getByTestId('sandbox-points-value').textContent()) ?? '0').split(':')[0]);
+  // Both targets present, alive, in-pen (authored coords; parked).
+  await expect.poll(async () => (await targets())?.length, { timeout: 30_000 }).toBe(2);
+  const all0 = await targets();
+  expect(all0!.map((t) => t.key)).toEqual(['sandbox-target-a', 'sandbox-target-b']);
+  for (const t of all0!) {
+    expect(Math.abs(t.x)).toBeLessThan(9);
+    expect(Math.abs(t.z)).toBeLessThan(9);
+    expect(t.alive).toBe(true);
+  }
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: 'docs/screenshots/sandbox-targets-held.png' }).catch(() => {});
+  // Aimed fire at Target A until it dies (closed-loop like
+  // combat-loop: project -> move mouse -> settle -> click). The
+  // joining overlay card is pointerEvents:none except the card
+  // itself, so mouse clicks reach the arena when aimed off-card.
+  const targetA = all0!.find((t) => t.key === 'sandbox-target-a')!;
+  const pointsBefore = await points();
+  // AIM STRATEGY (proven combat-loop class, desktop viewport):
+  // project the target -> mouse.move aims the turret -> settle ->
+  // SPACE fires (no click can land on the overlay card; the card
+  // body is pointerEvents:none as of this slice, buttons auto).
+  // History: run 1 clicked the card (no shell flew); run 2 drove W
+  // with yaw≈π into Target B's corner (fired=0); runs 3-4 proved
+  // the mobile test.use() at file scope retro-scoped this test to
+  // 390x844 touch (aim x=397 off-canvas, elementAtAim=none) — the
+  // fix is the describe-scoped mobile block below, NOT test
+  // changes. No driving: spawn pose, turret swing only.
+  const pose = () => page.evaluate(() => (window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null }).__tank2tankPlayerPose?.() ?? null);
+  const deadline = Date.now() + 120_000;
+  let dead = false;
+  let fired = 0;
+  while (Date.now() < deadline && !dead) {
+    // Poll for the projection surface (CameraRig installs it a beat
+    // after the canvas settles; a first-read null is transient).
+    await expect.poll(async () => (await project(targetA)) !== null, { timeout: 20_000 }).toBe(true);
+    const px = await project(targetA);
+    expect(px, 'camera projection surface missing').toBeTruthy();
+    await page.mouse.move(px!.x, px!.y);
+    await page.waitForTimeout(700);
+    const steady = await project(targetA);
+    if (steady) await page.mouse.move(steady.x, steady.y);
+    await page.waitForTimeout(300);
+    // SPACE fires (mouse position already aimed the turret) — no
+    // click ever lands on the overlay card.
+    await page.keyboard.press('Space');
+    fired++;
+    // poll the durable transition (hp drop first, then alive=0)
+    for (let i = 0; i < 8; i++) {
+      const now = (await targets())?.find((t) => t.key === 'sandbox-target-a');
+      if (now && !now.alive) { dead = true; break; }
+      await page.waitForTimeout(250);
+    }
+  }
+  if (!dead) {
+    const diag = { pose: await pose(), targets: await targets(), fired, points: await points() };
+    throw new Error(`pen target never died to aimed shells; diag=${JSON.stringify(diag)}`);
+  }
+  expect(dead, 'pen target never died to aimed shells').toBe(true);
+  // Kill pays the pen rate (75) on top of any wall-hit points the
+  // stray shots may have earned — assert at least the pen rate.
+  await expect.poll(points, { timeout: 15_000 }).toBeGreaterThanOrEqual(pointsBefore + 75);
+  // Respawn: same identity, alive, full HP, still in-pen.
+  await expect.poll(async () => (await targets())?.find((t) => t.key === 'sandbox-target-a')?.alive, { timeout: 20_000 }).toBe(true);
+  await expect.poll(async () => (await targets())?.find((t) => t.key === 'sandbox-target-a')?.hp, { timeout: 20_000 }).toBe(100);
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: 'docs/screenshots/sandbox-target-kill.png' }).catch(() => {});
+  expect(realConsoleErrors(errors), errors.join('\n')).toEqual([]);
+});
+
+// Mobile leg scoped to ITS OWN describe: a bare file-scope
+// test.use() retro-scopes EVERY test in the file (Playwright
+// applies file-level options to all tests) — that silently ran
+// the desktop pen-targets test at 390x844 touch (aim x=397 off-
+// canvas; #29953748 diag runs 3-4). The describe confines it.
+test.describe('mobile 390x844', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test('held join on mobile 390x844: overlay fits, diagnostics visible, zero errors', async ({ page }) => {
   const errors = await startAndSettle(page, `${bootstrapQuery(relay!.addr)}&holdJoin=1`);
   const overlay = page.getByTestId('joining-overlay');
   await expect(overlay).toBeVisible({ timeout: 30_000 });
@@ -149,4 +247,5 @@ test('held join on mobile 390x844: overlay fits, diagnostics visible, zero error
   await page.waitForTimeout(800);
   await page.screenshot({ path: 'docs/screenshots/joining-mobile.png' }).catch(() => {});
   expect(realConsoleErrors(errors), errors.join('\n')).toEqual([]);
+  });
 });

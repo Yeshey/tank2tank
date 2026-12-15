@@ -91,7 +91,16 @@ export function JoiningOverlay({ gate, status, startedAtMs, held = false, econom
       }}
     >
       <div style={{
-        pointerEvents: 'auto', background: HUD_PILL_BACKGROUND_COLOR, border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
+        // Card body passes pointer events THROUGH (Lane 1 #29953748
+        // root cause): pointerEvents:auto here swallowed the canvas
+        // pointermove that drives turret aim, so while joining the
+        // barrel could never track a pen target under the centred
+        // card — every sandbox shot flew hull-forward into the pen
+        // wall (E2E diag: 40 shots, 160 wall-hit points, target hp
+        // untouched). Only the BUTTONS re-enable events (below);
+        // the text/diagnostics stay click-through so aim+fire work
+        // anywhere in the pen.
+        pointerEvents: 'none', background: HUD_PILL_BACKGROUND_COLOR, border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
         borderRadius: 16, boxShadow: HUD_PILL_BOX_SHADOW, backdropFilter: 'blur(6px)',
         padding: '18px 22px', maxWidth: 'min(92vw, 420px)', width: 'min(92vw, 420px)', boxSizing: 'border-box',
       }}>
@@ -123,10 +132,10 @@ export function JoiningOverlay({ gate, status, startedAtMs, held = false, econom
           <div data-testid="sandbox-panel" style={{ fontSize: 12, lineHeight: 1.5, opacity: 0.95, marginBottom: 10 }}>
             <div data-testid="sandbox-points">Sandbox points {economy.points} · gun damage {sandboxGunDamage(economy.damageLevel, economy.heavyLevel)} (points carry into the arena)</div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
-              <button type="button" data-testid="sandbox-buy-damage" disabled={economy.damageLevel >= SANDBOX_MAX_DAMAGE_LEVEL || economy.points < SANDBOX_DAMAGE_UPGRADE_COST} onClick={onBuyDamage} style={{ fontSize: 12, fontWeight: 700, padding: '6px 10px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: '#fff', color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}>
+              <button type="button" data-testid="sandbox-buy-damage" disabled={economy.damageLevel >= SANDBOX_MAX_DAMAGE_LEVEL || economy.points < SANDBOX_DAMAGE_UPGRADE_COST} onClick={onBuyDamage} style={{ pointerEvents: 'auto', fontSize: 12, fontWeight: 700, padding: '6px 10px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: '#fff', color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}>
                 Damage + {economy.damageLevel >= SANDBOX_MAX_DAMAGE_LEVEL ? 'MAX' : `${SANDBOX_DAMAGE_UPGRADE_COST} pts`}
               </button>
-              <button type="button" data-testid="sandbox-buy-heavy" disabled={economy.heavyLevel >= SANDBOX_MAX_HEAVY_LEVEL || economy.points < SANDBOX_HEAVY_UPGRADE_COST} onClick={onBuyHeavy} style={{ fontSize: 12, fontWeight: 700, padding: '6px 10px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: '#fff', color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}>
+              <button type="button" data-testid="sandbox-buy-heavy" disabled={economy.heavyLevel >= SANDBOX_MAX_HEAVY_LEVEL || economy.points < SANDBOX_HEAVY_UPGRADE_COST} onClick={onBuyHeavy} style={{ pointerEvents: 'auto', fontSize: 12, fontWeight: 700, padding: '6px 10px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: '#fff', color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}>
                 Heavy slug {economy.heavyLevel >= SANDBOX_MAX_HEAVY_LEVEL ? 'MAX' : `${SANDBOX_HEAVY_UPGRADE_COST} pts`}
               </button>
             </div>
@@ -143,7 +152,7 @@ export function JoiningOverlay({ gate, status, startedAtMs, held = false, econom
               type="button"
               data-testid="join-offline-btn"
               onClick={onPlayOffline}
-              style={{ fontSize: 13, fontWeight: 700, padding: '8px 14px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: '#fff', color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}
+              style={{ pointerEvents: 'auto', fontSize: 13, fontWeight: 700, padding: '8px 14px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: '#fff', color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}
             >
               Play offline (sandbox)
             </button>
@@ -151,7 +160,7 @@ export function JoiningOverlay({ gate, status, startedAtMs, held = false, econom
               type="button"
               data-testid="join-retry-btn"
               onClick={onRetry}
-              style={{ fontSize: 13, fontWeight: 700, padding: '8px 14px', borderRadius: 999, border: `1px solid ${STATUS_ERROR_COLOR}`, background: '#fff', color: STATUS_ERROR_TEXT_COLOR, cursor: 'pointer' }}
+              style={{ pointerEvents: 'auto', fontSize: 13, fontWeight: 700, padding: '8px 14px', borderRadius: 999, border: `1px solid ${STATUS_ERROR_COLOR}`, background: '#fff', color: STATUS_ERROR_TEXT_COLOR, cursor: 'pointer' }}
             >
               Retry connection
             </button>

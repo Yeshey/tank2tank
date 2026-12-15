@@ -231,6 +231,16 @@ export interface NetStatus {
   playerPeers: number;
   /** gossipsub subscribers on the game topic (incl. relay/Kubo, excl. self). Diagnostics. */
   topicPeers: number;
+  /** #29953766 JOINING GATE: true only once THIS node's gossipsub
+   *  `subscribe(topic)` leg actually landed (safePubsubWire verdict
+   *  true) — attempted-but-thrown subscribes read false honestly.
+   *  Lane-1's join overlay gates entry on node+online+topicJoined
+   *  (see src/lib/joinGate.ts); a fast dial-only degrade keeps
+   *  false forever so the gate times out to labelled offline play
+   *  instead of a silent half-connected tank. Optional so Lane-1
+   *  status literals that predate the gate keep compiling;
+   *  undefined reads as not-joined (fail-closed) in joinGate. */
+  topicJoined?: boolean;
   /** total connections (back-compat: relayPeers + directly-connected players). Kept for diagnostics (`:peers:` field); playerPeers is the honest player count. */
   peers: number;
   /** e.g. 'wss', 'webrtc', 'circuit-relay', 'webtransport' */
@@ -2346,7 +2356,7 @@ export function createNetClient(
   const nodeStartSlot: { current: Libp2p | 'stopped' | null } = { current: null };
   const ipfsHandleRef: { current: IpfsSeedHandle | null } = { current: null };
   const ipfsStats: IpfsSeedStats = emptyIpfsStats();
-  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [], topicPeers: 0, ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 };
+  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [], topicPeers: 0, topicJoined: false, ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 };
   const listeners = new Set<(s: NetStatus) => void>();
   let retryTimer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
@@ -2363,6 +2373,14 @@ export function createNetClient(
 
   const emit = (patch: Partial<NetStatus>) => {
     status = { ...status, ...patch };
+    // #29953766: live-status probe for the join-gate E2E + Lane-1
+    // overlay debugging (same probe-only class as __tank2tankSelfPeerId;
+    // cleared in stop()).
+    try {
+      if (typeof window !== 'undefined') {
+        (window as unknown as { __tank2tankNetStatus?: NetStatus }).__tank2tankNetStatus = status;
+      }
+    } catch { /* probe only */ }
     for (const cb of listeners) cb(status);
   };
 
@@ -3199,10 +3217,13 @@ export function createNetClient(
       // #29953749: safe-wrapped like the listener legs above — a
       // synchronously-throwing subscribe degrades to dial-only
       // instead of throwing out of start() with the node live.
-      safePubsubWire('subscribe', () => pubsub?.subscribe?.(topic));
+      // #29953766: record the subscribe VERDICT (true only when the
+      // leg landed; false when pubsub is absent or threw) — the
+      // join gate's topic evidence. Dial-only degrades stay false.
+      const topicWired = safePubsubWire('subscribe', () => pubsub?.subscribe?.(topic));
 
       // stay 'connecting' until a bootstrap/relay dial actually lands
-      emit({ peerId: node.peerId.toString() });
+      emit({ peerId: node.peerId.toString(), topicJoined: topicWired });
       // #29953763: self-id probe for spawn-near-closest E2E/helpers
       // (self must never be its own anchor). Probe only.
       try {
@@ -3259,9 +3280,10 @@ export function createNetClient(
       stopped = true;
       try {
         if (typeof window !== 'undefined') {
-          const w = window as unknown as { __tank2tankMeasurePeerRtts?: unknown; __tank2tankPeerRtts?: unknown };
+          const w = window as unknown as { __tank2tankMeasurePeerRtts?: unknown; __tank2tankPeerRtts?: unknown; __tank2tankNetStatus?: unknown };
           if (w.__tank2tankMeasurePeerRtts === probePeerRtts) delete w.__tank2tankMeasurePeerRtts;
           delete w.__tank2tankPeerRtts;
+          delete w.__tank2tankNetStatus;
         }
       } catch { /* probe only */ }
       // #29953745: claim the start slot SYNCHRONOUSLY (before any

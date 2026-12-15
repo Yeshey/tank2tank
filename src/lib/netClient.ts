@@ -978,6 +978,48 @@ export function claimUpgradeSlot(inFlight: Set<string>, peerIdStr: string): bool
  * replacement starts. Pure (set injected) + unit-tested.
  */
 export const BOOTSTRAP_DIAL_TIMEOUT_MS = 30_000;
+
+/** Lane-0 #29953731 (Safari-chain dial leg): bootstrap-dial HARD
+ *  deadline. The 30s `timeoutSignal` only bounds the dial if the
+ *  transport honours its AbortSignal — a wedged transport/dial-queue
+ *  leg that ignores the signal never settles the awaited
+ *  `node.dial()`, so the single-flight slot in
+ *  `bootstrapDialInFlight` is never released (`finally` never runs)
+ *  and `nextBootstrapDialTargets` returns [] for that addr FOREVER:
+ *  the 5s retry tick can never re-dial `:8453` WSS, the node sits at
+ *  CONNECTING with zero console errors — the same silent half-dead
+ *  class as the #29953725 walk drain, one layer up. Now the dial
+ *  races a hard deadline (60s = 2× the healthy signal budget, so a
+ *  slow-but-alive handshake is never abandoned early): on expiry we
+ *  warn, unlink the slot, and settle as a failed dial (same
+ *  `bootstrap dial failed` surface) so the NEXT retry round claims
+ *  a fresh dial. The abandoned dial promise is left to settle on
+ *  its own (its signal still aborts it at 30s in healthy paths; a
+ *  truly wedged one is transport-internal state nobody awaits).
+ *  Pure race, unit-tested with injected dial fns. */
+export const BOOTSTRAP_HARD_DEADLINE_MS = 60_000;
+export async function withBootstrapDialDeadline<T>(
+  dial: () => Promise<T>,
+  deadlineMs: number = BOOTSTRAP_HARD_DEADLINE_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(dial),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          console.warn(`[netClient] bootstrap dial hard deadline exceeded after ${deadlineMs}ms — releasing dial slot for retry`);
+          const e = new Error(`BootstrapDialHardTimeoutError: bootstrap dial did not settle within ${deadlineMs}ms (signal-ignoring dial; slot released for retry)`);
+          e.name = 'BootstrapDialHardTimeoutError';
+          reject(e);
+        }, deadlineMs);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 /**
  * QA BUG-26 (#29953648, dial-queue source read @libp2p 3.5.6):
  * the OUTER dial budget above is not the whole story — DialQueue
@@ -1758,7 +1800,10 @@ export function createNetClient(
     void Promise.allSettled(
       targets.map(async (ma) => {
         try {
-          await node!.dial(multiaddr(ma), { signal: timeoutSignal(BOOTSTRAP_DIAL_TIMEOUT_MS) });
+          // #29953731: hard race so a signal-ignoring dial cannot
+          // latch the single-flight slot forever (its finally would
+          // never run and the 5s retry could never re-dial :8453).
+          await withBootstrapDialDeadline(() => node!.dial(multiaddr(ma), { signal: timeoutSignal(BOOTSTRAP_DIAL_TIMEOUT_MS) }));
         } catch (e) {
           // surface (was silently swallowed — QA BUG-6) and keep retrying;
           // console line so E2E traces can classify connecting:0 stalls

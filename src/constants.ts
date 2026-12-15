@@ -32,8 +32,16 @@ export const GRID_FADE_DISTANCE = 140; // shader fade-to-transparent range
 // ... (rest of your existing constants) ...
 export const BODY_WIDTH = 1.62;
 /** Road-wheel pitch: wheel discs sit at z = pitch*{-2,-1,0,1,2} over the
- *  1.95u tread run, so the family spans the pod (WHEEL_ZS derived). */
-export const WHEEL_PITCH = 0.41;
+ *  2.2u tread run, so the family spans the pod (WHEEL_ZS derived).
+ *  #29953686 Lane 1 (QA @e216088 P3: "5 road wheels merge at spawn zoom"):
+ *  pitch 0.41 < wheel diameter 0.43, so adjacent pale discs OVERLAPPED
+ *  into one continuous strip — no per-wheel silhouette could survive at
+ *  overview zoom no matter the contrast. Pitch 0.41->0.44 (gap 0.01u
+ *  between rims) + radius 0.215->0.205 (diameter 0.41 < pitch, charcoal
+ *  gap visible between discs); family span ±2*0.44=±0.88 still inside
+ *  ±TREAD_LENGTH/2=±1.1 (rim at 1.085 < pod end). Visual only — spin
+ *  derives from radius, collider/hull untouched. */
+export const WHEEL_PITCH = 0.44;
 export const BODY_HEIGHT = 0.68; // chunkier hull (#29953680 reference remodel; collider half-height derives)
 export const BODY_DEPTH = 2.05;
 export const BODY_EDGE_RADIUS = 0.27; // chunky toy fillet (reference hull, #29953680)
@@ -58,7 +66,26 @@ export const TURRET_HEIGHT = 0.55;
 /** Dark barrel steel + near-black muzzle bore (TankModel; was private
  *  literals bypassing constants — single-sourced #29953623 Lane 1). */
 export const BARREL_COLOR = '#22262d'; // charcoal like the reference cannon (#29953680; was blue-grey steel)
-export const MUZZLE_BORE_COLOR = '#0b0d10';
+/** Near-black hollow muzzle bore (#29953686 Lane 1): the bore disc
+ *  must read as a HOLE against the charcoal barrel (#22262d, lum ~0.03)
+ *  — #0b0d10 (lum ~0.005) was a 0.025 gap, invisible at spawn zoom
+ *  (QA @e216088 P3). Pure black widens the gap only marginally; the
+ *  legible cue is a pale muzzle RIM ring around the bore (see
+ *  MUZZLE_RIM_* below): reference barrels end in a lighter steel lip. */
+export const MUZZLE_BORE_COLOR = '#000000';
+/** Pale steel muzzle rim ring (#29953686): a short wider cylinder lip at
+ *  the barrel tip framing the black bore — the tip then reads as
+ *  rim+hole (reference hollow-muzzle read) instead of a flat charcoal
+ *  cut at overview zoom. Radius factor >1 sits proud of the barrel;
+ *  thickness is the lip length along the barrel axis. Visual only,
+ *  no shadow cast (sub-mm tip detail, same policy as wheels). */
+export const MUZZLE_RIM_COLOR = '#c8cfd8';
+// vs BARREL_RADIUS (not the tip): the barrel tip itself is
+// BARREL_END_RADIUS_FACTOR (1.25) x BARREL_RADIUS, so the rim factor
+// must clear that — 1.38 sits ~0.03u proud of the tip flare.
+export const MUZZLE_RIM_RADIUS_FACTOR = 1.38;
+export const MUZZLE_RIM_THICKNESS = 0.06;
+export const MUZZLE_RIM_SEGMENTS = 16;
 /** Short thick barrel (#29953673 Lane 1, TOP MISSION A): the reference
  *  cannon is a stubby fat tube barely longer than the turret is deep;
  *  ours read as a long thin stick at overview zoom. Radius 0.16->0.19,
@@ -76,7 +103,7 @@ export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBE
  *  silhouette and read as rollers. 0.24->0.19 (≈40% of the 0.52u pod
  *  height — rim stays inside the pod face). WHEEL_Y_OFFSET /
  *  WHEEL_HUB_RADIUS / WHEEL_SPIN_PER_SPEED all derive from this. */
-export const WHEEL_RADIUS = 0.215; // chunky pale discs filling more of the pod face (#29953680)
+export const WHEEL_RADIUS = 0.205; // pale discs with a charcoal gap between rims (#29953686; was 0.215 overlapping at pitch 0.41)
 export const WHEEL_THICKNESS = 0.17; // How wide the wheel is
 // 5 road wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
 // (the old unused spacing export was deleted — the array is the

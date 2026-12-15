@@ -174,6 +174,7 @@ import {
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   springStep, springStepInto, springKick, springKickInto, hullAccelFromVelocity, hullAccelInto, springTargets, springTargetsInto, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
+  MUZZLE_RIM_COLOR, MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS,
   STATE_PUBLISH_INTERVAL_MS,
   REMOTE_PRUNE_INTERVAL_MS,
   RESPAWN_TICK_INTERVAL_MS,
@@ -1900,9 +1901,9 @@ describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
     }
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
-    expect(WHEEL_ZS).toEqual([-0.82, -0.41, 0, 0.41, 0.82]); // #29953670: exact 0.41u pitch family
+    expect(WHEEL_ZS).toEqual([-0.88, -0.44, 0, 0.44, 0.88]); // #29953686: 0.44u separated-disc pitch family
     const pitch = WHEEL_ZS[1] - WHEEL_ZS[0];
-    expect(pitch).toBeCloseTo(0.41);
+    expect(pitch).toBeCloseTo(0.44);
     expect(WHEEL_ZS[4] - WHEEL_ZS[3]).toBeCloseTo(pitch);
   });
   it('deleted dead exports stay deleted (no resurrection)', () => {
@@ -1992,7 +1993,8 @@ describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
     expect(SHELL_COLOR).toBe(AMBER_COLOR);
     expect(SHELL_EMISSIVE_COLOR).toBe('#f39c12');
     expect(BARREL_COLOR).toBe('#22262d'); // charcoal cannon (#29953680)
-    expect(MUZZLE_BORE_COLOR).toBe('#0b0d10');
+    expect(MUZZLE_BORE_COLOR).toBe('#000000'); // pure-black bore inside the pale rim (#29953686)
+    expect(MUZZLE_RIM_COLOR).toBe('#c8cfd8');
     expect(TREAD_MARK_COLOR).toBe('#9aa0a6');
   });
   it('consumers read the constants, never private literals (drift guard)', () => {
@@ -2616,10 +2618,30 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(BARREL_Z_OFFSET).toBeCloseTo(-(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH), 12);
     // Wheels: small pale discs whose rim stays INSIDE the charcoal pod
     // silhouette (pod height TREAD_HEIGHT, centres on WHEEL_Y_OFFSET).
-    expect(WHEEL_RADIUS).toBe(0.215); // chunky discs (#29953680)
+    expect(WHEEL_RADIUS).toBe(0.205); // separated discs (#29953686; was 0.215 overlapping)
     expect(WHEEL_RADIUS * 2).toBeLessThan(TREAD_HEIGHT); // disc < pod height
     expect(WHEEL_SPIN_PER_SPEED).toBeCloseTo(1 / WHEEL_RADIUS, 12); // spin derives
     expect(WHEEL_HUB_RADIUS).toBeCloseTo(WHEEL_RADIUS * 0.45, 12);
+  });
+  it('road wheels are SEPARATED discs + pale muzzle rim frames the bore (#29953686, QA @e216088 P3)', () => {
+    // QA: "5 road wheels/side + hollow muzzle still not discernible at
+    // spawn zoom (dark pods read, wheels merge)". Root cause was
+    // geometric, not contrast: diameter 0.43 > pitch 0.41 made
+    // neighbouring pale discs overlap into one strip. Pin the
+    // separation contract: a charcoal gap between every rim pair,
+    // the family inside the pod run, and the pale rim proud of the
+    // barrel tip flare framing the pure-black bore.
+    expect(WHEEL_RADIUS * 2).toBeLessThan(WHEEL_PITCH); // discs never overlap
+    expect(WHEEL_PITCH - WHEEL_RADIUS * 2).toBeGreaterThan(0.02); // charcoal gap reads at zoom
+    expect(Math.max(...WHEEL_ZS) + WHEEL_RADIUS).toBeLessThan(2.2 / 2); // family inside pod (TREAD_LENGTH 2.2)
+    expect(MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_END_RADIUS_FACTOR); // lip proud of tip flare
+    expect(MUZZLE_RIM_THICKNESS).toBeGreaterThan(0);
+    expect(MUZZLE_RIM_SEGMENTS).toBeGreaterThanOrEqual(BARREL_SEGMENTS); // round lip matching barrel
+    const lum = (hex: string): number => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
+    expect(lum(MUZZLE_RIM_COLOR) - lum(BARREL_COLOR)).toBeGreaterThan(0.35); // pale lip vs charcoal barrel
+    expect(lum(MUZZLE_RIM_COLOR) - lum(MUZZLE_BORE_COLOR)).toBeGreaterThan(0.4); // hole framed
+    const tm2 = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    for (const n of ['MUZZLE_RIM_COLOR', 'MUZZLE_RIM_RADIUS_FACTOR', 'MUZZLE_RIM_THICKNESS', 'MUZZLE_RIM_SEGMENTS']) expect(tm2, `TankModel must consume ${n}`).toContain(n);
   });
   it('fine diamond grid: 12 minor tiles per 6u maze cell', () => {
     expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(12);
@@ -3067,8 +3089,8 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(rw).not.toContain('WALL_SMOOTHNESS');
     expect(rw).toContain("__tank2tankWallInstances");
     // wheels ride the 0.41u pitch family (5/side over the tread run)
-    expect(WHEEL_PITCH).toBe(0.41);
-    expect(WHEEL_ZS).toEqual([-2 * 0.41, -0.41, 0, 0.41, 2 * 0.41]);
+    expect(WHEEL_PITCH).toBe(0.44);
+    expect(WHEEL_ZS).toEqual([-2 * 0.44, -0.44, 0, 0.44, 2 * 0.44]);
     // turret dome cupola constants + TankModel wiring (reference silhouette)
     expect(TURRET_DOME_FACTOR).toBeGreaterThan(1);
     expect(TURRET_DOME_SQUASH).toBeLessThan(1);

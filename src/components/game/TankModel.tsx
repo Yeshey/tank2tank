@@ -17,6 +17,7 @@ import {
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, TURRET_ENVMAP_INTENSITY,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
+  MUZZLE_RIM_COLOR, MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS,
   TURRET_WIDTH_FACTOR, TURRET_DEPTH_FACTOR, TREAD_CENTER_INSET, TREAD_Y_DROP, TURRET_VISUAL_SCALE_Y,
   TURRET_DOME_FACTOR, TURRET_DOME_SQUASH, TURRET_DOME_Y_OFFSET, TURRET_DOME_THETA_FACTOR,
   WHEEL_OR_HUB_CASTS_SHADOW,
@@ -55,6 +56,9 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       hub: pooledCylinderGeometry(WHEEL_HUB_RADIUS, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS),
       barrel: pooledCylinderGeometry(BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH, BARREL_SEGMENTS),
       bore: pooledCylinderGeometry(BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS),
+      // Pale muzzle rim lip (#29953686): short wider ring at the tip so
+      // rim+black-bore reads as a hollow muzzle at overview zoom.
+      rim: pooledCylinderGeometry(BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS),
     }), []);
     const mats = useMemo(() => ({
       hull: pooledStandardMaterial({ color, metalness: HULL_METALNESS, roughness: HULL_ROUGHNESS, envMapIntensity: HULL_ENVMAP_INTENSITY }),
@@ -64,6 +68,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       hub: pooledStandardMaterial({ color: WHEEL_HUB_COLOR, metalness: WHEEL_HUB_METALNESS, roughness: WHEEL_HUB_ROUGHNESS }),
       barrel: pooledStandardMaterial({ color: BARREL_COLOR, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
       bore: pooledBasicMaterial({ color: MUZZLE_BORE_COLOR }),
+      rim: pooledStandardMaterial({ color: MUZZLE_RIM_COLOR, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
     }), [color]);
     return (
     <group ref={ref} {...props}>
@@ -115,7 +120,11 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             (outer barrel group) untouched. */}
         <mesh geometry={geos.dome} material={mats.turret} castShadow receiveShadow position={[0, TURRET_DOME_Y_OFFSET, 0]} scale={[1, TURRET_DOME_SQUASH, 1]} />
         <mesh geometry={geos.barrel} material={mats.barrel} castShadow position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]} />
-        {/* hollow muzzle bore */}
+        {/* hollow muzzle: pale rim lip + inset black bore (#29953686) */}
+        <mesh geometry={geos.rim} material={mats.rim}
+          position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET - BARREL_LENGTH / 2 + MUZZLE_RIM_THICKNESS / 2]}
+          rotation={[Math.PI / 2, 0, 0]}
+        />
         <mesh geometry={geos.bore} material={mats.bore}
           position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET - BARREL_LENGTH / 2 - MUZZLE_BORE_INSET]}
           rotation={[Math.PI / 2, 0, 0]}

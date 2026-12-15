@@ -531,16 +531,32 @@ export function installArrayToSortedShim(): boolean {
   try {
     Object.defineProperty(Array.prototype, 'toSorted', {
       value: function toSorted<T>(this: readonly T[], compareFn?: (a: T, b: T) => number): T[] {
-        const copy = Array.from(this);
+        // #29953706 spec-fidelity: native toSorted partitions HOLES
+        // from values — the comparator only ever sees PRESENT
+        // elements, and holes land at the END as own `undefined`
+        // properties (Node/V8 verified; explicit own-undefined
+        // elements ARE sorted normally). The earlier Array.from copy
+        // densified holes into the sort, so a custom comparator
+        // could receive `undefined` and a default sort could rank a
+        // hole by the string "undefined" — silent order divergence
+        // on the engines the shim exists for. Partition by `in`,
+        // sort only present values, append holes as undefined.
+        const present: T[] = [];
+        let holes = 0;
+        for (let i = 0; i < this.length; i += 1) {
+          if (i in this) present.push(this[i]);
+          else holes += 1;
+        }
         if (compareFn === undefined) {
-          copy.sort((a: T, b: T) => {
+          present.sort((a: T, b: T) => {
             const sa = String(a); const sb = String(b);
             return sa < sb ? -1 : sa > sb ? 1 : 0;
           });
         } else {
-          copy.sort(compareFn);
+          present.sort(compareFn);
         }
-        return copy;
+        for (let i = 0; i < holes; i += 1) present.push(undefined as T);
+        return present;
       }, configurable: true, writable: true,
     });
     return arrayToSortedAvailable();
@@ -560,13 +576,18 @@ export function installArrayToSortedShim(): boolean {
  *  an upstream minor switching to a native copying method would
  *  otherwise strand the <16 surface in `x.toReversed is not a
  *  function` inside async dial/router paths. Semantics per spec:
- *  toReversed = reversed copy (holes preserved); with(i,v) = copy with
+ *  toReversed = reversed copy (native DENSIFIES holes to own
+ *  undefined — #29953706, see install body); with(i,v) = copy with
  *  index replaced (negative index counts from end, RangeError out of
  *  bounds); toSpliced(start,count,…items) = copy with the splice
  *  applied (never mutates; negative start from end, count clamped at
  *  0, omitted count splices to end). Each independently detected,
  *  no-op where native — installed at the same pre-createLibp2p choke
- *  point so the whole ES2023 copying family is covered by one audit. */
+ *  point so the whole ES2023 copying family is covered by one audit.
+ *  #29953706 shim-receiver audit: toReversed hole-densify, toSorted
+ *  hole-partition (comparator never sees holes), with(undefined/NaN)
+ *  -> index 0 — all native-verified (Node 24); toSpliced was already
+ *  faithful (Array.from+splice, Math.trunc||0). */
 export function arrayCopyMethodsAvailable(): boolean {
   if (typeof Array === 'undefined') return false;
   const p = Array.prototype as unknown as Record<string, unknown>;
@@ -586,15 +607,19 @@ export function installArrayCopyMethodsShim(): boolean {
       }
     };
     define('toReversed', function toReversed<T>(this: readonly T[]): T[] {
-      const out: T[] = new Array(this.length);
-      for (let i = 0; i < this.length; i += 1) {
-        if (i in this) out[this.length - 1 - i] = this[i];
-      }
-      return out;
+      // #29953706: native toReversed DENSIFIES — a hole becomes an
+      // own `undefined` at the mirrored index (Node/V8 verified).
+      // The hole-preserving first cut (#29953699) diverged from every
+      // native engine; mirror it exactly (Array.from copies holes
+      // as own undefined, then reverse).
+      return Array.from(this).reverse();
     } as never);
     define('with', function withAt<T>(this: readonly T[], index: number, value: T): T[] {
       const len = this.length;
-      const relative = Math.trunc(index);
+      // #29953706: undefined/NaN index -> 0 per spec ToIntegerOrInfinity
+      // (native `[1,2,3].with(undefined,9)` replaces index 0); bare
+      // Math.trunc(undefined)=NaN threw RangeError here.
+      const relative = Math.trunc(index) || 0;
       const actual = relative >= 0 ? relative : len + relative;
       if (!(actual >= 0 && actual < len)) throw new RangeError(`Invalid index: ${index}`);
       const out = Array.from(this);

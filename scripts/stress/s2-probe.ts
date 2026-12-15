@@ -91,6 +91,7 @@ interface ArmResult {
   relayPeerId: string;
   relayKind: 'js' | 'go';
   relayDiscRx: number;
+  relayHopLog: string[];
   relayLogTail: string[];
   peers: PeerResult[];
   verdict: 'MESHED' | 'DISCOVERED_NO_GRAFT' | 'NO_DISCOVERY' | 'PARTIAL';
@@ -111,7 +112,7 @@ function startRelay(): Promise<{ addr: string; proc: ChildProcess; peerId: strin
     const timer = setTimeout(() => rej(new Error(`relay did not start. stderr:\n${stderr}`)), 30_000);
     proc.stdout?.on('data', (d: Buffer) => {
       const line = String(d);
-      for (const l of line.split('\n')) if (/DISC_RX|STAGING_RELAY/.test(l)) relayLog.push(l.trim());
+      for (const l of line.split('\n')) if (/DISC_RX|STAGING_RELAY|HOPLOG/.test(l)) relayLog.push(l.trim());
       const m = line.match(/RELAY_READY\s+(\S+)/);
       if (m) {
         clearTimeout(timer);
@@ -188,7 +189,19 @@ async function runPeer(runOnLimited: boolean, relayAddr: string, idx: number, ra
   // addrs (reservation not yet landed) — keep retrying on later emits
   // (bounded by the dialling/dialled sets + errors cap here; the
   // worker uses its MAX_DISCOVERY_DIALS counter, same bug there).
+  // #29953775: dump relay identify protocols once at first connect (bisect).
+  let identifyDumped = false;
   const discoverySeen = new Map<string, number>();
+  node.addEventListener('peer:connect', (() => {
+    if (!identifyDumped) {
+      identifyDumped = true;
+      try {
+        const rid = peerIdFromString(relayAddr.split('/p2p/')[1] ?? '');
+        const rec = node.peerStore.get(rid) as unknown as { protocols?: string[] } | undefined;
+        result.discoveryDetail.push(`identify relay protocols=${JSON.stringify(rec?.protocols ?? 'unavailable')}`);
+      } catch { /* best-effort */ }
+    }
+  }) as never);
   node.addEventListener('peer:discovery', ((evt: unknown) => {
     const info = (evt as { detail?: { id?: { toString(): string }; multiaddrs?: readonly { toString(): string }[] } }).detail;
     const discId = info?.id?.toString();
@@ -357,6 +370,7 @@ async function runArm(arm: 'A' | 'B'): Promise<ArmResult> {
       relayPeerId: peerId,
       relayKind: GO_MODE ? 'go' : 'js',
       relayDiscRx: relayLog.filter((l) => l.startsWith('DISC_RX')).length,
+      relayHopLog: relayLog.filter((l) => l.startsWith('HOPLOG')),
       relayLogTail: relayLog.slice(-12),
       peers,
       verdict,

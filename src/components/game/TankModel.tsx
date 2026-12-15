@@ -1,25 +1,26 @@
 import { forwardRef, useMemo } from 'react';
 import * as THREE from 'three';
 import {
-  pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry,
+  pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledTrackLoopGeometry,
   pooledStandardMaterial, pooledBasicMaterial,
 } from '../../helpers/pooledGeometry';
 import {
   BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_EDGE_RADIUS, BODY_SMOOTHNESS,
   TURRET_RADIUS, TURRET_HEIGHT, BARREL_RADIUS, BARREL_LENGTH, MUZZLE_BORE_COLOR,
   TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET, BARREL_Z_OFFSET,
-  WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_ZS, WHEEL_Y_OFFSET, WHEEL_X_OFFSET,
+  WHEEL_RADIUS, WHEEL_CORNER_RADIUS, WHEEL_THICKNESS, WHEEL_ZS, WHEEL_Y_OFFSET, WHEEL_X_OFFSET,
   TANK_HULL_COLOR,
-  TREAD_LENGTH, TREAD_HEIGHT, TREAD_THICKNESS,
+  TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_PANEL_RADIUS, TRACK_PANEL_THICKNESS, TRACK_CURVE_SEGMENTS, TREAD_Y_DROP,
   TREAD_COLOR, WHEEL_COLOR, WHEEL_HUB_COLOR, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS,
   WHEEL_BOLT_COLOR, WHEEL_BOLT_RADIUS, WHEEL_BOLT_THICKNESS, WHEEL_BOLT_SEGMENTS, WHEEL_BOLT_OFFSET,
-  HULL_METALNESS, HULL_ROUGHNESS, HULL_ENVMAP_INTENSITY, TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_EDGE_RADIUS, TREAD_SMOOTHNESS,
+  WHEEL_CORNER_HUB_RADIUS, WHEEL_CORNER_BOLT_OFFSET,
+  HULL_METALNESS, HULL_ROUGHNESS, HULL_ENVMAP_INTENSITY, TREAD_METALNESS, TREAD_ROUGHNESS,
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, TURRET_ENVMAP_INTENSITY,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
   MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS,
-  TURRET_WIDTH_FACTOR, TURRET_DEPTH_FACTOR, TREAD_CENTER_INSET, TREAD_Y_DROP, TURRET_VISUAL_SCALE_Y,
+  TURRET_WIDTH_FACTOR, TURRET_DEPTH_FACTOR, TREAD_CENTER_INSET, TURRET_VISUAL_SCALE_Y,
   TURRET_DOME_FACTOR, TURRET_DOME_SQUASH, TURRET_DOME_Y_OFFSET, TURRET_DOME_THETA_FACTOR,
   TURRET_HATCH_RADIUS, TURRET_HATCH_THICKNESS, TURRET_HATCH_SEGMENTS,
   TURRET_HATCH_X_OFFSET, TURRET_HATCH_Z_OFFSET, TURRET_HATCH_Y_OFFSET,
@@ -50,14 +51,24 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
   ({ turretRef, muzzleRef, barrelRef, wheelRefs, color = TANK_HULL_COLOR, ...props }, ref) => {
     const geos = useMemo(() => ({
       hull: pooledRoundedBoxGeometry(BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_SMOOTHNESS, BODY_EDGE_RADIUS),
-      tread: pooledRoundedBoxGeometry(TREAD_THICKNESS, TREAD_HEIGHT, TREAD_LENGTH, TREAD_SMOOTHNESS, TREAD_EDGE_RADIUS),
+      // Continuous track loop per side (#29953728): stadium RING whose
+      // arc centres are the end-wheel centres (±2·pitch) and whose
+      // outer radius is cornerR + bandWidth — the band wraps the tall
+      // corner wheels, flat bottom run tangent to their bottoms, top
+      // run tucked under the hull. The solid backing panel (inset
+      // radius, recessed thickness) fills the ring interior behind
+      // the wheels so gaps read deep charcoal, never see-through.
+      trackBand: pooledTrackLoopGeometry(2 * WHEEL_ZS[WHEEL_ZS.length - 1] / 2, WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH, TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_CURVE_SEGMENTS),
+      trackPanel: pooledTrackLoopGeometry(2 * WHEEL_ZS[WHEEL_ZS.length - 1] / 2, TRACK_PANEL_RADIUS, TRACK_PANEL_RADIUS, TRACK_PANEL_THICKNESS, TRACK_CURVE_SEGMENTS),
       turret: pooledRoundedBoxGeometry(TURRET_RADIUS * TURRET_WIDTH_FACTOR, TURRET_HEIGHT, TURRET_RADIUS * TURRET_DEPTH_FACTOR, TURRET_SMOOTHNESS, TURRET_EDGE_RADIUS),
       // Hemisphere cap (#29953680): thetaLength just past the equator so
       // the rim tucks into the turret box — a true dome, not the old
       // full squashed sphere whose lower half merged into a mushroom disc.
       dome: pooledSphereGeometry(TURRET_RADIUS * TURRET_DOME_FACTOR, TURRET_SMOOTHNESS * 6, TURRET_SMOOTHNESS * 3, Math.PI * TURRET_DOME_THETA_FACTOR),
       wheel: pooledCylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_SEGMENTS),
+      cornerWheel: pooledCylinderGeometry(WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS, WHEEL_THICKNESS, WHEEL_SEGMENTS),
       hub: pooledCylinderGeometry(WHEEL_HUB_RADIUS, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS),
+      cornerHub: pooledCylinderGeometry(WHEEL_CORNER_HUB_RADIUS, WHEEL_CORNER_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS),
       bolt: pooledCylinderGeometry(WHEEL_BOLT_RADIUS, WHEEL_BOLT_RADIUS, WHEEL_BOLT_THICKNESS, WHEEL_BOLT_SEGMENTS),
       barrel: pooledCylinderGeometry(BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH, BARREL_SEGMENTS),
       bore: pooledCylinderGeometry(BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS),
@@ -90,28 +101,38 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
     <group ref={ref} {...props}>
       <mesh geometry={geos.hull} material={mats.hull} castShadow receiveShadow />
 
-      {/* Treads + 5 road wheels per side */}
+      {/* Continuous track loop + 5 wheels per side (#29953728): the
+          stadium band wraps the tall corner wheels (ends of WHEEL_ZS)
+          and the smaller pale middles sit inside the loop. Band +
+          panel are centred on the wheel-centre line; the panel is
+          recessed inboard so the wheels stand proud of it. */}
       {[-1, 1].map((side) => (
         <group key={side}>
-          <mesh geometry={geos.tread} material={mats.tread}
-            position={[side * (BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - TREAD_CENTER_INSET), WHEEL_Y_OFFSET - TREAD_Y_DROP, 0]}
+          <mesh geometry={geos.trackBand} material={mats.tread}
+            position={[side * (BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET), WHEEL_Y_OFFSET - TREAD_Y_DROP, 0]}
             castShadow receiveShadow
           />
-          {WHEEL_ZS.map((z, wheelIndex) => (
+          <mesh geometry={geos.trackPanel} material={mats.tread}
+            position={[side * (BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET - (TRACK_BAND_THICKNESS - TRACK_PANEL_THICKNESS) / 2), WHEEL_Y_OFFSET - TREAD_Y_DROP, 0]}
+            receiveShadow
+          />
+          {WHEEL_ZS.map((z, wheelIndex) => {
             // Ref: pale disc + dark hub cap on the charcoal tread. Both
             // cylinders share the wheel centre (hub thicker, so its cap
             // protrudes past the disc face and reads at overview zoom).
             // The outer spin group carries the cosmetic ground-speed
             // rotation (rotation.x); the inner group keeps the static
             // cylinder-axis alignment (rotation.z = 90deg).
-            <group key={`${side}-${z}`} ref={wheelRefs?.[((side + 1) / 2) * WHEEL_ZS.length + wheelIndex]} position={[side * (WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET), WHEEL_Y_OFFSET, z]}>
+            const isCorner = wheelIndex === 0 || wheelIndex === WHEEL_ZS.length - 1;
+            return (
+            <group key={`${side}-${z}`} ref={wheelRefs?.[((side + 1) / 2) * WHEEL_ZS.length + wheelIndex]} position={[side * (WHEEL_X_OFFSET + TRACK_BAND_THICKNESS - TREAD_CENTER_INSET), WHEEL_Y_OFFSET, z]}>
              <group rotation={[0, 0, Math.PI / 2]}>
               {/* Wheels/hubs never cast (WHEEL_OR_HUB_CASTS_SHADOW=false):
-                  they sit inside the tread pods, so the pod shadow already
+                  they sit inside the track loop, so the band shadow already
                   covers them; casting only re-renders 20 occluded casters
                   into the sun shadow map every frame. */}
-              <mesh geometry={geos.wheel} material={mats.wheel} castShadow={WHEEL_OR_HUB_CASTS_SHADOW} />
-              <mesh geometry={geos.hub} material={mats.hub} castShadow={WHEEL_OR_HUB_CASTS_SHADOW} />
+              <mesh geometry={isCorner ? geos.cornerWheel : geos.wheel} material={mats.wheel} castShadow={WHEEL_OR_HUB_CASTS_SHADOW} />
+              <mesh geometry={isCorner ? geos.cornerHub : geos.hub} material={mats.hub} castShadow={WHEEL_OR_HUB_CASTS_SHADOW} />
               {/* Bolt dot (#29953689): off-centre dark dot on the disc face,
                   inside the outer spin group so ground-speed rotation orbits
                   it — disc+hub alone are rotationally symmetric (spin was
@@ -120,10 +141,11 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
                   (the axle). So local x = radial offset (orbits under the
                   outer rotation.x spin) and local y = -side*faceX puts the
                   dot on the outward disc face, embedded 0.005u. */}
-              <mesh geometry={geos.bolt} material={mats.bolt} position={[WHEEL_BOLT_OFFSET, -side * (WHEEL_THICKNESS / 2 + WHEEL_BOLT_THICKNESS / 2 - 0.005), 0]} />
+              <mesh geometry={geos.bolt} material={mats.bolt} position={[isCorner ? WHEEL_CORNER_BOLT_OFFSET : WHEEL_BOLT_OFFSET, -side * (WHEEL_THICKNESS / 2 + WHEEL_BOLT_THICKNESS / 2 - 0.005), 0]} />
              </group>
             </group>
-          ))}
+            );
+          })}
         </group>
       ))}
 

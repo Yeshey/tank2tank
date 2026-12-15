@@ -163,7 +163,7 @@ export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBE
  *  silhouette and read as rollers. 0.24->0.19 (≈40% of the 0.52u pod
  *  height — rim stays inside the pod face). WHEEL_Y_OFFSET /
  *  WHEEL_HUB_RADIUS / WHEEL_SPIN_PER_SPEED all derive from this. */
-export const WHEEL_RADIUS = 0.23; // pale discs with a charcoal gap between rims (#29953691; was 0.205 tiny at spawn zoom)
+export const WHEEL_RADIUS = 0.2; // middle road wheels inside the loop (#29953728: shrunk from 0.23 so the 1.6x corner wheels win the silhouette; was the uniform 5-disc family)
 // #29953689 Lane 1 (QA @e7a5561 P3 residual + side-by-side vs arena-view.jpg):
 // the discs merged into the charcoal pod even after the pitch split —
 // thickness 0.17 centred on TREAD_CENTER_INSET put the outer face FLUSH
@@ -178,15 +178,38 @@ export const WHEEL_RADIUS = 0.23; // pale discs with a charcoal gap between rims
 // Geometry is pooled by full params, so the thicker disc is one new
 // process-lifetime entry per param set, zero per-frame allocation.
 export const WHEEL_THICKNESS = 0.26; // proud of the pod face so the pale disc reads at overview zoom (#29953691; was 0.23)
-// 5 road wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
+// 5 wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
 // (the old unused spacing export was deleted — the array is the
 // geometry source TankModel consumes, #29953622 Lane 1).
+// #29953728 Lane 1 (human directive 2026-12-15 ~13:45 CET — continuous
+// track loop + taller corner wheels, the #1 visual slice): reshape the
+// running gear to match arena-view.jpg IN KIND rather than recolouring
+// the old flat pod. The loop's arc centres are the two END wheel
+// centres (±2·pitch, unchanged positions), so the band wraps those
+// wheels exactly: corner radius = the corner disc radius + band
+// width, bottom run tangent to the wheel bottoms. Corner discs grow
+// to WHEEL_CORNER_RADIUS_FACTOR (1.6) × the middle road-wheel radius +
+// shrink the middles slightly (0.23 -> 0.20) so the corner/middle
+// height step reads at spawn zoom while the SMALLER hub/pale faces
+// stay inside the band. Wheel-centre height is re-derived from the
+// CORNER radius so the tall ends sit tangent to the ground line and
+// the middles hang inside the loop (bottoms above ground, band below
+// them — the reference read). Visual only: collider (BODY_DEPTH/
+// BODY_WIDTH pads in Tank.tsx), muzzle math and wire are untouched;
+// per-wheel spin divides track speed by each wheel's own radius.
 export const WHEEL_ZS = [-2 * WHEEL_PITCH, -WHEEL_PITCH, 0, WHEEL_PITCH, 2 * WHEEL_PITCH];
-export const WHEEL_Y_OFFSET = -(BODY_HEIGHT / 2) + WHEEL_RADIUS * 0.8; // Position wheels slightly below the body center
+export const WHEEL_CORNER_RADIUS_FACTOR = 1.6; // end wheels ~1.6x middle radius, filling the loop corners (#29953728)
+export const WHEEL_CORNER_RADIUS = WHEEL_RADIUS * WHEEL_CORNER_RADIUS_FACTOR;
+// 0.22u (was 0.11): at overview zoom the loop must read as a continuous
+// charcoal BAND first (human directive 2026-12-15) — 0.11u rendered as
+// a hairline rim the pale wheels visually broke through.
+export const TRACK_BAND_WIDTH = 0.22; // radial charcoal band around the corner wheels (loop outer radius = cornerR + this)
+export const TREAD_LENGTH = 2 * (2 * WHEEL_PITCH + WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH); // loop outer run (geometry source; was 2.6 pod box + 0.03 margin)
+export const TREAD_HEIGHT = 2 * (WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH); // loop outer height (band top..bottom) — matches the stadium ring
+export const WHEEL_Y_OFFSET = -(BODY_HEIGHT / 2) + WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH; // wheel-centre line: band bottom run tangent to the ground line (was mid-radius*0.8 — band floated ~0.17u)
 export const WHEEL_X_OFFSET = BODY_WIDTH / 2; // Position wheels at the edge of the body width
-export const TREAD_LENGTH = 2.6; // pods run proud of the hull like the reference (#29953691; was 2.2 — the 5 big discs need the run)
-export const TREAD_HEIGHT = 0.62; // taller pod face so the r0.23 discs (0.46) sit inside it (#29953691; was 0.56)
-export const TREAD_THICKNESS = 0.4;
+export const TRACK_BAND_THICKNESS = 0.48; // band extrusion along tank-X (#29953728 widened from the 0.4 pod: the loop must read as a solid band proud of the hull side at spawn zoom)
+export const TREAD_THICKNESS = TRACK_BAND_THICKNESS; // legacy name kept for tread-mark/track-width derivations (same centreline)
 export const TREAD_CENTER_INSET = 0.04; // tread/wheel centre sits this far in from the hull-half edge
 // Road-wheel legibility (QA P3 @0c27431: "charcoal treads read as solid
 // slab — 5 wheels not discernible at gameplay zoom"). In the reference
@@ -223,13 +246,30 @@ export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION;
 // glance — five dotted pale discs vs one dark pod slab. Basic material
 // (unlit dark) so the dot reads at any sun angle; pooled like the bore.
 export const WHEEL_BOLT_COLOR = '#2b2f36'; // = TREAD_COLOR family (dark dot on pale disc)
-export const WHEEL_BOLT_RADIUS = 0.055; // #29953710 census: 0.035 = 2.6px at 720p spawn zoom (sub-legible); QA Nit-3 'wheels merge at overview'. 0.055 = 4.1px, still < disc r 0.23. Hub 0.087 + bolt 0.055 = 0.142 < bolt offset 0.156 ✓ rim 0.211 < 0.23 ✓ (pins below).
+export const WHEEL_BOLT_RADIUS = 0.055; // #29953710 census: 0.035 = 2.6px at 720p spawn zoom (sub-legible); QA Nit-3 'wheels merge at overview'. 0.055 = 4.1px, still < disc r 0.2. Hub 0.076 + bolt 0.055 = 0.131 < bolt offset 0.136 ✓ rim 0.191 < 0.2 ✓ (pins below, #29953728 middles).
 export const WHEEL_BOLT_THICKNESS = 0.02;
 export const WHEEL_BOLT_SEGMENTS = 10;
 /** Radial offset of the bolt dot from the wheel centre (world units):
  *  outside the hub cap (0.38r) but inside the rim (r) — pinned by unit
- *  test so the dot can never hide under the hub or fall off the disc. */
+ *  test so the dot can never hide under the hub or fall off the disc.
+ *  Corner wheels get a PROPORTIONAL bolt (factor below) so the dot
+ *  scales with the disc instead of hugging the big hub. */
 export const WHEEL_BOLT_OFFSET = WHEEL_RADIUS * 0.68;
+/** Corner-wheel cousins (#29953728): hub/bolt scale with the corner disc
+ *  radius so the tall end wheels carry the same pale-rim / dark-hub /
+ *  orbiting-bolt read as the middles. Hub thickness matches the middles
+ *  (same proud poke past the band face; WHEEL_THICKNESS field above). */
+export const WHEEL_CORNER_HUB_RADIUS = WHEEL_CORNER_RADIUS * 0.38;
+export const WHEEL_CORNER_BOLT_OFFSET = WHEEL_CORNER_RADIUS * 0.68;
+/** Backing panel inside the loop (#29953728): a thin solid stadium at
+ *  inset radius (cornerR − 0.02) filling the band's interior behind the
+ *  wheels, so gaps between discs read deep charcoal like the reference
+ *  instead of see-through-to-hull. Inset below the corner rim keeps
+ *  the band's inner edge proud. */
+export const TRACK_PANEL_INSET = 0.02;
+export const TRACK_PANEL_RADIUS = WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH - TRACK_PANEL_INSET; // fills the ring interior to just inside the band's inner edge (#29953728 review: panel at cornerR-0.02 left the inner band rim exposed as a second dark ledge)
+export const TRACK_PANEL_THICKNESS = 0.18; // inboard-recessed behind the wheel discs (band 0.4) — wheels must stand PROUD of the dark interior or the band hides them (review crop: near-side discs invisible)
+export const TRACK_CURVE_SEGMENTS = 12; // stadium arc resolution (pooled once per param set)
 // PLAYER_COLORS[0] is the hull colour GameScene actually paints for
 // the local player (TankModel default TANK_HULL_COLOR only covers the
 // no-prop path) — the two must stay identical inside the family.
@@ -639,7 +679,7 @@ export function hullYawFromQuaternion(q: { x: number; y: number; z: number; w: n
   if (fx * fx + fz * fz < 1e-12) return 0;
   return Math.atan2(fx, fz);
 }
-export const TREAD_Y_DROP = 0.02; // tread slab sits this far below the wheel-centre line
+export const TREAD_Y_DROP = 0; // #29953728: track loop seats exactly on the wheel-centre line (bottom run is the ground tangent); kept as the named seat offset so the old pod-drop pin retires to 0, never a hidden literal
 
 /** Cosmetic spring juice (#29953660 Lane 1, TOP MISSION C — 'giggly'): under-
  *  damped springs on the VISUAL group only. The Rapier body stays authoritative
@@ -676,8 +716,30 @@ export const SPRING_BOB_FULL_SPEED_UPS = 10;
 export const SPRING_ACCEL_CLAMP_UPS2 = 40;
 /** Road wheels spin by ground speed / radius (rad) — derived from
  *  WHEEL_RADIUS so wheel size and spin rate cannot drift apart
- *  (#29953673 Lane 1). */
+ *  (#29953673 Lane 1). The middle wheels keep this rate; the tall
+ *  corner wheels spin slower by their own radius
+ *  (WHEEL_CORNER_SPIN_PER_SPEED), which `wheelTrackAngleStep` picks
+ *  per wheel index so a corner bolt and a middle bolt roll at the
+ *  same ground speed (#29953728 continuous-loop remodel). */
 export const WHEEL_SPIN_PER_SPEED = 1 / WHEEL_RADIUS;
+export const WHEEL_CORNER_SPIN_PER_SPEED = 1 / WHEEL_CORNER_RADIUS;
+
+/** Per-wheel spin factor by index into WHEEL_ZS: the first/last (corner)
+ *  wheels use the corner radius, the middle three the road radius.
+ *  Out-of-range/invalid indices read the middle rate (never NaN). */
+export function wheelSpinPerSpeedForIndex(index: number): number {
+  const n = WHEEL_ZS.length;
+  if (!Number.isInteger(index) || index < 0 || index >= n) return WHEEL_SPIN_PER_SPEED;
+  return index === 0 || index === n - 1 ? WHEEL_CORNER_SPIN_PER_SPEED : WHEEL_SPIN_PER_SPEED;
+}
+
+/** Radius of wheel `index` into WHEEL_ZS (corner vs middle, #29953728).
+ *  Out-of-range/invalid indices read the middle radius. */
+export function wheelRadiusForIndex(index: number): number {
+  const n = WHEEL_ZS.length;
+  if (!Number.isInteger(index) || index < 0 || index >= n) return WHEEL_RADIUS;
+  return index === 0 || index === n - 1 ? WHEEL_CORNER_RADIUS : WHEEL_RADIUS;
+}
 
 /** Differential track spin (#29953712 Lane 1, TOP MISSION C tail): both
  *  tracks used to spin by UNSIGNED scalar speed, so reversing spun the
@@ -714,12 +776,16 @@ export function wheelTrackSpeeds(
 }
 
 /** One differential angle integration step (rad): angle += speed·dt /
- *  WHEEL_RADIUS. Invalid speed/dt reads the current angle unchanged
+ *  wheel radius. Default (no index) = middle-wheel radius, the legacy
+ *  track-mean angle; pass a WHEEL_ZS index for that wheel's own radius
+ *  (#29953728: corner wheels roll slower in rad/s at the same ground
+ *  speed). Invalid speed/dt reads the current angle unchanged
  *  (never NaN-poisons the spin groups). Pure; unit-tested. */
-export function wheelTrackAngleStep(angle: number, trackSpeed: number, deltaSeconds: number): number {
+export function wheelTrackAngleStep(angle: number, trackSpeed: number, deltaSeconds: number, wheelIndex?: number): number {
   const a = Number.isFinite(angle) ? angle : 0;
   if (!Number.isFinite(trackSpeed) || !Number.isFinite(deltaSeconds) || deltaSeconds <= 0) return a;
-  return a + trackSpeed * WHEEL_SPIN_PER_SPEED * deltaSeconds;
+  const per = wheelIndex === undefined ? WHEEL_SPIN_PER_SPEED : wheelSpinPerSpeedForIndex(wheelIndex);
+  return a + trackSpeed * per * deltaSeconds;
 }
 
 export interface SpringState { x: number; v: number }

@@ -166,7 +166,13 @@ export const Tank = forwardRef<TankRef, TankProps>(
         // positions are test-aimed, not user-driven. GameScene.respawn
         // applies the same heading (both writes agree, same helper).
         if (!dummy) {
-          rb.setRotation(hullYawQuaternion(spawnClearHeading({ x: px ?? 0, z: pz ?? 0 }).yaw), true);
+          const _hy = spawnClearHeading({ x: px ?? 0, z: pz ?? 0 }).yaw;
+          rb.setRotation(hullYawQuaternion(_hy), true);
+          const _w = window as unknown as unknown as Record<string, unknown>;
+          const _rb = rb.rotation();
+          const _fwdX = 2 * (_rb.x * _rb.z - _rb.w * _rb.y);
+          const _fwdZ = 1 - 2 * (_rb.x * _rb.x + _rb.y * _rb.y);
+          _w.__t2tUnpark = { n: ((_w.__t2tUnpark as { n: number } | undefined)?.n ?? 0) + 1, writtenYaw: _hy, readbackYaw: Math.atan2(_fwdX, _fwdZ), dummy };
         }
       }
       if (!dummy && !dead) {

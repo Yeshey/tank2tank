@@ -53,6 +53,11 @@ const workers = Number(arg('workers', '4'));
 const seed = Number(arg('seed', '1234'));
 const profile = (arg('profile', 'pubsub') as GeneratorProfile);
 const useGo = flag('go');
+// --forwarder: spawn scripts/stress/discovery-forwarder.mjs (discovery-
+// ONLY gossipsub subscriber) dialled into the relay before workers
+// start — the staging analogue of kubo-pubsub-forward DISCOVERY_ONLY=1
+// (#29953773: go relay alone gave 0 discovery at 60/60 joins).
+const useForwarder = flag('forwarder');
 const runId = arg('run-id', `s0-${scenario}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}-${randomUUID().slice(0, 8)}`);
 const externalRelay = arg('relay', '');
 const nodeBin = process.env.STRESS_NODE ?? process.execPath;
@@ -179,6 +184,27 @@ async function main() {
 
   assertStagingOnly([relayAddr], 'relay');
 
+  // S2 discovery forwarder (opt-in): dialled into the relay + subscribed
+  // to the discovery topic ONLY before any worker starts, so discovery
+  // broadcasts reach every peer through the relay from t=0. Gameplay
+  // topic is never joined by relay or forwarder (gate stays structural).
+  if (useForwarder && !externalRelay) {
+    const fwd = spawn(nodeBin, ['scripts/stress/discovery-forwarder.mjs', relayAddr], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    });
+    children.add(fwd);
+    fwd.stderr?.on('data', (c: Buffer) => process.stderr.write(`[forwarder] ${c}`));
+    await new Promise<void>((resolveP, rejectP) => {
+      const t = setTimeout(() => rejectP(new Error('timeout waiting for FORWARDER_READY')), 30000);
+      fwd.stdout?.on('data', (chunk: Buffer) => {
+        if (String(chunk).includes('FORWARDER_READY')) { clearTimeout(t); resolveP(); }
+      });
+      fwd.on('exit', (code) => { clearTimeout(t); rejectP(new Error(`forwarder exited ${code}`)); });
+    });
+    console.log('[s0] discovery forwarder ready (discovery-topic ONLY)');
+  }
+
   const perWorker = Math.max(1, Math.ceil(targetPeers / workers));
   // S2 (#29953770): per-peer measured counters (heard senders + bytes).
   const peerStats: { heardPeers: number; bytesReceived: number; holdMs: number }[] = [];
@@ -300,13 +326,18 @@ async function main() {
     ? Math.round((peerStats.reduce((a, p) => a + (p.holdMs > 0 ? p.bytesReceived / (p.holdMs / 1000) / 1024 : 0), 0) / peerStats.length) * 10) / 10
     : null;
   const s2Isolated = peerStats.filter((p) => p.heardPeers === 0).length;
+  // #29953773: gate also requires EVERY targeted peer joined — p2p12-009
+  // read PASS at 9/12 joins because peer-stats only covered survivors.
+  const s2AllJoined = joinsCompleted >= targetPeers && peerStats.length >= targetPeers;
   const s2Gate = profile === 'reserve'
     ? 'n/a (reserve profile — no pubsub traffic by design)'
-    : s2MeasuredKBs !== null && s2Isolated === 0 && s2MeasuredKBs <= 50
+    : s2MeasuredKBs !== null && s2Isolated === 0 && s2MeasuredKBs <= 50 && s2AllJoined
       ? `PASS at ${targetPeers} peers (<=50KB/s/client, zero partitions, relay gameplay 0)`
       : s2MeasuredKBs === null
         ? 'NOT MEASURED (no peer-stats — generator too small/short to hear anyone; treat as FAIL until a real mesh forms)'
-        : `FAIL at ${targetPeers} peers (${s2MeasuredKBs}KB/s/client, isolated=${s2Isolated})`;
+        : `FAIL at ${targetPeers} peers (${s2MeasuredKBs}KB/s/client, isolated=${s2Isolated}, joins=${joinsCompleted}/${targetPeers})`;
+  // rc follows the gate for pubsub/spatial (reserve profile stays valid-run rc 0).
+  const s2GatePassed = profile === 'reserve' || (s2MeasuredKBs !== null && s2Isolated === 0 && s2MeasuredKBs <= 50 && s2AllJoined);
   const report: StressReport = {
     schemaVersion: 1,
     runId,
@@ -388,7 +419,7 @@ async function main() {
   for (const c of children) killGroup(c);
   children.clear();
   exited = true;
-  process.exit(report.valid ? 0 : 2);
+  process.exit(report.valid && s2GatePassed ? 0 : 2);
 }
 
 main().catch((e) => {

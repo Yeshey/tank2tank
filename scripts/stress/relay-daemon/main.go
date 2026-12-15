@@ -2,7 +2,13 @@
 //
 // Contract (runbook Step 2 / directive 16:45): Circuit Relay v2 reservations
 // ONLY. No DHT, no Bitswap, NO gameplay GossipSub forwarding (this daemon
-// never subscribes to any pubsub topic). Tuned caps (go-libp2p v0.52
+// never subscribes to the gameplay topic). DISCOVERY-ONLY exception
+// (#29953773, s2-pubsub60-011go/012fwd): with zero gossipsub, discovery
+// broadcasts never reach peers through the relay (0KB/s at 60/60 joins) —
+// the daemon now runs gossipsub subscribed ONLY to the discovery topic
+// (_peer-discovery._p2p._pubsub), the go analogue of
+// kubo-pubsub-forward.sh DISCOVERY_ONLY=1. Gameplay bytes stay
+// structurally 0 through this relay. Tuned caps (go-libp2p v0.52
 // Resources): MaxReservations (env STRESS_MAX_RESERVATIONS, default 2500),
 // MaxReservationsPerIP/ASN (env-tunable, defaults high for loopback staging
 // where every generator shares 127.0.0.1 — prod must set real per-IP/ASN
@@ -45,6 +51,7 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
 	"github.com/libp2p/go-libp2p/p2p/transport/websocket"
+	pubsub "github.com/libp2p/go-libp2p-pubsub"
 )
 
 func envInt(name string, fallback int) int {
@@ -199,6 +206,21 @@ func main() {
 	}
 	defer h.Close()
 
+	// Discovery-only gossipsub (#29953773): subscribe ONLY to the
+	// discovery topic so peer:discovery broadcasts propagate through
+	// this relay. floodPublish mirrors the JS staging relay control
+	// plane (discovery is ~200B @2s per peer, bounded). The gameplay
+	// topic is NEVER joined — gate stays structural.
+	ps, err := pubsub.NewGossipSub(context.Background(), h,
+		pubsub.WithFloodPublish(true),
+	)
+	if err != nil {
+		log.Fatalf("gossipsub (discovery-only): %v", err)
+	}
+	if _, err := ps.Subscribe("_peer-discovery._p2p._pubsub"); err != nil {
+		log.Fatalf("subscribe discovery topic: %v", err)
+	}
+
 	var wsAddr string
 	for _, a := range h.Addrs() {
 		if strings.Contains(a.String(), "/ws") && !strings.Contains(a.String(), "/wss") {
@@ -207,7 +229,7 @@ func main() {
 		}
 	}
 	fmt.Printf("RELAY_READY %s/p2p/%s\n", wsAddr, h.ID().String())
-	fmt.Printf("STAGING_RELAY go-libp2p maxReservations=%d perIP=%d perASN=%d listen=%s\n", maxReservations, maxPerIP, maxPerASN, listen)
+	fmt.Printf("STAGING_RELAY go-libp2p maxReservations=%d perIP=%d perASN=%d listen=%s discoveryTopicOnly=true\n", maxReservations, maxPerIP, maxPerASN, listen)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()

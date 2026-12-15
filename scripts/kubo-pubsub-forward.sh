@@ -11,9 +11,15 @@
 # server, no per-player load.
 #
 # Env: IPFS_API (default /dns4/127.0.0.1/tcp/5001)
+# DISCOVERY_ONLY=1: subscribe ONLY the discovery topic (S2 gate staging —
+# relay forwards peer discovery but NEVER gameplay; see MEMO #29953773).
 set -u
 API="${IPFS_API:-/dns4/127.0.0.1/tcp/5001}"   # multiaddr form required by `ipfs --api`
-TOPICS=("tank2tank/v1" "_peer-discovery._p2p._pubsub")
+if [ "${DISCOVERY_ONLY:-0}" = "1" ]; then
+  TOPICS=("_peer-discovery._p2p._pubsub")
+else
+  TOPICS=("tank2tank/v1" "_peer-discovery._p2p._pubsub")
+fi
 
 for topic in "${TOPICS[@]}"; do
   (

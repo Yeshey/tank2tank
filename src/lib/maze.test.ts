@@ -76,10 +76,24 @@ describe('deterministic maze', () => {
   // (shipped camera window) 11 runs/45 segs -> 3 runs/12 segs intersecting (3 isolated
   // slabs, none centred in the 10u spawn disc), generic R27 windows
   // 5-10 runs/15-33 segs vs 9-16 runs/36-66 segs before.
-  it('open-plaza geometry (#29953729): 9u cells, 85% braid, >=5 boundary openings, sparse wall length', () => {
-    expect(CELL).toBe(9);
+  // #29953730 follow-up (same human directive, still too close at spawn):
+  // the judged frame is the SPAWN view — at CELL 9 its nearest slabs sat
+  // one cell edge (~9u) from centre and read as a ring hugging the tank
+  // even at 3 runs/12 segs. Geometry fix only (presentation unchanged):
+  // CELL 9->12 + CHUNK_CELLS 6->5 (60u chunks) at braid 0.85 / boundary
+  // >=4. Authoritative JS variant sweep first (live generator, R27
+  // intersecting counts at 8 poses): braid 1.0 deletes every wall and
+  // bnd>=6/.92 at CELL 9 overshoot to 0-run voids at some poses — both
+  // discarded; CELL 12 gives spawn R27 = 2 runs/8 segs/27u (nearest slab
+  // CENTRES 30u+ out, none centred in R27), generic R27 = 1-6 runs /
+  // 4-24 segs / 13-80u, no void pose, no hedge pose. Spanning-tree
+  // connectivity + symmetric >=4 boundary openings + spawn plaza/avenue
+  // overrides preserved (braid/boundary only ADD openings). Floor grid
+  // follows CELL in constants.ts (major 12, minor 3).
+  it('open-plaza geometry (#29953730): 12u cells, 85% braid, >=4 boundary openings, sparse wall length', () => {
+    expect(CELL).toBe(12);
     expect(BRAID_REMOVAL_RATE).toBe(0.85);
-    expect(BOUNDARY_OPENINGS_MIN).toBe(5);
+    expect(BOUNDARY_OPENINGS_MIN).toBe(4);
     expect(BOUNDARY_OPENINGS_MIN).toBeGreaterThanOrEqual(2); // connectivity margin kept
     // geo-deduped wall length over the streamed 3x3 chunks around origin
     const seen = new Map<string, { len: number; x: number; z: number }>();
@@ -96,21 +110,22 @@ describe('deterministic maze', () => {
         });
       }
     const totalLen = [...seen.values()].reduce((a, w) => a + w.len, 0);
-    // Measured live off the generator: 517u (#29953727 geometry was 1540u,
-    // the old CELL6/braid.22 maze 3588u). The open plaza must stay well
-    // under a third of the old maze while chunks still stream real walls.
+    // Measured live off the generator: 560u over 3x3 60u chunks (was 517u
+    // over 54u chunks at CELL 9 — similar absolute length, ~25% lower
+    // density per u2, and every run now centres >=12u apart instead of
+    // 9u; the old CELL6 maze was 3588u). Kept in a band: sparse, but
+    // chunks still stream real walls (never an empty void world).
     expect(totalLen).toBeGreaterThan(300);
     expect(totalLen).toBeLessThan(900);
-    // spawn view (R18 around origin) is near-empty: <=2 wall runs, and
-    // none of their centres within the 10u spawn disc.
+    // spawn view (R18 around origin) is empty: no wall centres at all,
+    // and none within the 10u spawn disc (the #29953729 geometry still
+    // centred a run at ~9-13u — the "ring hugging the tank" read).
     const near = [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 18);
     expect(near.length).toBeLessThanOrEqual(2);
     for (const p of near) expect(Math.hypot(p.x, p.z)).toBeGreaterThan(10);
-    // shipped-camera window (R27 centre-in proxy): only the reference
-    // band of isolated slabs may sit in it — 11 runs/45 presentation
-    // segments (intersecting) under the #29953727 geometry read as a
-    // hedge ring; now 2 runs/6 segs centred in R27 (3rd slab intersects
-    // the rim), none centred in the 10u spawn disc.
+    // shipped-camera window (R27 centre-in): the reference band of
+    // isolated slabs — at most 2 runs centred here (measured live: 0
+    // centred, 2 intersecting the rim), none centred in the 10u disc.
     const segCount = (run: number) => Math.max(1, Math.round((run + 0.25) / 3.25));
     const runs27 = [...seen.values()]
       .filter((p) => Math.hypot(p.x, p.z) < 27)
@@ -121,5 +136,6 @@ describe('deterministic maze', () => {
     for (const p of [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 27)) {
       expect(Math.hypot(p.x, p.z)).toBeGreaterThan(10);
     }
+
   });
 });

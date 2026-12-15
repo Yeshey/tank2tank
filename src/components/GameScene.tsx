@@ -166,6 +166,16 @@ export function GameScene({ playerName }: GameSceneProps) {
     return () => { delete w.__tank2tankRemoteFireCount; };
   }, []);
 
+  // Same diagnostic class (#29953681 BUG-37): live tread-trail strip
+  // count so smoke E2E can prove marks actually DROP while driving (the
+  // tread shader itself now fails the error gate on its log line, so a
+  // dropped-but-invisible trail cannot pass silently). Read-only counter.
+  useEffect(() => {
+    const w = window as unknown as { __tank2tankTreadInstances?: () => number };
+    w.__tank2tankTreadInstances = () => treadsRef.current.length * 2;
+    return () => { delete w.__tank2tankTreadInstances; };
+  }, []);
+
   useEffect(() => {
     const w = window as unknown as {
       __tank2tankJuice?: () => { pitch: number; roll: number; bob: number; recoil: number; squash: number; wheelAngle: number } | null;

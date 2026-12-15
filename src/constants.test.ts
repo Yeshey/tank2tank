@@ -3350,7 +3350,7 @@ describe('instanced tread trail + zero-alloc FX twins (#29953678 Lane 1 — TOP 
     expect(single[0]).toBeCloseTo(TREAD_MARK_OPACITY);
   });
 
-  it('wiring: GameScene drives ONE TreadTrail (no per-pair TreadMark render); Effects instances the trail', () => {
+  it('wiring: GameScene drives ONE TreadTrail (no per-pair TreadMark render); Effects instances the trail', async () => {
     const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
     expect(gs).toContain('<TreadTrail strips={treads} />');
     expect(gs).not.toContain('<TreadMark key={t.id}');
@@ -3362,14 +3362,56 @@ describe('instanced tread trail + zero-alloc FX twins (#29953678 Lane 1 — TOP 
     expect(fx).toContain('treadAlphaStep(arr, n,');
     expect(fx).toContain('treadStripQuaternion(s.yaw, _treadQ)');
     expect(fx).toContain('burstVisual(clock.elapsedTime - bornAt, undefined, _burstOut)');
-    // #29953679: BOTH retained single-pair drivers declare vFade in the
-    // vertex prefix (the pool shader references it; THREE does not
-    // invent varyings) — pinned so the declaration regress cannot return.
+    // QA BUG-37 (P1): the instanced-fade GLSL patch must be compile-valid:
+    // (1) the varying is DECLARED in both shaders — the #29953679 guard
+    // only pinned the vertex prefix while the fragment anchor wrote
+    // `diffuseColor.a *= vFade` as main()'s first line, BEFORE three.js
+    // declares diffuseColor, so the pool shaders never compiled and no
+    // tread mark ever rendered (masked by the E2E /WebGL/ error filter).
+    // (2) the multiply runs AFTER `#include <color_fragment>` — never as
+    // the first line of `void main()`. (3) a stable
+    // customProgramCacheKey keeps the patched program out of the
+    // unpatched pool twin's cache slot. Pinned so the regress — and the
+    // neighbouring pool-collision — cannot return.
     expect(fx).toContain("attribute float aFade;\\nvarying float vFade;");
+    expect(fx).toContain("varying float vFade;\\n'");
+    expect(fx).toContain("'#include <color_fragment>',");
+    expect(fx).toContain("'#include <color_fragment>\\n\\tdiffuseColor.a *= vFade;'");
+    expect(fx).not.toContain("'void main() {',\n      'void main() {\\n\\tdiffuseColor.a *= vFade;'");
+    expect(fx).not.toContain("'void main() {\\n\\tdiffuseColor.a *= vFade;'");
+    expect(fx).toContain('customProgramCacheKey');
+    expect(fx).toContain('applyInstanceFade');
+    // Behavioural twin: actually RUN the patch the way three.js does and
+    // assert the resulting GLSL is well-ordered (diffuseColor declared by
+    // color_fragment BEFORE the fade multiply; vFade declared exactly
+    // once per stage). A source-contains guard alone let BUG-37 through.
+    const { applyInstanceFade: applyFade } = await import('./components/game/Effects');
+    const probe = new THREE.MeshBasicMaterial();
+    applyFade(probe);
+    const shader = {
+      vertexShader: 'void main() {\n#include <begin_vertex>\n}',
+      fragmentShader: 'void main() {\nvec4 diffuseColor = vec4( 1.0 );\n#include <color_fragment>\n}',
+    };
+    // three's onBeforeCompile signature takes the full program params;
+    // the patch only touches the two shader strings, so pass a cast.
+    type ShaderLike = Parameters<THREE.Material['onBeforeCompile']>[0];
+    probe.onBeforeCompile(shader as unknown as ShaderLike, undefined as never);
+    expect(probe.customProgramCacheKey()).toBeTruthy();
+    expect(shader.vertexShader.match(/varying float vFade;/g)).toHaveLength(1);
+    expect(shader.fragmentShader.match(/varying float vFade;/g)).toHaveLength(1);
+    expect(shader.vertexShader).toContain('vFade = aFade;');
+    const fragFadeAt = shader.fragmentShader.indexOf('diffuseColor.a *= vFade;');
+    expect(fragFadeAt).toBeGreaterThan(shader.fragmentShader.indexOf('vec4 diffuseColor'));
+    expect(fragFadeAt).toBeGreaterThan(shader.fragmentShader.indexOf('#include <color_fragment>'));
     // the retained single-mark component still exists for guards, but
     // the trail path never mints a per-mark material/useFrame
     const trailBody = fx.slice(fx.indexOf('export function TreadTrail'));
-    expect(trailBody).not.toContain('new THREE.MeshBasicMaterial');
+    // #29953681 BUG-37: the fade materials are FRESH (not pool-served) so
+    // assigning onBeforeCompile after the pool hit cannot mutate the
+    // shared twin — pooledBasicMaterial is banned from the fade paths.
+    expect(trailBody).not.toContain('pooledBasicMaterial');
+    expect(fx).not.toContain('pooledBasicMaterial({ color: TREAD_MARK_COLOR');
+    expect(fx).not.toContain('pooledBasicMaterial({ color, transparent: true, depthWrite: false, side: THREE.DoubleSide })');
     expect(trailBody).not.toContain('useMemo(() => treadStripQuaternion');
   });
 });

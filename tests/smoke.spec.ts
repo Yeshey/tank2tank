@@ -255,6 +255,27 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     expect(Math.abs(settled!.pitch), `juice pitch stuck after settle (pitch=${settled!.pitch.toFixed(3)})`).toBeLessThan(0.02);
   }
 
+  // Tread-trail render gate (QA BUG-37, P1): the instanced tread shader
+  // must COMPILE (its three.js log line is un-filtered by the zero-error
+  // gate at the end of this spec) AND marks must actually drop while
+  // driving — `__tank2tankTreadInstances` counts live strips (pairs ×2).
+  // The W-drive above already ran ~1.5-3s at speed; drive a little more
+  // (fresh marks, not a stale tail) and require a rising count, then
+  // screenshot with the trail fresh behind the tank for eyeballing
+  // (paired faint tracks like docs/reference/arena-view.jpg).
+  {
+    const readTreads = () => page.evaluate(() => {
+      const w = window as unknown as { __tank2tankTreadInstances?: () => number };
+      return w.__tank2tankTreadInstances?.() ?? -1;
+    });
+    await expect.poll(async () => (await readTreads()) > 0, { timeout: 30_000, message: '__tank2tankTreadInstances surface never appeared (TreadTrail not mounted?)' }).toBe(true);
+    const t0 = await readTreads();
+    await page.keyboard.down('w');
+    await expect.poll(async () => (await readTreads()) > t0, { timeout: 15_000, message: `tread trail never dropped fresh marks while driving (count stuck at ${t0})` }).toBe(true);
+    await page.screenshot({ path: 'docs/screenshots/tread-trail.png' });
+    await page.keyboard.up('w');
+  }
+
 
 
   // Adaptive DPR (#29953667 Lane 1, TOP MISSION B tail): the Canvas
@@ -719,7 +740,17 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   mkdirSync('docs/screenshots', { recursive: true });
   await page.screenshot({ path: 'docs/screenshots/latest.png' });
 
-  // Filter out known-harmless WebGL/software-renderer warnings if any slipped in as errors
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  // Filter known-harmless renderer/driver noise ONLY (QA BUG-37 lesson:
+  // the blanket /WebGL/ filter masked a hard shader-compile failure for
+  // two audits — `THREE.WebGLProgram: Shader Error … 'vFade': undeclared
+  // identifier` sailed through every zero-error gate). Shader/program
+  // errors must FAIL this gate: they are never filtered here. What stays
+  // filtered is driver chatter (context-loss notices, GPU process
+  // warnings, SwiftShader feature nags, favicon/import noise).
+  const real = errors.filter((e) =>
+    !/GT-|GPU|TypeError:.*import|favicon/i.test(e) &&
+    !/WebGL.*(context|lost|warning|info|renderer|vendor)/i.test(e) &&
+    !/SwiftShader|software.*WebGL|ANGLE.*fallback/i.test(e),
+  );
   expect(real, real.join('\n')).toEqual([]);
 });

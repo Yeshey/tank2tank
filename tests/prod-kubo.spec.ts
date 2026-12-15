@@ -621,13 +621,27 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
     const startLines: string[] = [];
     page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
     page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred')) startLines.push(m.text()); });
-    await page.goto(`/?bootstrap=${encodeURIComponent(WSS_ONLY)}`);
+    // #29953696: boot with the DEFAULT bootstrap shape (WT addr FIRST
+    // + :8453 WSS second), NOT WSS-only — a WSS-only list can never
+    // emit the WT-underlay circuit listen this leg exists to forbid,
+    // so the listen-set pin below was vacuous for the headline bug.
+    // This is the user-real path (no ?bootstrap= at all is equivalent
+    // via DEFAULT_BOOTSTRAP; the explicit list keeps the leg hermetic
+    // against a future dashboard-driven bootstrap change).
+    const WT_DEFAULT = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const bootstrap = [WT_DEFAULT, WSS_ONLY].map(encodeURIComponent).join(',');
+    await page.goto(`/?bootstrap=${bootstrap}`);
     const caps = await page.evaluate(() => ({
       webTransport: typeof (globalThis as { WebTransport?: unknown }).WebTransport,
       rtcPeerConnection: typeof (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection,
       userAgent: navigator.userAgent.slice(0, 80),
     }));
     console.log(`[webkit-safari] caps=${JSON.stringify(caps)}`);
+    // Real WebKit has NO WebTransport global at all (`"undefined"` in
+    // the caps snapshot above) — assert it, don't just log it: if a
+    // future WebKit ships WT, this leg stops proving the WT-less
+    // surface and must say so instead of silently passing.
+    expect(caps.webTransport, `WebKit WT surface changed: ${JSON.stringify(caps)}`).toBe('undefined');
     await page.getByPlaceholder('Tank Commander').fill('WebKitAlpha');
     await page.getByRole('button', { name: 'Start Game' }).click();
     await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -637,6 +651,19 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
     }, { timeout: 120_000, message: `WebKit-engine peer never came online via :8453 WSS alone (caps=${JSON.stringify(caps)})` }).toBe(true);
     // #29953676/#29953679: pin the resolved listen set (see http twin).
     expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0'))).toBe(true);
+    // #29953696: with the DEFAULT (WT-first) bootstrap on the real
+    // WebKit engine, the PRIMARY boot set is exactly the two bare
+    // legs (RTC present in WebKit) — `listens=2` — and NEITHER leg
+    // carries a /webtransport/ (or /webrtc-direct/) underlay. The
+    // deferred specific, when hop is proven, late-starts via
+    // circuitListenAddrs, which the unit sweep (#29953696) pins to
+    // the :8453 WSS leg alone on WT-absent https.
+    expect(startLines.some((l) => l.includes('listens=2') && l.includes('bareCircuit=1')), startLines.join('\n')).toBe(true);
+    for (const l of startLines) {
+      if (!l.includes('[netClient] start')) continue;
+      expect(l, l).not.toMatch(/\/webtransport(\/| )/);
+      expect(l, l).not.toMatch(/\/webrtc-direct(\/| )/);
+    }
     // #29953685: Kubo now advertises /hop (live re-probe: ipfs id lists
   // /libp2p/circuit/relay/0.2.0/hop — AutoNAT flipped Public), so the
   // deferred line reads : yes and the WSS specific late-starts; the

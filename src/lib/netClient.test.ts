@@ -1451,3 +1451,63 @@ describe('BUG-39: undefined-safe addr/transports scans (never throw on unsettled
     expect(src).not.toMatch(/\.remotePeer\.toString\(/);
   });
 });
+
+// #29953696 (brief re-derivation proof): the Safari listen set must never carry
+describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen)', () => {
+  const RELAY_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const mixed: readonly string[] = [
+    DEFAULT_BOOTSTRAP[0],
+    '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/' + RELAY_ID,
+    '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/' + RELAY_ID,
+    '/ip4/143.47.53.175/udp/4001/webrtc-direct/certhash/uEiX/p2p/' + RELAY_ID,
+    `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/${RELAY_ID}`,
+    '/ip4/127.0.0.1/tcp/4001/p2p/' + RELAY_ID,
+    'garbage',
+    '',
+  ];
+  const matrix: ReadonlyArray<{ webTransport: boolean; rtcPeerConnection: boolean }> = [
+    { webTransport: true, rtcPeerConnection: true },
+    { webTransport: false, rtcPeerConnection: true },
+    { webTransport: true, rtcPeerConnection: false },
+    { webTransport: false, rtcPeerConnection: false },
+  ];
+  it('no builder ever emits a listen whose underlay this browser cannot open', () => {
+    for (const caps of matrix) {
+      for (const protocol of ['https:', 'http:', undefined] as const) {
+        const sets = [
+          nodeListenAddrs(mixed, protocol, caps),
+          startupListenAddrs(mixed, protocol, caps),
+          dialOnlyListenAddrs(caps),
+          circuitListenAddrs(mixed, protocol, caps),
+        ];
+        for (const set of sets) {
+          for (const a of set) {
+            expect(a, `${a} caps=${JSON.stringify(caps)} proto=${protocol}`).not.toMatch(/\/webtransport(\/|$)/);
+            expect(a, `${a} caps=${JSON.stringify(caps)} proto=${protocol}`).not.toMatch(/\/webrtc-direct(\/|$)/);
+            if (!caps.rtcPeerConnection) expect(a).not.toBe('/webrtc');
+            if (a.endsWith('/p2p-circuit') && a !== '/p2p-circuit') {
+              expect(isCircuitListenUnderlayDialable(a, caps)).toBe(true);
+            }
+          }
+        }
+        // WT is never REQUIRED: with WT absent on https the only
+        // specific reservation is the :8453 WSS one (and here the
+        // ws:// leg is https-dropped, so exactly that WSS leg).
+        if (!caps.webTransport && protocol === 'https:') {
+          expect(circuitListenAddrs(mixed, 'https:', caps)).toEqual([
+            '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/' + RELAY_ID + '/p2p-circuit',
+          ]);
+        }
+      }
+    }
+  });
+  it('source guard: NO_FATAL + capability-gated registration on BOTH createLibp2p calls', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src.match(/faultTolerance: FaultTolerance\.NO_FATAL/g)?.length).toBe(2);
+    expect(src.match(/createLibp2p\(/g)?.length).toBe(2);
+    expect(src).toContain('listen: startupListenAddrs(bootstrapList, pageProtocol, browserCaps)');
+    expect(src).toContain('transports: browserTransports({');
+    expect(src).toContain('addresses: { listen: dialOnlyListenAddrs(browserCaps) }');
+    expect(src).not.toContain('addresses: { listen: bootstrapList');
+  });
+});

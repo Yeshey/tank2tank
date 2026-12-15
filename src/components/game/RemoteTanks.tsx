@@ -90,7 +90,11 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
   useEffect(() => {
     const live = new Set(rosterIds ? rosterIds.split(',') : []);
     setMovingByPeer((prev) => {
-      const next = Object.fromEntries(Object.entries(prev).filter(([id]) => live.has(id)));
+      // Hand-rolled (no Object.fromEntries): deleted on the Safari<16
+      // surface; a render-phase throw here strands that engine too
+      // (QA @f36c850 BUG-QA-F36-2 class — shim runs post-start only).
+      const next: Record<string, boolean> = {};
+      for (const [id, v] of Object.entries(prev)) if (live.has(id)) next[id] = v;
       return Object.keys(next).length === Object.keys(prev).length ? prev : next;
     });
   }, [rosterIds]);

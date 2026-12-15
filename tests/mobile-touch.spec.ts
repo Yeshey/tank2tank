@@ -51,6 +51,117 @@ async function expectFloatingSticksClearHud(page: Page) {
   expect(hits, `floating stick occludes HUD while held: ${hits.join('; ')}`).toEqual([]);
 }
 
+
+/** Shipped-spawn heading pin (QA @f36c850 BUG-QA-F36-1): faa118b moved
+ *  the fresh-mount hull yaw to -PI/4 (forward = screen-left, reported
+ *  hullYaw 45deg in the pose diag) for the broadside silhouette. The
+ *  direction proofs below were written against the old +Z spawn
+ *  (yaw 180deg) where several bounds discriminate tank-relative vs
+ *  screen-relative drive; at -PI/4, stick-LEFT is hull-aligned and
+ *  the down-left diagonal is ~45deg off hull-forward, so simply
+ *  re-pointing the precondition at 45deg would silently lose those
+ *  negative controls. Correct contract: (a) PIN the shipped heading
+ *  (a silent revert of the silhouette pose fails here, not in a
+ *  screenshot), then (b) calibrate-turn to +Z (yaw pi) with the
+ *  keyboard before pushing sticks, restoring the exact geometry the
+ *  bounds below were derived for. Screen-relative semantics are
+ *  heading-independent; the turn only re-creates the discriminating
+ *  start geometry. Wrap-aware: yawDeg = |yaw| in [0,360). */
+const SHIPPED_SPAWN_YAW_DEG = 45; // |-PI/4| in degrees (pose-diag convention)
+const wrapPi = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+async function expectShippedSpawnYaw(p: { hullYaw: number }, what: string) {
+  const yawDeg = Math.abs(((p.hullYaw * 180) / Math.PI) % 360);
+  expect(Math.abs(yawDeg - SHIPPED_SPAWN_YAW_DEG), `${what}: shipped spawn heading changed (yaw=${yawDeg.toFixed(1)}deg, expected ~${SHIPPED_SPAWN_YAW_DEG}deg = -PI/4 silhouette pose; update the direction-suite geometry deliberately if faa118b heading changes again)`).toBeLessThan(5);
+}
+/** Calibrate-turn to +Z (hullYaw ~pi) before a direction push: probe
+ *  which key raises yaw (smoke BUG-29 pattern), then continuous-hold
+ *  steer with live sign-flip recovery, settle-poll to <0.2 rad stable.
+ *  Returns the pre-push pose (possibly moved off exact spawn — the
+ *  push displacement is measured from THERE, walls near spawn are
+ *  recon via the calibration path itself; turning in place barely
+ *  translates). */
+async function calibrateTurnToPlusZ(page: Page) {
+  const poseOf = () => page.evaluate(() => {
+    const w = window as unknown as {
+      __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+    };
+    return w.__tank2tankPlayerPose?.() ?? null;
+  });
+  await expect.poll(async () => (await poseOf()) !== null, { timeout: 30_000 }).toBe(true);
+  let posKey = 'a';
+  {
+    let bestDy = 0;
+    for (const probeKey of ['a', 'd']) {
+      const b = await poseOf();
+      await page.keyboard.down(probeKey);
+      await page.waitForTimeout(700);
+      await page.keyboard.up(probeKey);
+      await page.waitForTimeout(400);
+      const a = await poseOf();
+      if (b && a) {
+        const dyaw = wrapPi(a.hullYaw - b.hullYaw);
+        if (Math.abs(dyaw) > Math.abs(bestDy)) {
+          bestDy = dyaw;
+          posKey = dyaw > 0 ? probeKey : probeKey === 'a' ? 'd' : 'a';
+        }
+      }
+    }
+  }
+  let negKey = posKey === 'a' ? 'd' : 'a';
+  const steer = async () => {
+    let heldKey: string | null = null;
+    let prevAbsErr = Infinity;
+    let growingReads = 0;
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      const cur = await poseOf();
+      if (!cur) break;
+      const err = wrapPi(Math.PI - cur.hullYaw);
+      if (Math.abs(err) < 0.15) break;
+      if (Math.abs(err) > prevAbsErr + 0.05) {
+        growingReads++;
+        if (growingReads >= 3) { [posKey, negKey] = [negKey, posKey]; growingReads = 0; }
+      } else growingReads = 0;
+      prevAbsErr = Math.abs(err);
+      const wantKey = err > 0 ? posKey : negKey;
+      if (heldKey !== wantKey) {
+        if (heldKey) await page.keyboard.up(heldKey);
+        await page.keyboard.down(wantKey);
+        heldKey = wantKey;
+      }
+      await page.waitForTimeout(250);
+    }
+    if (heldKey) await page.keyboard.up(heldKey);
+  };
+  await steer();
+  // Settle: residual yaw rate after keyup can drift ~0.35 rad; poll
+  // until in-band AND stable, re-steering on drift (arbitrary-heading
+  // proof pattern above).
+  let settled = false;
+  for (let attempt = 0; attempt < 4 && !settled; attempt++) {
+    let prevYaw = (await poseOf())?.hullYaw ?? 0;
+    let stableOut = 0;
+    const settleDeadline = Date.now() + 8_000;
+    while (Date.now() < settleDeadline) {
+      await page.waitForTimeout(500);
+      const cur = await poseOf();
+      if (!cur) break;
+      const errNow = Math.abs(wrapPi(Math.PI - cur.hullYaw));
+      const dyaw = Math.abs(wrapPi(cur.hullYaw - prevYaw));
+      prevYaw = cur.hullYaw;
+      if (errNow < 0.2 && dyaw < 0.02) { settled = true; break; }
+      if (errNow >= 0.35) break;
+      if (dyaw < 0.02 && ++stableOut >= 2) break;
+      if (dyaw >= 0.02) stableOut = 0;
+    }
+    if (!settled) await steer();
+  }
+  await expect.poll(async () => {
+    const cur = await poseOf();
+    return cur ? Math.abs(wrapPi(Math.PI - cur.hullYaw)) : Infinity;
+  }, { timeout: 15_000, intervals: [250, 500, 1000] }).toBeLessThan(0.25);
+}
+
 async function expectNonOverlappingHud(page: Page, width: number, height: number) {
   // Every visible HUD/stick box inside the viewport and pairwise disjoint
   // (scoreboard + hp-pill + hint included — the landscape radar used to
@@ -530,12 +641,13 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
 // SCREEN-RIGHT proof (#29953618, human-playtest direction): the
 // 390x844 test above proves stick-UP in the early window; stick-RIGHT
 // was only unit-pinned. Fresh page, spawn heading +Z (verified via
-// hullYaw = atan2(fwd.x,fwd.z) = pi): a hard right push must displace
+// hullYaw diag after calibrate-turn to +Z — see
+// expectShippedSpawnYaw/calibrateTurnToPlusZ above): a hard right push must displace
 // the tank majority along camera-right in 1.5s (tank-relative driving
 // +Z reads alongRight 0). Bound 0.3: the 135deg turn transient arcs
 // the chord (same probe lesson as stick-up; settled projection is
 // unit-pinned). Also the eyeballed 390x844 screenshot for this run.
-test('mobile 390x844 stick-right drives right-screen from +Z spawn', async ({ page }) => {
+test('mobile 390x844 stick-right drives right-screen from shipped spawn (calibrated +Z)', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
@@ -559,9 +671,10 @@ test('mobile 390x844 stick-right drives right-screen from +Z spawn', async ({ pa
   });
   // Wait for the pose diag (mounts after Suspense) BEFORE touching.
   await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+  const before0 = await poseOf();
+  await expectShippedSpawnYaw(before0.p!, 'stick-right');
+  await calibrateTurnToPlusZ(page);
   const before = await poseOf();
-  const yawDeg = Math.abs(((before.p!.hullYaw * 180) / Math.PI) % 360);
-  expect(Math.abs(yawDeg - 180), `stick-right assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
   await touch([{ id: 70, x: dcx, y: dcy }], 'touchStart');
   await touch([{ id: 70, x: dcx + 48, y: dcy }], 'touchMove');
   await page.waitForTimeout(1500);
@@ -584,7 +697,8 @@ test('mobile 390x844 stick-right drives right-screen from +Z spawn', async ({ pa
 // SCREEN-DOWN + SCREEN-LEFT proofs (#29953628): stick-up/right were
 // E2E-proven (#29953616-18) but down/left were unit-only — the one
 // axis pair a player hits backing out of a corridor or dodging left.
-// Fresh page, spawn heading +Z (hullYaw=pi diag, camera at 45 deg:
+// Fresh page, shipped -PI/4 spawn pinned then calibrate-turned
+// to +Z (hullYaw~pi diag, camera at 45 deg:
 // screenUp=[-0.707,-0.707], right=[0.707,-0.707]):
 //  - stick-DOWN must displace along -screenUp ([0.707,0.707]) within
 //    1.5s (alongDown/travel > 0.5). Tank-relative driving reads <= 0
@@ -601,7 +715,7 @@ for (const dir of [
   { name: 'down', dx: 0, dy: 48, axis: 'alongDown' as const, bound: 0.5 },
   { name: 'left', dx: -48, dy: 0, axis: 'alongLeft' as const, bound: 0.3 },
 ]) {
-  test(`mobile 390x844 stick-${dir.name} drives ${dir.name}-screen from +Z spawn`, async ({ page }) => {
+  test(`mobile 390x844 stick-${dir.name} drives ${dir.name}-screen from shipped spawn (calibrated +Z)`, async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
@@ -624,9 +738,10 @@ for (const dir of [
       return { p: w.__tank2tankPlayerPose?.() ?? null, off: w.__tank2tankCamera?.offset ?? null };
     });
     await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+    const before0 = await poseOf();
+    await expectShippedSpawnYaw(before0.p!, 'direction');
+    await calibrateTurnToPlusZ(page);
     const before = await poseOf();
-    const yawDeg = Math.abs(((before.p!.hullYaw * 180) / Math.PI) % 360);
-    expect(Math.abs(yawDeg - 180), `stick-${dir.name} assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
     await touch([{ id: 80, x: dcx, y: dcy }], 'touchStart');
     await touch([{ id: 80, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchMove');
     await page.waitForTimeout(1500);
@@ -666,7 +781,7 @@ for (const dir of [
 // +Z, turn -.707) drive down-left and read strongly negative along
 // [0,-1]; a flipped-x or flipped-y regression reads ~0 along it
 // (desired [-1,0] / [1,0]). Bound 0.5*travel, same 1.5s window.
-test('mobile 390x844 stick-up-right drives up-right-screen from +Z spawn', async ({ page }) => {
+test('mobile 390x844 stick-up-right drives up-right-screen from shipped spawn (calibrated +Z)', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
@@ -688,9 +803,10 @@ test('mobile 390x844 stick-up-right drives up-right-screen from +Z spawn', async
     return w.__tank2tankPlayerPose?.() ?? null;
   });
   await expect.poll(async () => (await poseOf()) !== null, { timeout: 30_000 }).toBe(true);
+  const before0 = await poseOf();
+  await expectShippedSpawnYaw(before0!, 'stick-diagonal');
+  await calibrateTurnToPlusZ(page);
   const before = await poseOf();
-  const yawDeg = Math.abs(((before!.hullYaw * 180) / Math.PI) % 360);
-  expect(Math.abs(yawDeg - 180), `stick-up-right assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
   // 48px diagonal push (34,34) — same throw length as the cardinals.
   await touch([{ id: 90, x: dcx, y: dcy }], 'touchStart');
   await touch([{ id: 90, x: dcx + 34, y: dcy - 34 }], 'touchMove');
@@ -712,13 +828,13 @@ test('mobile 390x844 stick-up-right drives up-right-screen from +Z spawn', async
 
 // Down-left is the antipode of the up-right proof above: a (-34,+34)px
 // push maps to desired ground dir -right-screenUp=[0,+1] (world +Z) —
-// the +Z spawn heading itself, so a correct screen-relative drive
+// the calibrated +Z heading itself, so a correct screen-relative drive
 // drives straight down-left on screen with ~zero hull turn. Legacy
 // tank-relative axes (throttle -.707 along +Z = reverse, turn -.707)
 // drive up-right and read strongly negative along [0,+1]; a flipped-x
 // or flipped-y regression reads ~0 along it (desired [1,0] / [-1,0]).
 // Bound 0.5*travel, same 1.5s window, fresh page (CDP touchEnd lesson).
-test('mobile 390x844 stick-down-left drives down-left-screen from +Z spawn', async ({ page }) => {
+test('mobile 390x844 stick-down-left drives down-left-screen from shipped spawn (calibrated +Z)', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
@@ -740,9 +856,10 @@ test('mobile 390x844 stick-down-left drives down-left-screen from +Z spawn', asy
     return w.__tank2tankPlayerPose?.() ?? null;
   });
   await expect.poll(async () => (await poseOf()) !== null, { timeout: 30_000 }).toBe(true);
+  const before0 = await poseOf();
+  await expectShippedSpawnYaw(before0!, 'stick-diagonal');
+  await calibrateTurnToPlusZ(page);
   const before = await poseOf();
-  const yawDeg = Math.abs(((before!.hullYaw * 180) / Math.PI) % 360);
-  expect(Math.abs(yawDeg - 180), `stick-down-left assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
   // 48px diagonal push (-34,+34) — same throw length as the cardinals.
   await touch([{ id: 91, x: dcx, y: dcy }], 'touchStart');
   await touch([{ id: 91, x: dcx - 34, y: dcy + 34 }], 'touchMove');
@@ -776,7 +893,7 @@ for (const dir of [
   { name: 'up-left', dx: -34, dy: -34, target: [-1, 0] as [number, number] },
   { name: 'down-right', dx: 34, dy: 34, target: [1, 0] as [number, number] },
 ]) {
-  test(`mobile 390x844 stick-${dir.name} drives ${dir.name}-screen from +Z spawn`, async ({ page }) => {
+  test(`mobile 390x844 stick-${dir.name} drives ${dir.name}-screen from shipped spawn (calibrated +Z)`, async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
@@ -798,9 +915,10 @@ for (const dir of [
       return w.__tank2tankPlayerPose?.() ?? null;
     });
     await expect.poll(async () => (await poseOf()) !== null, { timeout: 30_000 }).toBe(true);
+    const before0 = await poseOf();
+    await expectShippedSpawnYaw(before0!, 'direction-diagonal');
+    await calibrateTurnToPlusZ(page);
     const before = await poseOf();
-    const yawDeg = Math.abs(((before!.hullYaw * 180) / Math.PI) % 360);
-    expect(Math.abs(yawDeg - 180), `stick-${dir.name} assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
     await touch([{ id: 92, x: dcx, y: dcy }], 'touchStart');
     await touch([{ id: 92, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchMove');
     await page.waitForTimeout(1500);
@@ -1024,7 +1142,7 @@ for (const dir of [
   { name: 'up', dx: 0, dy: -48, bound: 0.5 },
   { name: 'right', dx: 48, dy: 0, bound: 0.3 },
 ]) {
-  test(`mobile 844x390 stick-${dir.name} drives ${dir.name}-screen from +Z spawn`, async ({ page }) => {
+  test(`mobile 844x390 stick-${dir.name} drives ${dir.name}-screen from shipped spawn (calibrated +Z)`, async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
@@ -1047,9 +1165,10 @@ for (const dir of [
       return { p: w.__tank2tankPlayerPose?.() ?? null, off: w.__tank2tankCamera?.offset ?? null };
     });
     await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+    const before0 = await poseOf();
+    await expectShippedSpawnYaw(before0.p!, 'direction');
+    await calibrateTurnToPlusZ(page);
     const before = await poseOf();
-    const yawDeg = Math.abs(((before.p!.hullYaw * 180) / Math.PI) % 360);
-    expect(Math.abs(yawDeg - 180), `landscape stick-${dir.name} assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
     await touch([{ id: 71, x: dcx, y: dcy }], 'touchStart');
     await touch([{ id: 71, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchMove');
     await page.waitForTimeout(1500);
@@ -1321,9 +1440,10 @@ test.describe('mobile 844x390 mid-screen floating sticks', () => {
       return { p: w.__tank2tankPlayerPose?.() ?? null, off: w.__tank2tankCamera?.offset ?? null };
     });
     await expect.poll(async () => (await poseOf()).p !== null, { timeout: 30_000 }).toBe(true);
+    const before0 = await poseOf();
+    await expectShippedSpawnYaw(before0.p!, 'direction');
+    await calibrateTurnToPlusZ(page);
     const before = await poseOf();
-    const yawDeg = Math.abs(((before.p!.hullYaw * 180) / Math.PI) % 360);
-    expect(Math.abs(yawDeg - 180), `landscape mid-screen assumes +Z spawn (yaw=${yawDeg.toFixed(1)}deg)`).toBeLessThan(5);
     // Mid-arena LEFT-half thumb (90,120): inside the old dead zone
     // (148px band top was y~242). Deflect straight up (-38px travel).
     await touch([{ id: 110, x: 90, y: 120 }], 'touchStart');
@@ -1619,7 +1739,7 @@ for (const cfg of [
 // ARBITRARY-HEADING proof (#29953655, human directive: "stick up =>
 // tank moves up-screen; stick right => right-screen, REGARDLESS of hull
 // heading"). Every screen-relative proof above starts at the +Z spawn
-// heading (hullYaw=pi) — the one heading where a double-rotation
+// heading (hullYaw=pi, calibrate-turned from the shipped -PI/4 spawn) — the one heading where a double-rotation
 // regression (QA BUG-29 class: world forward rotated by the hull
 // quaternion a SECOND time) degenerates to the correct heading and
 // hides. Turn the hull to yaw~pi/2 first (keyboard, smoke-spec

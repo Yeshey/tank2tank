@@ -290,8 +290,16 @@ export function GameScene({ playerName }: GameSceneProps) {
   const [sandboxEco, setSandboxEco] = useState<SandboxEconomy>({ points: 0, damageLevel: 0, heavyLevel: 0 });
   const sandboxEcoRef = useRef(sandboxEco);
   sandboxEcoRef.current = sandboxEco;
-  const [sandboxWallHp, setSandboxWallHp] = useState<Record<string, number>>(() =>
-    Object.fromEntries(sandboxWalls().map((w) => [w.id, w.hp])));
+  // QA @f36c850 BUG-QA-F36-2: hand-rolled map — Object.fromEntries is
+  // deleted on the Safari<16 surface this state initializer runs on
+  // BEFORE the netClient shim choke point (render-time throw killed
+  // the tree; canvas never mounted). Never call deleted APIs in
+  // render/initializers; the shim only covers post-start() legs.
+  const [sandboxWallHp, setSandboxWallHp] = useState<Record<string, number>>(() => {
+    const init: Record<string, number> = {};
+    for (const w of sandboxWalls()) init[w.id] = w.hp;
+    return init;
+  });
   const sandboxWallHpRef = useRef(sandboxWallHp);
   sandboxWallHpRef.current = sandboxWallHp;
   // Spawn-near-closest (#29953763 Lane 0 helpers, wired here): at join

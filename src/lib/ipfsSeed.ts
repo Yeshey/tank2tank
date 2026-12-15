@@ -1587,6 +1587,48 @@ export function installAbortSignalTimeoutShim(): boolean {
   }
 }
 
+/** RegExp lookbehind support probe (#29953722): Safari <16.4 throws at
+ *  `new RegExp('(?<!\\\\)\\/')` (the @helia/unixfs IPFS-path split,
+ *  compiled PER node inside `fs.ls`/`fs.cat`) and at the ip-validator
+ *  boundary pattern (libp2p chunk, compiled when a multiaddr with
+ *  includeBoundaries is validated). Engine SYNTAX cannot be shimmed
+ *  (see the #29953704 classification on installAbortSignalTimeoutShim),
+ *  so this predicate exists to (a) gate our own unixfs walk onto the
+ *  pure-blockstore fallback below — which stores + announces exactly
+ *  the blocks the walk would fetch, without ever compiling a
+ *  lookbehind — and (b) let diagnostics NAME the missing capability
+ *  instead of a raw SyntaxError. Probed by compiling the exact
+ *  upstream pattern; named-capture groups (Safari 11.1+) are NOT the
+ *  gap and are not probed. Never throws. */
+export function regExpLookbehindAvailable(): boolean {
+  try { new RegExp('(?<!\\\\)\\/'); return true; } catch { return false; }
+}
+
+/** Pure-blockstore DAG fetch for engines whose RegExp lacks lookbehind
+ *  (#29953722): fetch `cid` through the blockstore (which routes via
+ *  the same gateway/bitswap brokers the unixfs walk used) and drain
+ *  it; if the block is a UnixFS/DAG-PB node, recurse into the child
+ *  CIDs its links name. Blocks land in the store as a side effect —
+ *  exactly what Bitswap serving needs. NEVER throws: a fetch/decode
+ *  failure just means this node did not land. raw/codec-agnostic: any
+ *  block that does not decode as PB is a leaf. `getParsed` deps are
+ *  injected so unit tests drive this with fakes (no network, no
+ *  multiformats decode of real bytes beyond what the fake provides). */
+export async function fetchBlockDag(
+  helia: unknown,
+  cid: { toString(): string },
+  deps: {
+    getParsed: (helia: unknown, cid: { toString(): string }, signal: AbortSignal) => Promise<unknown>;
+    childCidsOf: (parsed: unknown) => { toString(): string }[];
+  },
+  signal: AbortSignal,
+): Promise<{ cid: { toString(): string }; children: { toString(): string }[] } | null> {
+  try {
+    const parsed = await deps.getParsed(helia, cid, signal);
+    return { cid, children: deps.childCidsOf(parsed) };
+  } catch { return null; }
+}
+
 export function timeoutSignal(timeoutMs: number): AbortSignal {
   if (abortSignalTimeoutAvailable()) return AbortSignal.timeout(timeoutMs);
   const controller = new AbortController();
@@ -2113,7 +2155,31 @@ export async function seedCurrentPage(
     };
     const root = CID.parse(cidStr);
     stats.cid = cidStr;
-    const fs = unixfs(h as never);
+    // #29953722: @helia/unixfs compiles a LOOKBEHIND regex per fs.ls/cat
+    // call (path split) — Safari <16.4 throws SyntaxError before any
+    // block moves, so seeding was silently dead there (per-node catch).
+    // Engines without lookbehind take the pure-blockstore DAG fetch
+    // below (fetchBlockDag) which never compiles that pattern; the
+    // unixfs import ... (which is static-imported by Helia itself in
+    // the main chunk anyway) is skipped entirely on that path.
+    const useBlockDagWalk = !regExpLookbehindAvailable();
+    const fs = useBlockDagWalk ? null : unixfs(h as never);
+    const blockstore = h as unknown as {
+      get?(cid: unknown, options?: { signal?: AbortSignal }): Promise<AsyncIterable<Uint8Array>>;
+    };
+    const drainBlock = async (cid: InstanceType<typeof CID>): Promise<Uint8Array[]> => {
+      if (typeof blockstore.get !== 'function') throw new Error('blockstore.get unavailable');
+      const chunks: Uint8Array[] = [];
+      const got = await blockstore.get(cid, { signal: timeoutSignal(PER_NODE_TIMEOUT_MS) });
+      for await (const chunk of got) chunks.push(chunk);
+      return chunks;
+    };
+    const concatBytes = (parts: Uint8Array[]): Uint8Array => {
+      let len = 0; for (const p of parts) len += p.length;
+      const out = new Uint8Array(len); let off = 0;
+      for (const p of parts) { out.set(p, off); off += p.length; }
+      return out;
+    };
 
     console.info('[ipfsSeed] walk start', cidStr);
     const deadlineMs = opts.deadlineMs ?? DEFAULT_WALK_DEADLINE_MS;
@@ -2153,8 +2219,35 @@ export async function seedCurrentPage(
       const children: InstanceType<typeof CID>[] = [];
       let lsYielded = false;
       let lsFailed = false;
+      if (useBlockDagWalk) {
+        // #29953722 fallback: fetch via the blockstore only — no
+        // unixfs, no lookbehind compile. A dag-pb block (codec 0x70)
+        // recurses into its links; anything else is a landed leaf.
+        // Same queue/deadline/landed accounting as the unixfs walk.
+        const got = await fetchBlockDag(h, cid, {
+          getParsed: async (_helia, c) => {
+            const bytes = concatBytes(await drainBlock(c as InstanceType<typeof CID>));
+            if ((c as InstanceType<typeof CID>).code !== 0x70) return null;
+            const { decode } = await import('@ipld/dag-pb');
+            return decode(bytes);
+          },
+          childCidsOf: (parsed) => {
+            const links = (parsed as { Links?: Array<{ Hash?: { toString(): string } }> } | null)?.Links;
+            return (links ?? []).map((l) => l.Hash).filter((x): x is { toString(): string } => !!x);
+          },
+        }, timeoutSignal(PER_NODE_TIMEOUT_MS));
+        if (got) {
+          markLanded(cid);
+          for (const c of got.children as InstanceType<typeof CID>[]) {
+            if (seen.has(c.toString())) continue;
+            queue.push({ cid: c, depth: depth + 1 });
+          }
+          wake();
+        }
+        return;
+      }
       try {
-        for await (const entry of fs.ls(cid, { signal: timeoutSignal(PER_NODE_TIMEOUT_MS) })) {
+        for await (const entry of fs!.ls(cid, { signal: timeoutSignal(PER_NODE_TIMEOUT_MS) })) {
           lsYielded = true;
           if (entry.cid.toString() !== cid.toString()) children.push(entry.cid);
         }
@@ -2169,7 +2262,7 @@ export async function seedCurrentPage(
         wake();
       } else if (lsYielded || lsFailed) {
         try {
-          for await (const chunk of fs.cat(cid, { signal: timeoutSignal(PER_NODE_TIMEOUT_MS) })) { void chunk; }
+          for await (const chunk of fs!.cat(cid, { signal: timeoutSignal(PER_NODE_TIMEOUT_MS) })) { void chunk; }
           markLanded(cid);
         } catch { /* node did not land (odd node / fetch failed): never counted, never announced */ }
       }

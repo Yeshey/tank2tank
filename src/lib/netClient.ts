@@ -567,7 +567,8 @@ export function claimFireSeq(tracker: FireSeqTracker, peerId: string, seq: numbe
 }
 
 
-const transportLabel = (remoteAddrs: readonly { toString(): string }[]): string[] => {
+/** Exported for tests (BUG-36 classification pins). Behaviour unchanged. */
+export const transportLabel = (remoteAddrs: readonly { toString(): string }[]): string[] => {
   const labels = new Set<string>();
   for (const ma of remoteAddrs) {
     const s = ma.toString();
@@ -582,6 +583,28 @@ const transportLabel = (remoteAddrs: readonly { toString(): string }[]): string[
   }
   return [...labels];
 };
+
+/**
+ * BUG-36 (#29953677): is this p2p-status transports field an HTTPS-origin
+ * SECURE-transport online? The real contract (BUG-1/#6) is "HTTPS pages
+ * come online on a secure transport — never the Mixed-Content-blocked
+ * plain ws://". WebTransport was the first secure transport tried, but
+ * :8453 WSS (Tailscale Serve, auto-renewing certs) is an equally secure
+ * fallback by design (BUG-21 restore). Live probe 2026-12-15: WT dials to
+ * skyloft udp/4001 fail `QUIC_TLS_CERTIFICATE_UNKNOWN`/`Opening handshake
+ * failed` on BOTH ip4+ip6 for every hash combination (host-side UDP/4001
+ * inbound dead — Kubo advertises WT but no QUIC server answers), while WSS
+ * carries the peer online in ~3s. Requiring the literal `webtransport`
+ * label therefore failed a working mesh. This predicate accepts either
+ * secure transport and rejects bare `ws` (would be Mixed-Content dead on
+ * https anyway) and `circuit-relay` alone (no underlay proven).
+ * Pure + unit-pinned; the prod-kubo HTTPS leg also records a wtHealth
+ * trace so a host WT outage stays visible, not silently WSS-masked.
+ */
+export function httpsOnlineTransport(transportsField: string): boolean {
+  const labels = transportsField.split(',').map((s) => s.trim()).filter(Boolean);
+  return labels.includes('webtransport') || labels.includes('wss');
+}
 
 /**
  * Build the direct-WebRTC upgrade dial addr through a relay:

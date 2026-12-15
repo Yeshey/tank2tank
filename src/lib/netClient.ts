@@ -374,11 +374,57 @@ async function probeDynamicBootstrap(timeoutMs: number): Promise<string[]> {
   } catch { return []; }
 }
 
+/** Lane-0 #29953732 (Safari-chain discovery leg): dynamic-bootstrap
+ *  HARD deadline. `start()` awaits `fetchDynamicBootstrap()` BEFORE
+ *  `createLibp2p`, and the probe's only bound was the fetch
+ *  AbortSignal — a fetch/`res.json()` that ignores its signal (wedged
+ *  stack behind a slow gateway on a WT-less Safari) never settles:
+ *  the session cache stays a pending promise forever, `start()` never
+ *  reaches node creation, the tab sits at CONNECTING with zero
+ *  console errors — the same silent half-dead class as the walk
+ *  (#29953725), mount/stop/start (#29953724/27/29) and dial
+ *  (#29953731) legs, now on the discovery path. The probe races a
+ *  hard deadline (healthy timeoutMs + grace): in-time results and
+ *  rejections behave exactly as before (resolve the list / `[]`);
+ *  past the deadline we warn and resolve `[]` so boot proceeds on
+ *  the pinned `DEFAULT_BOOTSTRAP` fallback (`:8453` WSS carries
+ *  WT-less browsers) and the session cache settles `[]` like any
+ *  failed probe (the throttled refresh re-probes later). Grace
+ *  2.5s: a slow-but-alive 2.5s-signal probe is never abandoned
+ *  before its own signal fires. Pure race, unit-tested injected. */
+export const DYNAMIC_BOOTSTRAP_HARD_GRACE_MS = 2500;
+export async function withDynamicBootstrapDeadline(
+  probe: () => Promise<string[]>,
+  timeoutMs = 2500,
+  hardDeadlineMs: number = timeoutMs + Math.min(DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, Math.max(timeoutMs, 0)),
+): Promise<string[]> {
+  const fallbackBudget = timeoutMs + Math.min(DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, Math.max(timeoutMs, 0));
+  const budget = Number.isFinite(hardDeadlineMs) && hardDeadlineMs > 0
+    ? hardDeadlineMs
+    : fallbackBudget;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(probe),
+      new Promise<string[]>((resolve) => {
+        timer = setTimeout(() => {
+          console.warn(`[netClient] dynamic bootstrap probe hard deadline exceeded after ${budget}ms — falling back to defaults`);
+          resolve([]);
+        }, budget);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } catch { return []; }
+  finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export async function fetchDynamicBootstrap(timeoutMs = 2500): Promise<string[]> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return [];
   if (!dynamicBootstrapCache) {
     dynamicBootstrapLastProbeMs = Date.now();
-    dynamicBootstrapCache = probeDynamicBootstrap(timeoutMs);
+    dynamicBootstrapCache = withDynamicBootstrapDeadline(() => probeDynamicBootstrap(timeoutMs), timeoutMs);
   }
   return dynamicBootstrapCache;
 }
@@ -406,7 +452,7 @@ export function lastDynamicBootstrapProbeMs(): number | null {
 export async function refreshDynamicBootstrap(timeoutMs = 2500): Promise<string[]> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return [];
   dynamicBootstrapLastProbeMs = Date.now();
-  dynamicBootstrapCache = probeDynamicBootstrap(timeoutMs);
+  dynamicBootstrapCache = withDynamicBootstrapDeadline(() => probeDynamicBootstrap(timeoutMs), timeoutMs);
   return dynamicBootstrapCache;
 }
 

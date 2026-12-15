@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -1407,6 +1407,38 @@ describe('fetchDynamicBootstrap (BUG-13: single same-origin probe, session-cache
     stubWindow('https://127.0.0.1:9/');
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
     await expect(fetchDynamicBootstrap()).resolves.toEqual([]);
+  });
+
+  // #29953732 (discovery leg): start() awaits fetchDynamicBootstrap
+  // BEFORE createLibp2p and the probe's only bound was the fetch
+  // AbortSignal — a signal-ignoring fetch/res.json() strands boot at
+  // CONNECTING forever (session cache stays pending, no node). The
+  // probe now races a hard deadline (healthy timeout + grace):
+  // in-time results pass through, expiry resolves [] so boot proceeds
+  // on DEFAULT_BOOTSTRAP (:8453 WSS), and the wired sites are pinned.
+  it('withDynamicBootstrapDeadline: in-time passes, hung probe bounds to [] (#29953732)', async () => {
+    await expect(withDynamicBootstrapDeadline(async () => ['/wss'], 1000)).resolves.toEqual(['/wss']);
+    const t0 = Date.now();
+    await expect(withDynamicBootstrapDeadline(() => new Promise<string[]>(() => undefined), 2500, 40))
+      .resolves.toEqual([]);
+    expect(Date.now() - t0).toBeLessThan(2000); // bounded, not stranded
+    expect(DYNAMIC_BOOTSTRAP_HARD_GRACE_MS).toBeGreaterThan(0);
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src.split('dynamicBootstrapCache = withDynamicBootstrapDeadline(() => probeDynamicBootstrap(timeoutMs), timeoutMs)').length - 1).toBe(2); // fetch + refresh sites
+    expect(src).toContain('dynamic bootstrap probe hard deadline exceeded after');
+  });
+
+  it('a signal-ignoring fetch (hung res.json) resolves [] and caches [] (#29953732)', async () => {
+    stubWindow('https://127.0.0.1:9/');
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: () => new Promise(() => undefined), // ignores abort signal forever
+    })));
+    const t0 = Date.now();
+    await expect(fetchDynamicBootstrap(40)).resolves.toEqual([]);
+    expect(Date.now() - t0).toBeLessThan(2000); // boot not stranded
+    // Session cache settled [] like any failed probe — no re-probe storm.
+    await expect(fetchDynamicBootstrap(40)).resolves.toEqual([]);
   });
 });
 

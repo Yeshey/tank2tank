@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installBitswapServedCounter, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, pageCidFromLocation, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayFindLastAvailable, arrayToSortedAvailable, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, pageCidFromLocation, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -697,5 +697,78 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(typeof proto.throwIfAborted).toBe('function');
       expect(typeof holder.withResolvers).toBe('function');
     } finally { proto.throwIfAborted = origThrow; holder.withResolvers = origWR; }
+  });
+
+  // #29953698: Array trio the bundle calls natively (findLast ×11 in
+  // multiaddr getComponents parses, toSorted ×1 in Helia fallback-router
+  // shuffle) — absent on WebKit that also lacks .timeout.
+  it('installArrayFindLastShim: reverse scan + index + holes/thisArg; idempotent; no-op when native', () => {
+    const proto = Array.prototype as unknown as { findLast?: unknown; findLastIndex?: unknown };
+    const origFL = proto.findLast;
+    const origFLI = proto.findLastIndex;
+    expect(installArrayFindLastShim()).toBe(true);
+    expect(proto.findLast).toBe(origFL);
+    expect(proto.findLastIndex).toBe(origFLI);
+    proto.findLast = undefined;
+    proto.findLastIndex = undefined;
+    try {
+      expect(arrayFindLastAvailable()).toBe(false);
+      expect(installArrayFindLastShim()).toBe(true);
+      expect(arrayFindLastAvailable()).toBe(true);
+      const fl = proto.findLast as (this: readonly number[], p: (v: number) => unknown) => number | undefined;
+      const fli = proto.findLastIndex as (this: readonly number[], p: (v: number) => unknown) => number;
+      const arr = [1, 2, 3, 4];
+      expect(fl.call(arr, (v: number) => v % 2 === 0)).toBe(4);
+      expect(fl.call(arr, (v: number) => v > 9)).toBeUndefined();
+      expect(fli.call(arr, (v: number) => v % 2 === 0)).toBe(3);
+      expect(fli.call(arr, (v: number) => v > 9)).toBe(-1);
+      // Holes skipped (spec): sparse index 1 must not match.
+      const sparse: number[] = [1]; sparse[2] = 3; // index 1 is a hole
+      expect(fli.call(sparse, (v: number) => v === 2)).toBe(-1);
+      expect(fl.call(sparse, (v: number) => v === 3)).toBe(3);
+      const installed = proto.findLast;
+      expect(installArrayFindLastShim()).toBe(true);
+      expect(proto.findLast).toBe(installed);
+    } finally { proto.findLast = origFL; proto.findLastIndex = origFLI; }
+  });
+
+  it('installArrayToSortedShim: copy-sorts, never mutates, default comparator; idempotent; no-op when native', () => {
+    const proto = Array.prototype as unknown as { toSorted?: unknown };
+    const orig = proto.toSorted;
+    expect(installArrayToSortedShim()).toBe(true);
+    expect(proto.toSorted).toBe(orig);
+    proto.toSorted = undefined;
+    try {
+      expect(arrayToSortedAvailable()).toBe(false);
+      expect(installArrayToSortedShim()).toBe(true);
+      expect(arrayToSortedAvailable()).toBe(true);
+      const tsN = proto.toSorted as (this: readonly number[], c?: (a: number, b: number) => number) => number[];
+      const tsS = proto.toSorted as (this: readonly string[], c?: (a: string, b: string) => number) => string[];
+      const src = [3, 1, 2];
+      expect(tsN.call(src, (a: number, b: number) => a - b)).toEqual([1, 2, 3]);
+      expect(src).toEqual([3, 1, 2]); // original untouched
+      expect(tsS.call(['b', 'a', 'c'])).toEqual(['a', 'b', 'c']);
+      expect(tsN.call([10, 9, 2])).toEqual([10, 2, 9]); // String() default: '10'<'2'<'9'
+      const installed = proto.toSorted;
+      expect(installArrayToSortedShim()).toBe(true);
+      expect(proto.toSorted).toBe(installed);
+    } finally { proto.toSorted = orig; }
+  });
+
+  it('installAbortSignalTimeoutShim also installs findLast/toSorted (one choke point, #29953698)', () => {
+    const proto = Array.prototype as unknown as { findLast?: unknown; findLastIndex?: unknown; toSorted?: unknown };
+    const origFL = proto.findLast;
+    const origFLI = proto.findLastIndex;
+    const origTS = proto.toSorted;
+    proto.findLast = undefined;
+    proto.findLastIndex = undefined;
+    proto.toSorted = undefined;
+    try {
+      expect(arrayFindLastAvailable()).toBe(false);
+      expect(arrayToSortedAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(arrayFindLastAvailable()).toBe(true);
+      expect(arrayToSortedAvailable()).toBe(true);
+    } finally { proto.findLast = origFL; proto.findLastIndex = origFLI; proto.toSorted = origTS; }
   });
 });

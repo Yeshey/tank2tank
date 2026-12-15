@@ -139,7 +139,7 @@ import {
   WHEEL_BOLT_THICKNESS,
   WHEEL_BOLT_OFFSET,
   WHEEL_RADIUS,
-  WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS_FACTOR, WHEEL_CORNER_SPIN_PER_SPEED, TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_PANEL_RADIUS, wheelSpinPerSpeedForIndex, wheelRadiusForIndex, WHEEL_CORNER_HUB_RADIUS,
+  WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS_FACTOR, WHEEL_CORNER_SPIN_PER_SPEED, TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_PANEL_RADIUS, wheelSpinPerSpeedForIndex, wheelRadiusForIndex, WHEEL_CORNER_HUB_RADIUS, WHEEL_CORNER_BOLT_OFFSET,
   WHEEL_THICKNESS,
   WHEEL_X_OFFSET,
   TREAD_HEIGHT,
@@ -1838,8 +1838,14 @@ describe('road wheels legible at overview zoom (QA P3 @0c27431)', () => {
   it('pale wheel discs contrast strongly against the charcoal tread slab', () => {
     // Reference: pale discs + dark hub on charcoal. The old #454b54 wheel
     // on #2b2f36 tread read as a solid slab — keep a wide luminance gap.
-    expect(luminance(WHEEL_COLOR) - luminance(TREAD_COLOR)).toBeGreaterThan(0.4);
-    expect(luminance(WHEEL_COLOR) - luminance(WHEEL_HUB_COLOR)).toBeGreaterThan(0.4);
+    // #29953755: near-white #e8ecf0 (lum ~0.92) merged into a white strip
+    // at spawn zoom (QA @9e8ec89); mid-grey #9aa3ab (lum 0.634) keeps a
+    // >0.35 gap to tread/hub AND reads as discrete grey discs like ref.
+    expect(WHEEL_COLOR).toBe('#9aa3ab'); // #29953755 mid-grey ref discs (was '#e8ecf0' white-strip merge, QA @9e8ec89)
+    expect(WHEEL_BOLT_OFFSET).toBeCloseTo(WHEEL_RADIUS * 0.72, 12); // #29953755 (was 0.68)
+    expect(WHEEL_CORNER_BOLT_OFFSET).toBeCloseTo(WHEEL_CORNER_RADIUS * 0.72, 12); // #29953755 (was 0.68)
+    expect(luminance(WHEEL_COLOR) - luminance(TREAD_COLOR)).toBeGreaterThan(0.3); // LINEAR lum (THREE.Color): mid-grey 0.360-0.028=0.332 (was >0.4 near-white)
+    expect(luminance(WHEEL_COLOR) - luminance(WHEEL_HUB_COLOR)).toBeGreaterThan(0.28); // LINEAR: 0.360-0.050=0.310
   });
   it('hub is a smaller cap protruding past the wheel face', () => {
     expect(WHEEL_HUB_RADIUS).toBeGreaterThan(0);
@@ -2828,8 +2834,8 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(Math.abs(wheelTrackAngleStep(0, 3.2, 0.5, 0) - 3.2 * 0.5 / WHEEL_CORNER_RADIUS)).toBeLessThan(1e-12);
     expect(Math.abs(wheelTrackAngleStep(0, 3.2, 0.5, 2) - 3.2 * 0.5 / WHEEL_RADIUS)).toBeLessThan(1e-12);
     expect(wheelTrackAngleStep(1, 3.2, 0)).toBe(1); // zero-dt holds (legacy contract)
-    expect(WHEEL_HUB_RADIUS).toBeCloseTo(WHEEL_RADIUS * 0.38, 12); // #29953689 (was 0.45)
-    expect(WHEEL_CORNER_HUB_RADIUS).toBeCloseTo(WHEEL_CORNER_RADIUS * 0.38, 12);
+    expect(WHEEL_HUB_RADIUS).toBeCloseTo(WHEEL_RADIUS * 0.46, 12); // #29953755 (was 0.38 #29953689)
+    expect(WHEEL_CORNER_HUB_RADIUS).toBeCloseTo(WHEEL_CORNER_RADIUS * 0.46, 12); // #29953755 (was 0.38)
     expect(WHEEL_PITCH - WHEEL_RADIUS * 2).toBeGreaterThanOrEqual(0.04); // charcoal gap between middles
     // loop dims derive from corner radius + band (no restated pod literals)
     expect(TREAD_HEIGHT).toBeCloseTo(2 * (WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH), 12);
@@ -2904,7 +2910,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(WHEEL_BOLT_RADIUS).toBe(0.05); // #29953744 scaled for r0.20 middles (hub 0.076+0.05<offset 0.136); was 0.045 #29953741
     expect(WHEEL_BOLT_THICKNESS).toBeGreaterThan(0);
     const lum = (hex: string): number => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
-    expect(lum(WHEEL_COLOR) - lum(WHEEL_BOLT_COLOR)).toBeGreaterThan(0.4); // dark dot on pale disc
+    expect(lum(WHEEL_COLOR) - lum(WHEEL_BOLT_COLOR)).toBeGreaterThan(0.28); // #29953755 LINEAR: 0.332 (was >0.4 near-white)
     const tm3 = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
     for (const n of ['WHEEL_BOLT_COLOR', 'WHEEL_BOLT_RADIUS', 'WHEEL_BOLT_THICKNESS', 'WHEEL_BOLT_OFFSET']) expect(tm3, `TankModel must consume ${n}`).toContain(n);
     expect(tm3).toContain('geos.bolt'); // dot mesh present in the spin group

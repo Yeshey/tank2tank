@@ -234,9 +234,9 @@ export const TREAD_CENTER_INSET = 0.04; // tread/wheel centre sits this far in f
  *  against the live TankModel source. */
 export const WHEEL_OR_HUB_CASTS_SHADOW = false;
 export const TREAD_COLOR = '#2b2f36';
-export const WHEEL_COLOR = '#e8ecf0';
+export const WHEEL_COLOR = '#9aa3ab'; // #29953755 Lane 1 QA @9e8ec89 BUG-QA-9E8-2: ref road wheels are MID-GREY discs (grey rim + dark hub), but #e8ecf0 near-white discs on the charcoal panel merge at spawn zoom into one white strip ('pale side panels / equal discs', latest-9e8ec89 crop) — middles vs corners inseparable. Mid-grey keeps >0.35 lum gap to BOTH tread (#2b2f36) and hub while reading as discrete discs. Was '#e8ecf0' (#29953689). Visual only.
 export const WHEEL_HUB_COLOR = '#3a4048';
-export const WHEEL_HUB_RADIUS = WHEEL_RADIUS * 0.38; // smaller cap: more pale rim ring shows between hub and rim (#29953689; was 0.45)
+export const WHEEL_HUB_RADIUS = WHEEL_RADIUS * 0.46; // #29953755: hub 0.38r->0.46r (hub 0.0966 + bolt 0.05 = 0.1466 < offset 0.1512 strict pin holds; rim side 0.2012 < 0.21). Was 0.38 (#29953689 smaller-cap step that read as tiny dots).
 export const WHEEL_HUB_PROTRUSION = 0.06; // hub cap stands this proud of the wheel disc face (#29953689; was 0.04)
 export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION;
 // One dark bolt dot on each pale disc face, off-centre inside the hub
@@ -256,13 +256,13 @@ export const WHEEL_BOLT_SEGMENTS = 10;
  *  test so the dot can never hide under the hub or fall off the disc.
  *  Corner wheels get a PROPORTIONAL bolt (factor below) so the dot
  *  scales with the disc instead of hugging the big hub. */
-export const WHEEL_BOLT_OFFSET = WHEEL_RADIUS * 0.68;
+export const WHEEL_BOLT_OFFSET = WHEEL_RADIUS * 0.72; // #29953755: 0.68->0.72 clears the 0.46r hub (offset 0.1512 > hub 0.0966 + bolt 0.05 = 0.1466; +bolt 0.2012 < rim 0.21). Was 0.68.
 /** Corner-wheel cousins (#29953728): hub/bolt scale with the corner disc
  *  radius so the tall end wheels carry the same pale-rim / dark-hub /
  *  orbiting-bolt read as the middles. Hub thickness matches the middles
  *  (same proud poke past the band face; WHEEL_THICKNESS field above). */
-export const WHEEL_CORNER_HUB_RADIUS = WHEEL_CORNER_RADIUS * 0.38;
-export const WHEEL_CORNER_BOLT_OFFSET = WHEEL_CORNER_RADIUS * 0.68;
+export const WHEEL_CORNER_HUB_RADIUS = WHEEL_CORNER_RADIUS * 0.46; // #29953755 scales with the 0.46r hub step. Was 0.38.
+export const WHEEL_CORNER_BOLT_OFFSET = WHEEL_CORNER_RADIUS * 0.72; // #29953755 scales with the 0.72r bolt-offset step. Was 0.68.
 /** Backing panel inside the loop (#29953728): a thin solid stadium at
  *  inset radius (cornerR − 0.02) filling the band's interior behind the
  *  wheels, so gaps between discs read deep charcoal like the reference

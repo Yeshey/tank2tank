@@ -128,6 +128,73 @@ export function installPromiseWithResolversShim(): boolean {
   }
 }
 
+/** `AggregateError` is absent before Safari 14 (shipped Chrome 85 /
+ *  Firefox 79 / Safari 14 — caniuse/MDN). The built bundle needs the
+ *  GLOBAL itself, not just as Promise.any's rejection class: it
+ *  EXTENDS it at module load (`class GetFailedError extends
+ *  AggregateError`, `class LoadBlockFailedError extends
+ *  AggregateError` in the ipfs-http clients + `class
+ *  DNSQueryFailedError extends AggregateError` in vendor-libp2p —
+ *  verified in dist at HEAD `fb9bf25`), constructs it unguarded ×2
+ *  (`new AggregateError(errors, '…fetch raw block…')`, `new
+ *  AggregateError(h, 'All multiaddr dials failed')`), and reads it
+ *  via `instanceof AggregateError` ×2. On a pre-14 WebKit the bare
+ *  identifier throws `ReferenceError: Can't find variable:
+ *  AggregateError` while the vendor-libp2p module graph EVALUATES —
+ *  before any start()-time shim can run — so the app never paints
+ *  at all on that surface. TWO install points therefore exist: the
+ *  classic inline script in `index.html` (runs before the module
+ *  graph, #29953711) and the pre-createLibp2p choke point in
+ *  `installAbortSignalTimeoutShim` (covers any path that reached
+ *  start() — e.g. a future lazy chunk). Semantics mirror the spec
+ *  (probed on Node 24, #29953711): the ctor iterates `errors` (a
+ *  string spreads chars; a non-iterable THROWS TypeError — incl.
+ *  the no-arg call), `message` defaults to `''`, options.cause
+ *  installs an own `cause` only when present, `errors` is an own
+ *  non-enumerable writable+configurable prop, `prototype.name` is
+ *  `'AggregateError'`, the ctor's proto is `Error` and its
+ *  `length` is 2 (padded on the installed fn — the declared 3rd `options` param would report 3). No-op where native (every default browser today). */
+export function aggregateErrorAvailable(): boolean {
+  return typeof (globalThis as { AggregateError?: unknown }).AggregateError === 'function';
+}
+
+export function installAggregateErrorShim(): boolean {
+  if (aggregateErrorAvailable()) return true;
+  try {
+    const shim = function AggregateErrorShim(this: unknown, errors: Iterable<unknown>, message?: string, options?: { cause?: unknown }): Error & { errors: unknown[] } {
+      if (errors === null || errors === undefined || typeof (errors as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== 'function') {
+        throw new TypeError('AggregateError: errors is not iterable');
+      }
+      const self = this instanceof AggregateErrorShim ? this : Object.create(AggregateErrorShim.prototype);
+      // NOTE: `Error.call(self, message)` does NOT initialise
+      // `self` (native Error ignores non-new calls) — probed
+      // #29953711. Install the message explicitly, non-enumerable
+      // like native ('' when omitted/undefined).
+      Object.defineProperty(self, 'message', { value: message === undefined ? '' : String(message), writable: true, enumerable: false, configurable: true });
+      Object.defineProperty(self, 'errors', { value: [...errors], writable: true, enumerable: false, configurable: true });
+      if (options !== null && options !== undefined && 'cause' in Object(options)) {
+        Object.defineProperty(self, 'cause', { value: (options as { cause?: unknown }).cause, writable: true, enumerable: false, configurable: true });
+      }
+      return self as Error & { errors: unknown[] };
+    } as unknown as new (errors: Iterable<unknown>, message?: string, options?: { cause?: unknown }) => Error & { errors: unknown[] };
+    // Native ctor length is 2 (errors, message); the declared
+    // `options` param would report 3 — pad to the spec value
+    // (configurable on functions). Probed Node 24 #29953711.
+    Object.defineProperty(shim, 'length', { value: 2, configurable: true });
+    // Native shape (probed Node 24): ctor proto is Error, prototype
+    // descends from Error.prototype with a writable `name`.
+    Object.setPrototypeOf(shim, Error);
+    const proto = Object.create(Error.prototype) as { name?: string };
+    Object.defineProperty(proto, 'name', { value: 'AggregateError', writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(proto, 'constructor', { value: shim, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(shim, 'prototype', { value: proto, writable: false, enumerable: false, configurable: false });
+    Object.defineProperty(globalThis, 'AggregateError', { value: shim, configurable: true, writable: true });
+    return aggregateErrorAvailable();
+  } catch {
+    return false;
+  }
+}
+
 /** `Promise.any` is absent before Safari 14 (shipped Chrome 85 /
  *  Firefox 79 / Safari 14 — caniuse/MDN). The built bundle calls it
  *  ×4 unconditionally (verified in dist: Helia fallback-router
@@ -151,20 +218,12 @@ export function promiseAnyAvailable(): boolean {
 export function installPromiseAnyShim(): boolean {
   if (typeof Promise === 'undefined') return false;
   if (promiseAnyAvailable()) return true;
-  const g = globalThis as { AggregateError?: new (errors: unknown[], message?: string) => Error };
-  if (typeof g.AggregateError !== 'function') {
-    try {
-      const AggregateErrorShim = class extends Error {
-        errors: unknown[];
-        constructor(errors: unknown[], message = 'All promises were rejected') {
-          super(message);
-          this.name = 'AggregateError';
-          this.errors = errors;
-        }
-      };
-      Object.defineProperty(g, 'AggregateError', { value: AggregateErrorShim, configurable: true, writable: true });
-    } catch { return false; }
-  }
+  // #29953711: the rejection class itself is now the standalone
+  // spec-faithful `installAggregateErrorShim` below (the old inline
+  // class defaulted its message to 'All promises were rejected',
+  // which leaked into every direct `new AggregateError(h, msg)` the
+  // bundle throws once the class global exists).
+  if (!installAggregateErrorShim()) return false;
   try {
     if (typeof (Promise as { any?: unknown }).any !== 'function') {
       const Agg = (globalThis as unknown as { AggregateError: new (errors: unknown[], message?: string) => Error }).AggregateError;
@@ -1251,6 +1310,11 @@ export function installAbortSignalTimeoutShim(): boolean {
   // #29953702: Promise.any ×4 + AggregateError ×10 + unguarded
   // `new BroadcastChannel` ×2 (peer-store lock), absent before
   // Safari 14 / 15.4 — below the <16 surface floor.
+  // #29953711: the AggregateError global is ALSO installed by the
+  // classic inline script in index.html, because the bundle
+  // EXTENDS it at module load — this choke-point call stays as
+  // the belt for any path that first reaches start().
+  installAggregateErrorShim();
   installPromiseAnyShim();
   // #29953710: the Promise.any siblings the #29953702 audit missed —
   // `Promise.allSettled` ×2 (Safari 13.0 gap, bootstrap-dial fan-out)

@@ -5,6 +5,42 @@
     <link rel="icon" type="image/svg+xml" href="./vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Tank2Tank — P2P Infinite Maze Arena</title>
+    <!-- #29953711: AggregateError is EXTENDED at module load by the
+      bundle (`class GetFailedError extends AggregateError` in the
+      ipfs-http clients + vendor-libp2p DNS errors), so on a pre-
+      Safari-14 WebKit the vendor chunk throws ReferenceError while
+      EVALUATING — before any start()-time shim can run and before
+      the app paints. This classic (non-module) script runs first,
+      synchronously, and installs the global only when absent;
+      no-op on every default browser (AggregateError is native
+      since Safari 14 / Chrome 85 / Firefox 79). Spec-faithful:
+      errors iterable (string spreads chars; non-iterable throws
+      TypeError, incl. the no-arg call), message defaults to '',
+      options.cause installs an own cause only when present,
+      `errors` own non-enumerable writable+configurable,
+      prototype.name 'AggregateError', ctor proto Error, length 2.
+      Kept manually in sync with installAggregateErrorShim in
+      src/lib/ipfsSeed.ts (the choke-point belt) — the ipfsSeed
+      unit suite pins both copies. -->
+    <script>
+      if (typeof globalThis.AggregateError !== 'function') {
+        var AggregateErrorShim = function (errors, message, options) {
+          if (errors == null || typeof errors[Symbol.iterator] !== 'function') throw new TypeError('AggregateError: errors is not iterable');
+          var self = this instanceof AggregateErrorShim ? this : Object.create(AggregateErrorShim.prototype);
+          Object.defineProperty(self, 'message', { value: message === undefined ? '' : String(message), writable: true, enumerable: false, configurable: true });
+          Object.defineProperty(self, 'errors', { value: Array.from(errors), writable: true, enumerable: false, configurable: true });
+          if (options != null && 'cause' in Object(options)) Object.defineProperty(self, 'cause', { value: options.cause, writable: true, enumerable: false, configurable: true });
+          return self;
+        };
+        Object.setPrototypeOf(AggregateErrorShim, Error);
+        var proto = Object.create(Error.prototype);
+        Object.defineProperty(proto, 'name', { value: 'AggregateError', writable: true, enumerable: false, configurable: true });
+        Object.defineProperty(proto, 'constructor', { value: AggregateErrorShim, writable: true, enumerable: false, configurable: true });
+        Object.defineProperty(AggregateErrorShim, 'prototype', { value: proto, writable: false, enumerable: false, configurable: false });
+        Object.defineProperty(AggregateErrorShim, 'length', { value: 2, configurable: true }); // native ctor length is 2 (errors, message)
+        Object.defineProperty(globalThis, 'AggregateError', { value: AggregateErrorShim, configurable: true, writable: true });
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

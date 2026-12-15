@@ -756,6 +756,16 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(src).toEqual([3, 1, 2]); // original untouched
       expect(tsS.call(['b', 'a', 'c'])).toEqual(['a', 'b', 'c']);
       expect(tsN.call([10, 9, 2])).toEqual([10, 2, 9]); // String() default: '10'<'2'<'9'
+      // #29953706: holes partition to the END as own undefined; the
+      // comparator never receives undefined (native-verified) — the
+      // Array.from first cut sorted holes by "undefined" instead.
+      const sparse: number[] = [3]; sparse[2] = 1;
+      const seen: unknown[] = [];
+      const sortedSparse = tsN.call(sparse, (a: number, b: number) => { seen.push(a, b); return a - b; });
+      expect(seen).not.toContain(undefined);
+      expect(sortedSparse).toEqual([1, 3, undefined]);
+      expect(2 in sortedSparse).toBe(true); // own property, not a hole
+      expect(tsN.call(sparse)).toEqual([1, 3, undefined]); // default: holes last too
       const installed = proto.toSorted;
       expect(installArrayToSortedShim()).toBe(true);
       expect(proto.toSorted).toBe(installed);
@@ -780,9 +790,17 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       const src = [1, 2, 3];
       expect(tr.call(src)).toEqual([3, 2, 1]); expect(src).toEqual([1, 2, 3]);
       const sparse: number[] = [1]; sparse[3] = 4;
-      const rev = tr.call(sparse); expect(rev.length).toBe(4); expect(1 in rev).toBe(false); expect(rev[3]).toBe(1); expect(rev[0]).toBe(4);
+      // #29953706: native toReversed DENSIFIES holes (own undefined
+      // at the mirrored index) — the hole-preserving first cut was
+      // wrong vs every native engine.
+      const rev = tr.call(sparse); expect(rev.length).toBe(4); expect(1 in rev).toBe(true); expect(rev[1]).toBeUndefined(); expect(rev[3]).toBe(1); expect(rev[0]).toBe(4);
       expect(w.call(src, 1, 9)).toEqual([1, 9, 3]); expect(src).toEqual([1, 2, 3]);
       expect(w.call(src, -1, 9)).toEqual([1, 2, 9]);
+      // #29953706: undefined/NaN index -> 0 (ToIntegerOrInfinity), not RangeError.
+      expect(w.call(src, undefined as unknown as number, 9)).toEqual([9, 2, 3]);
+      expect(w.call(src, NaN, 9)).toEqual([9, 2, 3]);
+      // toSpliced sparse parity: Array.from densifies, holes never survive a copy.
+      const sp = ts.call(sparse, 0, 1); expect(sp).toEqual([undefined, undefined, 4]); expect(0 in sp).toBe(true);
       expect(() => w.call(src, 3, 9)).toThrow(RangeError);
       expect(() => w.call(src, -4, 9)).toThrow(RangeError);
       expect(ts.call(src, 1, 1)).toEqual([1, 3]);

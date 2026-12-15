@@ -57,12 +57,27 @@
 // Floor grid follows CELL (constants.ts: GRID_MAJOR 6 = CELL,
 // GRID_MINOR 1.5 = CELL/4) so majors still sit on cell edges and the
 // reference diamond read is unchanged in world units.
+//
+// #29953732 (human follow-up battery, WALLS STILL TOO CLOSE at spawn after
+// #29953731): the judged spawn screenshot still read as a hedge ring —
+// ~12 slabs in frame, nearest slab centre 12.4u (surface ~8u = ~4 tank
+// lengths) from the tank. The dials left are density + plaza size, NOT
+// cell size (CELL>=9 sweeps to 0-run voids / long bars, re-confirmed this
+// run): WALL_EMIT_RATE 0.34->0.20 and SPAWN_CLEAR_RADIUS 10->14. Offline
+// sweep of the live generator (same camera-footprint metric, 13 poses
+// incl. spawn): spawn = 4 runs / 30u intersecting, nearest centre 15u
+// (surface ~11u); generic poses 2-5 runs / 15-49u, never a void, never a
+// hedge; 3x3-chunk wall length ~277u (was ~466u); longest run in the
+// streamed 3x3 drops 19.4u -> 13.4u (lower emission also fragments runs).
+// Braid 0.85 / boundary >=3 / CELL 6 / CC8 unchanged, so spanning-tree
+// connectivity + symmetric boundary openings are preserved by
+// construction; the emit hash/plaza only ever REMOVE walls.
 export const WORLD_SEED = 1337;
 export const CELL = 6; // world units per maze cell (#29953731: 12->6 — small cells + WALL_EMIT_RATE scatter short isolated slabs; was 9->12 in #29953730, voids+bars)
 export const CHUNK_CELLS = 8; // cells per chunk/block (chunk = 48 units; was 5x12u=60u, #29953731)
 export const WALL_HEIGHT = 2.2;
 export const WALL_THICKNESS = 1.4;
-export const SPAWN_CLEAR_RADIUS = 10;
+export const SPAWN_CLEAR_RADIUS = 14; // #29953732: 10->14 — nearest spawn slab centre 12.4u->15u, no ring hugging the tank
 /** Braid: fraction of remaining internal walls knocked out after the spanning
  *  tree (#29953727: 0.22->0.60; #29953729: 0.60->0.85; #29953731: stays 0.85 —
  *  the scatter now comes from CELL 6 + WALL_EMIT_RATE, see header). */
@@ -72,7 +87,7 @@ export const BRAID_REMOVAL_RATE = 0.85;
  *  deterministic hash falls under this rate. Lower = sparser slabs. The
  *  hash is over (seed, orientation, world line, world from) so both peers
  *  and both chunks sharing the edge agree bit-for-bit with zero state. */
-export const WALL_EMIT_RATE = 0.34;
+export const WALL_EMIT_RATE = 0.20; // #29953732: 0.34->0.20 — ~40% sparser (spawn 7 runs/52u -> 4/30u intersecting; 3x3 length ~466u -> ~277u)
 /** Minimum openings on every block boundary (was 2, then 3, then 5, then 4):
  *  shared, both neighbours agree; the connectivity guarantee needs only >=1,
  *  we keep >=3 (#29953731: back to >=3 — at CC=8 that still leaves 5

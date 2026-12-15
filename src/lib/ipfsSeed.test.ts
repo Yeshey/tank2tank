@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installStringReplaceAllShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -1015,6 +1015,57 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(installAbortSignalTimeoutShim()).toBe(true);
       expect(domExceptionAvailable()).toBe(true);
     } finally { g.DOMException = orig; }
+  });
+
+  // #29953704: unguarded String#replaceAll ×5 in the bundle (PEM
+  // importer ×4 + @libp2p/webrtc noise deriveKey ×1 on every DCUtR
+  // upgrade) — absent before Safari 13.1; string-pattern + string /
+  // function replacement must match native semantics.
+  it('installStringReplaceAllShim: string/function/empty-pattern semantics; idempotent; no-op when native', () => {
+    const proto = String.prototype as unknown as { replaceAll?: unknown };
+    const orig = proto.replaceAll;
+    expect(stringReplaceAllAvailable()).toBe(true);
+    expect(installStringReplaceAllShim()).toBe(true);
+    expect(proto.replaceAll).toBe(orig);
+    proto.replaceAll = undefined;
+    try {
+      expect(stringReplaceAllAvailable()).toBe(false);
+      expect(installStringReplaceAllShim()).toBe(true);
+      expect(stringReplaceAllAvailable()).toBe(true);
+      const ra = (s: string, p: string, r: string) => (s as unknown as { replaceAll: (a: string, b: string) => string }).replaceAll(p, r);
+      // the webrtc deriveKey site verbatim: strip every ':'
+      expect(ra('AA:BB:CC', ':', '')).toBe('AABBCC');
+      // the PEM importer sites: strip header lines + CR/LF everywhere
+      expect(ra('-----BEGIN X-----\na\r\nb-----END X-----', '-----BEGIN X-----', '')).toBe('\na\r\nb-----END X-----');
+      expect(ra('a\r\nb\nc', '\r', '')).toBe('a\nb\nc');
+      // empty pattern: insert at both ends + between every code unit
+      expect(ra('abc', '', '-')).toBe('-a-b-c-');
+      // $$ collapses to $
+      expect(ra('a$sa', '$s', '$$')).toBe('a$a');
+      // function replacement receives (match, offset, string)
+      const seen: unknown[][] = [];
+      const out = ('xaxbx' as unknown as { replaceAll: (a: string, f: (m: string, o: number, s: string) => string) => string })
+        .replaceAll('x', (m, o, s) => { seen.push([m, o, s]); return 'Y'; });
+      expect(out).toBe('YaYbY');
+      expect(seen).toEqual([['x', 0, 'xaxbx'], ['x', 2, 'xaxbx'], ['x', 4, 'xaxbx']]);
+      // non-global RegExp throws TypeError (spec)
+      expect(() => ('aaa' as unknown as { replaceAll: (r: RegExp, r2: string) => string }).replaceAll(/a/, 'b')).toThrow(TypeError);
+      expect(('aaa' as unknown as { replaceAll: (r: RegExp, r2: string) => string }).replaceAll(/a/g, 'b')).toBe('bbb');
+      const installed = proto.replaceAll;
+      expect(installStringReplaceAllShim()).toBe(true);
+      expect(proto.replaceAll).toBe(installed);
+    } finally { proto.replaceAll = orig; }
+  });
+
+  it('installAbortSignalTimeoutShim also installs String#replaceAll (one choke point, #29953704)', () => {
+    const proto = String.prototype as unknown as { replaceAll?: unknown };
+    const orig = proto.replaceAll;
+    proto.replaceAll = undefined;
+    try {
+      expect(stringReplaceAllAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(stringReplaceAllAvailable()).toBe(true);
+    } finally { proto.replaceAll = orig; }
   });
 
   it('installAbortSignalTimeoutShim also installs findLast/toSorted (one choke point, #29953698)', () => {

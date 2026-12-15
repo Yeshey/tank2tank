@@ -772,6 +772,17 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
     try { Object.defineProperty(globalThis, 'DOMException', { value: undefined, configurable: true }); } catch { /* already undefined */ }
     try { delete (globalThis as unknown as Record<string, unknown>).BroadcastChannel; } catch { /* fall through */ }
     try { Object.defineProperty(globalThis, 'BroadcastChannel', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    // #29953704: String#replaceAll (Safari 13.1 gap) — bundle calls
+    // ×5 unguarded (PEM importer ×4 lazy + @libp2p/webrtc noise
+    // deriveKey ×1 stripping ':' from fingerprints on every DCUtR
+    // upgrade). Deleted here too; must be shimmed at the choke
+    // point. (Lookbehind regexes — ip-validator boundary form +
+    // unixfs path split, Safari 16.4 — are engine SYNTAX, cannot be
+    // deleted or shimmed; classified in MEMORY #29953704: boot/
+    // libp2p never compiles them, only the lazy unixfs-walk leg can
+    // reach one and its per-node catch keeps the node WSS-online.)
+    try { delete (String.prototype as unknown as Record<string, unknown>).replaceAll; } catch { /* fall through */ }
+    try { Object.defineProperty(String.prototype, 'replaceAll', { value: undefined, configurable: true }); } catch { /* already undefined */ }
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
@@ -797,6 +808,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (globalThis as { AggregateError?: unknown }).AggregateError)).toBe('function'); // Safari 14+ floor: bundle extends it at load
   expect(await page.evaluate(() => typeof (globalThis as { DOMException?: unknown }).DOMException)).toBe('undefined');
   expect(await page.evaluate(() => typeof (globalThis as { BroadcastChannel?: unknown }).BroadcastChannel)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (String.prototype as unknown as { replaceAll?: unknown }).replaceAll)).toBe('undefined');
   await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -806,7 +818,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   }, { timeout: 90_000, message: `Safari<16-surface peer never came online via :8453 WSS\nSTART: ${startLines.join(' | ')}\nERRS: ${errs.join(' | ').slice(0, 1500)}` }).toBe(true);
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined/i.test(e)), errs.join('\n')).toEqual([]);
+  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function/i.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs);
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);

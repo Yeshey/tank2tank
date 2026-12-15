@@ -240,6 +240,79 @@ export function installDomExceptionShim(): boolean {
   }
 }
 
+/** `String.prototype.replaceAll` is absent on Safari <13.1 (shipped
+ *  Safari 13.1 / Chrome 85 / Firefox 77). The built bundle calls it
+ *  ×5 UNGUARDED (verified in dist: a PEM key importer stripping
+ *  header lines/newlines ×4, lazy-loaded with the light Helia
+ *  chunk, and `@libp2p/webrtc` noise `deriveKey` stripping ':'
+ *  from the fingerprint string ×1 — that last site runs on EVERY
+ *  DCUtR upgrade attempt, so a pre-13.1 engine throws
+ *  `x.replaceAll is not a function` inside the upgrade path while
+ *  gameplay itself (WSS gossip) still works). Same shape as every
+ *  shim here: feature-detect + install at the one pre-createLibp2p
+ *  choke point, no-op where native (every default browser today).
+ *  Semantics mirror the spec surface the bundle uses (plain-string
+ *  pattern + string replacement): all non-overlapping occurrences,
+ *  empty pattern inserts at both ends + between every code unit,
+ *  `$$` collapses to `$` in the replacement (a literal `$` from a
+ *  fingerprint can never be followed by `$`, but PEM bodies can
+ *  contain `$&`-shaped bytes — spec substitution applies). A
+ *  RegExp pattern is accepted via the generic split/join through
+ *  `String.prototype.replace` semantics approximated with a global
+ *  clone; the bundle never passes one. */
+export function stringReplaceAllAvailable(): boolean {
+  return typeof String !== 'undefined'
+    && typeof (String.prototype as { replaceAll?: unknown }).replaceAll === 'function';
+}
+
+export function installStringReplaceAllShim(): boolean {
+  if (typeof String === 'undefined') return false;
+  if (stringReplaceAllAvailable()) return true;
+  try {
+    const shim = function replaceAll(
+      this: unknown,
+      pattern: string | RegExp,
+      replacement: string | ((...args: never[]) => string),
+    ): string {
+      const str = String(this);
+      if (pattern instanceof RegExp) {
+        if (!pattern.global) throw new TypeError('String.prototype.replaceAll called with a non-global RegExp argument');
+        return str.replace(pattern, replacement as never);
+      }
+      const pat = String(pattern);
+      if (pat === '') {
+        const rep = typeof replacement === 'function' ? undefined : String(replacement).replace(/\$\$/g, '$');
+        if (rep === undefined) {
+          // Function replacement receives (match, offset, string) per spec.
+          const fn = replacement as (m: string, o: number, s: string) => string;
+          let out = '';
+          for (let i = 0; i <= str.length; i++) out += fn('', i, str) + (str[i] ?? '');
+          return out;
+        }
+        return rep + str.split('').join(rep) + rep;
+      }
+      if (typeof replacement === 'function') {
+        const fn = replacement as (m: string, o: number, s: string) => string;
+        let out = '';
+        let i = 0;
+        for (;;) {
+          const at = str.indexOf(pat, i);
+          if (at < 0) { out += str.slice(i); break; }
+          out += str.slice(i, at) + fn(pat, at, str);
+          i = at + pat.length;
+        }
+        return out;
+      }
+      const rep = String(replacement).replace(/\$\$/g, '$');
+      return str.split(pat).join(rep);
+    };
+    Object.defineProperty(String.prototype, 'replaceAll', { value: shim, configurable: true, writable: true });
+    return stringReplaceAllAvailable();
+  } catch {
+    return false;
+  }
+}
+
 export function broadcastChannelAvailable(): boolean {
   return typeof (globalThis as { BroadcastChannel?: unknown }).BroadcastChannel === 'function';
 }
@@ -632,6 +705,16 @@ export function installAbortSignalTimeoutShim(): boolean {
   // before Safari 16 — installed before the `.timeout` leg below so
   // that leg's TimeoutError reason resolves even on a pre-16 engine.
   installDomExceptionShim();
+  // #29953704: String#replaceAll ×5 unguarded in the bundle (PEM
+  // importer ×4 + @libp2p/webrtc noise deriveKey ×1 on every DCUtR
+  // upgrade), absent before Safari 13.1 — same choke point. (The
+  // lookbehind regexes in the bundle — ip-validator boundary form +
+  // unixfs path split, Safari 16.4 gap — are engine SYNTAX and
+  // cannot be shimmed; they are classified in MEMORY #29953704:
+  // gameplay/libp2p boot never compiles them, only the lazy
+  // unixfs-walk leg can reach one, where its per-node catch keeps
+  // the node online WSS-only.)
+  installStringReplaceAllShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

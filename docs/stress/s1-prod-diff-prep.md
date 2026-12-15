@@ -22,6 +22,28 @@ human directive 2026-12-15 ~19:15 CET.
 | WS | `127.0.0.1:4102` | **loopback only** | Behind Caddy (below); never public plain `/ws` (HTTPS pages on Cloudflare Pages block `ws://` as mixed content) |
 | WSS | Caddy `:443` → `127.0.0.1:4102` | public TCP 443 | Fallback for strict UDP-blocking networks only |
 
+**OCI / skyloft port audit (read-only, 2026-12-15 ~20:10 CET, human OCI console + host probe):**
+skyloft (`OracleArmVM-Jonnas`, Spain Central/Madrid) has public IPv6 enabled;
+OCI VCN already allows `::/0` all protocols plus `0.0.0.0/0` TCP 80/443 (UDP
+4101 being finalized by the human). Host-side: **nothing listens on TCP 80 or
+443 today** (`ss -tlnp` clean; probes to 143.47.53.175:80/:443 and the IPv6
+addr refuse/timeout) and **no nginx/caddy/nextcloud service is active**
+(`caddy`/`nginx`: not-found/inactive; the `services.caddy` block in
+`openhands.nix` is module code that this host does not import
+enabled — its :9443 vhost is dormant). The OCI "TCP 80 (NextCloud)" ingress
+rule is **stale**: this flake's Nextcloud module
+(`modules/services/hosting/nextcloud [N]/nextcloud.nix`) is **not imported by
+skyloft's configuration.nix**, and even if imported it binds nginx on port
+**85**, not 80/443. **Conclusion: no 80/443 collision to share around — Caddy
+can bind 443 directly** (and 80 for ACME challenges / the shortlived-IP-cert
+variant) with no vhost-squatting conflict. If Nextcloud is ever enabled on
+skyloft later, it must use its :85 vhost behind this same Caddy (add a
+vhost + `reverse_proxy` — do not bind nginx to 80). Kubo note: OCI has **no
+IPv4 ingress for 4001/4002** (IPv6-only via `::/0`), which is why Kubo IPv4
+dialbacks fail and IPv4 clients rely on Tailscale Serve `:8453` WSS — the
+relay daemon therefore locks **udp/4101 on BOTH IPv4 and IPv6** (human opens
+the IPv4 UDP 4101 ingress) + `127.0.0.1:4102` behind Caddy TLS for WSS.
+
 - ⚠️ **Known gap to close before prod:** the staging daemon currently
   mounts only TCP+WS transports (`main.go`: "DefaultTransports' QUIC/
   WebTransport/WebRTC need extra listeners + certhash handling the S1

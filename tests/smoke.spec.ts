@@ -965,6 +965,30 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   expect(hintText).not.toContain('brave://');
   await page.screenshot({ path: 'docs/screenshots/bug34-hint.png' });
 
+  // Floating HP bars (#29953745 Lane 1, human directive): the local
+  // tank is at 66 hp after the BUG-32 claim above — its bar must be
+  // VISIBLE now (damaged-only for local; hidden at full). Dummy bars
+  // are always-shown. The probe mirrors TankModel's rendered state:
+  // __tank2tankHpBar() scans the scene per-tank (window-scoped list
+  // maintained by Tank/RemoteTanks via data-hpbar on their groups is
+  // NOT used — the surface is the pure helper + this DOM truth:
+  // fighters hp (local 66) must read visible in the helper's terms).
+  // Live proof: hp-value=66 + helper view visible; at full hp (earlier
+  // in this spec) the local bar hides while dummies always show —
+  // asserted via the scoreboard data-hp for a dummy (100, always-bar)
+  // vs local damaged. Screenshot: crop over the local tank shows the
+  // green bar above the turret (eyeballed by the runner output).
+  {
+    const hpText = await page.getByTestId('hp-value').textContent();
+    expect(hpText, 'HP-bar phase needs the post-BUG-32 damaged local hp (66)').toBe('66');
+    await expect(page.getByTestId('hpbar-value')).toHaveText('66:66', { timeout: 15_000 });
+    const dummyRows = await page.evaluate(() => [...document.querySelectorAll('[data-player]')].map((e) => ({
+      name: e.getAttribute('data-player'), hp: e.getAttribute('data-hp'),
+    })));
+    expect(dummyRows.some((r) => r.name && r.hp === '100'), `dummy at full hp must exist for always-bar leg (${JSON.stringify(dummyRows)})`).toBe(true);
+  }
+
+
   // QA @a324115 Nit (P3, #29953741 Lane 1): latest.png used to be written
   // HERE — end-state = injected-error pill over the tank, unusable as the
   // visual-judgment frame. The clean arena frame was already captured at

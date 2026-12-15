@@ -1947,6 +1947,56 @@ export function nameTagOpacityAt(changedAtSeconds: number, nowSecondsValue: numb
  *  in place instead of popping. Invalid inputs clamp: non-finite
  *  base -> 1 (parked, the safe legible end); out-of-range base clamps
  *  to [0,1]; a poisoned moving fraction falls back to the default. */
+
+// ---------------------------------------------------------------------
+// Floating HP bar above every tank (#29953745 Lane 1, human directive
+// 2026-12-15): small billboarded bar over player/remote/dummy tanks —
+// green -> amber -> red as hp falls, only when damaged for the LOCAL
+// player (the HUD pill already shows local hp) and ALWAYS for
+// enemies/dummies/remotes (their hp is otherwise only in the tiny
+// scoreboard). No shield system exists yet (zero `shield` hits in
+// src/ at this slice), so the shield segment is plumbed at honest
+// zero: `hpBarView().shieldFrac` is 0 and when a future shield pool
+// lands it fills a second segment without re-touching TankModel.
+// Zero-alloc in useFrame: owners write the pure view into refs; the
+// bar itself is 2 pooled planes under a quaternion-copied billboard
+// group (see TankModel).
+export const HP_BAR_WIDTH = 1.1; // world units — narrower than BODY_WIDTH 1.62, sits over the turret
+export const HP_BAR_FILL_HEIGHT = 0.09; // fill plane height inside the track
+export const HP_BAR_TRACK_HEIGHT = 0.14; // shared dark backing plane height
+export const HP_BAR_Y_OFFSET = NAME_TAG_Y_OFFSET + NAME_TAG_HEIGHT; // clears the name tag (tag centre + half height)
+/** Fill threshold fractions (of maxHp): >0.35 green (mirrors the HUD
+ *  pill's hp>35 rule), >0.15 amber, else red. Pinned by unit test. */
+export const HP_BAR_AMBER_BELOW = 0.35;
+export const HP_BAR_RED_BELOW = 0.15;
+export const HP_BAR_HEALTHY_COLOR = STATUS_OK_COLOR; // '#2ecc71' — same green as the HUD online dot
+export const HP_BAR_MID_COLOR = BURST_WALL_COLOR; // '#f5a623' amber — already single-sourced
+export const HP_BAR_LOW_COLOR = STATUS_ERROR_COLOR; // '#e74c3c' — same red as HUD low-hp + burst-tank
+export const HP_BAR_TRACK_COLOR = '#2b3440'; // HUD_PILL_TEXT_COLOR hex — dark backing readable on the white floor/trucks
+export const HP_BAR_OPACITY = 0.9; // near-opaque: readable vs bright floor, not a solid slab
+/** Shield segment colour (future pool; see hpBarView). Sky-blue, NOT
+ *  the hull blue family? — shield reads as an energy overlay, so a
+ *  pale cyan distinct from every tank colour. Unused at frac 0. */
+export const HP_BAR_SHIELD_COLOR = '#5dade2';
+
+/** Pure floating-bar view: fraction + colour + visibility for one
+ *  tank. `fraction` clamps to [0,1] of maxHp (invalid hp/maxHp ->
+ *  frac 0 = empty-but-present for always bars; never NaN). `color`
+ *  steps green > amber > red at HP_BAR_AMBER_BELOW/RED_BELOW of the
+ *  fraction. `visible`: always-bar owners (remotes/dummies/enemies)
+ *  show even at full; the local player shows only when damaged
+ *  (`showAlways=false` + fraction >= 1 hidden) — a full local bar
+ *  would duplicate the HUD pill forever. `shieldFrac` is honest 0
+ *  until a shield pool exists (no shield state at this slice). */
+export interface HpBarView { fraction: number; color: string; visible: boolean; shieldFrac: number }
+export function hpBarView(hp: number, maxHp: number = MAX_HP, showAlways: boolean = false): HpBarView {
+  const max = Number.isFinite(maxHp) && maxHp > 0 ? maxHp : MAX_HP;
+  const frac = Number.isFinite(hp) ? Math.min(1, Math.max(0, hp / max)) : 0;
+  const color = frac > HP_BAR_AMBER_BELOW ? HP_BAR_HEALTHY_COLOR : frac > HP_BAR_RED_BELOW ? HP_BAR_MID_COLOR : HP_BAR_LOW_COLOR;
+  const visible = showAlways ? true : frac < 1;
+  return { fraction: frac, color, visible, shieldFrac: 0 };
+}
+
 export function nameTagSpriteOpacity(baseOpacity: number, movingOpacity: number = NAME_TAG_MOVING_OPACITY): number {
   const base = Number.isFinite(baseOpacity) ? Math.min(1, Math.max(0, baseOpacity)) : 1;
   const dim = Number.isFinite(movingOpacity) ? Math.min(1, Math.max(0, movingOpacity)) : NAME_TAG_MOVING_OPACITY;

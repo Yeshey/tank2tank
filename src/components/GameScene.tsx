@@ -1176,7 +1176,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         <Physics gravity={[0, -9.81, 0]}>
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
-            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} />
+            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} hpBarAlways={false} />
             {DUMMIES.map((d) => (
               <Tank
                 key={d.key}
@@ -1190,6 +1190,8 @@ export function GameScene({ playerName }: GameSceneProps) {
                 groundPlaneRef={groundPlaneRef}
                 dummy
                 dead={!fighters[d.key]?.alive}
+                fighterHp={fighters[d.key]?.hp}
+                hpBarAlways
               />
             ))}
             <MazeField tankRef={tankRef} onWallsChange={setWalls} />
@@ -1227,6 +1229,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       )}
       <span data-testid="join-stage-value" style={{ display: 'none' }}>{effectiveGate.stage}</span>
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
+      <span data-testid="hpbar-value" style={{ display: 'none' }}>{hp}:{Math.round(hp)}</span>
       <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>
       <span data-testid="spawn-near-value" style={{ display: 'none' }}>{spawnNearInfo ? `${spawnNearInfo.fallback ? 1 : 0}:${spawnNearInfo.anchorPeerId ?? '-'}:${spawnNearInfo.radius ?? '-'}` : 'pending'}</span>
       <span data-testid="sandbox-points-value" style={{ display: 'none' }}>{sandboxEco.points}:{sandboxEco.damageLevel}:{sandboxEco.heavyLevel}</span>

@@ -5,8 +5,11 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import type { RemoteWorld } from '../../lib/remoteWorld';
 import { angleDelta } from '../../lib/protocol';
-import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, type SpringState } from '../../constants';
+import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, hpBarView, MAX_HP, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, type SpringState } from '../../constants';
 import { setRemoteShadowActive } from '../../helpers/shadowActivity';
+
+const _rq = new THREE.Quaternion();
+const _rhq = new THREE.Quaternion();
 
 export interface RemoteRosterEntry {
   peerId: string;
@@ -41,6 +44,9 @@ interface RemoteVisual {
    *  velocity — zero new wire fields. Angles live on the juice wrapper
    *  around TankModel; squash scales the outer group. */
   juiceGroup: THREE.Group | null;
+  /** Floating HP-bar billboard (#29953745): group + fill mesh refs. */
+  hpBar: THREE.Group | null;
+  hpBarFill: THREE.Mesh | null;
   barrel: THREE.Group | null;
   wheelRefs: (THREE.Group | null)[];
   pitch: SpringState;
@@ -90,7 +96,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
   }, [rosterIds]);
 
   const setVisual = (peerId: string, patch: Partial<RemoteVisual>) => {
-    const cur = visuals.current.get(peerId) ?? { group: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, wheelAngleLeft: 0, wheelAngleRight: 0, wheelAngles: new Array<number>(WHEEL_ZS.length * 2).fill(0), trk: { left: 0, right: 0 }, prevHullYaw: null, lastRecoilAt: null };
+    const cur = visuals.current.get(peerId) ?? { group: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, hpBar: null, hpBarFill: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, wheelAngleLeft: 0, wheelAngleRight: 0, wheelAngles: new Array<number>(WHEEL_ZS.length * 2).fill(0), trk: { left: 0, right: 0 }, prevHullYaw: null, lastRecoilAt: null };
     visuals.current.set(peerId, { ...cur, ...patch });
   };
 
@@ -108,7 +114,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
   };
   const wheelCbCache = useRef(new Map<string, ((g: THREE.Group | null) => void)[]>());
 
-  useFrame((_state, delta) => {
+  useFrame((state, delta) => {
     const now = nowSeconds();
     // On-demand shadow signal (#29953683): raised while any peer's
     // pose actually changed or its juice is still oscillating.
@@ -182,6 +188,25 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
       }
       if (v.juiceGroup) { v.juiceGroup.rotation.set(v.pitch.x, 0, v.roll.x); v.juiceGroup.position.set(0, v.bob.x, 0); }
       if (v.barrel) v.barrel.rotation.set(v.recoilState.x, 0, 0);
+      // Floating HP bar (#29953745): remotes ALWAYS show it (their hp
+      // lives only in the scoreboard otherwise). Billboard via
+      // parent-world inverse (bar sits inside the rotated hull group).
+      {
+        const hb = v.hpBar; const fill = v.hpBarFill;
+        if (hb && fill) {
+          const view = hpBarView(pose.hp, MAX_HP, true);
+          hb.visible = view.visible && pose.alive;
+          if (hb.visible) {
+            state.camera.getWorldQuaternion(_rq);
+            hb.parent?.getWorldQuaternion(_rhq); _rhq.invert();
+            hb.quaternion.copy(_rhq.multiply(_rq));
+            fill.scale.set(HP_BAR_WIDTH * view.fraction, HP_BAR_FILL_HEIGHT, 1);
+            fill.position.x = -(HP_BAR_WIDTH * (1 - view.fraction)) / 2;
+            const m = fill.material as THREE.MeshBasicMaterial;
+            if (m && m.color.getHexString() !== view.color.replace('#', '')) m.color.set(view.color);
+          }
+        }
+      }
       for (let wi = 0; wi < v.wheelRefs.length; wi++) {
         const w = v.wheelRefs[wi];
         if (!w) continue;
@@ -211,6 +236,8 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
             <TankModel
               turretRef={(turret: THREE.Group | null) => setVisual(t.peerId, { turret })}
               barrelRef={(b: THREE.Group | null) => setVisual(t.peerId, { barrel: b })}
+              hpBarRef={(g: THREE.Group | null) => setVisual(t.peerId, { hpBar: g })}
+              hpBarFillRef={(m: THREE.Mesh | null) => setVisual(t.peerId, { hpBarFill: m })}
               wheelRefs={WHEEL_ZS.flatMap((_, i) => [wheelCb(t.peerId, i), wheelCb(t.peerId, i + WHEEL_ZS.length)])}
               color={t.color}
             >

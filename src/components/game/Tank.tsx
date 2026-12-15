@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
 import { useTurretAiming } from '../../hooks/useTurretAiming';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, INITIAL_SPAWN_HULL_YAW, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, type SpringState } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, INITIAL_SPAWN_HULL_YAW, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, MAX_HP as MAX_HP_REF, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, hpBarView, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, type SpringState } from '../../constants';
 
 export interface TankRef {
   rigidBody: RapierRigidBody | null;
@@ -52,20 +52,30 @@ interface TankProps {
    *  join is pending the local tank cannot drive (no silent
    *  half-connected arena). Sandbox driving arrives next slice. */
   holdControls?: boolean;
+  /** Live fighter hp for the floating HP bar (#29953745): GameScene
+   *  passes fighters[key].hp (local + dummies). Undefined = full
+   *  (bar hidden for local, full-green for an always-shown dummy). */
+  fighterHp?: number;
+  /** Always show the bar even at full hp (dummy/enemy rule); the
+   *  local player passes false (bar only when damaged). */
+  hpBarAlways?: boolean;
 }
 
 const _v = new THREE.Vector3();
 const _q = new THREE.Quaternion();
+const _hq = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export const Tank = forwardRef<TankRef, TankProps>(
-  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false }, ref) => {
+  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, hpBarAlways = false }, ref) => {
     const rigidBodyRef = useRef<RapierRigidBody>(null);
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);
     const muzzleRef = useRef<THREE.Object3D>(null);
     const barrelRef = useRef<THREE.Group>(null);
     const juiceGroupRef = useRef<THREE.Group>(null);
+    const hpBarGroupRef = useRef<THREE.Group>(null);
+    const hpBarFillRef = useRef<THREE.Mesh>(null);
     const wheelRefs = useRef<(THREE.Group | null)[]>([]);
     // Stable per-wheel callback refs (index: side*5+wheel) — TankModel
     // reads wheelRefs[index] for its spin groups; identity-stable so
@@ -93,6 +103,13 @@ export const Tank = forwardRef<TankRef, TankProps>(
       [dummy],
     );
     const controlsEnabled = !dummy && !dead && !holdControls;
+    // Live hp mirror for the HP-bar useFrame leg (render-phase write is
+    // fine: fighters state already re-rendered this tank with the new
+    // value; the frame loop just reads the latest).
+    const fighterHpRef = useRef(fighterHp);
+    fighterHpRef.current = fighterHp;
+    const hpBarAlwaysRef = useRef(hpBarAlways);
+    hpBarAlwaysRef.current = hpBarAlways;
     const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled);
     // Aim inversion must use the JUICE-FREE wrapper (the juice group sits
     // between the Rapier body and the turret): inverting a pitched/rolled
@@ -326,6 +343,32 @@ export const Tank = forwardRef<TankRef, TankProps>(
         // side −1 (left when facing forward), second half side +1.
         w.rotation.x = -(j.wheelAngles[wi] ?? (wi < WHEEL_ZS.length ? j.wheelAngleLeft : j.wheelAngleRight));
       }
+      // Floating HP bar (#29953745): billboard to the camera, fill
+      // left-anchored at hp/maxHp, tint steps green->amber->red.
+      // Pure view from refs (fighterHp prop mirrored below) — zero
+      // React state per frame. Hidden at full for the local player
+      // (HUD pill covers it) and when dead (group scales to 0 anyway).
+      {
+        const hb = hpBarGroupRef.current;
+        const fill = hpBarFillRef.current;
+        if (hb && fill) {
+          const view = hpBarView(fighterHpRef.current ?? MAX_HP_REF, MAX_HP_REF, hpBarAlwaysRef.current);
+          hb.visible = view.visible && !dead;
+          if (hb.visible) {
+            // billboard: local quat = parentWorld^-1 * cameraWorld
+            // (the bar group lives inside the rotated hull, so a raw
+            // copy would compound hull yaw).
+            state.camera.getWorldQuaternion(_q);
+            hb.parent?.getWorldQuaternion(_hq);
+            _hq.invert();
+            hb.quaternion.copy(_hq.multiply(_q));
+            fill.scale.set(HP_BAR_WIDTH * view.fraction, HP_BAR_FILL_HEIGHT, 1);
+            fill.position.x = -(HP_BAR_WIDTH * (1 - view.fraction)) / 2;
+            const m = fill.material as THREE.MeshBasicMaterial;
+            if (m && m.color.getHexString() !== view.color.replace('#', '')) m.color.set(view.color);
+          }
+        }
+      }
       const g = visualGroupRef.current;
       if (g) {
         const scale = aliveChangedAtRef.current === null ? (dead ? 0 : 1) : destroyedScaleAt(aliveChangedAtRef.current, nowSeconds(), !dead);
@@ -365,7 +408,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         userData={rigidBodyUserData}
       >
         <group ref={juiceGroupRef}>
-          <TankModel ref={visualGroupRef} turretRef={turretRef} muzzleRef={muzzleRef} barrelRef={barrelRef} wheelRefs={wheelRefCbs} color={color}>
+          <TankModel ref={visualGroupRef} turretRef={turretRef} muzzleRef={muzzleRef} barrelRef={barrelRef} wheelRefs={wheelRefCbs} hpBarRef={hpBarGroupRef} hpBarFillRef={hpBarFillRef} color={color}>
             <PlayerNameTag name={name} visible={!isMoving && !dead} />
           </TankModel>
         </group>

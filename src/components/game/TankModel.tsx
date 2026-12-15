@@ -2,7 +2,7 @@ import { forwardRef, useMemo } from 'react';
 import * as THREE from 'three';
 import {
   pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledTrackLoopGeometry,
-  pooledStandardMaterial, pooledBasicMaterial,
+  pooledStandardMaterial, pooledBasicMaterial, pooledPlaneGeometry,
 } from '../../helpers/pooledGeometry';
 import {
   BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_EDGE_RADIUS, BODY_SMOOTHNESS,
@@ -26,6 +26,7 @@ import {
   TURRET_HATCH_X_OFFSET, TURRET_HATCH_Z_OFFSET, TURRET_HATCH_Y_OFFSET,
   MANTLET_RADIUS, MANTLET_LENGTH, MANTLET_Z_OFFSET, MANTLET_SEGMENTS,
   WHEEL_OR_HUB_CASTS_SHADOW,
+  HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, HP_BAR_TRACK_HEIGHT, HP_BAR_Y_OFFSET, HP_BAR_TRACK_COLOR, HP_BAR_OPACITY,
 } from '../../constants';
 
 interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
@@ -38,6 +39,17 @@ interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
   /** Cosmetic wheel-spin groups (ground-speed rotation) — owners write
    *  rotation.x on each; index = side*WHEEL_ZS.length + wheelIndex. */
   wheelRefs?: React.Ref<THREE.Group>[];
+  /** Floating HP-bar billboard group (human directive 2026-12-15):
+   *  owner copies the camera quaternion + scales the fill plane every
+   *  frame (refs only, zero React). Mounted OUTSIDE the juice squash
+   *  scale (rendered as a child of the OUTER model group below) so a
+   *  death-shrink doesn't crush the bar; owners hide it when their
+   *  `hpBarView` reads hidden. */
+  hpBarRef?: React.Ref<THREE.Group>;
+  /** HP-bar fill mesh (unit plane): owner sets scale.x = WIDTH*frac,
+   *  position.x = -WIDTH*(1-frac)/2 (left-anchor) + material colour
+   *  per frame from `hpBarView`. */
+  hpBarFillRef?: React.Ref<THREE.Mesh>;
   color?: string;
 }
 
@@ -48,7 +60,7 @@ interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
  *  old drei/JSX minting, shared across the local + remote tanks instead of
  *  ~26 fresh allocations per mount; never disposed (see pooledGeometry.ts). */
 export const TankModel = forwardRef<THREE.Group, TankModelProps>(
-  ({ turretRef, muzzleRef, barrelRef, wheelRefs, color = TANK_HULL_COLOR, ...props }, ref) => {
+  ({ turretRef, muzzleRef, barrelRef, wheelRefs, hpBarRef, hpBarFillRef, color = TANK_HULL_COLOR, ...props }, ref) => {
     const geos = useMemo(() => ({
       hull: pooledRoundedBoxGeometry(BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_SMOOTHNESS, BODY_EDGE_RADIUS),
       // Continuous track loop per side (#29953728): stadium RING whose
@@ -80,6 +92,10 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       // Mantlet collar (#29953699): hull-coloured cylinder at the barrel
       // root — the ref cannon exits a raised blue collar on the cupola face.
       mantlet: pooledCylinderGeometry(MANTLET_RADIUS, MANTLET_RADIUS, MANTLET_LENGTH, MANTLET_SEGMENTS),
+      // HP bar (#29953745): UNIT planes — owners scale the group/fill
+      // per frame (width fractions), so geometry is 1x1 for every tank.
+      hpBarTrack: pooledPlaneGeometry(1, 1),
+      hpBarFill: pooledPlaneGeometry(1, 1),
     }), []);
     const mats = useMemo(() => ({
       hull: pooledStandardMaterial({ color, metalness: HULL_METALNESS, roughness: HULL_ROUGHNESS, envMapIntensity: HULL_ENVMAP_INTENSITY }),
@@ -96,10 +112,35 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       // the pale-steel rim / charcoal hatch paints retired.
       rim: pooledStandardMaterial({ color, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
       hatch: pooledStandardMaterial({ color, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
+      // HP-bar backing: shared dark track, unlit + depth-test off so it
+      // reads through the sun-washed floor without z-fighting the tag.
+      hpBarTrack: pooledBasicMaterial({ color: HP_BAR_TRACK_COLOR, transparent: true, opacity: HP_BAR_OPACITY, depthWrite: false }),
     }), [color]);
+    // HP-bar fill material: PER-TANK (not pooled) — it owns the
+    // green/amber/red colour the owner writes per frame; pooled would
+    // share one colour across every tank. Colour starts healthy.
+    const hpFillMat = useMemo(() => new THREE.MeshBasicMaterial({ transparent: true, opacity: HP_BAR_OPACITY, depthWrite: false }), []);
     return (
     <group ref={ref} {...props}>
       <mesh geometry={geos.hull} material={mats.hull} castShadow receiveShadow />
+
+      {/* Floating HP bar (#29953745 Lane 1) — billboard group whose
+          quaternion the OWNER copies from the camera every frame
+          (Tank/RemoteTanks useFrame); children are unit planes the
+          owner scales (track full width, fill fraction of hp/maxHp,
+          left-anchored via a -0.5 pivot offset baked into the fill
+          mesh position). renderOrder 11 > name-tag sprite (10) so
+          the bar draws over the turret dome when they overlap.
+          depthTest stays ON: the bar must hide behind walls like
+          the tank (the name tag already depth-tests via plain
+          SpriteMaterial; this keeps the same occlusion read). */}
+      <group ref={hpBarRef} position={[0, HP_BAR_Y_OFFSET, 0]} renderOrder={11}>
+        <mesh geometry={geos.hpBarTrack} material={mats.hpBarTrack} scale={[HP_BAR_WIDTH, HP_BAR_TRACK_HEIGHT, 1]} renderOrder={11} />
+        {/* fill: unit plane, owner scales x to HP_BAR_WIDTH*frac and
+            sets position.x = -(HP_BAR_WIDTH*(1-frac))/2 (left-anchor)
+            via the hpBarFillRef prop. */}
+        <mesh ref={hpBarFillRef} geometry={geos.hpBarFill} material={hpFillMat} scale={[HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, 1]} renderOrder={12} />
+      </group>
 
       {/* Continuous track loop + 5 wheels per side (#29953728): the
           stadium band wraps the tall corner wheels (ends of WHEEL_ZS)

@@ -189,6 +189,18 @@ import {
   RESPAWN_TICK_INTERVAL_MS,
   MAZE_STREAM_CHECK_INTERVAL_MS,
   NAME_TAG_MOVING_SPEED_UPS,
+  HP_BAR_WIDTH,
+  HP_BAR_FILL_HEIGHT,
+  HP_BAR_TRACK_HEIGHT,
+  HP_BAR_Y_OFFSET,
+  HP_BAR_AMBER_BELOW,
+  HP_BAR_RED_BELOW,
+  HP_BAR_HEALTHY_COLOR,
+  HP_BAR_MID_COLOR,
+  HP_BAR_LOW_COLOR,
+  HP_BAR_OPACITY,
+  HP_BAR_SHIELD_COLOR,
+  hpBarView,
   NAME_TAG_SPEED_EMA_RATE,
   nameTagSpeedEmaStep,
   POSITION_SMOOTH_RATE,
@@ -249,6 +261,7 @@ import {
   nowMs,
   NAME_TAG_FADE_SECONDS,
   NAME_TAG_WIDTH,
+  NAME_TAG_Y_OFFSET,
   NAME_TAG_HEIGHT,
   NAME_TAG_CANVAS_WIDTH,
   NAME_TAG_CANVAS_HEIGHT,
@@ -2309,6 +2322,41 @@ describe('interval/EMA cadence single-source (#29953641 Lane 1)', () => {
     expect(nameTagSpeedEmaStep(1, Number.NaN, 1 / 60)).toBe(1);
     expect(nameTagSpeedEmaStep(Number.NaN, 5, 1 / 60)).toBe(0);
   });
+  it('hpBarView: floating HP bar fractions/colours/visibility (#29953745)', () => {
+    // local player: damaged-only (full hides — the HUD pill covers it)
+    expect(hpBarView(100, 100, false)).toEqual({ fraction: 1, color: HP_BAR_HEALTHY_COLOR, visible: false, shieldFrac: 0 });
+    expect(hpBarView(66, 100, false)).toEqual({ fraction: 0.66, color: HP_BAR_HEALTHY_COLOR, visible: true, shieldFrac: 0 });
+    expect(hpBarView(30, 100, false).color).toBe(HP_BAR_MID_COLOR); // amber below 0.35
+    expect(hpBarView(10, 100, false).color).toBe(HP_BAR_LOW_COLOR); // red below 0.15
+    expect(hpBarView(0, 100, false)).toMatchObject({ fraction: 0, color: HP_BAR_LOW_COLOR, visible: true });
+    // enemies/dummies/remotes: always visible, even at full
+    expect(hpBarView(100, 100, true).visible).toBe(true);
+    expect(hpBarView(100).visible).toBe(false); // maxHp defaults, showAlways=false default param? (required arg — passed undefined->falsey)
+    // clamps + invalid never NaN
+    expect(hpBarView(250, 100, true).fraction).toBe(1);
+    expect(hpBarView(-5, 100, true).fraction).toBe(0);
+    expect(hpBarView(Number.NaN, 100, true).fraction).toBe(0);
+    expect(hpBarView(Infinity, 100, true).fraction).toBe(0);
+    expect(hpBarView(50, 0, true).fraction).toBe(0.5); // maxHp<=0 -> MAX_HP=100
+    expect(hpBarView(50, Number.NaN, true).fraction).toBe(0.5);
+    // threshold pins (single-sourced, mirror HUD hp>35 rule)
+    expect(HP_BAR_AMBER_BELOW).toBe(0.35);
+    expect(HP_BAR_RED_BELOW).toBe(0.15);
+    expect(HP_BAR_HEALTHY_COLOR).toBe(STATUS_OK_COLOR);
+    expect(HP_BAR_LOW_COLOR).toBe(STATUS_ERROR_COLOR);
+    expect(HP_BAR_MID_COLOR).toBe(BURST_WALL_COLOR);
+    // geometry pins: narrower than hull, above name tag, opaque enough
+    expect(HP_BAR_WIDTH).toBeLessThan(BODY_WIDTH);
+    expect(HP_BAR_WIDTH).toBeGreaterThan(0.8);
+    expect(HP_BAR_FILL_HEIGHT).toBeLessThan(HP_BAR_TRACK_HEIGHT);
+    expect(HP_BAR_Y_OFFSET).toBeGreaterThan(NAME_TAG_Y_OFFSET);
+    expect(HP_BAR_OPACITY).toBeGreaterThan(0.7);
+    expect(HP_BAR_OPACITY).toBeLessThanOrEqual(1);
+    // shield plumbing honest zero (no shield pool exists yet)
+    expect(hpBarView(100, 100, true).shieldFrac).toBe(0);
+    expect(HP_BAR_SHIELD_COLOR).toBe('#5dade2');
+  });
+
   it('GameScene/MazeField/RemoteTanks consume the cadence names — no raw literals left (#29953641)', () => {
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     const gs = read('src/components/GameScene.tsx');

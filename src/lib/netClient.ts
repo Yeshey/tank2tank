@@ -1746,10 +1746,11 @@ export function deferredSpecificListenAddrs(
  * this class). So each gated factory runs through `safeTransportFactory`:
  * construct → keep; throw → warn once (named) + drop THAT transport
  * (the node still carries gameplay over ws/wss + circuit-relay).
- * Returns `undefined` on throw so callers filter it out; `webSockets`/
- * `circuitRelayTransport` are unconditional legs and are NOT routed
- * through here (their failure is a real boot failure, surfaced as
- * before — see `browserTransports`). Pure-ish (factory + caps + label
+ * Returns `undefined` on throw so callers filter it out; since
+ * #29953738 ALL five factories route through here (a throwing
+ * ws/circuit leg degrades dial-only instead of killing the node
+ * before NO_FATAL can apply — see `browserTransports`).
+ * Pure-ish (factory + caps + label
  * are arguments, warn is injectable) + unit-tested incl. the
  * throwing-factory case; default warn = `[netClient]` console.info.
  */
@@ -1779,11 +1780,13 @@ export function safeTransportFactory<T>(
  * is [] by design, so it can only ever DIAL — which needs
  * `RTCPeerConnection`; DCUtR `webRTC()` is gated the same way
  * (#29953682 — it can only fail without the global).
- * `webSockets` and `circuitRelayTransport` are unconditional:
- * gameplay depends on them in every browser. Each gated factory
- * additionally runs through `safeTransportFactory` (#29953733):
- * a present-but-throwing constructor drops only that transport
- * (warned, named) instead of aborting `createLibp2p`.
+ * `webSockets` and `circuitRelayTransport` are unconditional
+ * (registered in every browser when they construct): gameplay
+ * depends on them. Since #29953738 EVERY factory runs through
+ * `safeTransportFactory` (#29953733 legs + the formerly bare
+ * ws/circuit legs): a present-but-throwing constructor drops
+ * only that transport (warned, named) instead of aborting
+ * `createLibp2p` before NO_FATAL can apply.
  * Pure (caps in, factory list out) + unit-tested; the caller
  * passes the factories so tests need no libp2p browser imports.
  */
@@ -1802,14 +1805,29 @@ export function browserTransports<T>(
   // #29953733: gated factories go through safeTransportFactory —
   // caps prove the global EXISTS, not that constructing the
   // transport succeeds; a throw drops only that leg.
-  const out: T[] = [factories.webSockets()];
+  // #29953738 (TOP Safari residual): the unconditional legs ALSO go
+  // through safeTransportFactory now. Before this, `webSockets()` /
+  // `circuitRelay()` were invoked bare, so a throwing factory on an
+  // exotic/stripped engine (WebSocket constructor missing its slot,
+  // circuit-relay requiring an absent upstream API) aborted
+  // `createLibp2p` BEFORE `transportManager.faultTolerance:
+  // NO_FATAL` could apply — the same node-never-starts class as the
+  // WT-listen bug, one frame up. Dropping a throwing ws/circuit leg
+  // degrades to dial-only over the surviving transports (WT/RTC
+  // dial legs where present) instead of dying at construction: a
+  // half-capable node still beats the permanent error pill. Caps
+  // gating is unchanged (WT/RTC legs only when their globals exist).
+  const out: T[] = [];
+  const ws = safeTransportFactory(factories.webSockets, 'websockets');
+  if (ws !== undefined) out.push(ws);
   if (caps.rtcPeerConnection) {
     const webrtc = safeTransportFactory(factories.webRTC, 'webrtc');
     if (webrtc !== undefined) out.push(webrtc);
     const direct = safeTransportFactory(factories.webRTCDirect, 'webrtc-direct');
     if (direct !== undefined) out.push(direct);
   }
-  out.push(factories.circuitRelay());
+  const circuit = safeTransportFactory(factories.circuitRelay, 'circuit-relay');
+  if (circuit !== undefined) out.push(circuit);
   if (caps.webTransport) {
     const wt = safeTransportFactory(factories.webTransport, 'webtransport');
     if (wt !== undefined) out.push(wt);

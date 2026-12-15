@@ -1180,9 +1180,9 @@ describe('browserTransports (capability-gated registration)', () => {
   // #29953733: caps prove the global EXISTS, not that constructing
   // the transport succeeds — a present-but-throwing constructor
   // (exotic/stripped engine) must drop ONLY that transport (named
-  // warn), never abort createLibp2p. webSockets/circuitRelay stay
-  // unconditional (their throw still surfaces as a real boot error).
-  it('#29953733: throwing gated factories drop only their leg (warn named); unconditional legs still throw', () => {
+  // warn), never abort createLibp2p. #29953738 extends the same
+  // guard to the formerly bare ws/circuit legs (see below).
+  it('#29953733: throwing gated factories drop only their leg (warn named)', () => {
     const lines: string[] = [];
     const warn = (l: string) => lines.push(l);
     // safeTransportFactory in isolation: success passes through,
@@ -1200,12 +1200,6 @@ describe('browserTransports (capability-gated registration)', () => {
     const rtcThrows = { ...factories, webRTC: () => { throw new Error('no RTC'); }, webRTCDirect: () => { throw new Error('no RTC'); } };
     expect(browserTransports(rtcThrows, { webTransport: true, rtcPeerConnection: true })).toEqual(['ws', 'circuit', 'wt']);
     expect(browserTransports(rtcThrows, { webTransport: false, rtcPeerConnection: true })).toEqual(['ws', 'circuit']);
-    // Unconditional legs are NOT swallowed: a ws factory throw
-    // propagates (real boot failure, unchanged behaviour).
-    const wsThrows = { ...factories, webSockets: () => { throw new Error('ws boom'); } };
-    expect(() => browserTransports(wsThrows, { webTransport: true, rtcPeerConnection: true })).toThrow('ws boom');
-    const circuitThrows = { ...factories, circuitRelay: () => { throw new Error('circuit boom'); } };
-    expect(() => browserTransports(circuitThrows, { webTransport: true, rtcPeerConnection: true })).toThrow('circuit boom');
     // Wiring: start() registers transports through browserTransports
     // (the single safeTransportFactory consumer) — no raw gated
     // factory reaches createLibp2p unguarded.
@@ -1213,6 +1207,44 @@ describe('browserTransports (capability-gated registration)', () => {
     expect(src).toContain('const wt = safeTransportFactory(factories.webTransport');
     expect(src).toContain('const webrtc = safeTransportFactory(factories.webRTC');
     expect(src).toContain('const direct = safeTransportFactory(factories.webRTCDirect');
+  });
+  // #29953738 (TOP Safari residual): the ws/circuit factories were
+  // invoked BARE before this slice — a throw there aborted
+  // createLibp2p before NO_FATAL (fault tolerance covers LISTEN
+  // failures only, not factory throws), the same node-never-starts
+  // class as the WT circuit-listen bug one frame up. Now all five
+  // legs guard: throwing ws/circuit drop only their leg (named
+  // warn), surviving transports still register. NC: pre-fix both
+  // expectations threw out of browserTransports.
+  it('#29953738: throwing ws/circuit factories drop only their leg (never abort createLibp2p); all five legs safe-wrapped', () => {
+    const lines: string[] = [];
+    const origInfo = console.info;
+    console.info = (l: string) => lines.push(l);
+    try {
+      const wsThrows = { ...factories, webSockets: () => { throw new Error('ws boom'); } };
+      expect(browserTransports(wsThrows, { webTransport: true, rtcPeerConnection: true })).toEqual(['webrtc', 'direct', 'circuit', 'wt']);
+      const circuitThrows = { ...factories, circuitRelay: () => { throw new Error('circuit boom'); } };
+      expect(browserTransports(circuitThrows, { webTransport: false, rtcPeerConnection: false })).toEqual(['ws']);
+      // Every factory throws → empty transport list (createLibp2p
+      // still constructs a dial-less node surface instead of dying
+      // at factory invocation; NO_FATAL + gated listens carry boot).
+      const allThrow = {
+        webSockets: () => { throw new Error('ws boom'); },
+        webRTC: () => { throw new Error('rtc boom'); },
+        webRTCDirect: () => { throw new Error('direct boom'); },
+        webTransport: () => { throw new Error('wt boom'); },
+        circuitRelay: () => { throw new Error('circuit boom'); },
+      };
+      expect(browserTransports(allThrow, { webTransport: true, rtcPeerConnection: true })).toEqual([]);
+    } finally { console.info = origInfo; }
+    expect(lines.some((l) => l.includes('[netClient] websockets transport unavailable') && l.includes('ws boom'))).toBe(true);
+    expect(lines.some((l) => l.includes('[netClient] circuit-relay transport unavailable') && l.includes('circuit boom'))).toBe(true);
+    // Source guard: no bare factory invocation remains in the builder.
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('const ws = safeTransportFactory(factories.webSockets');
+    expect(src).toContain('const circuit = safeTransportFactory(factories.circuitRelay');
+    expect(src).not.toContain('const out: T[] = [factories.webSockets()]');
+    expect(src).not.toContain('out.push(factories.circuitRelay())');
   });
   // #29953733: the COMPOSED Safari boot set through the real
   // DEFAULT_BOOTSTRAP — the exact user shape the TOP bug describes:

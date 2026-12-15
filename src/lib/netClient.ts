@@ -594,6 +594,29 @@ export function claimFireSeq(tracker: FireSeqTracker, peerId: string, seq: numbe
 }
 
 
+/**
+ * Is this conn addr a DIRECT browser<->browser WebRTC (DCUtR)
+ * connection — the only conn shape that proves gameplay left the
+ * relay? Upstream-verified (@libp2p/webrtc@8.0.2 dist): the DCUtR
+ * dialer sets `remoteAddr = ma` (the dialed addr, whose trailing
+ * form is `…/p2p-circuit/webrtc/p2p/<peer>` or `/webrtc/p2p/<peer>`)
+ * and the receiver sets `remoteAddr = /webrtc/p2p/<peer>` — a
+ * `/webrtc` segment that is NOT `/webrtc-direct` and carries NO
+ * `/p2p-circuit`. Two non-direct shapes share the `/webrtc`
+ * substring and must NOT count: (a) webrtc-direct conns to a public
+ * peer (Kubo) carry the full dialed addr
+ * `…/udp/4001/webrtc-direct/certhash/…/p2p/<relay>`
+ * (private-to-public transport.browser.js `remoteAddr: ma`) —
+ * labelling those `webrtc` reads as a proven direct DataChannel
+ * to a PLAYER when it is only browser<->Kubo; (b) relayed conns
+ * (`…/p2p-circuit/webrtc/…`). Pure (addr string in, boolean out)
+ * + unit-pinned; single predicate behind `transportLabel` and the
+ * upgrade-completion checks so the pill and the dial loops can
+ * never disagree on what `direct` means. */
+export function isDirectWebrtcConnAddr(addr: string): boolean {
+  return /\/webrtc(\/|$)/.test(addr) && !/\/webrtc-direct(\/|$)/.test(addr) && !addr.includes('/p2p-circuit');
+}
+
 /** Exported for tests (BUG-36 classification pins). Behaviour unchanged. */
 export const transportLabel = (remoteAddrs: readonly { toString(): string }[]): string[] => {
   const labels = new Set<string>();
@@ -602,8 +625,12 @@ export const transportLabel = (remoteAddrs: readonly { toString(): string }[]): 
     // QA BUG-12: a RELAYED conn's addr is …/p2p-circuit/webrtc/p2p/… —
     // circuit-relay must win over webrtc or relayed conns mislabel as
     // proven-direct DataChannels.
+    // #29953689: webrtc-direct (browser<->Kubo) must win over the
+    // bare `/webrtc` substring too — it is a direct conn to the
+    // RELAY, not to a player (see isDirectWebrtcConnAddr).
     if (s.includes('/p2p-circuit')) labels.add('circuit-relay');
-    else if (s.includes('/webrtc')) labels.add('webrtc');
+    else if (/\/webrtc-direct(\/|$)/.test(s)) labels.add('webrtc-direct');
+    else if (isDirectWebrtcConnAddr(s)) labels.add('webrtc');
     else if (s.includes('/webtransport')) labels.add('webtransport');
     else if (s.includes('/wss')) labels.add('wss');
     else if (s.includes('/ws')) labels.add('ws');
@@ -1474,7 +1501,7 @@ export function createNetClient(
     const peerIdStr = canonicalPeerId(rawPeerIdStr);
     if (bootstrapPeerIds.has(peerIdStr) || peerIdStr === canonicalPeerId(node.peerId.toString())) return;
     const conns = node.getConnections();
-    const direct = conns.some((c) => canonicalPeerId(c.remotePeer.toString()) === peerIdStr && c.remoteAddr.toString().includes('/webrtc') && !c.remoteAddr.toString().includes('/p2p-circuit'));
+    const direct = conns.some((c) => canonicalPeerId(c.remotePeer.toString()) === peerIdStr && isDirectWebrtcConnAddr(c.remoteAddr.toString()));
     if (direct) { upgradeAttempts.delete(peerIdStr); upgradeInFlight.delete(peerIdStr); return; }
     // BUG-12: require our own circuit reservation first (see
     // canAttemptUpgrade). Without it splitAddr re-dials the relay
@@ -1593,7 +1620,7 @@ export function createNetClient(
       try {
         for (const a of addrs) {
           if (stopped || !node) return;
-          const nowDirect = node.getConnections().some((c) => canonicalPeerId(c.remotePeer.toString()) === peerIdStr && c.remoteAddr.toString().includes('/webrtc') && !c.remoteAddr.toString().includes('/p2p-circuit'));
+          const nowDirect = node.getConnections().some((c) => canonicalPeerId(c.remotePeer.toString()) === peerIdStr && isDirectWebrtcConnAddr(c.remoteAddr.toString()));
           if (nowDirect) { upgradeAttempts.delete(peerIdStr); upgradeInFlight.delete(peerIdStr); return; }
           console.info('[netClient] upgrade dial ->', a.slice(0, 160));
           try {

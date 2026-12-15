@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -1227,6 +1227,32 @@ describe('httpsOnlineTransport + transportLabel (BUG-36: HTTPS secure-transport 
     expect(transportLabel([ma('/ip6/x/tcp/4002/ws/p2p/ABC')])).toEqual(['ws']);
     expect(transportLabel([ma('/dns4/x/tcp/8453/wss/p2p/ABC/p2p-circuit/webrtc/p2p/DEF')])).toEqual(['circuit-relay']);
     expect(transportLabel([])).toEqual([]);
+  });
+  // #29953689: a webrtc-direct conn to Kubo (browser<->relay) carries
+  // the full `…/webrtc-direct/certhash/…/p2p/<relay>` addr and contains
+  // the `/webrtc` substring — the old label/readers counted it as a
+  // proven direct browser<->browser DataChannel, so the pill + GAP-1
+  // could read `webrtc` with zero player upgrade. Direct DCUtR conns
+  // are `/webrtc/p2p/<peer>` (receiver) / `…/p2p-circuit/webrtc/p2p/…`
+  // dial-form (dialer, labelled circuit-relay) — never webrtc-direct.
+  it('labels: webrtc-direct is its own token, never `webrtc` (#29953689)', () => {
+    const WRD = '/ip4/143.47.53.175/udp/4001/webrtc-direct/certhash/uEiX/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    expect(transportLabel([ma(WRD)])).toEqual(['webrtc-direct']);
+    expect(transportLabel([ma(WRD), ma('/webrtc/p2p/DEF')])).toEqual(['webrtc-direct', 'webrtc']);
+    expect(transportLabel([ma('/webrtc/p2p/DEF')])).toEqual(['webrtc']);
+  });
+  it('isDirectWebrtcConnAddr: DCUtR forms true; webrtc-direct/relayed/wss/WT false (#29953689)', () => {
+    expect(isDirectWebrtcConnAddr('/webrtc/p2p/DEF')).toBe(true); // receiver form
+    expect(isDirectWebrtcConnAddr('/webrtc')).toBe(true); // bare leg
+    expect(isDirectWebrtcConnAddr('/ip4/143.47.53.175/udp/4001/webrtc-direct/certhash/uEiX/p2p/ABC')).toBe(false); // to Kubo
+    expect(isDirectWebrtcConnAddr('/dns4/x/tcp/8453/wss/p2p/ABC/p2p-circuit/webrtc/p2p/DEF')).toBe(false); // relayed
+    expect(isDirectWebrtcConnAddr('/dns4/x/tcp/8453/wss/p2p/ABC')).toBe(false);
+    expect(isDirectWebrtcConnAddr('/ip6/x/udp/4001/quic-v1/webtransport/certhash/aa/p2p/ABC')).toBe(false);
+    expect(isDirectWebrtcConnAddr('')).toBe(false);
+    // the upgrade-completion readers route through the same predicate
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src.match(/isDirectWebrtcConnAddr\(c\.remoteAddr\.toString\(\)\)/g)?.length).toBe(2);
+    expect(src).not.toMatch(/remoteAddr\.toString\(\)\.includes\('\/webrtc'\)/);
   });
   it('accepts webtransport OR wss (either secure transport), rejects bare ws/circuit-relay/empty', () => {
     expect(httpsOnlineTransport('webtransport')).toBe(true);

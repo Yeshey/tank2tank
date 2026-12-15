@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { gap1Verdict, realE2eErrors } from '../src/lib/bitswapProbe';
+import { gap1Verdict, hasDirectWebrtcTransport, realE2eErrors } from '../src/lib/bitswapProbe';
 
 // PRODUCTION-topology P2P test (QA BUG-1 regression): two headless browsers,
 // DEFAULT bootstrap (skyloft Kubo IPv6 WS swarm), no local test relay.
@@ -64,8 +64,11 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
   // DataChannel upgrade THROUGH production Kubo, not just via the
   // test relay (p2p.spec proves that leg). Kubo signals SDP over
   // its circuit relay; gameplay must leave the relay. transportLabel
-  // counts a conn as `webrtc` ONLY when its addr carries /webrtc
-  // without /p2p-circuit (BUG-12 labelling), so this field proves a
+  // counts a conn as `webrtc` ONLY for a direct DCUtR conn
+  // (isDirectWebrtcConnAddr — /webrtc, no /p2p-circuit, no
+  // /webrtc-direct; #29953689), and hasDirectWebrtcTransport matches
+  // the exact token (a substring check would also match
+  // `webrtc-direct`, a browser<->Kubo conn), so this field proves a
   // direct conn. At-least-one-page (dialer side keeps the label;
   // the listener may retain its circuit-relay label). Manual trace
   // poll (p2p.spec pattern): static-message expect.poll failures
@@ -95,7 +98,7 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
           pageA.getByTestId('p2p-status').innerText(),
           pageB.getByTestId('p2p-status').innerText(),
         ]);
-        const upgraded = Boolean(ta.split(':')[2]?.includes('webrtc') || tb.split(':')[2]?.includes('webrtc'));
+        const upgraded = hasDirectWebrtcTransport(ta.split(':')[2] ?? '') || hasDirectWebrtcTransport(tb.split(':')[2] ?? '');
         verdict = gap1Verdict([...traceA, ...traceB], upgraded);
         if (verdict === 'upgraded') break;
         if (verdict === 'host-no-hop' && !REQUIRE_HOP) break;

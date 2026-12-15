@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
-import { realE2eErrors } from '../src/lib/bitswapProbe';
+import { hasDirectWebrtcTransport, realE2eErrors } from '../src/lib/bitswapProbe';
 
 // Two-headless-browser P2P test: both pages load the game, join the same
 // libp2p network through a local circuit-relay (scripts/test-relay.mjs,
@@ -653,7 +653,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       pageA.getByTestId('p2p-status').innerText(),
       pageB.getByTestId('p2p-status').innerText(),
     ]);
-    return ta.split(':')[2]?.includes('webrtc') || tb.split(':')[2]?.includes('webrtc');
+    return hasDirectWebrtcTransport(ta.split(':')[2] ?? '') || hasDirectWebrtcTransport(tb.split(':')[2] ?? '');
   });
 
   // BUG-35 hop=yes leg (#29953680): the local test relay DOES advertise

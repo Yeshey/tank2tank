@@ -3552,6 +3552,30 @@ describe('zero-alloc 60Hz camera path (#29953669 Lane 1, TOP MISSION B tail)', (
   });
 });
 
+describe('BUG-QA82D-1 respawn stability + juice margin (#29953724 Lane 1)', () => {
+  it('wiring: Tank exposes resyncJuice, GameScene respawn calls it + write-landed re-assert + render-sync guard', () => {
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    expect(tank).toContain('resyncJuice?: () => void');
+    expect(tank).toContain('jResyncRef.current = true');
+    expect(tank).toContain("j.pitch.x = 0; j.pitch.v = 0; j.roll.x = 0; j.roll.v = 0;");
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('ref.resyncJuice?.()');
+    expect(tank).toContain('rb.setBodyType(2, true)'); // unconditional dead-window park (BUG-QA82D-1 free-fall fix)
+    expect(gs).toContain('fightersRef.current === fightersPrevRef.current');
+  });
+  it('juice gains carry the QA deflection margin (pitch/bob targets clear the smoke gates at drive accel)', () => {
+    // Smoke gate: max(peakPitch/0.01, peakBob/0.008) > 1 after W. At a
+    // modest sustained forward accel the steady-state pitch target must
+    // exceed the gate with margin; bob at full speed likewise. Pure
+    // math over the shipped constants — if these gains sag back, the
+    // batch-load deflection (0.947 @82d815a) returns with it.
+    const t = springTargets(8, 0, 4);
+    expect(Math.abs(t.pitch)).toBeGreaterThan(0.01);
+    expect(Math.abs(t.pitch / 0.01)).toBeGreaterThan(2);
+    expect(Math.abs(t.bob / 0.008)).toBeGreaterThan(1);
+  });
+});
+
 describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake class)', () => {
   const wallsAt = (x: number, z: number) => getChunksAround(x, z, 1).flatMap(([cx, cz]) => getChunkWalls(cx, cz));
 

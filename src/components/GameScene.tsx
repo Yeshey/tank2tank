@@ -90,7 +90,23 @@ export function GameScene({ playerName }: GameSceneProps) {
     return init;
   });
   const fightersRef = useRef(fighters);
-  fightersRef.current = fighters;
+  // Render-sync guard (BUG-QA82D-1, Lane 1 #29953724): unconditional
+  // `fightersRef.current = fighters` on every render lets a STALE
+  // render clobber a just-claimed ref-first state (damageFighter /
+  // respawn write refs synchronously, React commits later). A render
+  // whose fighters object is older than the ref must not rewind the
+  // ref — the next 200ms ticker would then re-fire a second respawn
+  // teleport (~200ms later, stomping Tank's settle), and under batch
+  // load the parked body strands at y=-162 with identity rotation
+  // while React reads alive (smoke poll trace, this run). Sync only
+  // when the ref still holds the previous render's object.
+  const fightersPrevRef = useRef(fighters);
+  if (fightersPrevRef.current !== fighters) {
+    if (fightersRef.current === fightersPrevRef.current) {
+      fightersRef.current = fighters;
+    }
+    fightersPrevRef.current = fighters;
+  }
   const killsRef = useRef<Record<string, number>>({});
   const [shells, setShells] = useState<Shell[]>([]);
   const shellId = useRef(1);
@@ -539,6 +555,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       // the mesh-sync never skips a sleeping body — wake anyway so a
       // hypothetical sleeper still syncs the respawn transform.
       ref.rigidBody.wakeUp();
+      ref.resyncJuice?.();
     }
     // Commit the ref-claimed state; spread (not identity-gated) so a
     // commit that lands after a concurrent damage lands on the latest.

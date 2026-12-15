@@ -654,9 +654,9 @@ export const SPRING_DAMPING_ZETA = 0.35; // under-damped: overshoot + settle wob
 export const SPRING_MAX_DELTA_SECONDS = 1 / 20; // longer hitches step at this cap
 /** Hull targets from signed forward/lateral accel (u/s^2): pitch nose-down
  *  under accel, roll into turns (lateral accel), bob compresses under drive. */
-export const SPRING_PITCH_PER_ACCEL = 0.004; // rad per u/s^2, clamped below
+export const SPRING_PITCH_PER_ACCEL = 0.006; // rad per u/s^2, clamped below (BUG-QA82D-1 juice: QA batch peak deflection 0.947 vs 1.0 gate under load — accel pitch gain raised ~50%)
 export const SPRING_ROLL_PER_ACCEL = 0.006;
-export const SPRING_BOB_PER_SPEED = 0.006; // y units at <= SPRING_BOB_FULL_SPEED_UPS
+export const SPRING_BOB_PER_SPEED = 0.008; // y units at <= SPRING_BOB_FULL_SPEED_UPS (raised with pitch gain, BUG-QA82D-1 juice margin)
 /** Barrel droop spring (recoil): fire kicks velocity, droop springs back with
  *  overshoot. Angle in rad about the barrel's lateral axis. */
 export const RECOIL_STIFFNESS = 140;

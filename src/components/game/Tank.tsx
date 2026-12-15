@@ -22,6 +22,10 @@ export interface TankRef {
    *  spring (fire), 'impact' kicks the hull squash spring (being hit).
    *  Visual only — physics/wire untouched. */
   kickVisual: (kind: 'recoil' | 'impact') => void;
+  /** Teleport-resync juice to rest (BUG-QA82D-1): GameScene calls this
+   *  after writing its respawn teleport so the juice velocity memory,
+   *  yaw-rate cache and springs never read the teleport as drive. */
+  resyncJuice?: () => void;
   /** Live cosmetic state for the E2E juice proof (idle-vs-accel pair). wheelAngle is the legacy mean of the two track angles (positive under forward drive); wheelAngleLeft/Right are the differential track angles (#29953712) the reverse/pivot proof reads. */
   getJuice: () => { pitch: number; roll: number; bob: number; recoil: number; squash: number; wheelAngle: number; wheelAngleLeft: number; wheelAngleRight: number };
 }
@@ -90,6 +94,12 @@ export const Tank = forwardRef<TankRef, TankProps>(
       aliveChangedAtRef.current = nowSeconds();
     }
     const parkedRef = useRef(false);
+    // Teleport-resync refs (BUG-QA82D-1): Tank's un-park leg + GameScene
+    // respawn teleport run between frames; the juice step below must
+    // treat the next frame as a fresh seed, never as velocity.
+    const jPrevVelRef = useRef({ x: 0, z: 0 });
+    const jPrevYawRef = useRef<number | null>(null);
+    const jResyncRef = useRef(true);
 
     useImperativeHandle(ref, () => ({
       rigidBody: rigidBodyRef.current,
@@ -123,6 +133,13 @@ export const Tank = forwardRef<TankRef, TankProps>(
         _v.set(0, 0, -1).applyQuaternion(_q);
         return Math.atan2(_v.x, _v.z);
       },
+      resyncJuice: () => {
+        jResyncRef.current = true;
+        const j = juiceRef.current;
+        j.pitch.x = 0; j.pitch.v = 0; j.roll.x = 0; j.roll.v = 0; j.bob.x = 0; j.bob.v = 0;
+        j.wheelAngle = 0; j.wheelAngleLeft = 0; j.wheelAngleRight = 0;
+        j.prevVx = 0; j.prevVz = 0; j.prevYaw = null; j.seeded = false;
+      },
       kickVisual: (kind) => {
         const j = juiceRef.current;
         if (kind === 'recoil') springKickInto(j.recoil, j.recoil, RECOIL_KICK_VELOCITY);
@@ -145,57 +162,42 @@ export const Tank = forwardRef<TankRef, TankProps>(
       // and while dead respawn's teleport is then overridden next frame
       // until the fighters-state flip lands the same tick).
       if (dead) {
-        // ALWAYS re-assert the park while dead (QA BUG-QA90-1): the
-        // park used to run once (parkedRef latch), so GameScene.respawn's
-        // teleport+rotation writes — which land BEFORE the alive state
-        // commits — raced this leg: under load the respawn rotation was
-        // written to the parked body, then a late park frame un-parked
-        // with this leg's heading... except when a SECOND respawn tick
-        // (200ms poll, fightersRef already alive) re-wrote position only
-        // and the heading read as the pre-death yaw ±π. Re-asserting
-        // every dead frame makes the un-park leg below the single
-        // authoritative heading write after any respawn.
-        if (!parkedRef.current) {
-          parkedRef.current = true;
-          // Kinematic park (BUG-QAE677-1, Lane 1 #29953722): a DYNAMIC body
-          // parked at y=-100 still integrates gravity between this leg's
-          // setLinvel(0) and the Physics step (Tank useFrame priority 0
-          // runs AFTER the stepper's fixed-step accumulator on hitch
-          // frames), so it free-falls (vy≈-5.4, y→-163) — then GameScene's
-          // respawn teleport lands the body at spawn heading-correct but
-          // the SAME frame's step + the sleeping-sync lag can strand the
-          // rendered hull at the pre-death yaw (smoke err≈π/2, 3/3 at QA
-          // @e677036, ~50% solo). KinematicPositionBased + gravityScale 0
-          // makes the park exact: the stepper cannot move it, and the
-          // un-park leg below restores Dynamic+gravity before teleport.
-          rb.setBodyType(2, true); // RigidBodyType.KinematicPositionBased
-          rb.setGravityScale(0, true);
-        }
+        // Park unconditionally every frame (BUG-QA82D-1 decisive
+        // trace @8a1e7b1+: body stranded at y=-162 = pure free-fall
+        // from -100 over ~3.5s, rotation identity, React alive. The
+        // latch-guarded `if (!parkedRef)` park let GameScene.respawn
+        // flip the body Dynamic between dead frames and the stepper
+        // free-fell it. Re-asserting Dynamic+kinematic+gravityScale
+        // every dead frame makes the park exact regardless of which
+        // writer ran last; the alive branch below is then the single
+        // authoritative un-park+teleport.) KinematicPositionBased +
+        // gravityScale 0: the stepper cannot move a kinematic body
+        // between this leg and the Physics step on hitch frames.
+        parkedRef.current = true;
+        rb.setBodyType(2, true); // RigidBodyType.KinematicPositionBased
+        rb.setGravityScale(0, true);
         rb.setTranslation({ x: 0, y: DEAD_TANK_PARK_Y, z: 0 }, true);
         rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
         rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
       } else if (!dead && parkedRef.current) {
         parkedRef.current = false;
-        // Restore the dynamic body BEFORE the teleport (BUG-QAE677-1):
-        // setTranslation on a kinematic body moves the ghost but the
-        // dynamic solver state (and the mesh-sync previousState the
-        // stepper snapshots) stays parked — the hull then falls from
-        // the park velocity. Dynamic + gravity first, then teleport.
+        // Un-park + teleport. Dynamic + gravity + wake BEFORE the
+        // translation/rotation writes (BUG-QAE677-1: writes on a
+        // kinematic ghost are discarded by the stepper).
         rb.setBodyType(0, true); // RigidBodyType.Dynamic
         rb.setGravityScale(1, true);
         // Restore to the spawn `position` prop — the same point
         // GameScene.respawn teleports the body to, so the two writes agree.
         const [px, py, pz] = Array.isArray(position) ? position : [position.x, position.y, position.z];
+        // Teleport-resync (BUG-QA82D-1): snap the juice velocity
+        // memory/yaw cache and zero the springs so the teleport never
+        // reads as a drive spike (QA batch deflection 0.947).
+        jResyncRef.current = true;
         rb.setTranslation({ x: px ?? 0, y: py ?? TANK_GROUND_Y, z: pz ?? 0 }, true);
         rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
         rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
-        // Respawn heading (#29953671 Lane 1): face the clearest run from
-        // the reset point instead of the yaw-0 default whose nose sits
-        // ~10u from the north wall — a fresh W used to drive straight
-        // into that wall (smoke death-cycle control flake). Local
-        // player only: dummies keep their authored yaw (0) — their
-        // positions are test-aimed, not user-driven. GameScene.respawn
-        // applies the same heading (both writes agree, same helper).
+        // Respawn heading (#29953671): face the clearest run from the
+        // reset point. Local player only; dummies keep authored yaw 0.
         if (!dummy) {
           const _hy = spawnClearHeading({ x: px ?? 0, z: pz ?? 0 }).yaw;
           rb.setRotation(hullYawQuaternion(_hy), true);
@@ -216,9 +218,31 @@ export const Tank = forwardRef<TankRef, TankProps>(
       // recoil group + wheel spins). Parked/dead tanks ease to rest.
       const j = juiceRef.current;
       const vel = rb.linvel();
+      // Teleport resync (BUG-QA82D-1): after any un-park/respawn write
+      // this frame is a FRESH seed — the parked velocity memory and
+      // pre-teleport yaw must not read as a vehicle spike. Zero the
+      // springs + velocity memory once, re-seed prev samples, then
+      // fall through to the normal step so the tank rests instantly.
+      if (jResyncRef.current) {
+        jResyncRef.current = false;
+        const jj = juiceRef.current;
+        jj.pitch.x = 0; jj.pitch.v = 0; jj.roll.x = 0; jj.roll.v = 0;
+        jj.bob.x = 0; jj.bob.v = 0; jj.wheelAngleLeft = 0; jj.wheelAngleRight = 0; jj.wheelAngle = 0;
+        j.prevVx = vel.x; j.prevVz = vel.z; j.prevYaw = null; j.seeded = false;
+        jPrevVelRef.current = { x: vel.x, z: vel.z };
+        jPrevYawRef.current = null;
+      }
       const dt = Math.min(Math.max(delta, 0), 0.05);
       // Yaw from the physics quaternion (juice-free): forward (sinφ,cosφ).
       const yawNow = hullYawFromQuaternion(_q.copy(rb.rotation()));
+      // Defensive: a yaw jumping >90deg in one frame, or a speed
+      // teleport (>25u/s), resyncs prev* instead of consuming it as a
+      // drive spike. Catches GameScene respawn teleports that land
+      // between this Tank's own teleport branches (identity-quat /
+      // parked-y residue under batch load, BUG-QA82D-1).
+      if (j.seeded && Math.abs(vel.x * vel.x + vel.z * vel.z) > 625) {
+        j.prevVx = vel.x; j.prevVz = vel.z; j.prevYaw = yawNow;
+      }
       if (!j.seeded) { j.prevVx = vel.x; j.prevVz = vel.z; j.prevYaw = yawNow; j.seeded = true; }
       let fwdAcc = 0; let latAcc = 0; let speed = 0; let fwdSpeed = 0; let yawRate = 0;
       if (!dead && dt > 0) {

@@ -107,6 +107,143 @@ export function installPromiseWithResolversShim(): boolean {
   }
 }
 
+/** `Promise.any` is absent before Safari 14 (shipped Chrome 85 /
+ *  Firefox 79 / Safari 14 — caniuse/MDN). The built bundle calls it
+ *  ×4 unconditionally (verified in dist: Helia fallback-router
+ *  `Promise.any(routers.map(r => r.get(...)))` on the Bitswap fetch
+ *  path, two `ipfs-http`-channel `Promise.any([finAck, ...])` races).
+ *  `AggregateError` (×10, same Safari-14 gap) is its rejection class:
+ *  both must exist for the fetchers to settle. On a Safari <14
+ *  browser (below the <16 surface floor the E2E exercises) each call
+ *  throws `Promise.any is not a function` inside the router/channel
+ *  paths — the same silent class `.timeout` fixed. Same shape:
+ *  feature-detect + install at the one pre-createLibp2p choke point,
+ *  no-op where native. Semantics mirror the spec (first fulfilment
+ *  wins; all-reject → AggregateError carrying every reason in input
+ *  order; empty iterable → AggregateError immediately). */
+export function promiseAnyAvailable(): boolean {
+  return typeof Promise !== 'undefined'
+    && typeof (Promise as { any?: unknown }).any === 'function'
+    && typeof (globalThis as { AggregateError?: unknown }).AggregateError === 'function';
+}
+
+export function installPromiseAnyShim(): boolean {
+  if (typeof Promise === 'undefined') return false;
+  if (promiseAnyAvailable()) return true;
+  const g = globalThis as { AggregateError?: new (errors: unknown[], message?: string) => Error };
+  if (typeof g.AggregateError !== 'function') {
+    try {
+      const AggregateErrorShim = class extends Error {
+        errors: unknown[];
+        constructor(errors: unknown[], message = 'All promises were rejected') {
+          super(message);
+          this.name = 'AggregateError';
+          this.errors = errors;
+        }
+      };
+      Object.defineProperty(g, 'AggregateError', { value: AggregateErrorShim, configurable: true, writable: true });
+    } catch { return false; }
+  }
+  try {
+    if (typeof (Promise as { any?: unknown }).any !== 'function') {
+      const Agg = (globalThis as unknown as { AggregateError: new (errors: unknown[], message?: string) => Error }).AggregateError;
+      const shim = <T,>(iterable: Iterable<T | PromiseLike<T>>): Promise<T> => new Promise<T>((resolve, reject) => {
+        const items = Array.from(iterable);
+        if (items.length === 0) { reject(new Agg([])); return; }
+        const reasons: unknown[] = new Array(items.length);
+        let remaining = items.length;
+        items.forEach((item, i) => {
+          Promise.resolve(item).then(resolve, (reason) => {
+            reasons[i] = reason;
+            remaining -= 1;
+            if (remaining === 0) reject(new Agg(reasons));
+          });
+        });
+      });
+      Object.defineProperty(Promise, 'any', { value: shim, configurable: true, writable: true });
+    }
+    return promiseAnyAvailable();
+  } catch {
+    return false;
+  }
+}
+
+/** `BroadcastChannel` is absent on Safari <15.4 (shipped Safari 15.4 /
+ *  Chrome 54 / Firefox 38; per MDN the constructor landed in Safari
+ *  15.4). The built bundle constructs it UNGUARDED ×2 (verified in
+ *  dist: @libp2p/peer-store `KeyedPromisifyLock` — `new BroadcastChannel(Cx)`
+ *  in the leader constructor AND the `!!globalThis.document` branch of
+ *  its factory, neither feature-detected). Helia mounts a peer-store
+ *  on the shared node at every boot, and the leader leg also serves
+ *  Node/worker contexts (`singleProcess`); on Safari <15.4 each
+ *  construction throws `BroadcastChannel is not defined` inside the
+ *  lock init — the same silent never-online class. Same shape:
+ *  feature-detect + install a same-realm in-memory channel at the one
+ *  pre-createLibp2p choke point, no-op where native. Semantics mirror
+ *  the spec surface the bundle uses: same-name channels in this realm
+ *  deliver `message` events (async, never to the sender), `postMessage`,
+ *  `close()` (idempotent; post after close is a no-op), `onmessage`,
+ *  and `add/removeEventListener('message'|'messageerror', …)`.
+ *  Cross-tab delivery is NOT replicated (a pre-15.4 engine has no
+ *  native channel to talk to anyway — peers in other tabs on the same
+ *  ancient engine share via the libp2p node, not the lock); the lock's
+ *  own timeouts still bound contention. */
+export function broadcastChannelAvailable(): boolean {
+  return typeof (globalThis as { BroadcastChannel?: unknown }).BroadcastChannel === 'function';
+}
+
+export function installBroadcastChannelShim(): boolean {
+  if (broadcastChannelAvailable()) return true;
+  try {
+    type BcListener = (ev: { type: string; data: unknown }) => void;
+    const channels = new Map<string, Set<ShimBroadcastChannel>>();
+    class ShimBroadcastChannel {
+      name: string;
+      onmessage: BcListener | null = null;
+      onmessageerror: BcListener | null = null;
+      #listeners = new Map<string, Set<BcListener>>();
+      #closed = false;
+      constructor(name: string) {
+        this.name = String(name);
+        let set = channels.get(this.name);
+        if (!set) { set = new Set(); channels.set(this.name, set); }
+        set.add(this);
+      }
+      postMessage(message: unknown): void {
+        if (this.#closed) return;
+        const peers = channels.get(this.name);
+        if (!peers) return;
+        for (const peer of [...peers]) {
+          if (peer === this || peer.#closed) continue;
+          const ev = { type: 'message', data: message };
+          queueMicrotask(() => {
+            if (peer.#closed) return;
+            peer.onmessage?.(ev);
+            for (const fn of [...(peer.#listeners.get('message') ?? [])]) fn(ev);
+          });
+        }
+      }
+      close(): void {
+        if (this.#closed) return;
+        this.#closed = true;
+        channels.get(this.name)?.delete(this);
+      }
+      addEventListener(type: string, fn: BcListener): void {
+        let set = this.#listeners.get(type);
+        if (!set) { set = new Set(); this.#listeners.set(type, set); }
+        set.add(fn);
+      }
+      removeEventListener(type: string, fn: BcListener): void {
+        this.#listeners.get(type)?.delete(fn);
+      }
+    }
+    Object.defineProperty(globalThis, 'BroadcastChannel', { value: ShimBroadcastChannel, configurable: true, writable: true });
+    return broadcastChannelAvailable();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * #29953693 (Safari-chain completion): on a no-static browser our own
  * sites ride `timeoutSignal`, but UPSTREAM libp2p calls
@@ -433,6 +570,11 @@ export function installAbortSignalTimeoutShim(): boolean {
   // <16 surface; same choke point, each independently detected.
   installObjectHasOwnShim();
   installArrayAtShim();
+  // #29953702: Promise.any ×4 + AggregateError ×10 + unguarded
+  // `new BroadcastChannel` ×2 (peer-store lock), absent before
+  // Safari 14 / 15.4 — below the <16 surface floor.
+  installPromiseAnyShim();
+  installBroadcastChannelShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

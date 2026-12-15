@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installObjectHasOwnShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -875,6 +875,93 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       (String.prototype as { at?: unknown }).at = origSAt;
       (Uint8Array.prototype as { at?: unknown }).at = origUAt;
     }
+  });
+
+  // #29953702: Promise.any ×4 + AggregateError ×10 (Safari 14 gap) +
+  // unguarded new BroadcastChannel ×2 in the peer-store lock (Safari
+  // 15.4 gap) — the last unshimmed modern tokens in the built bundle.
+  it('installPromiseAnyShim: semantics; first fulfilment wins; all-reject AggregateError in order; empty rejects; idempotent; no-op when native', async () => {
+    const P = Promise as unknown as { any?: unknown };
+    const origAny = P.any;
+    const origAgg = (globalThis as { AggregateError?: unknown }).AggregateError;
+    expect(promiseAnyAvailable()).toBe(true);
+    expect(installPromiseAnyShim()).toBe(true);
+    expect(P.any).toBe(origAny);
+    P.any = undefined;
+    (globalThis as { AggregateError?: unknown }).AggregateError = undefined;
+    try {
+      expect(promiseAnyAvailable()).toBe(false);
+      expect(installPromiseAnyShim()).toBe(true);
+      expect(promiseAnyAvailable()).toBe(true);
+      const anyFn = (Promise as unknown as { any: <T>(it: Iterable<T | PromiseLike<T>>) => Promise<T> }).any;
+      const Agg = (globalThis as unknown as { AggregateError: new (e: unknown[], m?: string) => Error & { errors: unknown[] } }).AggregateError;
+      expect(await anyFn([Promise.reject(new Error('x')), Promise.resolve(42), Promise.resolve(7)])).toBe(42);
+      expect(await anyFn([Promise.resolve('first')])).toBe('first');
+      const r1 = new Error('a'); const r2 = new Error('b');
+      const agg = await anyFn([Promise.reject(r1), Promise.reject(r2)]).catch((e: unknown) => e);
+      expect(agg).toBeInstanceOf(Agg);
+      expect((agg as { name: string }).name).toBe('AggregateError');
+      expect((agg as { errors: unknown[] }).errors).toEqual([r1, r2]);
+      const empty = await anyFn([]).catch((e: unknown) => e);
+      expect(empty).toBeInstanceOf(Agg);
+      expect((empty as { errors: unknown[] }).errors).toEqual([]);
+      const installed = P.any;
+      expect(installPromiseAnyShim()).toBe(true);
+      expect(P.any).toBe(installed);
+    } finally { P.any = origAny; (globalThis as { AggregateError?: unknown }).AggregateError = origAgg; }
+  });
+
+  it('installBroadcastChannelShim: same-name delivery, no self-echo, close semantics; idempotent; no-op when native', async () => {
+    const g = globalThis as { BroadcastChannel?: unknown };
+    const origBc = g.BroadcastChannel;
+    expect(broadcastChannelAvailable()).toBe(true);
+    expect(installBroadcastChannelShim()).toBe(true);
+    expect(g.BroadcastChannel).toBe(origBc);
+    g.BroadcastChannel = undefined;
+    try {
+      expect(broadcastChannelAvailable()).toBe(false);
+      expect(installBroadcastChannelShim()).toBe(true);
+      expect(broadcastChannelAvailable()).toBe(true);
+      const BC = (globalThis as unknown as { BroadcastChannel: new (n: string) => { name: string; postMessage(m: unknown): void; close(): void; onmessage: ((ev: { data: unknown }) => void) | null; addEventListener(t: string, fn: (ev: { data: unknown }) => void): void; removeEventListener(t: string, fn: (ev: { data: unknown }) => void): void } }).BroadcastChannel;
+      const a = new BC('tank2tank-test-29953702');
+      const b = new BC('tank2tank-test-29953702');
+      const c = new BC('tank2tank-test-other');
+      const aGot: unknown[] = []; const bGot: unknown[] = []; const cGot: unknown[] = [];
+      a.onmessage = (ev) => aGot.push(ev.data);
+      b.addEventListener('message', (ev) => bGot.push(ev.data));
+      c.onmessage = (ev) => cGot.push(ev.data);
+      a.postMessage({ hello: 1 });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(bGot).toEqual([{ hello: 1 }]);
+      expect(aGot).toEqual([]); // never to the sender
+      expect(cGot).toEqual([]); // different name
+      b.close();
+      a.postMessage({ hello: 2 });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(bGot).toEqual([{ hello: 1 }]); // closed peer receives nothing
+      const installed = g.BroadcastChannel;
+      expect(installBroadcastChannelShim()).toBe(true);
+      expect(g.BroadcastChannel).toBe(installed);
+      a.close(); c.close();
+    } finally { g.BroadcastChannel = origBc; }
+  });
+
+  it('installAbortSignalTimeoutShim also installs Promise.any/AggregateError + BroadcastChannel (one choke point, #29953702)', () => {
+    const P = Promise as unknown as { any?: unknown };
+    const origAny = P.any;
+    const origAgg = (globalThis as { AggregateError?: unknown }).AggregateError;
+    const g = globalThis as { BroadcastChannel?: unknown };
+    const origBc = g.BroadcastChannel;
+    P.any = undefined;
+    (globalThis as { AggregateError?: unknown }).AggregateError = undefined;
+    g.BroadcastChannel = undefined;
+    try {
+      expect(promiseAnyAvailable()).toBe(false);
+      expect(broadcastChannelAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(promiseAnyAvailable()).toBe(true);
+      expect(broadcastChannelAvailable()).toBe(true);
+    } finally { P.any = origAny; (globalThis as { AggregateError?: unknown }).AggregateError = origAgg; g.BroadcastChannel = origBc; }
   });
 
   it('installAbortSignalTimeoutShim also installs findLast/toSorted (one choke point, #29953698)', () => {

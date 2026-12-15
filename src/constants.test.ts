@@ -2654,10 +2654,10 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // protruding ~133px (0.95x cupola width) past the dome face.
     // The stub era (r0.2/L0.82) read as a fat cone barely clearing
     // the dome in crop-xhost vs crop-ref side-by-side.
-    expect(BARREL_RADIUS).toBe(0.13); // #29953700 measured (was 0.2 fat stub)
-    expect(BARREL_LENGTH).toBe(1.15); // #29953700 measured exposed run (was 0.82)
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(7); // long tube (1.15/0.13=8.8)
-    expect(BARREL_RADIUS * 2).toBeLessThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.25); // shaft <25% dome diameter (ref ~0.14-0.20)
+    expect(BARREL_RADIUS).toBe(0.19); // #29953702 stub correction (was 0.13 long-tube #29953700)
+    expect(BARREL_LENGTH).toBe(0.82); // #29953702 stub (was 1.15 #29953700)
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(4); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(5); // #29953702 stub L/r 4.3 (was >7 long tube)
+    expect(BARREL_RADIUS * 2).toBeLessThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.32); expect(BARREL_RADIUS * 2).toBeGreaterThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.25); // #29953702 shaft ~0.29x dome (was <0.25 thin tube)
     // #29953701 same-pose correction: ref shaft median (46,98,166) is
     // shaded hull blue — barrel painted from tank colour, charcoal retired.
     expect(BARREL_COLOR).toBe('#22262d'); // retired hex pin only (TankModel must not consume — source guard above)
@@ -2665,7 +2665,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(BARREL_ROUGHNESS).toBe(TURRET_ROUGHNESS); // barrel matches turret paint (#29953701)
     const turretDepth = TURRET_RADIUS * TURRET_DEPTH_FACTOR;
     const exposed = BARREL_LENGTH - BARREL_EMBED_DEPTH;
-    expect(exposed).toBeGreaterThanOrEqual(turretDepth * 0.9); // #29953700: ref tube ~ slab depth (1.05 vs 1.1 — measured, not a nub; tip clears the DOME face by 0.9u, pinned below)
+    expect(exposed).toBeGreaterThanOrEqual(turretDepth * 0.6); // #29953702 stub 0.72 vs slab 1.1 (was >=0.9x long tube)
     expect(BARREL_Z_OFFSET).toBeCloseTo(-(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH), 12);
     // Wheels: small pale discs whose rim stays INSIDE the charcoal pod
     // silhouette (pod height TREAD_HEIGHT, centres on WHEEL_Y_OFFSET).
@@ -3663,7 +3663,7 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(domeR).toBeGreaterThan(boxHalfW); // cupola overhangs the slab sides
     expect(domeR).toBeGreaterThan(boxHalfD); // ...and front/back — dome-first read
     expect(TURRET_DOME_FACTOR).toBe(1.3); // #29953699 measured wide-low cupola (was 1.05 egg #29953698)
-    expect(TURRET_DOME_SQUASH).toBe(0.68); // #29953699 low wide dome (was 0.85 #29953698)
+    expect(TURRET_DOME_SQUASH).toBe(0.45); // #29953702 low-wide cupola (was 0.68 #29953699 egg)
     expect(TURRET_RADIUS * TURRET_WIDTH_FACTOR).toBeLessThan(1.0); // slab < hull width 1.62u (0.95)
     // #29953698 Lane 1 measured cupola (TOP MISSION A.1 residual): juice-
     // idle crop (480+260x220+320, 4x) vs arena-view.jpg crop (800+500x350+
@@ -3675,7 +3675,7 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     // from the barrel-axis/dome-ellipsoid intersection; the old
     // -(0.5+L/2-0.06) face offset lay INSIDE domeR 0.65 (buried).
     expect(MANTLET_RADIUS).toBeGreaterThan(BARREL_RADIUS); // collar proud of tube
-    expect(MANTLET_RADIUS).toBe(0.19); // #29953700 scaled with measured barrel (was 0.27)
+    expect(MANTLET_RADIUS).toBe(0.26); // #29953702 scaled with stub barrel (was 0.19)
     { const domeR = TURRET_RADIUS * TURRET_DOME_FACTOR;
       const faceZ = -Math.sqrt(Math.max(0, domeR ** 2 * (1 - ((BARREL_Y_OFFSET - TURRET_DOME_Y_OFFSET) / (TURRET_DOME_SQUASH * domeR)) ** 2)));
       expect(MANTLET_Z_OFFSET).toBeCloseTo(faceZ - MANTLET_LENGTH / 2 + 0.04, 12); // on the dome face, rear embedded
@@ -3696,18 +3696,18 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     for (const n of ['TURRET_HATCH_RADIUS', 'TURRET_HATCH_THICKNESS', 'TURRET_HATCH_Y_OFFSET', 'geos.hatch']) expect(tmHatch, `TankModel must consume ${n}`).toContain(n);
     expect(BARREL_END_RADIUS_FACTOR).toBe(1); // parallel tube, no flare
     expect(BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_RADIUS * BARREL_END_RADIUS_FACTOR); // rim lip still clears the tip
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(7); // #29953700 measured long parallel tube (8.8)
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(4); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(5); // #29953702 stub L/r 4.3 (was >7 long tube)
     // #29953694 side-by-side crops (ref-tank vs juice-idle, same resize):
     // blue median ours (96,160,228) vs ref (64,134,200) and the 0.5 barrel's
     // 0.4u exposed run read as a nub buried in the dome — ref cannon
     // protrudes ~1 turret-radius past the cupola face. Deepen + expose.
-    expect(BARREL_LENGTH - BARREL_EMBED_DEPTH).toBeGreaterThanOrEqual(1.0); // #29953700: 1.05 exposed past turret face
+    expect(BARREL_LENGTH - BARREL_EMBED_DEPTH).toBeGreaterThanOrEqual(0.7); // #29953702 stub exposed past turret face (was >=1.0)
     // tip clears the DOME face by ~0.9u (ref 133px ~ 0.95x cupola width projected)
     { const domeR = TURRET_RADIUS * TURRET_DOME_FACTOR;
       const faceZ = -Math.sqrt(Math.max(0, domeR ** 2 * (1 - ((BARREL_Y_OFFSET - TURRET_DOME_Y_OFFSET) / (TURRET_DOME_SQUASH * domeR)) ** 2)));
       const tipZ = BARREL_Z_OFFSET - BARREL_LENGTH / 2;
-      expect(tipZ).toBeLessThan(faceZ - 0.7); // >0.7u of tube past the dome face
-      expect((faceZ - tipZ) / (2 * domeR)).toBeGreaterThan(0.5); // >0.5x dome diameter exposed (ref ~0.63 axial)
+      expect(tipZ).toBeLessThan(faceZ - 0.45); // #29953702 >0.45u past dome face (was >0.7 long tube)
+      expect((faceZ - tipZ) / (2 * domeR)).toBeGreaterThan(0.35); expect((faceZ - tipZ) / (2 * domeR)).toBeLessThan(0.55); // #29953702 ~0.45x dome exposed (was >0.5)
     }
     expect(TANK_HULL_COLOR).toBe('#084186'); // ~0.82x #0a4fa3 toward ref median (64,134,200)
     const c = new THREE.Color(TANK_HULL_COLOR);
@@ -3728,10 +3728,10 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(TURRET_DOME_THETA_FACTOR).toBeGreaterThan(0.5); // past equator, rim tucks in
     expect(TURRET_DOME_THETA_FACTOR).toBeLessThan(0.75);
     expect(TURRET_DOME_FACTOR).toBeLessThanOrEqual(1.4); // dome-led cupola #29953692/#29953698; dominance pinned above
-    expect(TURRET_DOME_SQUASH).toBeGreaterThan(0.6); // #29953699: 0.68 low cupola, still <1, >0.6 floor
+    expect(TURRET_DOME_SQUASH).toBeGreaterThan(0.4); expect(TURRET_DOME_SQUASH).toBeLessThan(0.55); // #29953702 low cupola (was >0.6)
     expect(BARREL_COLOR).toBe('#22262d'); // retired hex pin (#29953701)
-    expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.12); // #29953700 measured thin tube (was >=0.2 stub)
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(7); // long cannon (#29953700: 8.8)
+    expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.18); // #29953702 stub (was >=0.12 thin tube)
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(4); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(5); // #29953702 stub L/r 4.3 (was >7 long tube)
     expect(TREAD_HEIGHT).toBeGreaterThanOrEqual(0.55); // pods read as track slabs
     expect(TREAD_THICKNESS).toBeGreaterThanOrEqual(0.38);
     expect(WHEEL_RADIUS).toBeGreaterThanOrEqual(0.2);

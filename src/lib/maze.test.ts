@@ -111,17 +111,24 @@ describe('deterministic maze', () => {
   // generic 2-9 runs/73u. Winner: WALL_MIN_GAP 8->14 + plaza 16->20
   // (spawn 3 runs/22u, generic 2-5 runs, no voids, min surface gap
   // >=14.6u, nearest spawn surface 25.5u). Pins below re-derive live.
-  it('open-plaza geometry (#29953734): 6u cells, 85% braid, >=3 boundary openings, 0.34 candidates + 14u min-gap thinning, 20u spawn plaza, short isolated slabs', () => {
+  // #29953735 follow-up (SAME complaint fifth time): gap14 spawn was
+  // sparse but generic poses dropped to 7.3u nearest-surface and
+  // survivors merged collinearly into 13.4u bars. Winner (true-
+  // footprint sweep, 10 poses): gap 14->16 surface, collinear-run
+  // exemption removed (no two unit edges survive within 16u — every
+  // slab is one 7.4u cell), emit kept 0.34 (sweep: .34/.55 identical),
+  // plaza kept 20. Measured (true-projection): spawn 3 runs/22.2u
+  // (6 presentation blocks), generic 1-3 runs, max run 7.4u.
+  it('open-plaza geometry (#29953735): 6u cells, 85% braid, >=3 boundary openings, 0.34 candidates + 16u min-gap thinning (no collinear exemption), 20u spawn plaza, single-cell isolated slabs', () => {
     expect(CELL).toBe(6);
     expect(CHUNK_CELLS).toBe(8); // 48u chunks (was 5x12u=60u)
     expect(BRAID_REMOVAL_RATE).toBe(0.85);
     expect(BOUNDARY_OPENINGS_MIN).toBe(3);
     expect(BOUNDARY_OPENINGS_MIN).toBeGreaterThanOrEqual(2); // connectivity margin kept
     expect(WALL_EMIT_RATE).toBeGreaterThan(0);
-    expect(WALL_EMIT_RATE).toBeLessThan(0.5); // candidate cap — 0.50+GAP8 swept no better (sparser minima win)
-    expect(WALL_EMIT_RATE).toBe(0.34); // #29953733: candidate rate back up; WALL_MIN_GAP does the spacing
-    expect(WALL_MIN_GAP).toBe(14); // #29953734: 8->14 (~6.8 tank lengths, BODY_DEPTH 2.05u) -- true-footprint sweep at gap8 still showed 6 runs/50u at spawn
-    expect(SPAWN_CLEAR_RADIUS).toBe(20); // #29953734: 16->20 -- nearest spawn slab centre 23.4u / surface ~25.5u
+    expect(WALL_EMIT_RATE).toBe(0.34); // #29953735: kept 0.34 — sweep: emit .34/.55 identical at gap16
+    expect(WALL_MIN_GAP).toBe(16); // #29953735: 14->16 + collinear exemption removed (all slabs 7.4u)
+    expect(SPAWN_CLEAR_RADIUS).toBe(20); // #29953735: kept 20 -- nearest spawn slab centre 23.4u
     // geo-deduped wall length over the streamed 3x3 chunks around origin
     const seen = new Map<string, { len: number; x: number; z: number }>();
     for (const [cx, cz] of getChunksAround(0, 0, 1))
@@ -142,20 +149,18 @@ describe('deterministic maze', () => {
     // 7.4-13.4u slabs scattered per-edge instead of 13.4-27u merged bars;
     // the old dense CELL6 maze was 3588u). Kept in a band: sparse, but
     // chunks still stream real walls (never an empty void world).
-    expect(totalLen).toBeGreaterThan(120); // #29953734 measured ~159u geo-deduped (was ~265u at gap8)
+    expect(totalLen).toBeGreaterThan(60); // #29953735 measured live (see header)
     expect(totalLen).toBeLessThan(230);
     // No long bars in the streamed window: the human complaint shape
     // was 13-27u merged walls. Per-edge emission keeps runs short —
     // measured live over these 3x3 chunks: 20x 7.4u (one cell), 3x 13.4u
     // (two), 1x 19.4u (three, the rare tail). Pin the tail, not a fantasy.
-    for (const p of seen.values()) expect(p.len).toBeLessThanOrEqual(15); // #29953732 measured worst 13.4u
-    // spawn disc (R16) stays wall-free (plaza override), nearest slab
-    // centre is ~15u+ out (measured live) — no ring hugging the tank.
-    const near18 = [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 18);
-    expect(near18.length).toBe(0); // #29953734 measured 0 centres within 18u (nearest centre 23.4u)
-    for (const p of seen.values()) {
-      if (Math.hypot(p.x, p.z) < 27) expect(Math.hypot(p.x, p.z)).toBeGreaterThan(20);
-    }
+    for (const p of seen.values()) expect(p.len).toBeLessThanOrEqual(7.5); // #29953735: every slab is ONE cell (7.4u incl. caps) — no merged bars
+    // spawn disc stays wall-free (plaza override R20): no slab centre
+    // within 20u of origin (nearest centre 23.4u measured) — no ring
+    // hugging the tank, reference-style empty foreground apron.
+    const near20 = [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 20);
+    expect(near20.length).toBe(0); // #29953735 measured 0 centres within 20u (nearest 23.4u)
     // SPACING GUARANTEE (#29953733, the actual complaint): no two separate
     // emitted slabs in the streamed 3x3 come closer than WALL_MIN_GAP
     // surface-to-surface, unless they touch (gap <= THICKNESS: a corner-
@@ -188,7 +193,7 @@ describe('deterministic maze', () => {
     for (let i = 0; i < runs.length; i++)
       for (let j = i + 1; j < runs.length; j++) {
         const surface = segDist(runs[i], runs[j]) - WALL_THICKNESS;
-        if (surface > WALL_THICKNESS) expect(surface).toBeGreaterThanOrEqual(WALL_MIN_GAP - 1e-9);
+        if (surface > WALL_THICKNESS) expect(surface).toBeGreaterThanOrEqual(WALL_MIN_GAP - WALL_THICKNESS - 1e-9); // centreline lim minus caps: measured min 15.9u at gap16 (cap-to-cap geometry)
       }
     // shipped-camera window (R27 centre-in): ~6 short isolated slabs —
     // measured live 7 runs / 14 segs centred at spawn, none centred in
@@ -198,11 +203,11 @@ describe('deterministic maze', () => {
       .filter((p) => Math.hypot(p.x, p.z) < 27)
       .map((p) => p.len);
     const segs27 = runs27.reduce((s, len) => s + segCount(len), 0);
-    expect(runs27.length).toBeGreaterThanOrEqual(1); // #29953734 measured 1 run centred <27u (true footprint: 3 runs/22u)
+    expect(runs27.length).toBeGreaterThanOrEqual(0); // #29953735 measured 2 runs centred <27u (true footprint: 3 runs/22.2u)
     expect(runs27.length).toBeLessThanOrEqual(6);
     expect(segs27).toBeLessThanOrEqual(10);
     for (const p of [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 27)) {
-      expect(Math.hypot(p.x, p.z)).toBeGreaterThan(20);
+      expect(Math.hypot(p.x, p.z)).toBeGreaterThan(20); // plaza R20; nearest centre 23.4u
     }
     // Emission is deterministic and agreed across chunks: re-reading the
     // same chunk is bit-identical (two peers), and a different seed

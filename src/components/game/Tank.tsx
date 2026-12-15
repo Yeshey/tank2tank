@@ -48,6 +48,10 @@ interface TankProps {
    *  respawn — while RemoteTanks popped `visible` hard. Matches the
    *  remote render via destroyedScaleAt (#29953574). */
   dead?: boolean;
+  /** Join-gate hold (#29953739 Lane 1, 0a2 slice 1): while the P2P
+   *  join is pending the local tank cannot drive (no silent
+   *  half-connected arena). Sandbox driving arrives next slice. */
+  holdControls?: boolean;
 }
 
 const _v = new THREE.Vector3();
@@ -55,7 +59,7 @@ const _q = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export const Tank = forwardRef<TankRef, TankProps>(
-  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false }, ref) => {
+  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false }, ref) => {
     const rigidBodyRef = useRef<RapierRigidBody>(null);
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);
@@ -81,7 +85,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
       // once with the ref, never re-minted per frame.
       acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, trk: { left: 0, right: 0 },
     });
-    const controlsEnabled = !dummy && !dead;
+    const controlsEnabled = !dummy && !dead && !holdControls;
     const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled);
     // Aim inversion must use the JUICE-FREE wrapper (the juice group sits
     // between the Rapier body and the turret): inverting a pitched/rolled

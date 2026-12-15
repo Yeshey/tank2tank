@@ -661,7 +661,20 @@ export function isDirectUpgradeAddr(addr: string, peerIdStr: string, caps: Brows
   // stay admitted. Same `isCircuitListenUnderlayDialable` gate as
   // the LISTEN side — a browser must only dial addrs whose underlay
   // transport it registered (listen + dial + upgrade legs).
-  if (addr.includes('/p2p-circuit') && !isCircuitListenUnderlayDialable(addr, caps)) return false;
+  // #29953678 (Safari residual): the underlay gate must cover EVERY
+  // addr whose underlay this browser cannot dial, not only circuit
+  // forms — a non-circuit WT-underlay `/webrtc` form (a WT peer's
+  // direct-addr advertisement over WebTransport) slipped past the
+  // old `/p2p-circuit`-scoped check and became an upgrade target on
+  // WT-less browsers; the dial queue's connection gater (#29953668)
+  // denies it downstream, but the doomed dial still churned the error
+  // pill every attempt. `isCircuitListenUnderlayDialable` excludes
+  // /webtransport/ + /webrtc-direct/ underlays unconditionally
+  // (browser dialFilter claims 0 addrs, capability or not); ws/wss
+  // underlays, bare `/webrtc`, and any non-WT non-RTCDIRECT underlay
+  // stay admitted — so apply it to the whole addr. Same predicate as
+  // the listen builder (listen + dial + upgrade legs).
+  if (/\/(webtransport|webrtc-direct)(\/|$)/.test(addr) && !isCircuitListenUnderlayDialable(addr, caps)) return false;
   return true;
 }
 

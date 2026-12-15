@@ -72,12 +72,52 @@
 // Braid 0.85 / boundary >=3 / CELL 6 / CC8 unchanged, so spanning-tree
 // connectivity + symmetric boundary openings are preserved by
 // construction; the emit hash/plaza only ever REMOVE walls.
+//
+// #29953733 (human directive 2026-12-15 ~13:55 CET, WALLS STILL TOO CLOSE
+// after #29953732 — same complaint third time): lowering density alone
+// cannot fix the read, because the SURVIVORS still land one cell apart:
+// at emit 0.20 the faithful-generator sweep over 13 poses (exact
+// shipped-camera footprint, segment-vs-rect) shows the spawn frame OK
+// (3 runs, nearest surface 10.6u) but generic poses with ZERO-gap
+// touching L/T pairs and 3.2-3.9u gaps (surface) — parallel slabs one
+// CELL (6u) apart is the hedge read, and density dials trade it against
+// void poses. The fix is a SPACING guarantee, not a density dial:
+// WALL_MIN_GAP (8u surface gap between unit-edge slabs, ~3.9 tank
+// lengths at BODY_DEPTH 2.05u) enforced as a deterministic LOCAL-MINIMUM
+// rule over the per-edge emit hash (see wallEdgeEmitted): a candidate
+// edge is suppressed iff a strictly-lower-priority candidate edge lies
+// within WALL_MIN_GAP (centreline distance < gap+thickness). Every
+// input is a pure function of (seed, orientation, line, from, closed-ness
+// via isOpenBetween), so both peers and both chunks sharing an edge
+// compute the identical keep/drop bit with zero shared state — and the
+// rule is order-independent (no greedy scan). Collinear neighbours on the
+// same line are the SAME merged run, so they are exempt (runs stay
+// <=2 cells / 13.4u measured — the emit hash already fragments longer
+// runs). Corner-touching perpendicular unit edges (an L/T junction,
+// centreline distance 0) are within-gap too, so only the lower-priority
+// unit edge of such a pair survives — no joined maze corners. With the
+// spacing rule doing the openness work the
+// candidate rate goes BACK UP (0.20->0.34 — more candidates, thinned to
+// well-separated local minima instead of a uniformly starved field) and
+// the spawn plaza grows 14->16 (nearest spawn slab surface 10.6u->12.1u).
+// Measured (13-pose sweep, shipped footprint, corrected scan): spawn =
+// 2 runs / 15u, nearest surface 12.1u, min pair gap 32.6u; generic poses
+// 1-4 runs, NO void pose, EVERY non-touching pair >=9.2u surface; 3x3
+// wall length ~265u (was ~277u at emit 0.20 — similar total, but now
+// GUARANTEED >=8u apart instead of lottery-clustered); longest 13.4u.
+// REJECTED in
+// the sweep: GAP 6.5 (poses at 6.1u non-touching), emit 0.50+GAP8
+// (denser for no spacing gain — one pose drops to 6.1u via a touching
+// L/T third slab), density-only (above). Spanning-tree connectivity +
+// >=3 symmetric boundary openings + spawn plaza/avenue preserved by
+// construction (spacing only ever REMOVES wall edges); WALL_MIN_GAP=0
+// restores the #29953732 field bit-for-bit at WALL_EMIT_RATE 0.20.
 export const WORLD_SEED = 1337;
 export const CELL = 6; // world units per maze cell (#29953731: 12->6 — small cells + WALL_EMIT_RATE scatter short isolated slabs; was 9->12 in #29953730, voids+bars)
 export const CHUNK_CELLS = 8; // cells per chunk/block (chunk = 48 units; was 5x12u=60u, #29953731)
 export const WALL_HEIGHT = 2.2;
 export const WALL_THICKNESS = 1.4;
-export const SPAWN_CLEAR_RADIUS = 14; // #29953732: 10->14 — nearest spawn slab centre 12.4u->15u, no ring hugging the tank
+export const SPAWN_CLEAR_RADIUS = 16; // #29953733: 14->16 — nearest spawn slab surface 10.6u->12.1u with the spacing rule
 /** Braid: fraction of remaining internal walls knocked out after the spanning
  *  tree (#29953727: 0.22->0.60; #29953729: 0.60->0.85; #29953731: stays 0.85 —
  *  the scatter now comes from CELL 6 + WALL_EMIT_RATE, see header). */
@@ -87,7 +127,16 @@ export const BRAID_REMOVAL_RATE = 0.85;
  *  deterministic hash falls under this rate. Lower = sparser slabs. The
  *  hash is over (seed, orientation, world line, world from) so both peers
  *  and both chunks sharing the edge agree bit-for-bit with zero state. */
-export const WALL_EMIT_RATE = 0.20; // #29953732: 0.34->0.20 — ~40% sparser (spawn 7 runs/52u -> 4/30u intersecting; 3x3 length ~466u -> ~277u)
+export const WALL_EMIT_RATE = 0.34; // #29953733: 0.20->0.34 — candidate rate back UP; WALL_MIN_GAP thinning (below) now guarantees the spacing, so density no longer trades against voids
+/** Minimum surface gap (world units) between separate emitted wall slabs
+ *  (#29953733): a candidate edge is kept only if NO strictly-lower-priority
+ *  candidate lies within WALL_MIN_GAP (centreline < gap + WALL_THICKNESS).
+ *  8u = ~3.9 tank lengths (BODY_DEPTH 2.05u) — the reference's >=3-4
+ *  tank-lengths of open floor between slabs. Collinear same-run neighbours
+ *  are exempt (one slab); corner-touching perpendicular edges form one
+ *  L/T slab and are exempt by the priority rule's geometry (see header).
+ *  0 disables the rule (restores the pre-#29953733 emit field). */
+export const WALL_MIN_GAP = 8;
 /** Minimum openings on every block boundary (was 2, then 3, then 5, then 4):
  *  shared, both neighbours agree; the connectivity guarantee needs only >=1,
  *  we keep >=3 (#29953731: back to >=3 — at CC=8 that still leaves 5
@@ -247,11 +296,103 @@ export function isOpenBetween(
  *  neighbouring chunk hashes identically, so both peers emit/dedupe the
  *  same slabs. Line/from are exact multiples of CELL/2 (integers at
  *  CELL=6), scaled x2 so the hash inputs stay integral. */
+function edgePriority(seed: number, horizontal: boolean, line: number, from: number): number {
+  return mulberry32(hash32(seed, Math.round(line * 2), Math.round(from * 2), horizontal ? 77 : 78))();
+}
+
+/** Is this unit wall edge a candidate slab (#29953731/#29953733)? Closed
+ *  (not tree/braid/boundary/spawn-open) and its emit hash under
+ *  WALL_EMIT_RATE. Returns the priority hash when candidate, else null.
+ *  Pure in (seed, orientation, line, from) + isOpenBetween, so every peer
+ *  and both chunks sharing the edge agree bit-for-bit. */
+function edgeCandidatePriority(seed: number, horizontal: boolean, line: number, from: number): number | null {
+  if (!(WALL_EMIT_RATE > 0)) return null;
+  const r = edgePriority(seed, horizontal, line, from);
+  if (WALL_EMIT_RATE < 1 && !(r < WALL_EMIT_RATE)) return null;
+  const k = Math.round(line / CELL);
+  const m = Math.round(from / CELL);
+  const closed = horizontal ? !isOpenBetween(m, k - 1, m, k, seed) : !isOpenBetween(k - 1, m, k, m, seed);
+  return closed ? r : null;
+}
+
+/** Centreline distance between two unit wall segments [x1,z1,x2,z2]
+ *  (axis-aligned). Endpoint-to-segment minimum is exact for parallel
+ *  segments; crossing perpendiculars return 0 via the endpoint rule too
+ *  (an endpoint lies within the other's span at distance 0 only when
+ *  touching — computed explicitly for crossing interiors). */
+function unitSegDistance(a: readonly [number, number, number, number], b: readonly [number, number, number, number]): number {
+  const ptSeg = (px: number, pz: number, x1: number, z1: number, x2: number, z2: number) => {
+    const dx = x2 - x1, dz = z2 - z1;
+    const l2 = dx * dx + dz * dz || 1e-9;
+    let t = ((px - x1) * dx + (pz - z1) * dz) / l2;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz));
+  };
+  const [a1, a2, a3, a4] = a;
+  const [b1, b2, b3, b4] = b;
+  // Crossing perpendiculars (interiors intersect): distance 0.
+  if ((a1 === a3) !== (b1 === b3)) {
+    const [vx, vz1, vz2] = a1 === a3 ? [a1, a2, a4] : [b1, b2, b4];
+    const [hz, hx1, hx2] = a1 === a3 ? [b2, b1, b3] : [a2, a1, a3];
+    if (vx >= Math.min(hx1, hx2) && vx <= Math.max(hx1, hx2) && hz >= Math.min(vz1, vz2) && hz <= Math.max(vz1, vz2)) return 0;
+  }
+  return Math.min(
+    ptSeg(a1, a2, b1, b2, b3, b4), ptSeg(a3, a4, b1, b2, b3, b4),
+    ptSeg(b1, b2, a1, a2, a3, a4), ptSeg(b3, b4, a1, a2, a3, a4),
+  );
+}
+
+/** Deterministic spacing rule (#29953733): keep a candidate only when no
+ *  strictly-lower-priority candidate edge sits within WALL_MIN_GAP +
+ *  WALL_THICKNESS centreline distance. Order-independent local-minimum
+ *  thinning — every peer evaluating the same edge scans the same finite
+ *  neighbourhood of pure world-coord hashes and reaches the identical
+ *  verdict, chunk boundaries included. Collinear same-line neighbours at
+ *  |df|=1 cell are the same merged run (one slab) and never suppress;
+ *  perpendicular corner-touching edges (centreline distance 0) are
+ *  within-gap, so an L/T pair keeps only its lower-priority unit edge.
+ *  Connectivity only improves: suppression removes walls, never adds. */
 function wallEdgeEmitted(seed: number, horizontal: boolean, line: number, from: number): boolean {
-  if (WALL_EMIT_RATE >= 1) return true;
-  if (!(WALL_EMIT_RATE > 0)) return false;
-  const r = mulberry32(hash32(seed, Math.round(line * 2), Math.round(from * 2), horizontal ? 77 : 78))();
-  return r < WALL_EMIT_RATE;
+  const r = edgeCandidatePriority(seed, horizontal, line, from);
+  if (r === null) return false;
+  if (!(WALL_MIN_GAP > 0)) return true;
+  const lim = WALL_MIN_GAP + WALL_THICKNESS;
+  const seg: [number, number, number, number] = horizontal ? [from, line, from + CELL, line] : [line, from, line, from + CELL];
+  // Scan neighbours by CELL INDICES (k = line/CELL, m = from/CELL). For a
+  // same-orientation neighbour the close ones sit within R cells of this
+  // edge's (k0,m0). For a PERPENDICULAR neighbour the axes swap: its line
+  // lies along this edge's span axis and its from along this edge's line
+  // axis, so the scan window centres on (m0, k0) instead — offsetting
+  // from (k0,m0) for both orientations misses close perpendicular pairs
+  // near segment ends (measured: a 3.9u-surface pair at cell-index
+  // offsets (dk,dm)=(-15,14) that any (k0,m0)-centred window skipped).
+  // Two unit segments with centreline distance < lim have every
+  // coordinate differing by < lim, so R = ceil((lim+CELL)/CELL)+1 (=4 at
+  // lim 9.4) covers all suppressors with margin; a wider window only
+  // adds candidates that cannot be within lim, never changes the verdict.
+  const R = Math.ceil((lim + CELL) / CELL) + 1;
+  const k0 = Math.round(line / CELL);
+  const m0 = Math.round(from / CELL);
+  for (const otherHoriz of [true, false]) {
+    const perp = otherHoriz !== horizontal;
+    const kc = perp ? m0 : k0;
+    const mc = perp ? k0 : m0;
+    const kSpan = perp ? R + 1 : R; // perp line may sit against either end of this span
+    for (let dk = -kSpan; dk <= kSpan; dk++)
+      for (let dm = -R; dm <= R; dm++) {
+        const line2 = (kc + dk) * CELL;
+        const from2 = (mc + dm) * CELL;
+        if (!perp && line2 === line && from2 === from) continue; // self
+        if (!perp && line2 === line && Math.abs(from2 - from) === CELL) continue; // same merged run
+        const r2 = edgeCandidatePriority(seed, otherHoriz, line2, from2);
+        if (r2 === null) continue;
+        const wins = r2 < r || (r2 === r && !otherHoriz && horizontal);
+        if (!wins) continue;
+        const seg2: [number, number, number, number] = otherHoriz ? [from2, line2, from2 + CELL, line2] : [line2, from2, line2, from2 + CELL];
+        if (unitSegDistance(seg, seg2) < lim) return false;
+      }
+  }
+  return true;
 }
 
 /** All wall boxes (merged collinear runs) for one chunk. Deterministic.

@@ -63,7 +63,7 @@ export const BODY_WIDTH = 1.62;
 export const WHEEL_PITCH = 0.6; // #29953738: 0.56->0.60 — bigger corner discs/longer loop per the ref crop (corner wheels read taller). // #29953736: 0.51->0.56 — middle-disc gap pitch-r*2 0.11->0.16u so the three middles separate inside the loop at overview zoom (corner discs at ±2*pitch now clear the middles by 0.24u); loop lengthens 2.56->2.76u (TREAD_LENGTH derives). Visual only.
 export const BODY_HEIGHT = 0.68; // chunkier hull (#29953680 reference remodel; collider half-height derives)
 export const BODY_DEPTH = 2.05;
-export const BODY_EDGE_RADIUS = 0.27; // chunky toy fillet (reference hull, #29953680)
+export const BODY_EDGE_RADIUS = 0.32; // #29953751 Lane 1 QA @aab7d77 BUG-QA-AAB-5: hull read 'boxy slab' vs ref chunky toy — fillet 0.27->0.32 (0.47x half-height 0.34, still capped by RoundedBoxGeometry radius<=min/2). Visual only. Was 0.27 (#29953680)
 export const BODY_SMOOTHNESS = 4;
 /** Saturated toy-blue local-player hull colour — single source for
  *  Tank/TankModel defaults and the HUD HP bar (was a dead export while
@@ -133,7 +133,7 @@ export const MUZZLE_RIM_SEGMENTS = 16;
  *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
  *  muzzle world pos moves with the mesh, shell spawn math is separate. */
 export const BARREL_RADIUS = 0.29; // #29953744 Lane 1 QA @b1c3194 BUG-QA-B1C-1 residual: r0.25/L1.05 still read 'barrel invisible in spawn pose' in the fps-probe crop — the same-blue tube (r0.25) crossing the same-blue hull flank has no silhouette edge, so only its run past the hull nose showed, as a thin stick. Radius 0.25->0.29 (dia 0.50x dome diam, ref cannon is a SHORT THICK tube) so the shaft reads against hull AND floor alike. Was 0.25 (#29953741).
-export const BARREL_LENGTH = 1.18; // #29953744: 1.05->1.18 with embed 0.24 below (L/r 4.07, exposed run past dome face 0.87u = 0.76x dome diam — preserves the #29953741 0.77x run/clearance while thickening; BARREL_Z_OFFSET+tip derive). Visual only, muzzle-world math untouched.
+export const BARREL_LENGTH = 1.32; // #29953751 Lane 1 QA @aab7d77 BUG-QA-AAB-5: at spawn the tip barely cleared the hull nose (turret group z-0.2 + run) so rim/bore never read — lengthen 1.18->1.32 at same r0.29 (L/r 4.55, tip 0.14u further past dome/hull nose; embed 0.24 keeps rear inside slab, BARREL_Z_OFFSET+tip derive). Visual only, muzzle-world math untouched. Was 1.18 (#29953744).
 export const BARREL_EMBED_DEPTH = 0.24; // #29953744: 0.1->0.24 — with L1.18 the rear stays embedded in the 1.0-deep turret slab (rear at face-embed+... rear z = -(TURRET_RADIUS-embed) = -0.26, inside slab half-depth 0.50) while the exposed run holds at 0.94u; embed 0.1 would push the tip 0.14u further (run 0.83x dome, stick read returns).
 /** Barrel mantlet collar (#29953699 Lane 1, TOP MISSION A.1 measured):
  *  the ref tank's cannon exits a blue raised collar on the cupola face;
@@ -165,7 +165,7 @@ export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBE
  *  silhouette and read as rollers. 0.24->0.19 (≈40% of the 0.52u pod
  *  height — rim stays inside the pod face). WHEEL_Y_OFFSET /
  *  WHEEL_HUB_RADIUS / WHEEL_SPIN_PER_SPEED all derive from this. */
-export const WHEEL_RADIUS = 0.24; // #29953747 Lane 1 QA @b1c3194 carried (1): fresh HEAD fps crop: middles r0.20 (0.40u = 37% of loop) still read as small pale dots inside the charcoal loop vs ref road wheels ~half the loop height. r0.24 (0.48u = 44% of the 1.09u loop) fills the loop; corner FACTOR 1.35 below keeps corner r~0.32 + all loop dims bit-identical (human 1.4-1.7 band approx preserved in EFFECT: corner/middle step now read via preserved corner size vs larger middles). Pitch gap 0.12u keeps charcoal separation. Was 0.20 (#29953744).
+export const WHEEL_RADIUS = 0.21; // #29953751 Lane 1 QA @aab7d77 BUG-QA-AAB-5: #29953747's r0.24 middles at factor 1.35 (corner r0.324) read as EQUAL pale discs — QA: 'corner wheels not visibly taller'. Shrink middles 0.24->0.21 (0.42u = 39% of loop, still >=0.20 legibility floor) and raise FACTOR 1.35->1.55 below: corner r grows to 0.3255 (loop dims ~preserved: TREAD_HEIGHT 1.088->1.091), corner/middle step back to the human 1.4-1.7 band (was collapsed by #29953747's dot fix). Pitch gap 0.18u keeps charcoal separation. Was 0.24 (#29953747).
 // #29953689 Lane 1 (QA @e7a5561 P3 residual + side-by-side vs arena-view.jpg):
 // the discs merged into the charcoal pod even after the pitch split —
 // thickness 0.17 centred on TREAD_CENTER_INSET put the outer face FLUSH
@@ -200,7 +200,7 @@ export const WHEEL_THICKNESS = 0.64; // #29953741: 0.56->0.64 — disc face 0.04
 // BODY_WIDTH pads in Tank.tsx), muzzle math and wire are untouched;
 // per-wheel spin divides track speed by each wheel's own radius.
 export const WHEEL_ZS = [-2 * WHEEL_PITCH, -WHEEL_PITCH, 0, WHEEL_PITCH, 2 * WHEEL_PITCH];
-export const WHEEL_CORNER_RADIUS_FACTOR = 1.35; // #29953747: 1.6->1.35 via middles r0.24 (corner r0.324, loop geometry preserved). Visual only.
+export const WHEEL_CORNER_RADIUS_FACTOR = 1.55; // #29953751: restored into the human 1.4-1.7x band via middles r0.21 (corner r0.3255, loop geometry ~preserved; QA @aab7d77: corners must read visibly taller). Was 1.35 (#29953747). Visual only.
 export const WHEEL_CORNER_RADIUS = WHEEL_RADIUS * WHEEL_CORNER_RADIUS_FACTOR;
 // 0.22u (was 0.11): at overview zoom the loop must read as a continuous
 // charcoal BAND first (human directive 2026-12-15) — 0.11u rendered as
@@ -475,7 +475,7 @@ export const WHEEL_ROUGHNESS = 0.85; // matte toy finish matching tread paint
 export const WHEEL_HUB_SEGMENTS = 12;
 export const WHEEL_HUB_METALNESS = 0; // matte hub cap (#29953689, same wash-out as the disc)
 export const WHEEL_HUB_ROUGHNESS = 0.85;
-export const TURRET_EDGE_RADIUS = 0.2; // slab radius under the dome (#29953692; was 0.24 — must stay <= half the 0.55 height)
+export const TURRET_EDGE_RADIUS = 0.24; // #29953751 Lane 1 QA @aab7d77 BUG-QA-AAB-5: turret slab read boxy next to the rounded hull — edge 0.20->0.24 (still <= half height 0.275). Visual only. Was 0.2 (#29953692)
 export const TURRET_SMOOTHNESS = 4;
 export const TURRET_METALNESS = 0; // matte toy paint (#29953680)
 export const TURRET_ROUGHNESS = 0.6;

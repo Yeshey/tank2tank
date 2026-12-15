@@ -97,6 +97,18 @@ describe('pinVerify marker contract (BUG-38 publish gate)', () => {
     expect(sh).toContain('verify-published.mjs');
   });
 
+  // #29953751: a fresh pin must be announced immediately (delegated-routing
+  // finders otherwise get nobody until the reprovide sweep). Best-effort:
+  // the announcement runs AFTER `pin add` and its failure only warns.
+  it('pin.sh announces the CID after pinning (best-effort, opt-out)', () => {
+    const sh = readFileSync(resolve(process.cwd(), 'scripts/pin.sh'), 'utf8');
+    expect(sh).toContain('provide once --enc=json "$CID"');
+    expect(sh).toContain('PIN_SKIP_PROVIDE');
+    // announcement only makes sense once the pin exists (match the real
+    // invocation, not the header prose that mentions the command earlier)
+    expect(sh.indexOf('pin add')).toBeLessThan(sh.indexOf('provide once --enc=json'));
+  });
+
   // BUG-38 follow-up (P3): the dashboard publish step advertises
   // {commit, latestCid} — the commit must name the pinned tree.
   const LIVE_SHAPE = { commit: 'f2e9080', latestCid: 'bafybeifzjhm6xaxvlxhdxktknmut67l6ogz47dumcyaym2bnrlkz3kzuge' };

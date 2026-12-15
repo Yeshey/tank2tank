@@ -16,6 +16,15 @@
 # so a CID always names the committed tree that produced it.
 # Override (deliberate dirty pin, e.g. local experiment): PIN_ALLOW_DIRTY=1.
 #
+# Announcement (#29953751, human directive 2026-12-15 ~14:25 CET residual):
+# a fresh pin only enters the DHT reprovide sweep eventually — until then
+# fleet finders (delegated routing) get nobody for the new CID. pin.sh now
+# runs `ipfs provide once <CID>` (Kubo 0.43 maintained API; the legacy
+# `ipfs routing provide`/`dht/provide` are removed/deprecated) right after
+# pinning so the root CID is announced immediately. Best-effort: a failed
+# announcement warns but never unpublish-es a good pin (the sweep still
+# picks it up). PIN_SKIP_PROVIDE=1 opts out (offline/local experiments).
+#
 # QA BUG-38 (@e216088) PUBLISH GATE: the advertised CID once pointed at a
 # chunk PREDATING the BUG-37 fade fix while bootstrap.json claimed the
 # fixed commit — nothing inspected the pinned bytes. pin.sh now runs
@@ -63,6 +72,14 @@ fi
 CID=$(ipfs --api "$API" add -r -q --cid-version=1 --quieter "$DIR" | tail -1)
 ipfs --api "$API" pin add --progress=false "$CID" >/dev/null
 ipfs --api "$API" pin ls --type=recursive >/dev/null
+# Announce now (see header): root CID only — Bitswap serves the DAG from us.
+if [ -z "${PIN_SKIP_PROVIDE:-}" ]; then
+  if ipfs --api "$API" provide once --enc=json "$CID" >/dev/null 2>&1; then
+    echo "pin.sh: announced $CID to the DHT (ipfs provide once)" >&2
+  else
+    echo "pin.sh: WARN provide once failed for $CID — pin is safe, DHT sweep will announce eventually" >&2
+  fi
+fi
 # BUG-38 post-pin gate: verify the PINNED bytes through the gateway when
 # one is configured (the dashboard/bootstrap publish step must not run
 # on a CID whose chunk fails this).

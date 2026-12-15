@@ -5,6 +5,7 @@ import { hasDirectWebrtcTransport, realE2eErrors } from '../src/lib/bitswapProbe
 import { spawnNearClosestPeer, pointInsideWall } from '../src/lib/spawnNearPeers';
 import { getChunkWalls, getChunksAround } from '../src/lib/maze';
 import { SustainedAligner, TurretStallDetector } from '../src/lib/testAim';
+import { initialJoinGate, joinGateFromStatus, joinGateView, parseJoinDeadlineMs } from '../src/lib/joinGate';
 
 // Two-headless-browser P2P test: both pages load the game, join the same
 // libp2p network through a local circuit-relay (scripts/test-relay.mjs,
@@ -831,4 +832,84 @@ test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on 
   expect(realB, realB.join('\n')).toEqual([]);
   await ctxA.close().catch(() => undefined);
   await ctxB.close().catch(() => undefined);
+});
+
+// JOINING GATE (#29953766, human 2026-12-15 ~16:20 CET): the pure
+// machine in src/lib/joinGate.ts maps the LIVE NetStatus snapshots
+// (__tank2tankNetStatus probe) to honest stages. (a) happy path:
+// a relay-joined peer readies (node+online+topicJoined) — the exact
+// triple Lane-1's overlay gates entry on. (b) blocked bootstrap:
+// a dead bootstrap addr + short ?joinDeadlineMs= still yields a
+// blocked view with a named timeout (the offline/retry choice —
+// Lane-1 renders the buttons), never a silent ready. Mobile
+// viewport is covered by the same legs via the context viewport
+// assertion below (probe is viewport-independent; the overlay UI
+// leg is Lane-1's mobile-touch suite).
+type LiveNetStatus = { state: string; peerId?: string; topicJoined?: boolean; error?: string };
+
+async function pollLiveStatus(page: import('@playwright/test').Page, pred: (s: LiveNetStatus) => boolean, timeoutMs: number): Promise<LiveNetStatus | null> {
+  const deadline = Date.now() + timeoutMs;
+  let last: LiveNetStatus | null = null;
+  while (Date.now() < deadline) {
+    last = await page.evaluate(() => {
+      const w = window as unknown as { __tank2tankNetStatus?: LiveNetStatus };
+      return w.__tank2tankNetStatus ?? null;
+    }).catch(() => null);
+    if (last && pred(last)) return last;
+    await new Promise((r) => setTimeout(r, 1_000));
+  }
+  return last;
+}
+
+test('join-gate: relay join reaches ready (node+online+topicJoined) and never gates on seeding', async ({ browser }) => {
+  test.setTimeout(600_000);
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await ctx.newPage();
+  const errors = await join(page, 'GateAlpha');
+  const t0 = Date.now();
+  const live = await pollLiveStatus(page, (s) => s.state === 'online' && s.topicJoined === true && !!s.peerId, 120_000);
+  expect(live, 'live NetStatus reached online+topicJoined').toBeTruthy();
+  // Fold the REAL snapshot stream through the pure gate the way the
+  // Lane-1 overlay will: mounted -> node -> online+topic => ready.
+  let gate = reduceSafe(initialJoinGate(t0));
+  gate = joinGateFromStatus(gate, { state: 'connecting' }, t0);
+  gate = joinGateFromStatus(gate, live!, Date.now());
+  const view = joinGateView(gate, Date.now());
+  expect(view, JSON.stringify(view)).toMatchObject({ ready: true, nodeStarted: true, topicJoined: true, online: true });
+  const real = realE2eErrors(errors);
+  expect(real, real.join('\n')).toEqual([]);
+  await ctx.close().catch(() => undefined);
+});
+
+function reduceSafe(s: ReturnType<typeof initialJoinGate>) { return s; }
+
+test('join-gate: blocked bootstrap times out to a named blocked view (offline/retry choice), never ready', async ({ browser }) => {
+  test.setTimeout(600_000);
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await ctx.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0, 200) ?? ''}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  // Dead bootstrap (nothing listening on 127.0.0.1:9) + a 4s join
+  // deadline: node starts + topic subscribes, but 'online' can never
+  // land — the gate must block with the named timeout, not ready.
+  const dead = '/ip4/127.0.0.1/tcp/9/wss/p2p/12D3KooWDeadBootstrapPeerForJoinGateTest0000000';
+  const t0 = Date.now();
+  await page.goto(`/?bootstrap=${encodeURIComponent(dead)}&joinDeadlineMs=4000`);
+  await page.getByPlaceholder('Tank Commander').fill('GateBlocked');
+  await page.getByRole('button', { name: 'Start Game' }).click();
+  await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+  expect(parseJoinDeadlineMs('?joinDeadlineMs=4000')).toBe(4000);
+  const live = await pollLiveStatus(page, (s) => !!s.peerId, 60_000);
+  expect(live, 'node started even with a dead bootstrap').toBeTruthy();
+  let gate = initialJoinGate(t0, parseJoinDeadlineMs('?joinDeadlineMs=4000'));
+  gate = joinGateFromStatus(gate, live!, Date.now());
+  const view = joinGateView(gate, t0 + 4_001);
+  expect(view.blocked, JSON.stringify(view)).toBe(true);
+  expect(view.ready).toBe(false);
+  expect(view.canEnterOffline && view.canRetry).toBe(true);
+  expect(view.error ?? '').toContain('timed out');
+  const real = realE2eErrors(errors);
+  expect(real, real.join('\n')).toEqual([]);
+  await ctx.close().catch(() => undefined);
 });

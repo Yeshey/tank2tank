@@ -754,13 +754,23 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
     // deletes these; all three must be shimmed at the choke point.
     try { delete (Promise as unknown as Record<string, unknown>).any; } catch { /* fall through */ }
     try { Object.defineProperty(Promise, 'any', { value: undefined, configurable: true }); } catch { /* already undefined */ }
-    // NOTE: AggregateError is deliberately NOT deleted — the bundle
-    // does `class X extends AggregateError` at MODULE LOAD (vendor-
-    // libp2p DNS errors), so a <14 engine dies before any start()-
-    // time shim can run. Safari 14+ (the floor for Promise.any too)
-    // has it natively; the product shim's AggregateError half is
-    // belt for engines with Promise.any missing but AggregateError
-    // present. Asserted present below instead of deleted.
+    // #29953711: AggregateError global deleted pre-boot (see NOTE
+    // above) — the index.html inline twin must resurrect it before
+    // the vendor chunk's `class X extends AggregateError` sites
+    // evaluate; asserted `undefined` pre-boot + `function` after
+    // the first paint below (proving the twin, not the engine).
+    try { delete (globalThis as unknown as Record<string, unknown>).AggregateError; } catch { /* fall through */ }
+    try { Object.defineProperty(globalThis, 'AggregateError', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    // #29953711: AggregateError IS deleted here now — the bundle
+    // `class X extends AggregateError` sites (ipfs-http clients +
+    // vendor-libp2p DNS errors, ×3 verified in dist) evaluate at
+    // MODULE LOAD, before any start()-time shim can run, so the
+    // global is installed by the classic inline script in
+    // index.html instead (runs before the module graph). Deleting
+    // it pre-boot exercises exactly that: if the inline twin were
+    // removed, every spec here would die at evaluate (ReferenceError
+    // before first paint), not merely fail to come online. The
+    // choke-point copy (installAggregateErrorShim) is the belt.
     // #29953703: DOMException (Safari 16 gap) — the bundle constructs
     // it UNGUARDED ×3 (two `new DOMException(..., 'AbortError')`
     // already-aborted helpers + one pushable abort site; 0
@@ -854,7 +864,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (String.prototype as unknown as { at?: unknown }).at)).toBe('undefined');
   expect(await page.evaluate(() => typeof (Uint8Array.prototype as unknown as { at?: unknown }).at)).toBe('undefined');
   expect(await page.evaluate(() => typeof (Promise as unknown as { any?: unknown }).any)).toBe('undefined');
-  expect(await page.evaluate(() => typeof (globalThis as { AggregateError?: unknown }).AggregateError)).toBe('function'); // Safari 14+ floor: bundle extends it at load
+  expect(await page.evaluate(() => typeof (globalThis as { AggregateError?: unknown }).AggregateError)).toBe('function'); // #29953711 deleted pre-boot: the index.html inline twin resurrects it before the module graph evaluates (proven below by the probe: native would also be a function, but the deletion + paint discriminates)
   expect(await page.evaluate(() => typeof (globalThis as { DOMException?: unknown }).DOMException)).toBe('undefined');
   expect(await page.evaluate(() => typeof (globalThis as { BroadcastChannel?: unknown }).BroadcastChannel)).toBe('undefined');
   expect(await page.evaluate(() => typeof (String.prototype as unknown as { replaceAll?: unknown }).replaceAll)).toBe('undefined');
@@ -871,13 +881,20 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+  // #29953711: the page PAINTED (canvas visible above) with
+  // AggregateError deleted pre-boot, and the global is a function
+  // again now — that resurrection can only be the index.html
+  // inline twin (the start()-time choke point cannot run before
+  // the vendor chunk evaluates its `extends AggregateError` sites).
+  expect(await page.evaluate(() => typeof (globalThis as { AggregateError?: unknown }).AggregateError)).toBe('function');
+  expect(await page.evaluate(() => { const A = (globalThis as { AggregateError: new (e: Iterable<unknown>, m?: string) => Error & { errors: unknown[] } }).AggregateError; const e = new A([new Error('x')], 'probe'); return e.name === 'AggregateError' && e.message === 'probe' && e.errors.length === 1; })).toBe(true);
   await expect.poll(async () => {
     const t = await page.getByTestId('p2p-status').innerText();
     return /^online:/.test(t) && t.includes('wss');
   }, { timeout: 90_000, message: `Safari<16-surface peer never came online via :8453 WSS\nSTART: ${startLines.join(' | ')}\nERRS: ${errs.join(' | ').slice(0, 1500)}` }).toBe(true);
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|findLastIndex is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function|\.toHex is not a function|\.toBase64 is not a function|fromHex is not a function|fromBase64 is not a function|Float16Array is not defined|allSettled is not a function|queueMicrotask is not defined|fromEntries is not a function/i.test(e)), errs.join('\n')).toEqual([]);
+  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|findLastIndex is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function|\.toHex is not a function|\.toBase64 is not a function|fromHex is not a function|fromBase64 is not a function|Float16Array is not defined|allSettled is not a function|queueMicrotask is not defined|fromEntries is not a function|AggregateError is not defined/i.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs);
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);

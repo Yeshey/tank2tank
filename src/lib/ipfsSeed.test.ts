@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -1208,6 +1208,94 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(g.queueMicrotask).toBe(instQm);
       expect((Object as { fromEntries?: unknown }).fromEntries).toBe(instFe);
     } finally { P.allSettled = origSettled; g.queueMicrotask = origQm; (Object as { fromEntries?: unknown }).fromEntries = origFe; }
+  });
+
+  // #29953711: AggregateError GLOBAL (Safari 14 gap) — the bundle
+  // EXTENDS it at module load (class GetFailedError/LoadBlockFailed-
+  // Error/DNSQueryFailedError extends AggregateError, verified in
+  // dist at HEAD fb9bf25) + constructs it unguarded ×2 + reads it
+  // via instanceof ×2. The pre-createLibp2p choke point is too LATE
+  // for the extends sites (they evaluate with the vendor chunk,
+  // before any start()), so the global is ALSO installed by the
+  // classic inline script in index.html; this unit leg pins the
+  // TS copy's spec semantics (Node 24 probe) and the source guard
+  // below pins both copies + the pre-module wiring. The old inline
+  // class defaulted message to 'All promises were rejected' — that
+  // default leaked into every direct construction; native is ''.
+  it('installAggregateErrorShim: spec semantics (iterable errors, cause, proto/length, extensible) + index.html twin + choke point', async () => {
+    const g = globalThis as { AggregateError?: unknown };
+    const orig = g.AggregateError;
+    const Native = orig as new (e: Iterable<unknown>, m?: string, o?: { cause?: unknown }) => Error & { errors: unknown[]; cause?: unknown };
+    expect(aggregateErrorAvailable()).toBe(true);
+    expect(installAggregateErrorShim()).toBe(true);
+    expect(g.AggregateError).toBe(orig); // no-op where native
+    g.AggregateError = undefined;
+    try {
+      expect(aggregateErrorAvailable()).toBe(false);
+      expect(installAggregateErrorShim()).toBe(true);
+      expect(aggregateErrorAvailable()).toBe(true);
+      const Shim = g.AggregateError as new (e: Iterable<unknown>, m?: string, o?: { cause?: unknown }) => Error & { errors: unknown[]; cause?: unknown };
+      expect(Object.getPrototypeOf(Shim)).toBe(Error);
+      expect(Shim.length).toBe(2); // spec value — the TS installer declares 3 params but pads length to 2 (see ipfsSeed.ts note)
+      expect(Object.getPrototypeOf(Shim.prototype)).toBe(Error.prototype);
+      expect((Shim.prototype as { name?: string }).name).toBe('AggregateError');
+      const r1 = new Error('a');
+      const e = new Shim([r1, 42], 'msg', { cause: 'c' });
+      expect(e).toBeInstanceOf(Error);
+      expect(e.name).toBe('AggregateError');
+      expect(e.message).toBe('msg');
+      expect(e.errors).toEqual([r1, 42]);
+      expect(e.cause).toBe('c');
+      expect(String(e)).toBe('AggregateError: msg');
+      expect(Object.keys(e)).toEqual([]); // errors+cause+message all non-enumerable
+      expect(Object.prototype.hasOwnProperty.call(e, 'errors')).toBe(true);
+      // string errors spread chars (native probe)
+      expect(new Shim('ab').errors).toEqual(['a', 'b']);
+      expect(new Shim([]).message).toBe(''); // native default, NOT 'All promises were rejected'
+      expect(new Shim([1]).message).toBe('');
+      // no-arg / non-iterable THROWS TypeError (native probe)
+      expect(() => new (Shim as unknown as new (...a: unknown[]) => unknown)(undefined)).toThrow(TypeError);
+      expect(() => new (Shim as unknown as new (...a: unknown[]) => unknown)()).toThrow(TypeError);
+      expect(() => new (Shim as unknown as new (...a: unknown[]) => unknown)(42)).toThrow(TypeError);
+      // cause absent when options lacks it (native: no own prop)
+      expect(Object.prototype.hasOwnProperty.call(new Shim([1]), 'cause')).toBe(false);
+      // subclassing (the bundle's module-load shape) works
+      class Sub extends (Shim as unknown as new (e: Iterable<unknown>, m?: string) => Error & { errors: unknown[] }) {
+        constructor(...a: [Iterable<unknown>, (string | undefined)?]) { super(...a); this.name = 'Sub'; }
+      }
+      const s = new Sub([r1], 'boom');
+      expect(s).toBeInstanceOf(Shim as never);
+      expect(s).toBeInstanceOf(Error);
+      expect(s.name).toBe('Sub');
+      expect((s as unknown as { errors: unknown[] }).errors).toEqual([r1]);
+      // Promise.any all-reject now carries errors with the ''
+      // message default only when constructed bare — the any shim
+      // passes no message, so agg.message is '' (native parity).
+      const P = Promise as unknown as { any?: unknown };
+      const origAny = P.any;
+      P.any = undefined;
+      try {
+        expect(installPromiseAnyShim()).toBe(true);
+        const anyFn = (Promise as unknown as { any: <T>(it: Iterable<T | PromiseLike<T>>) => Promise<T> }).any;
+        const agg = await anyFn([Promise.reject(r1)]).catch((x: unknown) => x);
+        expect(agg).toBeInstanceOf(Shim as never);
+        expect((agg as { message: string }).message).toBe('');
+      } finally { P.any = origAny; }
+      const installed = g.AggregateError;
+      expect(installAggregateErrorShim()).toBe(true);
+      expect(g.AggregateError).toBe(installed); // idempotent
+      // source guards: index.html carries the pre-module twin and
+      // the choke point installs the TS copy (one choke point).
+      const { readFileSync } = await import('node:fs');
+      const { resolve } = await import('node:path');
+      const indexHtml = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+      expect(indexHtml).toContain('AggregateErrorShim');
+      expect(indexHtml).toContain("'AggregateError: errors is not iterable'");
+      const seed = readFileSync(resolve(process.cwd(), 'src/lib/ipfsSeed.ts'), 'utf8');
+      expect(seed).toContain('installAggregateErrorShim();');
+    } finally { g.AggregateError = orig; }
+    expect(aggregateErrorAvailable()).toBe(true);
+    expect(Native).toBe(g.AggregateError);
   });
 
   it('installAbortSignalTimeoutShim also installs Promise.allSettled + queueMicrotask + Object.fromEntries (one choke point, #29953710)', async () => {

@@ -75,7 +75,7 @@ export const BODY_SMOOTHNESS = 4;
  *  — the wash is white specular/env light (metalness + hot ambient),
  *  so hex deepens to #0d5cb8 AND hull/turret metalness goes to 0 with
  *  roughness up (matte toy paint); the rig softens to match. */
-export const TANK_HULL_COLOR = '#0a4f96'; // #29953713 Lane 1 fresh same-pose census @HEAD 1f232db (tank-box B-R>45 medians: ref (64,134,200) vs ours (60,115,196) — R,B within 4, G -19 = too navy; raise G only toward the ref read and let R gain a touch so the ALBEDO stays inside the collider-blue family (linear-ish light rig multiplies, it does not add grey). #084186 -> #0a4f96; was #084186 (#29953694: juice-idle median (96,160,228) vs ref (64,134,200) — that crop predated the env-wash cut).
+export const TANK_HULL_COLOR = '#0e62c4'; // #29953713 Lane 1 census @HEAD 1f232db: ref (64,134,200) vs ours (60,115,196) — green-step to #0a4f96. #29953737 Lane 1 QA @bca4052 residual: spawn frame still read 'navy slab, thin stick barrel' vs the reference saturated medium-blue tank — albedo raised again to the measured ref saturation (#0e62c4: R14 G98 B196; under the <1.0 studio rig this lands mid-blue, not navy) and kept single-sourced (PLAYER_COLORS[0]/MINIMAP_PLAYER_DOT_COLOR derive this literal). Was #0a4f96.
 
 export const TURRET_RADIUS = 0.5;
 export const TURRET_HEIGHT = 0.55;
@@ -131,7 +131,7 @@ export const MUZZLE_RIM_SEGMENTS = 16;
  *  ours read as a long thin stick at overview zoom. Radius 0.16->0.19,
  *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
  *  muzzle world pos moves with the mesh, shell spawn math is separate. */
-export const BARREL_RADIUS = 0.19; // #29953702 Lane 1 TOP MISSION A.1 re-measure (eye-balled same-pose ref crop /tmp/ref-same.png vs juice-idle): ref cannon is a SHORT THICK stub (dia ~0.29x dome diam, exposed run ~0.45x dome diam past the face) — #29953700's r0.13/L1.15 'long thin tube' rendered as a skinny stick in the juice crop. r0.19+L0.82 (L/r 4.3) restores the stub; BARREL_Z_OFFSET derives. Visual only.
+export const BARREL_RADIUS = 0.23; // #29953737 QA @bca4052: barrel read as a thin stick at spawn zoom — thickened 0.19->0.23 (L/r 4.4 stub read kept via the 0.25-0.32x-dome pin band updated below; muzzle/rim/mantlet factors derive). Visual only, muzzle-world math untouched. // #29953702 Lane 1 TOP MISSION A.1 re-measure (eye-balled same-pose ref crop /tmp/ref-same.png vs juice-idle): ref cannon is a SHORT THICK stub (dia ~0.29x dome diam, exposed run ~0.45x dome diam past the face) — #29953700's r0.13/L1.15 'long thin tube' rendered as a skinny stick in the juice crop. r0.19+L0.82 (L/r 4.3) restores the stub; BARREL_Z_OFFSET derives. Visual only.
 export const BARREL_LENGTH = 1.02; // #29953708 Lane 1 same-pose run-length correction: per-row blue runs on the ref-pose pair (ref barrel runs diagonally screen-left from the dome face at y~590-600 to the tip near (918,600), ~0.8u screen-projected past the face; ours stayed a short horizontal stub behind the mantlet at y~390-400) — r0.19 shaft kept, length 0.82->1.02 (L/r 5.4) puts tip ~0.78u past the dome face = 0.60x dome diam. BARREL_Z_OFFSET derives; collider/shell-spawn untouched.
 export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box (rear at turret-face -TURRET_RADIUS+embed; with L=0.82 the rear stays inside the 1.1-deep slab)
 /** Barrel mantlet collar (#29953699 Lane 1, TOP MISSION A.1 measured):
@@ -141,7 +141,7 @@ export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the tu
  *  barrel — radius > barrel so it reads as a collar ring, length spans
  *  the dome-face exit. Visual only; no shadow cast (sub-mm root detail,
  *  same policy as wheels). */
-export const MANTLET_RADIUS = 0.26; // #29953702: scaled with stub barrel (1.37x r0.19); was 0.19 for the r0.13 tube, would be swallowed by it
+export const MANTLET_RADIUS = 0.31; // #29953737 scaled with the thickened barrel (1.35x r0.23; was 0.26 for r0.19) // #29953702: scaled with stub barrel (1.37x r0.19); was 0.19 for the r0.13 tube, would be swallowed by it
 // Barrel-axis/dome-sphere intersection (#29953700): collar centre sits
 // ON the dome face where the barrel axis (y=BARREL_Y_OFFSET, x=0,
 // inner-squash frame) exits the squashed dome ellipsoid
@@ -274,7 +274,7 @@ export const TRACK_CURVE_SEGMENTS = 12; // stadium arc resolution (pooled once p
 // the local player (TankModel default TANK_HULL_COLOR only covers the
 // no-prop path) — the two must stay identical inside the family.
 // #29953673 Lane 1: #1e88e5 -> #0b6fd4 (see TANK_HULL_COLOR).
-export const PLAYER_COLORS = ['#0a4f96', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3']; // [0] = TANK_HULL_COLOR (#29953680; #29953713 green-channel step toward ref (64,134,200))
+export const PLAYER_COLORS = ['#0e62c4', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3']; // [0] = TANK_HULL_COLOR (#29953680; #29953737 saturated-ref step toward ref (64,134,200))
 
 // --- Combat ---
 export const MAX_HP = 100;
@@ -2205,7 +2205,7 @@ export const MINIMAP_VIEW_RANGE_RADIUS = 55; // Radar range in world units
 // #c9ced6 on a white disc washed out). Wall grey now sits well below the
 // white background (pinned by unit test) so the maze reads on the radar;
 // background keeps the near-white disc look the hardcoded fill already had.
-export const MINIMAP_PLAYER_DOT_COLOR = '#0a4f96'; // = PLAYER_COLORS[0] / TANK_HULL_COLOR family (#29953713)
+export const MINIMAP_PLAYER_DOT_COLOR = '#0e62c4'; // = PLAYER_COLORS[0] / TANK_HULL_COLOR family (#29953737)
 export const MINIMAP_PLAYER_DOT_SIZE_PX = 10; // centre-dot diameter (radius 5, as before)
 export const MINIMAP_WALL_DOT_COLOR = '#788597'; // mid grey walls on the white radar disc
 export const MINIMAP_WALL_DOT_MIN_SIZE_PX = 3;

@@ -1879,7 +1879,7 @@ describe('radar palette wired + walls contrast on the white disc (QA P3 @002970d
   it('player dot + border are the near-black/blue accents, wired sizes positive', () => {
     expect(MINIMAP_PLAYER_DOT_SIZE_PX).toBe(10); // radius 5, as hardcoded before
     expect(MINIMAP_WALL_DOT_MIN_SIZE_PX).toBeGreaterThanOrEqual(2);
-    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#0a4f96'); // #29953713
+    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#0e62c4'); // #29953737
     expect(MINIMAP_BACKGROUND_COLOR).toContain('255,255,255');
     for (const c of [MINIMAP_BORDER_COLOR, MINIMAP_RING_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_DEAD_BLIP_COLOR]) {
       expect(c).toMatch(/^#|^rgba?\(/);
@@ -2007,14 +2007,14 @@ describe('desktop P2P pill anchor (QA P3 @ca83ceb: bottom-centre pills crowded)'
 
 describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
   it('TANK_HULL_COLOR is the saturated-blue literal Tank/TankModel/Hud shared', () => {
-    expect(TANK_HULL_COLOR).toBe('#0a4f96'); // #29953713 census green-step toward ref (64,134,200)
+    expect(TANK_HULL_COLOR).toBe('#0e62c4'); // #29953737 census saturated-step toward ref (64,134,200)
     // Drift guard (same class as the bootstrap.json mirror guards): the
     // three consumers read the constant, never a private literal.
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     for (const rel of ['src/components/game/Tank.tsx', 'src/components/game/TankModel.tsx', 'src/components/ui/Hud.tsx']) {
       const src = read(rel);
       expect(src, `${rel} must consume TANK_HULL_COLOR`).toContain('TANK_HULL_COLOR');
-      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#0a4f96'");
+      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#0e62c4'");
     }
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
@@ -2714,7 +2714,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(WALL_CORNER_RADIUS); // 0.18 flat-end cap (#29953725)
   });
   it('chunky saturated toy tank: wider/shorter hull, short thick barrel, dome turret', () => {
-    expect(TANK_HULL_COLOR).toBe('#0a4f96'); // #29953713 census green-step toward ref (64,134,200)
+    expect(TANK_HULL_COLOR).toBe('#0e62c4'); // #29953737 census saturated-step toward ref (64,134,200)
     expect(PLAYER_COLORS[0]).toBe(TANK_HULL_COLOR);
     expect(MINIMAP_PLAYER_DOT_COLOR).toBe(TANK_HULL_COLOR);
     expect(BODY_WIDTH).toBeGreaterThanOrEqual(1.6);
@@ -2731,10 +2731,10 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // protruding ~133px (0.95x cupola width) past the dome face.
     // The stub era (r0.2/L0.82) read as a fat cone barely clearing
     // the dome in crop-xhost vs crop-ref side-by-side.
-    expect(BARREL_RADIUS).toBe(0.19); // #29953702 stub correction (was 0.13 long-tube #29953700)
+    expect(BARREL_RADIUS).toBe(0.23); // #29953702 stub correction (was 0.13 long-tube #29953700)
     expect(BARREL_LENGTH).toBe(1.02); // #29953708 same-pose run-length (was 0.82 #29953702 stub; r0.19 shaft kept)
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(5); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(6); // #29953708 L/r 5.4 thick-shaft run (was 4.3 stub #29953702, >7 thin tube #29953700)
-    expect(BARREL_RADIUS * 2).toBeLessThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.32); expect(BARREL_RADIUS * 2).toBeGreaterThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.25); // #29953702 shaft ~0.29x dome (was <0.25 thin tube)
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(4); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(5); // #29953737 L/r 4.4 stub (was 5.4 at r0.19) thick-shaft run (was 4.3 stub #29953702, >7 thin tube #29953700)
+    expect(BARREL_RADIUS * 2).toBeLessThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.38); expect(BARREL_RADIUS * 2).toBeGreaterThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.3); // #29953737 shaft ~0.35x dome (was 0.25-0.32 band for r0.19)
     // #29953701 same-pose correction: ref shaft median (46,98,166) is
     // shaded hull blue — barrel painted from tank colour, charcoal retired.
     expect(BARREL_COLOR).toBe('#22262d'); // retired hex pin only (TankModel must not consume — source guard above)
@@ -3953,7 +3953,7 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     // from the barrel-axis/dome-ellipsoid intersection; the old
     // -(0.5+L/2-0.06) face offset lay INSIDE domeR 0.65 (buried).
     expect(MANTLET_RADIUS).toBeGreaterThan(BARREL_RADIUS); // collar proud of tube
-    expect(MANTLET_RADIUS).toBe(0.26); // #29953702 scaled with stub barrel (was 0.19)
+    expect(MANTLET_RADIUS).toBe(0.31); // #29953737 scaled with thick barrel (was 0.26 for r0.19)
     { const domeR = TURRET_RADIUS * TURRET_DOME_FACTOR;
       const faceZ = -Math.sqrt(Math.max(0, domeR ** 2 * (1 - ((BARREL_Y_OFFSET - TURRET_DOME_Y_OFFSET) / (TURRET_DOME_SQUASH * domeR)) ** 2)));
       expect(MANTLET_Z_OFFSET).toBeCloseTo(faceZ - MANTLET_LENGTH / 2 + 0.04, 12); // on the dome face, rear embedded
@@ -3974,7 +3974,7 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     for (const n of ['TURRET_HATCH_RADIUS', 'TURRET_HATCH_THICKNESS', 'TURRET_HATCH_Y_OFFSET', 'geos.hatch']) expect(tmHatch, `TankModel must consume ${n}`).toContain(n);
     expect(BARREL_END_RADIUS_FACTOR).toBe(1); // parallel tube, no flare
     expect(BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_RADIUS * BARREL_END_RADIUS_FACTOR); // rim lip still clears the tip
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(5); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(6); // #29953708 L/r 5.4 thick-shaft run (was 4.3 stub #29953702, >7 thin tube #29953700)
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(4); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(5); // #29953737 L/r 4.4 stub (was 5.4 at r0.19) thick-shaft run (was 4.3 stub #29953702, >7 thin tube #29953700)
     // #29953694 side-by-side crops (ref-tank vs juice-idle, same resize):
     // blue median ours (96,160,228) vs ref (64,134,200) and the 0.5 barrel's
     // 0.4u exposed run read as a nub buried in the dome — ref cannon
@@ -3987,13 +3987,13 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
       expect(tipZ).toBeLessThan(faceZ - 0.65); // #29953708 >0.65u past dome face, same-pose run length (was >0.45 stub #29953702)
       expect((faceZ - tipZ) / (2 * domeR)).toBeGreaterThan(0.5); expect((faceZ - tipZ) / (2 * domeR)).toBeLessThan(0.7); // #29953708 ~0.60x dome exposed (was 0.35-0.55 stub #29953702)
     }
-    expect(TANK_HULL_COLOR).toBe('#0a4f96'); // #29953713: G-step toward ref median (64,134,200), ours was (60,115,196)
+    expect(TANK_HULL_COLOR).toBe('#0e62c4'); // #29953737: saturated-step toward ref median (64,134,200), ours was (60,115,196)
     const c = new THREE.Color(TANK_HULL_COLOR);
     expect(c.b).toBeGreaterThan(c.g);
     expect(c.g).toBeGreaterThan(c.r);
   });
   it('saturated blue family: hull == PLAYER_COLORS[0] == minimap dot, deep + matte', () => {
-    expect(TANK_HULL_COLOR).toBe('#0a4f96'); // #29953713
+    expect(TANK_HULL_COLOR).toBe('#0e62c4'); // #29953737
     expect(PLAYER_COLORS[0]).toBe(TANK_HULL_COLOR);
     expect(MINIMAP_PLAYER_DOT_COLOR).toBe(TANK_HULL_COLOR);
     expect(HULL_METALNESS).toBe(0); // matte toy paint — metalness washed it sky-blue
@@ -4008,8 +4008,8 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(TURRET_DOME_FACTOR).toBeLessThanOrEqual(1.4); // dome-led cupola #29953692/#29953698; dominance pinned above
     expect(TURRET_DOME_SQUASH).toBeGreaterThan(0.4); expect(TURRET_DOME_SQUASH).toBeLessThan(0.55); // #29953702 low cupola (was >0.6)
     expect(BARREL_COLOR).toBe('#22262d'); // retired hex pin (#29953701)
-    expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.18); // #29953702 stub (was >=0.12 thin tube)
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(5); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(6); // #29953708 L/r 5.4 thick-shaft run (was 4.3 stub #29953702, >7 thin tube #29953700)
+    expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.22); // #29953737 thick stub (was >=0.18 at r0.19)
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(4); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(5); // #29953737 L/r 4.4 stub (was 5.4 at r0.19) thick-shaft run (was 4.3 stub #29953702, >7 thin tube #29953700)
     expect(TREAD_HEIGHT).toBeGreaterThanOrEqual(0.55); // pods read as track slabs
     expect(TREAD_THICKNESS).toBeGreaterThanOrEqual(0.38);
     expect(WHEEL_RADIUS).toBeGreaterThanOrEqual(0.2);

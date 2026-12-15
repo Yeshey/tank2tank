@@ -2265,6 +2265,13 @@ export interface SeedWalkOptions {
    *  `SEED_LEG_DEADLINE_MS`). They precede the walk clock, so a
    *  hung chunk load otherwise strands the retry chain. */
   importDeadlineMs?: number;
+  /** #29953752: bound for one node's ls/cat iterator leg (default
+   *  `PER_NODE_TIMEOUT_MS`). The per-node AbortSignal is only a
+   *  request — a broker that ignores it strands the leg's
+   *  concurrency slot past the walk hard deadline; the iterator
+   *  race below frees the slot at this budget \u2014 the same number
+   *  the signal already promised. */
+  perNodeDeadlineMs?: number;
 }
 
 const PER_NODE_TIMEOUT_MS = 30_000;
@@ -2284,6 +2291,45 @@ const WALK_CONCURRENCY = 4;
  *  settle into the shared landed set harmlessly, and the retry
  *  wrapper gets its next attempt. */
 export const WALK_HARD_GRACE_MS = PER_NODE_TIMEOUT_MS;
+
+/** #29953752: hard deadline for ONE unixfs/blockstore iterator leg
+ *  (`for await (const x of fs.ls/cat(...))`). The walk hard deadline
+ *  (#29953725) bounds the DRAIN loop, but a leg whose generator
+ *  ignores its 30s AbortSignal (wedged gateway/Bitswap retrieval on
+ *  a WT-less Safari) never settles: walkNode never returns, its
+ *  concurrency slot (of 4) stays occupied for the WHOLE session,
+ *  and `spawn`'s `.finally(pump)` never fires \u2014 with 4 such legs
+ *  the walk permanently stalls while reporting `active>0` until the
+ *  retry wrapper's next attempt spawns a SECOND walk on top of the
+ *  zombies. This race frees the slot at the per-node budget:
+ *  collected-so-far entries/chunks are dropped (leg resolves as
+ *  failed \u2014 same shape as `lsFailed`), the late iterator gets a
+ *  noop catch so its eventual rejection never surfaces unhandled,
+ *  and the abandoned generator is left to settle on its own.
+ *  Pure race, unit-testable with injected iterables. */
+export async function withIteratorDeadline<T>(
+  drain: () => Promise<T>,
+  ms: number,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const workP = Promise.resolve().then(drain);
+  workP.catch(() => undefined); // late rejection after the deadline: swallow
+  try {
+    return await Promise.race([
+      workP,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const e = new Error(`seed iterator leg timed out after ${ms}ms`);
+          e.name = 'SeedIteratorTimeoutError';
+          reject(e);
+        }, ms);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /** #29953730: deadline race for the seed walk's NON-walk legs.
  *  The walk's own hard deadline (#29953725) bounds the drain loop,
@@ -2393,11 +2439,20 @@ export async function seedCurrentPage(
     const blockstore = h as unknown as {
       get?(cid: unknown, options?: { signal?: AbortSignal }): Promise<AsyncIterable<Uint8Array>>;
     };
+    // #29953752: one budget for both the leg's AbortSignal AND its
+    // iterator race \u2014 the signal is a request a wedged broker may
+    // ignore; the race is the bound that actually frees the slot.
+    const perNodeMs = opts.perNodeDeadlineMs ?? PER_NODE_TIMEOUT_MS;
     const drainBlock = async (cid: InstanceType<typeof CID>): Promise<Uint8Array[]> => {
-      if (typeof blockstore.get !== 'function') throw new Error('blockstore.get unavailable');
+      const getBlock = blockstore.get;
+      if (typeof getBlock !== 'function') throw new Error('blockstore.get unavailable');
       const chunks: Uint8Array[] = [];
-      const got = await blockstore.get(cid, { signal: timeoutSignal(PER_NODE_TIMEOUT_MS) });
-      for await (const chunk of got) chunks.push(chunk);
+      // #29953752: the whole get+drain is ONE raced leg (the plain
+      // `for await` over `got` was the same signal-ignoring class).
+      await withIteratorDeadline(async () => {
+        const got = await getBlock.call(blockstore, cid, { signal: timeoutSignal(perNodeMs) });
+        for await (const chunk of got) chunks.push(chunk);
+      }, perNodeMs);
       return chunks;
     };
     const concatBytes = (parts: Uint8Array[]): Uint8Array => {
@@ -2472,7 +2527,7 @@ export async function seedCurrentPage(
             const links = (parsed as { Links?: Array<{ Hash?: { toString(): string } }> } | null)?.Links;
             return (links ?? []).map((l) => l.Hash).filter((x): x is { toString(): string } => !!x);
           },
-        }, timeoutSignal(PER_NODE_TIMEOUT_MS));
+        }, timeoutSignal(perNodeMs));
         if (got) {
           markLanded(cid);
           for (const c of got.children as InstanceType<typeof CID>[]) {
@@ -2484,10 +2539,16 @@ export async function seedCurrentPage(
         return;
       }
       try {
-        for await (const entry of fs!.ls(cid, { signal: timeoutSignal(PER_NODE_TIMEOUT_MS) })) {
-          lsYielded = true;
-          if (entry.cid.toString() !== cid.toString()) children.push(entry.cid);
-        }
+        // #29953752: race the iterator itself \u2014 a signal-ignoring
+        // wedged ls stranded this walkNode (and its concurrency
+        // slot) forever. On expiry `lsFailed` below drops this
+        // node's partial children and the slot frees for pump().
+        await withIteratorDeadline(async () => {
+          for await (const entry of fs!.ls(cid, { signal: timeoutSignal(perNodeMs) })) {
+            lsYielded = true;
+            if (entry.cid.toString() !== cid.toString()) children.push(entry.cid);
+          }
+        }, perNodeMs);
       } catch (e) { lsFailed = true; console.info('[ipfsSeed] ls failed', cid.toString().slice(0, 12), e instanceof Error ? e.name : '?');
       }
       if (children.length > 0) {
@@ -2499,7 +2560,11 @@ export async function seedCurrentPage(
         wake();
       } else if (lsYielded || lsFailed) {
         try {
-          for await (const chunk of fs!.cat(cid, { signal: timeoutSignal(PER_NODE_TIMEOUT_MS) })) { void chunk; }
+          // #29953752: same iterator race as the ls leg above \u2014 a
+          // hung cat never marked the node landed nor freed the slot.
+          await withIteratorDeadline(async () => {
+            for await (const chunk of fs!.cat(cid, { signal: timeoutSignal(perNodeMs) })) { void chunk; }
+          }, perNodeMs);
           markLanded(cid);
         } catch { /* node did not land (odd node / fetch failed): never counted, never announced */ }
       }

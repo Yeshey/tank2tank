@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, mountHeliaWithDeadline, HELIA_MOUNT_DEADLINE_MS, HELIA_IMPORT_DEADLINE_MS, withHeliaStopDeadline, HELIA_STOP_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, WALK_HARD_GRACE_MS, SEED_LEG_DEADLINE_MS, withSeedLegDeadline, fetchBlockDag, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, mountHeliaWithDeadline, HELIA_MOUNT_DEADLINE_MS, HELIA_IMPORT_DEADLINE_MS, withHeliaStopDeadline, HELIA_STOP_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, WALK_HARD_GRACE_MS, SEED_LEG_DEADLINE_MS, withSeedLegDeadline, withIteratorDeadline, fetchBlockDag, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -1904,5 +1904,76 @@ describe('Helia stop deadline (#29953727)', () => {
     expect(HELIA_STOP_DEADLINE_MS).toBe(10_000);
     expect(seed).toContain('await withHeliaStopDeadline(() => (helia as unknown as { stop(): Promise<void> }).stop());');
     expect(seed).not.toContain("await (helia as unknown as { stop(): Promise<void> }).stop().catch(() => undefined);");
+  });
+});
+
+// #29953752: the walk hard deadline (#29953725) bounds the DRAIN loop,
+// but a per-node ls/cat iterator that ignores its 30s AbortSignal
+// (wedged gateway/Bitswap retrieval) never settled walkNode: its
+// concurrency slot stayed occupied forever and spawn's
+// .finally(pump) never fired for that slot \u2014 4 such legs stall the
+// walk permanently behind a clean `active>0` until the next retry
+// spawns a second walk over the zombies. Same shape in the
+// lookbehind-less fallback's drainBlock (plain for-await over got).
+// Each iterator leg now races withIteratorDeadline at the per-node
+// budget (signal AND race share perNodeMs); expiry drops the leg as
+// failed (lsFailed / node-not-landed) and frees the slot.
+describe('seed iterator hard deadline (#29953752)', () => {
+  it('withIteratorDeadline: fast settle passes, reject propagates unchanged, hung leg rejects named', async () => {
+    await expect(withIteratorDeadline(async () => 42, 1000)).resolves.toBe(42);
+    const err = new Error('ls boom');
+    await expect(withIteratorDeadline(async () => { throw err; }, 1000)).rejects.toBe(err);
+    await expect(withIteratorDeadline(() => new Promise<unknown>(() => undefined), 40))
+      .rejects.toMatchObject({ name: 'SeedIteratorTimeoutError' });
+    // late rejection after the deadline must not surface unhandled:
+    let lateRej!: (e: Error) => void;
+    const late = new Promise<unknown>((_res, rej) => { lateRej = rej; });
+    await expect(withIteratorDeadline(() => late, 30)).rejects.toMatchObject({ name: 'SeedIteratorTimeoutError' });
+    lateRej(new Error('late boom'));
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  it('hung ls iterator frees its slot at the per-node budget (root never lands, walk resolves incomplete fast)', async () => {
+    const root = cid(81);
+    const { helia } = fakeHelia({ tree: new Map([[root.toString(), [{ type: 'file', cid: root }]]]), catCids: new Set() });
+    (helia as unknown as { __unixfs: { ls: unknown } }).__unixfs.ls = async function* () {
+      await new Promise(() => { /* never settles: signal-ignoring wedged broker */ });
+      yield { type: 'file', cid: root };
+    };
+    const stats = freshStats();
+    const t0 = Date.now();
+    await seedCurrentPage(helia, stats, root.toString(), { perNodeDeadlineMs: 60, hardDeadlineMs: 5_000 });
+    // pre-fix: hung ls stranded the drain until the 5s hard deadline
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    expect(stats.seeded).toBe(false);
+    expect(stats.walkIncomplete).toBe(true);
+  });
+  it('hung cat iterator frees its slot at the per-node budget (root lands, hung file never counted)', async () => {
+    const root = cid(83); const hung = cid(84);
+    const { helia } = fakeHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: hung }]]]),
+      catCids: new Set([hung.toString()]),
+    });
+    (helia as unknown as { __unixfs: { cat: unknown } }).__unixfs.cat = async function* (c: InstanceType<typeof CID>) {
+      if (c.toString() === hung.toString()) await new Promise(() => { /* never settles */ });
+      yield new Uint8Array([1]);
+    };
+    const stats = freshStats();
+    const t0 = Date.now();
+    await seedCurrentPage(helia, stats, root.toString(), { perNodeDeadlineMs: 60, hardDeadlineMs: 5_000 });
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    expect(stats.seeded).toBe(true); // root landed via ls
+    expect(stats.blocksSeeded).toBe(1); // hung file excluded, never announced-as-stored
+  });
+  it('source guards pin raced ls/cat/blockstore legs on one per-node budget (#29953752)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
+    expect(seed).toContain('const perNodeMs = opts.perNodeDeadlineMs ?? PER_NODE_TIMEOUT_MS;');
+    // unixfs legs raced; blockstore fallback drain raced as one leg
+    expect(seed).toContain('await withIteratorDeadline(async () => {\n          for await (const entry of fs!.ls(');
+    expect(seed).toContain('await withIteratorDeadline(async () => {\n            for await (const chunk of fs!.cat(');
+    expect(seed).toContain('await withIteratorDeadline(async () => {\n        const got = await getBlock.call(');
+    // signal + race share the budget; no bare signal-only leg remains in the walk
+    expect(seed.match(/timeoutSignal\(perNodeMs\)/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(seed).not.toContain('timeoutSignal(PER_NODE_TIMEOUT_MS)');
   });
 });

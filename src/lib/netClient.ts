@@ -1066,6 +1066,54 @@ export async function withBootstrapDialDeadline<T>(
     if (timer !== undefined) clearTimeout(timer);
   }
 }
+/** Lane-0 #29953734 (Safari-chain dial leg): DCUtR upgrade-dial HARD
+ *  deadline, per leg. #29953731 deliberately left the upgrade dial
+ *  unwrapped ("already holds an in-flight slot + 75s signal +
+ *  sequential budget; wrapping would abandon a live handshake") —
+ *  but the retry contract is the SAME shape as bootstrap: the
+ *  single-flight slot (`upgradeInFlight`) releases only in the
+ *  batch's `finally`, and the batch's only bound was the per-leg
+ *  75s AbortSignal. A signal-ignoring upgrade dial (wedged
+ *  transport/dial-queue leg) never settles its leg, so the batch
+ *  never reaches `finally`, the slot latches for the node's life,
+ *  and `claimUpgradeSlot` refuses every later trigger — direct-
+ *  WebRTC upgrade permanently dead for that peer, zero console
+ *  errors, retry timer ticking against a claimed slot (the
+ *  #29953731 silent half-dead class, one flavour up).
+ *  Fix keeps the batch contract intact (sequential legs,
+ *  stop-at-first-success, receiver's 60s inbound timeout still
+ *  fires first) and adds ONLY a per-leg hard race at 90s = the
+ *  leg's own 75s signal budget + 15s grace, so a slow-but-alive
+ *  45-75s handshake is never abandoned early — only a leg that
+ *  ignores its own signal is cut, surfacing through the existing
+ *  `webrtc upgrade dial failed` catch, after which the batch
+ *  moves to the next addr (or settles and releases the slot for
+ *  the next cooldown round). Deliberately NOT `withBootstrapDialDeadline`:
+ *  its 60s default sits INSIDE this leg's healthy 75s budget.
+ *  Pure race, unit-tested with injected dial fns. */
+export const UPGRADE_DIAL_HARD_DEADLINE_MS = 90_000;
+export async function withUpgradeDialDeadline<T>(
+  dial: () => Promise<T>,
+  deadlineMs: number = UPGRADE_DIAL_HARD_DEADLINE_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(dial),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          console.warn(`[netClient] webrtc upgrade dial hard deadline exceeded after ${deadlineMs}ms — abandoning leg (signal-ignoring dial; next addr/retry may proceed)`);
+          const e = new Error(`UpgradeDialHardTimeoutError: webrtc upgrade dial did not settle within ${deadlineMs}ms (signal-ignoring dial; leg abandoned)`);
+          e.name = 'UpgradeDialHardTimeoutError';
+          reject(e);
+        }, deadlineMs);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 /**
  * QA BUG-26 (#29953648, dial-queue source read @libp2p 3.5.6):
  * the OUTER dial budget above is not the whole story — DialQueue
@@ -2061,9 +2109,13 @@ export function createNetClient(
       // concurrent signaling streams to the same peer (the receiver
       // handles one at a time; extras abort `Remote sent GoAway`
       // in the live diag) and every parallel dial consumed a
-      // separate 20s signal budget. One dial at a time, full 45s
-      // handshake budget (relay dial reuse + SDP + ICE + channel
-      // open under load), stop at first success or a direct conn.
+      // separate signal budget. One dial at a time, full 75s
+      // handshake budget per leg (relay dial reuse + SDP + ICE +
+      // channel open under load), stop at first success or a
+      // direct conn. #29953734: each leg additionally races the
+      // 90s hard deadline (withUpgradeDialDeadline) so a
+      // signal-ignoring leg cannot latch `upgradeInFlight` (the
+      // batch `finally` is the only slot release) forever.
       void (async () => {
       try {
         for (const a of addrs) {
@@ -2078,7 +2130,7 @@ export function createNetClient(
             // DIALER while the receiver still waited — a guaranteed
             // fail band. The receiver must get to finish or time
             // out first; only then does the dialer move on.
-            await node.dial(multiaddr(a), { signal: timeoutSignal(75_000) });
+            await withUpgradeDialDeadline(() => node!.dial(multiaddr(a), { signal: timeoutSignal(75_000) }));
             refreshPeers();
             return;
           } catch (e) {

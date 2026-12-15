@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CELL, CHUNK_CELLS, WORLD_SEED, cellCenter, getChunkWalls, getChunksAround, isOpenBetween,
+  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, WORLD_SEED, cellCenter, getChunkWalls, getChunksAround, isOpenBetween,
 } from './maze';
 
 describe('deterministic maze', () => {
@@ -63,5 +63,41 @@ describe('deterministic maze', () => {
   });
   it('cell centres are sane', () => {
     expect(cellCenter(0, 0)).toEqual([CELL / 2, CELL / 2]);
+  });
+  // #29953727 (human directive 2026-12-15: walls too close together — open
+  // the arena like arena-view.jpg): CELL 6->9, braid 0.22->0.60, boundary
+  // openings >=2->>=3. Geometry measured offline (geo-deduped walls):
+  // 3x3-chunk wall LENGTH 3588u -> 1540u (-57%), spawn-view (R18) segment
+  // count 34 -> 4 vs the reference's ~6 isolated slabs; generic R18
+  // windows carry only ~42-70u of wall (4-5 short runs) vs ~130u+ dense maze.
+  it('open-plaza geometry (#29953727): 9u cells, 60% braid, >=3 boundary openings, sparse wall length', () => {
+    expect(CELL).toBe(9);
+    expect(BRAID_REMOVAL_RATE).toBe(0.6);
+    expect(BOUNDARY_OPENINGS_MIN).toBe(3);
+    expect(BOUNDARY_OPENINGS_MIN).toBeGreaterThanOrEqual(2); // connectivity margin kept
+    // geo-deduped wall length over the streamed 3x3 chunks around origin
+    const seen = new Map<string, { len: number; x: number; z: number }>();
+    for (const [cx, cz] of getChunksAround(0, 0, 1))
+      for (const w of getChunkWalls(cx, cz)) {
+        const horiz = w.size[2] < w.size[0];
+        const f = horiz ? w.position[0] - w.size[0] / 2 : w.position[2] - w.size[2] / 2;
+        const t = horiz ? w.position[0] + w.size[0] / 2 : w.position[2] + w.size[2] / 2;
+        const ln = horiz ? w.position[2] : w.position[0];
+        seen.set(`${horiz ? 'h' : 'v'}-${ln}-${f}-${t}`, {
+          len: t - f,
+          x: horiz ? (f + t) / 2 : ln,
+          z: horiz ? ln : (f + t) / 2,
+        });
+      }
+    const totalLen = [...seen.values()].reduce((a, w) => a + w.len, 0);
+    // Old (CELL6/braid.22) 3x3 length was 3588u; the open plaza must stay
+    // well under half of it while chunks still stream real walls.
+    expect(totalLen).toBeGreaterThan(500);
+    expect(totalLen).toBeLessThan(2000);
+    // spawn view (R18 around origin) is near-empty: <=2 wall runs, and
+    // none of their centres within the 10u spawn disc.
+    const near = [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 18);
+    expect(near.length).toBeLessThanOrEqual(2);
+    for (const p of near) expect(Math.hypot(p.x, p.z)).toBeGreaterThan(10);
   });
 });

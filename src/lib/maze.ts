@@ -1,18 +1,32 @@
 // Deterministic infinite procedural maze — pure, dependency-free, unit-tested.
 // World = grid of cells (CELL units). World is partitioned into blocks of
 // CHUNK_CELLS x CHUNK_CELLS cells; each block holds a perfect maze (recursive
-// backtracker, seeded per block) with ~22% extra walls removed (braid, so the
-// result feels like an open arena with wall avenues, not a tight hedge maze).
-// Block boundaries always have >=2 openings, computed from the shared boundary
-// id so both neighbours agree. Within a block every cell is connected, and
-// every block connects to all 4 neighbours => the whole infinite world is
-// connected. Walls are emitted as merged runs (one box per collinear run).
+// backtracker, seeded per block) with ~60% extra walls removed (braid), so
+// the result reads as isolated short slabs scattered in a big open plaza
+// (human directive 2026-12-15: walls too close together / dense hedge maze
+// — open it up like docs/reference/arena-view.jpg), not a tight hedge maze.
+// Geometry (#29953727): CELL 6->9 and CHUNK_CELLS 8->6 (chunk 48u->54u) with
+// braid 0.22->0.60 and >=3 boundary openings (was >=2). The spanning-tree
+// guarantee is untouched (every internal edge removal only ADDS openings):
+// within a block every cell stays connected and every block connects to all
+// 4 neighbours => the whole infinite world is connected. Walls are emitted
+// as merged runs (one box per collinear run); presentation segments them
+// into <=3u blocks in constants.ts. This changes the world layout for
+// everyone identically (deterministic per shared seed) — intended.
+// Block boundaries always have >=3 openings, computed from the shared
+// boundary id so both neighbours agree.
 export const WORLD_SEED = 1337;
-export const CELL = 6; // world units per maze cell
-export const CHUNK_CELLS = 8; // cells per chunk/block (chunk = 48 units)
+export const CELL = 9; // world units per maze cell (#29953727: 6->9, slab-to-slab gaps reach the ref plaza scale)
+export const CHUNK_CELLS = 6; // cells per chunk/block (chunk = 54 units; was 8x6u=48u)
 export const WALL_HEIGHT = 2.2;
 export const WALL_THICKNESS = 1.4;
 export const SPAWN_CLEAR_RADIUS = 10;
+/** Braid: fraction of remaining internal walls knocked out after the spanning
+ *  tree (#29953727: 0.22->0.60 — most internal walls vanish; see header). */
+export const BRAID_REMOVAL_RATE = 0.6;
+/** Minimum openings on every block boundary (was 2): shared, both neighbours
+ *  agree; the connectivity guarantee needs only >=1, we keep >=3. */
+export const BOUNDARY_OPENINGS_MIN = 3;
 
 export interface WallBox {
   id: string;
@@ -54,10 +68,13 @@ export const chunkOfWorld = (x: number, z: number): [number, number] => [
   Math.floor(z / (CELL * CHUNK_CELLS)),
 ];
 
-/** Spawn plaza + east training avenue: always open, point = wall-edge midpoint. */
+/** Spawn plaza + east training avenue: always open, point = wall-edge midpoint.
+ *  Avenue box is CELL-scaled (#29953727): with CELL=9 the z band (-1, 9+1) is
+ *  exactly cell row 0's span; x runs to ~4 cells east (46u) so the p2p/
+ *  combat-loop lanes (dummy at (18,3), drive to (8,3)) stay wall-free. */
 export function isSpawnClear(x: number, z: number): boolean {
   if (x * x + z * z < SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS) return true;
-  return x > -4 && x < 26 && z > -1 && z < 7;
+  return x > -4 && x < 46 && z > -1 && z < CELL + 1;
 }
 
 interface BlockMaze {
@@ -103,16 +120,18 @@ function genBlock(bx: number, bz: number, seed: number): BlockMaze {
     visited.add(`${lx + dx},${lz + dz}`);
     stack.push([lx + dx, lz + dz]);
   }
-  // Braid: knock out ~22% of remaining internal walls.
+  // Braid: knock out ~60% of remaining internal walls (#29953727 — was 22%;
+  // the spanning tree above already guarantees connectivity, removals only
+  // open the arena up further).
   for (let lz = 0; lz < n; lz++)
     for (let lx = 0; lx < n; lx++) {
       if (lx < n - 1) {
         const k = `${bx * n + lx},${bz * n + lz},E`;
-        if (!open.has(k) && rng() < 0.22) open.add(k);
+        if (!open.has(k) && rng() < BRAID_REMOVAL_RATE) open.add(k);
       }
       if (lz < n - 1) {
         const k = `${bx * n + lx},${bz * n + lz},S`;
-        if (!open.has(k) && rng() < 0.22) open.add(k);
+        if (!open.has(k) && rng() < BRAID_REMOVAL_RATE) open.add(k);
       }
     }
   const maze: BlockMaze = { open };
@@ -121,11 +140,11 @@ function genBlock(bx: number, bz: number, seed: number): BlockMaze {
   return maze;
 }
 
-/** Local cell indices (0..CHUNK_CELLS-1) where a block boundary is open. >=2. */
+/** Local cell indices (0..CHUNK_CELLS-1) where a block boundary is open. >=BOUNDARY_OPENINGS_MIN. */
 function boundaryOpenings(boundaryIndex: number, alongBlock: number, seed: number, kind: number): number[] {
   const rng = mulberry32(hash32(seed, boundaryIndex, alongBlock, kind));
   const picks = new Set<number>();
-  while (picks.size < 2) picks.add(Math.floor(rng() * CHUNK_CELLS));
+  while (picks.size < BOUNDARY_OPENINGS_MIN) picks.add(Math.floor(rng() * CHUNK_CELLS));
   return [...picks].sort((a, b) => a - b);
 }
 

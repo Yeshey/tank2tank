@@ -2244,6 +2244,22 @@ export interface SeedRetryOptions extends SeedWalkOptions {
   isStopped?: () => boolean;
 }
 
+/** #29953760: abortable retry pause shared by the seed walk retry.
+ *  Slice width bounds stop latency; the TOTAL pause stays `delayMs`
+ *  when never stopped. Exported for tests. */
+export const RETRY_POLL_MS = 250;
+export async function retryPause(delayMs: number, isStopped?: () => boolean): Promise<void> {
+  if (!(delayMs > 0)) return;
+  if (!isStopped) { await new Promise((res) => setTimeout(res, delayMs)); return; }
+  let elapsed = 0;
+  while (elapsed < delayMs) {
+    if (isStopped()) return;
+    const slice = Math.min(RETRY_POLL_MS, delayMs - elapsed);
+    await new Promise((res) => setTimeout(res, slice));
+    elapsed += slice;
+  }
+}
+
 export async function seedWithRetries(
   helia: unknown,
   stats: IpfsSeedStats,
@@ -2254,11 +2270,23 @@ export async function seedWithRetries(
   const maxAttempts = Math.max(1, Math.floor(opts.maxAttempts ?? 8));
   const delayMs = Math.max(0, opts.retryDelayMs ?? 15_000);
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    // #29953760: a stop flipped DURING the retry pause must not start
+    // another walk (the post-walk check below runs before the pause,
+    // so without this guard the pause returning early still walked
+    // once more). Attempt 1 always walks (one-walk-then-honour-stop
+    // semantics, matching the pre-existing isStopped test).
+    if (attempt > 1 && opts.isStopped?.()) return;
     try { await seedCurrentPage(helia, stats, cidStr, opts); } catch { /* seedCurrentPage never throws by design; belt-and-braces */ }
     if (stats.seeded && !stats.walkIncomplete) return;
     if (attempt >= maxAttempts || opts.isStopped?.()) return;
     console.info('[ipfsSeed] walk incomplete (seeded=', stats.seeded, 'landed=', stats.blocksSeeded, '), retry', attempt + 1, '/', maxAttempts);
-    await new Promise((res) => setTimeout(res, delayMs));
+    // Lane-0 #29953760: the retry pause is now abortable on stop — a
+    // plain setTimeout here kept a stopped/disposed client (or a test
+    // process) alive for the full delay with nothing to wake it. Poll
+    // `isStopped` in short slices so the pause resolves within
+    // RETRY_POLL_MS of a stop; when no isStopped is supplied the poll
+    // never fires and the pause is exactly today's delayMs.
+    await retryPause(delayMs, opts.isStopped);
   }
 }
 
@@ -2654,19 +2682,32 @@ export async function seedCurrentPage(
     // did). The pin walker re-walks the DAG through the blockstore
     // and can hang refetching from the network — time-box it and
     // never let it block `seeded`.
-    try {
+    // Lane-0 #29953760: the pin drain is now DETACHED too (same class
+    // as #29953759's announce detachment, one leg above it). The
+    // 20s pin race could not block the drop (drop lands first,
+    // #29953755) or the announce (already fire-and-forget,
+    // #29953759), but it still blocked seedCurrentPage's RETURN:
+    // seedWithRetries awaited the pin budget on EVERY attempt —
+    // including a completed walk, whose retry is then pointless —
+    // and stats readers sat behind a wedged pin walker for up to
+    // 20s for pure GC bookkeeping. Serving needs blocks stored +
+    // announced, both of which precede this leg; nothing consumes
+    // the pin result anywhere (seeded/lastWalkedCids derive from
+    // markLanded alone). Detached through withSeedLegDeadline as
+    // before (timer cleared on settle, late rejection swallowed by
+    // its noop catch): the pin keeps its 20s bound off the return
+    // path, an in-time settle still completes the bookkeeping, and
+    // a hung walker costs nothing. The .catch is belt-and-braces
+    // (withSeedLegDeadline rejection is already caught below via
+    // the promise chain's own handler). `pinDeadlineMs` keeps its
+    // meaning: the detached drain's budget.
+    void withSeedLegDeadline(async () => {
       const pinGen = h.pins.add(root);
-      const pinDrain = (async () => { for await (const pinned of pinGen) { void pinned; } })();
-      // #29953730: the 20s bound was always there but its timer was
-      // never cleared on an in-time settle (it fired 20s later into
-      // an already-settled race — harmless in browsers, but it kept
-      // test/node processes alive and obscured the bound). Route
-      // through withSeedLegDeadline (clears its timer) at 20s.
-      await withSeedLegDeadline(() => pinDrain, opts.pinDeadlineMs ?? 20_000);
-    } catch (e) {
+      for await (const pinned of pinGen) { void pinned; }
+    }, opts.pinDeadlineMs ?? 20_000).catch((e: unknown) => {
       const msg = e instanceof Error ? `${e.name} ${e.message}` : String(e);
       console.info('[ipfsSeed] pin failed (non-fatal):', msg.slice(0, 200));
-    }
+    });
     // NOTE: `seeded`/`lastWalkedCids` already reflect exactly the
     // landed nodes (see markLanded) — pin failure must NOT flip them.
     // Announce only LANDED blocks to CURRENTLY connected Bitswap

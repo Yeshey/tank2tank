@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, mountHeliaWithDeadline, HELIA_MOUNT_DEADLINE_MS, HELIA_IMPORT_DEADLINE_MS, withHeliaStopDeadline, HELIA_STOP_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, WALK_HARD_GRACE_MS, SEED_LEG_DEADLINE_MS, withSeedLegDeadline, withIteratorDeadline, fetchBlockDag, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, mountHeliaWithDeadline, HELIA_MOUNT_DEADLINE_MS, HELIA_IMPORT_DEADLINE_MS, withHeliaStopDeadline, HELIA_STOP_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, WALK_HARD_GRACE_MS, SEED_LEG_DEADLINE_MS, withSeedLegDeadline, withIteratorDeadline, fetchBlockDag, seedCurrentPage, seedWithRetries, retryPause, RETRY_POLL_MS, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -316,7 +316,7 @@ describe('seedCurrentPage (BUG-2)', () => {
     const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
     expect(seed).toContain('withSeedLegDeadline(() => Promise.all([');
     expect(seed).toContain('opts.importDeadlineMs ?? SEED_LEG_DEADLINE_MS');
-    expect(seed).toContain('await withSeedLegDeadline(() => pinDrain, opts.pinDeadlineMs ?? 20_000);');
+    expect(seed).toContain('void withSeedLegDeadline(async () => {');
     expect(seed).not.toContain("new Promise<never>((_, rej) => setTimeout(() => rej(new Error('pin timeout')), 20_000))");
   });
   // #29953736 (Safari<16.4 fallback residual): the pure-blockstore walk's
@@ -525,7 +525,7 @@ describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswa
     expect(dropIdx).toBeGreaterThan(-1);
     expect(announceIdx).toBeGreaterThan(dropIdx);
     // the pin-drain via withSeedLegDeadline clears its timer on settle (#29953730)
-    expect(seed).toContain('await withSeedLegDeadline(() => pinDrain, opts.pinDeadlineMs ?? 20_000);');
+    expect(seed).toContain('void withSeedLegDeadline(async () => {');
   });
 
   // Lane-0 #29953755: the pin drain (20s race) sat BEFORE the HTTP-
@@ -554,10 +554,35 @@ describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswa
     expect(announced).toContain(file.toString()); // announce still fired after the pin deadline (detached tail leg, #29953759)
   });
 
+  // Lane-0 #29953760 (b): the pin drain was DETACHED (was #29953759's
+  // announce, one leg up). Pre-fix every attempt awaited the pin race
+  // (20s default) before seedCurrentPage returned — a wedged pin
+  // walker delayed the retry wrapper's completion check AND this
+  // test's return by the full pinDeadlineMs even on a COMPLETED walk.
+  // The timing assert below separates the two: with pinDeadlineMs
+  // 6_000 the detached walk returns in tens of ms, while the old
+  // awaited race cannot return before ~6s.
+  it('seedCurrentPage returns WITHOUT awaiting a hung pin drain (#29953760)', async () => {
+    const root = cid(87); const file = cid(88);
+    const { helia, announced } = fakeHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: file }]]]),
+      catCids: new Set([file.toString()]),
+      pinHang: true,
+    });
+    const stats = freshStats();
+    const t0 = Date.now();
+    await seedCurrentPage(helia, stats, root.toString(), { pinDeadlineMs: 6_000 });
+    expect(Date.now() - t0).toBeLessThan(2_000); // detached: NOT the 6s pin budget
+    expect(stats.seeded).toBe(true);
+    expect(announced).toContain(file.toString()); // detached announce still fired
+  });
+
   it('source guard: pin budget overridable + drop precedes pin drain and announce (#29953755)', async () => {
     const { readFileSync } = await import('node:fs');
     const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
-    expect(seed).toContain('await withSeedLegDeadline(() => pinDrain, opts.pinDeadlineMs ?? 20_000);');
+    expect(seed).toContain('void withSeedLegDeadline(async () => {');
+    expect(seed).not.toContain('await withSeedLegDeadline(() => pinDrain');
+    expect(seed).toContain('opts.pinDeadlineMs ?? 20_000');
     expect(seed).toContain('pinDeadlineMs?: number;');
     expect(seed.match(/const dropped = dropHttpBlockBrokers\(h\);/g)?.length).toBe(1);
     const dropIdx = seed.indexOf('const dropped = dropHttpBlockBrokers(h);');
@@ -644,6 +669,45 @@ describe('seedWithRetries (BUG-2 live-half: single-shot walk stranded late joine
   it('null cid / null helia is a no-op (never walks)', async () => {
     await expect(seedWithRetries(null, freshStats(), cid(101).toString())).resolves.toBeUndefined();
     await expect(seedWithRetries({}, freshStats(), null)).resolves.toBeUndefined();
+  });
+
+  // Lane-0 #29953760 (a): the retry pause used to be a plain
+  // setTimeout — a stop flipped during the 15s default pause was
+  // only honoured AFTER it elapsed, keeping a stopped client (and
+  // test processes) alive for the full delay. retryPause polls
+  // isStopped in RETRY_POLL_MS slices; seedWithRetries now pauses
+  // through it so stop latency is bounded by one slice.
+  it('retry pause resolves promptly when isStopped flips mid-pause (#29953760)', async () => {
+    expect(RETRY_POLL_MS).toBe(250);
+    let stopped = false;
+    const t0 = Date.now();
+    setTimeout(() => { stopped = true; }, 60);
+    await retryPause(5_000, () => stopped);
+    expect(Date.now() - t0).toBeLessThan(1_500); // one poll slice past the flip, not 5s
+    // never-stopped: the FULL delay is honoured (no early return)
+    const t1 = Date.now();
+    await retryPause(120, () => false);
+    expect(Date.now() - t1).toBeGreaterThanOrEqual(110); // timer epsilon: 119ms measured for a 120ms pause
+    // no isStopped supplied: exactly today's plain delay
+    const t2 = Date.now();
+    await retryPause(120);
+    expect(Date.now() - t2).toBeGreaterThanOrEqual(110); // timer epsilon, same class
+    // degenerate delays never wait
+    await expect(retryPause(0, () => false)).resolves.toBeUndefined();
+    await expect(retryPause(-5, () => false)).resolves.toBeUndefined();
+  });
+
+  it('seedWithRetries honours a stop flipped during the retry pause without starting another walk (#29953760)', async () => {
+    const root = cid(95);
+    const { helia } = fakeHelia({ tree: new Map(), catCids: new Set<string>() });
+    let lsCalls = 0;
+    let stopped = false;
+    (helia as unknown as { __unixfs: { ls: unknown } }).__unixfs.ls = async function* () { lsCalls += 1; if (lsCalls < 0) yield undefined; throw new Error('fails'); };
+    setTimeout(() => { stopped = true; }, 80);
+    const t0 = Date.now();
+    await seedWithRetries(helia, freshStats(), root.toString(), { maxAttempts: 8, retryDelayMs: 5_000, isStopped: () => stopped });
+    expect(Date.now() - t0).toBeLessThan(2_000); // stopped promptly, did not ride out the 5s pause
+    expect(lsCalls).toBe(1); // no further walk after the stop
   });
 });
 

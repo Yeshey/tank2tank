@@ -23,6 +23,7 @@ import {
   TURRET_DOME_FACTOR, TURRET_DOME_SQUASH, TURRET_DOME_Y_OFFSET, TURRET_DOME_THETA_FACTOR,
   TURRET_HATCH_RADIUS, TURRET_HATCH_THICKNESS, TURRET_HATCH_SEGMENTS, TURRET_HATCH_COLOR,
   TURRET_HATCH_X_OFFSET, TURRET_HATCH_Z_OFFSET, TURRET_HATCH_Y_OFFSET,
+  MANTLET_RADIUS, MANTLET_LENGTH, MANTLET_Z_OFFSET, MANTLET_SEGMENTS,
   WHEEL_OR_HUB_CASTS_SHADOW,
 } from '../../constants';
 
@@ -65,6 +66,9 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       rim: pooledCylinderGeometry(BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS),
       // Roof hatch (#29953698): short charcoal cylinder seated on the dome.
       hatch: pooledCylinderGeometry(TURRET_HATCH_RADIUS, TURRET_HATCH_RADIUS, TURRET_HATCH_THICKNESS, TURRET_HATCH_SEGMENTS),
+      // Mantlet collar (#29953699): hull-coloured cylinder at the barrel
+      // root — the ref cannon exits a raised blue collar on the cupola face.
+      mantlet: pooledCylinderGeometry(MANTLET_RADIUS, MANTLET_RADIUS, MANTLET_LENGTH, MANTLET_SEGMENTS),
     }), []);
     const mats = useMemo(() => ({
       hull: pooledStandardMaterial({ color, metalness: HULL_METALNESS, roughness: HULL_ROUGHNESS, envMapIntensity: HULL_ENVMAP_INTENSITY }),
@@ -145,6 +149,9 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
         <mesh geometry={geos.hatch} material={mats.hatch} position={[TURRET_HATCH_X_OFFSET, TURRET_HATCH_Y_OFFSET, TURRET_HATCH_Z_OFFSET]} />
         <mesh geometry={geos.turret} material={mats.turret} castShadow receiveShadow />
         <mesh geometry={geos.barrel} material={mats.barrel} castShadow position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]} />
+        {/* Mantlet collar (#29953699): blue ring at the barrel root on the
+            dome face (same turret material, no shadow cast — root detail). */}
+        <mesh geometry={geos.mantlet} material={mats.turret} position={[0, BARREL_Y_OFFSET, MANTLET_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]} />
         {/* hollow muzzle: pale rim lip + inset black bore (#29953686) */}
         <mesh geometry={geos.rim} material={mats.rim}
           position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET - BARREL_LENGTH / 2 + MUZZLE_RIM_THICKNESS / 2]}

@@ -497,20 +497,36 @@ describe('parseBootstrapJson (dynamic discovery, directive P1-4)', () => {
       'not-an-addr', '', 42, null];
     for (const a of no) expect(isBrowserDialableBootstrapAddr(a), String(a)).toBe(false);
   });
-  // BUG-23 (live-probed #29953650): Kubo's IPv4 WebTransport addr dies
-  // in every browser dial (ERR_QUIC_PROTOCOL_ERROR / 4s idle timeout,
-  // peer stuck connecting:0) while the same-certhash IPv6 WT addr
-  // connects in seconds. The live :8451 dashboard lists the IPv4 WT
-  // addr in kuboMultiaddrs, so parseBootstrapJson must drop it — but
-  // ONLY the ip4+webtransport shape; ip4 ws/wss/webrtc-direct stay.
-  it('drops the dead IPv4 WebTransport addr, keeps ip4 ws / ip6 WT (BUG-23)', () => {
+  // BUG-23 (live-probed #29953650) + QUICK CHECKS 2026-12-15 ~23:45 CET:
+  // the IPv4-WT death is Kubo-host-specific (OCI has no IPv4 ingress
+  // on Kubo udp/4001) — the drop is scoped to that exact host+port.
+  // The dedicated go-libp2p relay's primary addr is the SAME host on
+  // udp/4101 with a certhash pin and MUST be admitted (the old blanket
+  // ip4+webtransport prefix rule silently dropped it). ip4 ws/wss/
+  // webrtc-direct stay admitted; ip4 WT without a certhash pin drops
+  // (a browser WT dial cannot validate an unpinned cert); the Caddy
+  // TLS-locked forms /ip4|/ip6/<addr>/tcp/443/tls/ws pass too.
+  it('drops only Kubo dead ip4 WT (host+4001), admits relay ip4 WT + ip4/ip6 tls/ws (BUG-23 scoped)', () => {
     const WT4 = '/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
     const WS4 = '/ip4/143.47.53.175/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
     const WRD4 = '/ip4/143.47.53.175/udp/4001/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
-    // live :8451 dashboard shape (2026-12-15): ip4 WT listed, ip6 WT too
+    const RELAY_WT4 = '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayCertHashGoesHere000000000000000000000/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const TLS_WS4 = '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const TLS_WS6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const WT4_NO_HASH = '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    // live :8451 dashboard shape (2026-12-15): Kubo ip4 WT dropped, ip6 kept
     expect(parseBootstrapJson({ kuboMultiaddrs: [WT4, WT6()] })).toEqual([WT6()]);
     expect(parseBootstrapJson({ kuboMultiaddrs: [WT4] })).toEqual([]);
     expect(isBrowserDialableBootstrapAddr(WT4)).toBe(false);
+    // dedicated relay primary (same host, udp/4101 + certhash): admitted
+    expect(isBrowserDialableBootstrapAddr(RELAY_WT4)).toBe(true);
+    expect(parseBootstrapJson({ bootstrap: [WT4, RELAY_WT4] })).toEqual([RELAY_WT4]);
+    // ip4 WT with NO certhash pin: dropped (cannot validate in browser)
+    expect(isBrowserDialableBootstrapAddr(WT4_NO_HASH)).toBe(false);
+    // Caddy shortlived-cert TLS lock: both IP forms of /tcp/443/tls/ws
+    expect(isBrowserDialableBootstrapAddr(TLS_WS4)).toBe(true);
+    expect(isBrowserDialableBootstrapAddr(TLS_WS6)).toBe(true);
+    expect(parseBootstrapJson({ bootstrap: [TLS_WS4, TLS_WS6] })).toEqual([TLS_WS4, TLS_WS6]);
     // untouched neighbours: ip4 ws (loopback/lan fallback), ip4 webrtc-direct
     expect(isBrowserDialableBootstrapAddr(WS4)).toBe(true);
     expect(isBrowserDialableBootstrapAddr(WRD4)).toBe(true);

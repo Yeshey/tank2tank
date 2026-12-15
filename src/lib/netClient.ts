@@ -547,22 +547,29 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
  *  Exported for tests. */
 export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   if (typeof v !== 'string' || !v.startsWith('/')) return false;
-  // BUG-23 (live-probed #29953650): an IPv4 WebTransport bootstrap addr
-  // (/ip4/<public>/udp/4001/quic-v1/webtransport/…) is NOT actually
-  // browser-dialable against skyloft's Kubo — every dial dies
+  // BUG-23 (live-probed #29953650) + QUICK CHECKS 2026-12-15 ~23:45 CET:
+  // Kubo's IPv4 WebTransport addr (/ip4/143.47.53.175/udp/4001/quic-v1/
+  // webtransport/…) is NOT browser-dialable — every dial dies
   // ERR_QUIC_PROTOCOL_ERROR/QUIC_NETWORK_IDLE_TIMEOUT after ~4s
   // ("Opening handshake failed.") and the peer sits at connecting:0
   // forever, while the identical-certhash IPv6 WT addr connects in
-  // seconds. Kubo advertises both; the live :8451 dashboard payload
-  // lists the IPv4 one FIRST in kuboMultiaddrs, so admitting it burns
-  // a 30s budget round (×4 retries in one 90s probe) on a dead addr
-  // ahead of the working IPv6 one. Drop ip4-WT at this gate — the same
-  // admission point #29953649 used for raw-TCP/plain-QUIC swarm addrs.
-  // (Deliberately narrow: ip4 ws/wss/webrtc-direct stay admitted —
-  // only the webtransport transport on ip4 is proven dead. This
-  // mirrors the ipv6-only WT filter from the never-landed f7c930f,
-  // which fixed it once in a branch that never merged.)
-  if (v.startsWith('/ip4/') && v.includes('/webtransport/')) return false;
+  // seconds. Root cause is Kubo-host-specific (OCI has no IPv4 ingress
+  // on Kubo udp/4001), NOT an IPv4/WebTransport property — so the drop
+  // is scoped to Kubo's known-dead host+port (`143.47.53.175` + udp/4001
+  // only). The dedicated go-libp2p relay's primary addr rides the SAME
+  // host on udp/4101 (`/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/
+  // certhash/…` — prep v2.2 locks udp/4101 v4+v6), and the old blanket
+  // ip4+webtransport prefix rule silently dropped it before the relay
+  // wiring could ever dial it. Rule now: drop ip4-WT ONLY at the Kubo
+  // dead host+port; admit ip4-WT everywhere else, PROVIDED it carries a
+  // `/certhash/<hash>/` pin (a browser WebTransport dial without a hash
+  // can only fail validation — the same stdlib shape every live WT addr
+  // carries). ip4 ws/wss/webrtc-direct stay untouched (already admitted
+  // below) — this gate never drops them.
+  if (v.startsWith('/ip4/') && v.includes('/webtransport/')) {
+    if (/^\/ip4\/143\.47\.53\.175\/udp\/4001\//.test(v)) return false;
+    if (!/\/certhash\/[^/]+/.test(v)) return false;
+  }
   // #29953750 (public-fleet directive): the `/dnsaddr/<host>/p2p/<id>`
   // Amino forms are admitted here TOO — not as concrete dialled addrs
   // (libp2p's default dnsaddrResolver replaces each with its TXT-

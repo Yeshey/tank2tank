@@ -91,5 +91,5 @@ echo "pinned $DIR -> $CID"
 # for this CID, prove the advertised commit names the pinned tree.
 # (Host-side publish step can't run inside pin.sh; this is the exact
 # check — run it as the last publish step, refuse on mismatch.)
-echo "pin.sh: after republishing bootstrap.json run: node scripts/verify-published.mjs --url <bootstrap.json URL> --commit $(git rev-parse --short HEAD 2>/dev/null || echo '<short-head>')" >&2
+echo "pin.sh: after republishing bootstrap.json run: node scripts/verify-published.mjs --url <bootstrap.json URL> --commit $(git rev-parse --short HEAD 2>/dev/null || echo '<short-head>') --check-delegated" >&2
 echo "$CID"

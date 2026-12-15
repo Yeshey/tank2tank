@@ -109,6 +109,44 @@ export function verifyPinHtml(indexHtml: string, chunksByName: Readonly<Record<s
   return verifyPinChunks(names.map((n) => ({ name: n, text: chunksByName[n] })));
 }
 
+/** Skyloft's Kubo peer id — the provider every delegated-routing
+ *  providers query for the live game CID must name (#29953751). */
+export const SKYLOFT_KUBO_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+
+/**
+ * #29953758 (human directive 2026-12-15 ~14:25 CET residual): the
+ * fleet findability leg of the publish gate. `pin.sh` announces
+ * (`ipfs provide once` — queued to burst workers, NOT yet published)
+ * and `verify-published` proves commit↔CID, but nothing automated
+ * proved the advertised CID is actually FINDABLE via the public
+ * fleet every run since #29953751 re-checked it by hand with curl
+ * (200 skyloft-provider on delegated-ipfs.dev; cid.contact 404 —
+ * the IPNI ingestion is a separate pipeline, deliberately NOT gated:
+ * delegated routing is the path browsers use). This classifier
+ * checks a providers-query result: status must be 200 and the body
+ * must name the skyloft Kubo peer id (ndjson `{"ID":"12D3…"}` lines
+ * or a JSON `Providers` array). Fail-closed on empty/garbage bodies
+ * and non-200 statuses. `scripts/verify-published.mjs --check-delegated`
+ * is the no-deps twin (lockstep unit-pinned). Pure: takes the raw
+ * response body text + status, no fetch (unit-testable offline).
+ */
+export function delegatedProviderFailures(
+  status: number,
+  body: string,
+  expectedPeerId: string = SKYLOFT_KUBO_PEER_ID,
+): string[] {
+  const failures: string[] = [];
+  if (status !== 200) {
+    failures.push(`delegated providers query -> ${status} (expected 200; a fresh pin's provide may still be queued in burst workers)`);
+    return failures;
+  }
+  const text = typeof body === 'string' ? body : '';
+  if (!expectedPeerId || !text.includes(expectedPeerId)) {
+    failures.push(`delegated providers response does not name skyloft Kubo ${JSON.stringify(expectedPeerId)} — fleet finders cannot locate the game CID (pin announced but not yet published, or provider record lost)`);
+  }
+  return failures;
+}
+
 /**
  * QA BUG-38 follow-up (P3, @e216088): `scripts/pin.sh` verifies the
  * chunk bytes, but the DASHBOARD publish step (`:8451/bootstrap.json`)

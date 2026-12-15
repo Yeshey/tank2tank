@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import {
   PIN_BANNED_PATTERNS,
   PIN_REQUIRED_MARKERS,
+  SKYLOFT_KUBO_PEER_ID,
+  delegatedProviderFailures,
   pinAssetNames,
   publishedBootstrapFailures,
   verifyPinChunks,
@@ -139,5 +141,57 @@ describe('pinVerify marker contract (BUG-38 publish gate)', () => {
     expect(mjs).toContain('cid.length < 46');
     expect(mjs).toContain('published commit');
     expect(mjs).toContain('latestCid');
+  });
+
+  // #29953758 (human directive 2026-12-15 ~14:25 CET residual): the
+  // publish gate never proved the live CID is FINDABLE via the public
+  // fleet — `provide once` only queues to burst workers, and every
+  // run since #29953751 re-checked delegated providers by hand.
+  // delegatedProviderFailures is the pure classifier (200 + body
+  // names skyloft Kubo); verify-published.mjs --check-delegated is
+  // the lockstep twin that polls the real endpoint.
+  const SKYLOFT = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+
+  it('SKYLOFT_KUBO_PEER_ID names the shipped Kubo peer (DEFAULT_BOOTSTRAP twin)', () => {
+    expect(SKYLOFT_KUBO_PEER_ID).toBe(SKYLOFT);
+  });
+
+  it('delegatedProviderFailures: 200 + skyloft provider line passes (ndjson + JSON shapes)', () => {
+    const ndjson = `{"Addrs":["/ip4/143.47.53.175/tcp/4001"],"ID":"${SKYLOFT}"}\n`;
+    expect(delegatedProviderFailures(200, ndjson)).toEqual([]);
+    expect(delegatedProviderFailures(200, JSON.stringify({ Providers: [{ ID: SKYLOFT }] }))).toEqual([]);
+  });
+
+  it('delegatedProviderFailures: 404 (announced-not-yet-published shape) refuses loudly', () => {
+    const failures = delegatedProviderFailures(404, '');
+    expect(failures.length).toBe(1);
+    expect(failures[0]).toContain('404');
+    expect(delegatedProviderFailures(500, SKYLOFT).length).toBe(1);
+  });
+
+  it('delegatedProviderFailures: 200 naming only OTHER providers refuses (wrong/no skyloft record)', () => {
+    const other = '{"ID":"12D3KooWB8mxtEb8qn1Yc75FKsAPgs8Lst8nXHgXWGwXFEGyP14A"}';
+    const failures = delegatedProviderFailures(200, other);
+    expect(failures.length).toBe(1);
+    expect(failures[0]).toContain(SKYLOFT);
+    expect(delegatedProviderFailures(200, '').length).toBe(1);
+    expect(delegatedProviderFailures(200, 'not json at all').length).toBe(1);
+  });
+
+  it('delegatedProviderFailures: custom expected peer honoured; empty expectation fails closed', () => {
+    expect(delegatedProviderFailures(200, 'peer-QmX', 'peer-QmX')).toEqual([]);
+    expect(delegatedProviderFailures(200, 'anything', '').length).toBe(1);
+  });
+
+  it('shell twin verify-published.mjs carries the delegated leg (no drift) + pin.sh advertises it', () => {
+    const mjs = readFileSync(resolve(process.cwd(), 'scripts/verify-published.mjs'), 'utf8');
+    expect(mjs).toContain('--check-delegated');
+    expect(mjs).toContain('delegated-ipfs.dev/routing/v1/providers/');
+    expect(mjs).toContain('application/x-ndjson');
+    expect(mjs).toContain(SKYLOFT);
+    expect(mjs).toContain('delegated providers response does not name skyloft Kubo');
+    const sh = readFileSync(resolve(process.cwd(), 'scripts/pin.sh'), 'utf8');
+    expect(sh).toContain('verify-published.mjs --url <bootstrap.json URL> --commit');
+    expect(sh).toContain('--check-delegated');
   });
 });

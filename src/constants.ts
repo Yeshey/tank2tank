@@ -1843,23 +1843,22 @@ export const WALL_COLOR = '#a2a8ab'; // #29953710 census step: HEAD fps frame fl
  *  Single-sourced here like WALL_COLOR so the look is unit-pinnable. */
 export const WALL_PRESENTATION_THICKNESS = 0.72;
 
-/** Footprint corner radius of maze walls (world units). Side-by-side vs
- *  `docs/reference/arena-view.jpg` (#29953670 follow-up, Lane 1): the
- *  reference slabs have CHUNKY bullnose vertical corners — on a 1.4u-thick
- *  wall the corner arc spans roughly 40% of the thickness, ends fully
- *  pillowed. The #29953670 flat-top extrude shipped at 0.16 and read as
- *  sharp-cut boxes next to the reference's soft studio blocks (QA nit @
- *  `131155d`: "wall corners slightly squarer than ref's pillowy slabs").
- *  0.55 restores the bullnose footprint INSIDE the new extruded slab: it
- *  applies to the XZ footprint corners only (the top stays flat — see
- *  WALL_BEVEL_SIZE for the small top-edge softening). 0.55 < 0.7
- *  (half-thickness) so the canonical wall keeps straight flank runs
- *  between the corner arcs. Single-sourced here like WALL_COLOR so the
- *  look is unit-pinnable. (With the #29953679 visual-slim split the
- *  rendered thickness is WALL_PRESENTATION_THICKNESS=0.9, so the
- *  effective radius clamps to 0.45 = exactly half the slim face: the
- *  ends read fully pillowed like the reference.) */
-export const WALL_CORNER_RADIUS = 0.55;
+/** Footprint corner radius of maze walls (world units). Same-pose
+ *  discriminator crop (#29953711 Lane 1, ref wall ends in the top band +
+ *  foreground lower-right slab vs our fresh HEAD frame): the reference
+ *  end faces are FLAT slabs with only a small corner radius (~15-20% of
+ *  the face thickness) and a thin bright bevel rim under a wide flat
+ *  top — every end reads as a cut rectangular block. Ours clamped the
+ *  old 0.55 cap to half the slim 0.72u face (=0.36), turning every end
+ *  into a semicircular pill/capsule end — the 'fat blobby bars' read.
+ *  0.18 restores flat end faces with gently rounded corners, well
+ *  inside both the 0.72u presentation face (25%) and the 1.4u collider
+ *  (13%); the #29953672 'chunky bullnose' reading was at the old camera
+ *  where the 1.4u collider footprint rendered and ends were compared
+ *  at thumbnail scale. Applies to the XZ footprint corners only (the
+ *  top stays flat — see WALL_BEVEL_SIZE). Presentation only: colliders
+ *  and radar keep the full generator box. */
+export const WALL_CORNER_RADIUS = 0.18;
 
 /** PRESENTATION height of rendered maze walls (world units). QA P3
  *  @002970d (screenshot vs docs/reference/arena-view.jpg): the walls

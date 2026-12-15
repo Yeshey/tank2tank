@@ -2223,6 +2223,10 @@ export interface SeedWalkOptions {
   /** #29953725: absolute bound for one walk attempt incl. in-flight
    *  nodes (default `deadlineMs + WALK_HARD_GRACE_MS`). */
   hardDeadlineMs?: number;
+  /** #29953730: bound for the entry dynamic imports (default
+   *  `SEED_LEG_DEADLINE_MS`). They precede the walk clock, so a
+   *  hung chunk load otherwise strands the retry chain. */
+  importDeadlineMs?: number;
 }
 
 const PER_NODE_TIMEOUT_MS = 30_000;
@@ -2242,6 +2246,48 @@ const WALK_CONCURRENCY = 4;
  *  settle into the shared landed set harmlessly, and the retry
  *  wrapper gets its next attempt. */
 export const WALK_HARD_GRACE_MS = PER_NODE_TIMEOUT_MS;
+
+/** #29953730: deadline race for the seed walk's NON-walk legs.
+ *  The walk's own hard deadline (#29953725) bounds the drain loop,
+ *  but the legs BEFORE the walk starts (`startedAt` has not even
+ *  been stamped) and AFTER it ends (pin drain, announce) sat
+ *  outside it: `seedCurrentPage` sits behind `seedWithRetries`,
+ *  whose callers `await` EACH attempt — one hung dynamic import
+ *  (a stalled chunk fetch on a flaky mobile connection, Safari-
+ *  class) or one hung pin-drain generator leg stranded the whole
+ *  retry chain forever, HTTP broker never dropped, zero errors
+ *  (the same silent half-dead class, one layer above the walk).
+ *  Races `work` against `ms`; on expiry REJECTS with a named
+ *  `SeedDeadlineTimeoutError` (the caller's existing outer catch
+ *  logs it at info level — `seedCurrentPage` never throws to its
+ *  callers). REJECTIONS of `work` itself propagate unchanged.
+ *  Late settlements are harmless: a late import only resolves a
+ *  promise nobody awaits (modules are singletons), a late pin
+ *  drain only iterates a generator nobody reads. Timer unref'd,
+ *  cleared on settle. Pure race, unit-testable with injected fns. */
+export const SEED_LEG_DEADLINE_MS = 15_000;
+
+export async function withSeedLegDeadline<T>(
+  work: () => Promise<T>,
+  ms: number = SEED_LEG_DEADLINE_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(work),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const e = new Error(`seed leg timed out after ${ms}ms`);
+          e.name = 'SeedDeadlineTimeoutError';
+          reject(e);
+        }, ms);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /** Pull the current page CID DAG into the local blockstore (via the
  *  same-origin Kubo gateway HTTP broker), pin it, and announce every
@@ -2277,10 +2323,12 @@ export async function seedCurrentPage(
 ): Promise<void> {
   if (!cidStr || !helia) return;
   try {
-    const [{ CID }, { unixfs }] = await Promise.all([
+    // #29953730: bound the entry imports — they run BEFORE `startedAt`
+    // exists, so the walk hard deadline cannot see a hung chunk.
+    const [{ CID }, { unixfs }] = await withSeedLegDeadline(() => Promise.all([
       import('multiformats/cid'),
       import('@helia/unixfs'),
-    ]);
+    ]), opts.importDeadlineMs ?? SEED_LEG_DEADLINE_MS);
     const h = helia as {
       pins: { add(cid: unknown): AsyncIterable<unknown> };
       blockBrokers?: Array<{ announce?(cid: unknown, options?: unknown): Promise<void> }>;
@@ -2456,10 +2504,12 @@ export async function seedCurrentPage(
     try {
       const pinGen = h.pins.add(root);
       const pinDrain = (async () => { for await (const pinned of pinGen) { void pinned; } })();
-      await Promise.race([
-        pinDrain,
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('pin timeout')), 20_000)),
-      ]);
+      // #29953730: the 20s bound was always there but its timer was
+      // never cleared on an in-time settle (it fired 20s later into
+      // an already-settled race — harmless in browsers, but it kept
+      // test/node processes alive and obscured the bound). Route
+      // through withSeedLegDeadline (clears its timer) at 20s.
+      await withSeedLegDeadline(() => pinDrain, 20_000);
     } catch (e) {
       const msg = e instanceof Error ? `${e.name} ${e.message}` : String(e);
       console.info('[ipfsSeed] pin failed (non-fatal):', msg.slice(0, 200));

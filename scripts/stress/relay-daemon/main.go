@@ -22,6 +22,19 @@
 // NEVER deploy to prod skyloft without human approval of the diff (runbook
 // guardrail 1: staging hyrulecastle + branches only).
 //
+// #29953775 hop fix: go-libp2p v0.52 relaysvc only INSTANTIATES the relay
+// service (SetStreamHandler /hop) after EvtLocalReachabilityChanged=
+// Public. This loopback daemon has no AutoNAT peer (public bootstrappers
+// are allowlist-refused) so reachability stays Unknown forever: /hop is
+// never registered, identify never advertises it, and js-libp2p circuit
+// dials fail `could not negotiate /libp2p/circuit/relay/0.2.0/hop` —
+// (S1's 2000-reservation gate passed against a daemon built BEFORE
+// v0.52's relaysvc gating — reservations and hops both need the Relay
+// instance; force-public is correct for a staging daemon whose listen
+// addr IS its exposure). ForceReachabilityPublic
+// makes the loopback staging daemon behave like the deployed relay it
+// stands in for; prod Kubo sets real reachability via AutoNAT.
+//
 // Stats: emits RELAY_STATS JSON every 2s on stdout (same shape as the JS
 // S0 relay). Reservation count comes from the relay service's own store
 // via reflection-free best effort: peers holding a /p2p-circuit listen
@@ -31,6 +44,8 @@ package main
 
 import (
 	"context"
+	ma "github.com/multiformats/go-multiaddr"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -109,6 +124,20 @@ func rssBytes() uint64 {
 	return 0
 }
 
+// loggingACL proves the js hop stream ARRIVES (AllowConnect) even when
+// negotiation fails upstream, and logs reservations — #29953775 bisect
+// evidence. Structurally allow-all (same default as no ACL).
+type loggingACL struct{}
+
+func (loggingACL) AllowReserve(p peer.ID, a ma.Multiaddr) bool {
+	fmt.Printf("HOPLOG reserve peer=%s addr=%s\n", p.String(), a.String())
+	return true
+}
+func (loggingACL) AllowConnect(src peer.ID, srcAddr ma.Multiaddr, dest peer.ID) bool {
+	fmt.Printf("HOPLOG connect src=%s srcAddr=%s dest=%s\n", src.String(), srcAddr.String(), dest.String())
+	return true
+}
+
 type statsPayload struct {
 	PeerID       string  `json:"peerId"`
 	Connections  int     `json:"connections"`
@@ -179,6 +208,10 @@ func main() {
 	}
 
 	h, err := libp2p.New(
+		// #29953775: without this, relaysvc never creates the Relay
+		// (reachability stays Unknown on loopback) and /hop negotiation
+		// fails despite EnableRelayService. See header note.
+		libp2p.ForceReachabilityPublic(),
 		libp2p.ResourceManager(rcmgrInst),
 		libp2p.ListenAddrStrings(listen),
 		// Explicit WS+TCP transports (v0.52 DefaultTransports pulls QUIC/
@@ -188,7 +221,9 @@ func main() {
 		libp2p.Transport(websocket.New),
 		libp2p.ConnectionManager(cmgr),
 		libp2p.EnableRelayService(
+			relay.WithACL(loggingACL{}),
 			relay.WithResources(relay.Resources{
+				BufferSize:            2048, // #29953775 BUG: omitted literal zeroed upstream default (2048) -> relay copy buffers 0B -> noise handshake stalls. WithResources REPLACES DefaultResources wholesale.
 				Limit:                 nil, // no per-conn data/duration cap (Kubo parity)
 				ReservationTTL:        time.Hour,
 				MaxReservations:       maxReservations,

@@ -168,11 +168,9 @@ export const Tank = forwardRef<TankRef, TankProps>(
         if (!dummy) {
           const _hy = spawnClearHeading({ x: px ?? 0, z: pz ?? 0 }).yaw;
           rb.setRotation(hullYawQuaternion(_hy), true);
-          const _w = window as unknown as unknown as Record<string, unknown>;
-          const _rb = rb.rotation();
-          const _fwdX = 2 * (_rb.x * _rb.z - _rb.w * _rb.y);
-          const _fwdZ = 1 - 2 * (_rb.x * _rb.x + _rb.y * _rb.y);
-          _w.__t2tUnpark = { n: ((_w.__t2tUnpark as { n: number } | undefined)?.n ?? 0) + 1, writtenYaw: _hy, readbackYaw: Math.atan2(_fwdX, _fwdZ), dummy };
+          // Belt-and-braces (#29953715): wake explicitly so even a body
+          // that slept between the writes syncs next frame.
+          rb.wakeUp();
         }
       }
       if (!dummy && !dead) {
@@ -251,6 +249,17 @@ export const Tank = forwardRef<TankRef, TankProps>(
         linearDamping={TANK_LINEAR_DAMPING}
         angularDamping={TANK_ANGULAR_DAMPING}
         enabledRotations={[false, true, false]}
+        // canSleep=false (#29953715 Lane 1, BUG-QAAB-1 REAL root cause —
+        // trace-respawn probe, proven live twice): @react-three/rapier's
+        // mesh-sync does `if (isSleeping) return` BEFORE copying the body
+        // transform to the object, so a tank parked/slept during the
+        // death window keeps its STALE visual quaternion after respawn
+        // teleports it — setRotation+setTranslation land on the body
+        // (readbackYaw in the old probe was correct) but the rendered
+        // hull never turns, reading yaw≈0/π under batch load while solo
+        // frame timing happened to wake the body first. Tanks are few
+        // and always driven/aimed, so never sleeping is free.
+        canSleep={false}
         ccd={true}
         userData={{ type: 'tank', name }}
       >

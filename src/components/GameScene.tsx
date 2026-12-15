@@ -1150,7 +1150,15 @@ export function GameScene({ playerName }: GameSceneProps) {
   }, [alive]);
   const scores: ScoreEntry[] = useMemo(
     () => [
-      ...Object.values(fighters).map((f) => ({
+      // Pen targets are sandbox-only fighters: their meshes mount only
+      // while `sandboxActive`, so their scoreboard rows show only then
+      // too (BUG-QA-AAB-2). In ready/arena play they persist in the
+      // fighters state (shell sweep / sandbox probe keep them), but a
+      // player who never entered the pen must not see "Pen Target A/B"
+      // rows — and the touch 3-row cap baseline stays me + 2 dummies.
+      ...Object.values(fighters)
+        .filter((f) => sandboxActive || !SANDBOX_TARGET_KEYS.has(f.key))
+        .map((f) => ({
         id: f.key,
         name: f.name,
         color: f.color,
@@ -1167,9 +1175,10 @@ export function GameScene({ playerName }: GameSceneProps) {
         alive: t.alive,
       })),
     ],
-    // remoteWorld is mutated externally; roster changes retrigger this memo
+    // remoteWorld is mutated externally; roster changes retrigger this memo.
+    // sandboxActive gates the pen-target rows (BUG-QA-AAB-2).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [fighters, remoteRoster],
+    [fighters, remoteRoster, sandboxActive],
   );
 
   const perspectiveCameraProps = useMemo(
@@ -1239,7 +1248,8 @@ export function GameScene({ playerName }: GameSceneProps) {
             <SandboxPen wallHp={sandboxWallHp} dissolved={!sandboxActive} />
             {/* Pen targets (slice 3): mounted only while the gate is
                 locked — they dissolve with the pen on ready/offline
-                (fighters stay in state/scoreboard, meshes unmount). */}
+                (fighters stay in state, meshes unmount, and the
+                scoreboard rows hide with them — BUG-QA-AAB-2). */}
             {sandboxActive && SANDBOX_TARGETS.map((t) => (
               <Tank
                 key={t.key}

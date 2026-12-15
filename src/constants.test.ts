@@ -1463,6 +1463,16 @@ describe('scoreboardVisibleRows (touch cap: local always visible, identity by fi
     expect(scene).toContain('id: f.key');
     expect(scene).toContain('id: t.peerId');
   });
+  it('source guard: pen-target scoreboard rows ride sandboxActive (BUG-QA-AAB-2)', () => {
+    // Pen targets force-spawn as fighters at mount (shell sweep needs
+    // them), but their meshes mount only while the sandbox is active.
+    // The scoreboard must apply the SAME gate: rows in-pen, gone in
+    // the arena — otherwise the touch 3-row baseline shifts to 5 and
+    // `scoreboard-more` reads +2 before any injection (QA @aab7d77).
+    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(scene).toContain('sandboxActive || !SANDBOX_TARGET_KEYS.has(f.key)');
+    expect(scene).toContain('[fighters, remoteRoster, sandboxActive]');
+  });
 });
 
 describe('homeScreenScale (entry screen fit on short viewports)', () => {

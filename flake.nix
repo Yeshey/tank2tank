@@ -29,6 +29,10 @@
             git
             curl
             jq
+            # S1 staging relay daemon (scripts/stress/relay-daemon/, go-libp2p
+            # EnableRelayService) — declared here so `nix flake update` keeps
+            # the toolchain current (runbook: Nix & Flakes First).
+            go
           ];
 
           env = {

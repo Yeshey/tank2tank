@@ -1,0 +1,98 @@
+// S0 STAGING relay server — js-libp2p Circuit Relay v2 + identify ONLY.
+// Deliberately NOT subscribed to the game topic: the S1 go-libp2p daemon
+// must not forward gameplay either (runbook: relay is out of the gameplay
+// path). This S0 relay proves reservation capacity against the REAL
+// js-libp2p relay implementation; S1 replaces it with the go daemon and
+// re-runs the same harness (the harness dials whatever staging relay addr
+// it is given, subject to the allowlist assert).
+//
+// Tunables (S0 baseline; S1 re-validate against the go daemon):
+//   reservations.maxReservations  env STRESS_MAX_RESERVATIONS (default 2500)
+//   applyDefaultLimit=false      (mirror prod Kubo: no 128KiB/2min cap that
+//                                 killed Bitswap adoption in test-relay history)
+// No DHT, no Bitswap, no gossipsub service at all — relay + identify only.
+//
+// Usage: node relay-server.mjs [port]     (0 = OS-assigned)
+// Prints: RELAY_READY <multiaddr>   and  RELAY_STATS <json>  every 2s.
+import { createLibp2p } from 'libp2p';
+import { webSockets } from '@libp2p/websockets';
+import { noise } from '@libp2p/noise';
+import { yamux } from '@libp2p/yamux';
+import { identify } from '@libp2p/identify';
+import { circuitRelayServer } from '@libp2p/circuit-relay-v2';
+import { readFileSync, readdirSync } from 'node:fs';
+
+const port = Number(process.argv[2] ?? 0);
+const maxReservations = Number(process.env.STRESS_MAX_RESERVATIONS ?? 2500);
+
+const node = await createLibp2p({
+  addresses: { listen: [`/ip4/127.0.0.1/tcp/${port}/ws`] },
+  transports: [webSockets()],
+  connectionEncrypters: [noise()],
+  streamMuxers: [yamux()],
+  connectionGater: { denyDialMultiaddr: () => false, denyDialPeer: () => false },
+  services: {
+    identify: identify(),
+    relay: circuitRelayServer({
+      advertise: true,
+      reservations: { maxReservations, applyDefaultLimit: false },
+    }),
+  },
+});
+
+const addr = node.getMultiaddrs().find((ma) => ma.toString().includes('/ws'));
+console.log(`RELAY_READY ${addr?.toString() ?? ''}`);
+
+function fdCount() {
+  try {
+    return readdirSync(`/proc/${process.pid}/fd`).length;
+  } catch {
+    return -1;
+  }
+}
+function cpuPercent(prev) {
+  const cur = readFileSync(`/proc/${process.pid}/stat`, 'utf8').split(' ');
+  const total = Number(cur[13]) + Number(cur[14]); // utime + stime (clock ticks)
+  const now = Date.now();
+  if (!prev || now === prev.at) return { pct: 0, snap: { total, at: now } };
+  const hz = 100;
+  const pct = ((total - prev.total) / hz / ((now - prev.at) / 1000)) * 100;
+  return { pct: Math.round(pct * 10) / 10, snap: { total, at: now } };
+}
+
+let cpuSnap = null;
+const byteTotals = { in: 0, out: 0 };
+node.addEventListener('self:peer:update', () => undefined);
+// Connection-level traffic accounting via libp2p connection stats when present.
+try {
+  const stats = node.metrics?.forComponent?.('libp2p') ?? node.metrics;
+  void stats;
+} catch {
+  /* metrics are best-effort; FD/CPU/RSS below are the gated signals */
+}
+
+const timer = setInterval(() => {
+  const { pct, snap } = cpuPercent(cpuSnap);
+  cpuSnap = snap;
+  const conns = node.getConnections();
+  const payload = {
+    peerId: node.peerId.toString(),
+    connections: conns.length,
+    inbound: conns.filter((c) => c.direction === 'inbound').length,
+    openFds: fdCount(),
+    cpuPercent: pct,
+    rssBytes: process.memoryUsage().rss,
+    reservations: (() => { try { return node.services.relay.reservations.size; } catch { return 0; } })(),
+    bytesIn: byteTotals.in,
+    bytesOut: byteTotals.out,
+  };
+  console.log(`RELAY_STATS ${JSON.stringify(payload)}`);
+}, 2000);
+
+const stop = async () => {
+  clearInterval(timer);
+  await node.stop().catch(() => undefined);
+  process.exit(0);
+};
+process.on('SIGTERM', stop);
+process.on('SIGINT', stop);

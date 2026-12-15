@@ -111,6 +111,24 @@ export interface StressReport {
     isolatedPeers: number;
     /** S2 gate string, judged in run.ts (zero partitions + bytes). */
     gate: string;
+    /** #29953778: how many peer-stats windows proved mesh contact (heard>0)
+     *  inside the MEASURED window (see measuredDownstreamKBs doc in run.ts).
+     *  Lets a reader distinguish "0 isolated because early peers had a
+     *  real window" from "0 isolated because the measured window was
+     *  degenerate". Absolute counts, never hidden behind the verdict. */
+    measuredContactPeers?: number;
+    /** #29953778: peaks of relay behaviour across the run — honest snapshot
+     *  of what the daemon reported (peak reservations held, peak conns,
+     *  peak FDs/FD%, peak CPU%). The gate verdict must never be <== than
+     *  these; they ride along for the brief/MEMORY diff. */
+    relayPeak?: {
+      connections: number;
+      reservations: number;
+      openFds: number;
+      fdPercent: number;
+      cpuPercent: number;
+      rssMiB: number;
+    };
   };
 }
 

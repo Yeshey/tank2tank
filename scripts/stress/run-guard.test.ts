@@ -8,7 +8,7 @@
 // These pins drive the SAME pure parser + preflight arithmetic run.ts
 // uses (imported, not copied) so guard and tests cannot drift.
 import { describe, it, expect } from 'vitest';
-import { parseMemAvailableKb, peersPerWorker, MAX_PEERS_PER_WORKER } from './run';
+import { parseMemAvailableKb, peersPerWorker, MAX_PEERS_PER_WORKER, requiredHoldMs, SERIAL_START_SETTLE_MS, MESH_CONVERGENCE_SLACK_MS } from './run';
 
 describe('S2 RAM guard: MemAvailable semantics (#29953777)', () => {
   it('parses MemAvailable from realistic /proc/meminfo (cache-rich host)', () => {
@@ -49,5 +49,25 @@ describe('S2 preflight: per-worker generator cap (#29953777)', () => {
     expect(peersPerWorker(1000, 20)).toBeLessThanOrEqual(MAX_PEERS_PER_WORKER);
     expect(peersPerWorker(1000, 8)).toBeGreaterThan(MAX_PEERS_PER_WORKER);
     expect(Math.ceil(1000 / MAX_PEERS_PER_WORKER)).toBe(10);
+  });
+});
+
+describe('S2 hold window: must outlive serial starts (#29953778)', () => {
+  it('arithmetic: ppw*600ms + 30s slack, degenerate counts fail safe to 1 peer', () => {
+    expect(SERIAL_START_SETTLE_MS).toBe(600);
+    expect(MESH_CONVERGENCE_SLACK_MS).toBe(30_000);
+    expect(requiredHoldMs(1)).toBe(30_600);
+    expect(requiredHoldMs(30)).toBe(48_000); // s2-spatial300 shape: 30/worker
+    expect(requiredHoldMs(100)).toBe(90_000); // preflight cap
+    expect(requiredHoldMs(0)).toBe(30_600);
+    expect(requiredHoldMs(NaN)).toBe(30_600);
+  });
+  it('every legal ppw (<=cap) finishes inside the 8-min hard ceiling', () => {
+    // Worst legal shape: MAX peers/worker. Hold + serial starts + drain
+    // must stay well under HARD_TIMEOUT_MS (8*60*1000) or the harness
+    // would kill its own gate run mid-window.
+    const worst = requiredHoldMs(MAX_PEERS_PER_WORKER);
+    expect(worst).toBeLessThan(8 * 60 * 1000);
+    expect(worst).toBeGreaterThan(15_000); // the old flat hold that failed s2-spatial300
   });
 });

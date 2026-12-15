@@ -734,6 +734,13 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
     try { Object.defineProperty(Array.prototype, 'toSpliced', { value: undefined, configurable: true }); } catch { /* already undefined */ }
     try { delete (Array.prototype as unknown as Record<string, unknown>).with; } catch { /* fall through */ }
     try { Object.defineProperty(Array.prototype, 'with', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    // #29953700: Object.hasOwn + Array#at — called unconditionally in
+    // today's bundle (×3 / ×9 built-dist audit), absent before
+    // Safari 15.4; the <16 claim was unproven without deleting them.
+    try { delete (Object as unknown as Record<string, unknown>).hasOwn; } catch { /* fall through */ }
+    try { Object.defineProperty(Object, 'hasOwn', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (Array.prototype as unknown as Record<string, unknown>).at; } catch { /* fall through */ }
+    try { Object.defineProperty(Array.prototype, 'at', { value: undefined, configurable: true }); } catch { /* already undefined */ }
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
@@ -751,6 +758,8 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (Array.prototype as unknown as { toReversed?: unknown }).toReversed)).toBe('undefined');
   expect(await page.evaluate(() => typeof (Array.prototype as unknown as { toSpliced?: unknown }).toSpliced)).toBe('undefined');
   expect(await page.evaluate(() => typeof (Array.prototype as unknown as { with?: unknown }).with)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (Object as unknown as { hasOwn?: unknown }).hasOwn)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (Array.prototype as unknown as { at?: unknown }).at)).toBe('undefined');
   await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -760,7 +769,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   }, { timeout: 90_000, message: `Safari<16-surface peer never came online via :8453 WSS\nSTART: ${startLines.join(' | ')}\nERRS: ${errs.join(' | ').slice(0, 1500)}` }).toBe(true);
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function/i.test(e)), errs.join('\n')).toEqual([]);
+  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|Object\.hasOwn is not a function|\.at is not a function/i.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs);
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);

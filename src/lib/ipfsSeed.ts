@@ -322,6 +322,68 @@ export function installArrayCopyMethodsShim(): boolean {
   }
 }
 
+/** Object.hasOwn + Array.prototype.at — the last native bundle calls
+ *  whose gap predates only the OLDEST claimed surface. Built-bundle
+ *  token audit (#29953700, hyrulecastle dist): `Object.hasOwn(` ×3
+ *  UNCONDITIONAL (noble/hashes size guard, yaml repeat-key check,
+ *  p-retry `forever` guard — none feature-detected) and `.at(` ×9
+ *  (multiaddr `getComponents().at(-1)` in parse, event-emitter
+ *  priority queue, noble random index). Both shipped Safari 15.4
+ *  (Chrome 93/92) — so a Safari 15.0–15.3 browser (has `.timeout`'s
+ *  neighbours, lacks these) throws `Object.hasOwn is not a function`
+ *  / `x.at is not a function` in parse/dial paths: the same silent
+ *  class as every shim here, and the one pair #29953698 wrongly
+ *  dismissed as "predating the floor". The Safari<16-surface E2E
+ *  claimed <16 coverage while never deleting them. Semantics:
+ *  hasOwn = Object.prototype.hasOwnProperty.call (own only, never
+ *  inherited, throws on null/undefined target per spec TypeError);
+ *  at = integer index (negative from end, trunc, NaN→0), undefined
+ *  out of bounds. Each independently detected, no-op where native;
+ *  installed at the one pre-createLibp2p choke point. */
+export function objectHasOwnAvailable(): boolean {
+  return typeof Object !== 'undefined'
+    && typeof (Object as { hasOwn?: unknown }).hasOwn === 'function';
+}
+
+export function installObjectHasOwnShim(): boolean {
+  if (typeof Object === 'undefined') return false;
+  if (objectHasOwnAvailable()) return true;
+  try {
+    Object.defineProperty(Object, 'hasOwn', {
+      value: (target: object, prop: PropertyKey): boolean => {
+        if (target === null || target === undefined) throw new TypeError('Cannot convert undefined or null to object');
+        return Object.prototype.hasOwnProperty.call(target, prop);
+      }, configurable: true, writable: true,
+    });
+    return objectHasOwnAvailable();
+  } catch {
+    return false;
+  }
+}
+
+export function arrayAtAvailable(): boolean {
+  return typeof Array !== 'undefined'
+    && typeof (Array.prototype as { at?: unknown }).at === 'function';
+}
+
+export function installArrayAtShim(): boolean {
+  if (typeof Array === 'undefined') return false;
+  if (arrayAtAvailable()) return true;
+  try {
+    Object.defineProperty(Array.prototype, 'at', {
+      value: function at<T>(this: readonly T[], index: number): T | undefined {
+        const len = this.length;
+        const relative = Math.trunc(index) || 0;
+        const actual = relative >= 0 ? relative : len + relative;
+        return actual >= 0 && actual < len ? this[actual] : undefined;
+      }, configurable: true, writable: true,
+    });
+    return arrayAtAvailable();
+  } catch {
+    return false;
+  }
+}
+
 export function installAbortSignalTimeoutShim(): boolean {
   // #29953695: also install the sibling `.any` static in the same call —
   // the one pre-createLibp2p choke point covers both missing statics, so
@@ -344,6 +406,11 @@ export function installAbortSignalTimeoutShim(): boolean {
   // one choke point covers the whole family so a future upstream
   // native call cannot strand the <16 surface (see audit above).
   installArrayCopyMethodsShim();
+  // #29953700: Object.hasOwn ×3 + Array#at ×9, called unconditionally
+  // in today's bundle, gap Safari <15.4 — the floor of the claimed
+  // <16 surface; same choke point, each independently detected.
+  installObjectHasOwnShim();
+  installArrayAtShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

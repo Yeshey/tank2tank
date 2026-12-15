@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, pageCidFromLocation, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installObjectHasOwnShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -798,6 +798,63 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(installAbortSignalTimeoutShim()).toBe(true);
       expect(arrayCopyMethodsAvailable()).toBe(true);
     } finally { proto.toReversed = origTR; proto.toSpliced = origTS; proto.with = origW; }
+  });
+
+  // #29953700: Object.hasOwn ×3 + Array#at ×9 called unconditionally
+  // in today's built bundle (audit hyrulecastle dist), both absent
+  // before Safari 15.4 — the floor of the claimed <16 surface.
+  it('installObjectHasOwnShim/installArrayAtShim: semantics; own-only; null TypeError; negative/OOB/trunc at; idempotent; no-op when native', () => {
+    const origHasOwn = (Object as { hasOwn?: unknown }).hasOwn;
+    const origAt = Array.prototype.at as ((this: readonly number[], i: number) => number | undefined) | undefined;
+    expect(objectHasOwnAvailable()).toBe(true);
+    expect(arrayAtAvailable()).toBe(true);
+    expect(installObjectHasOwnShim()).toBe(true);
+    expect(installArrayAtShim()).toBe(true);
+    expect((Object as { hasOwn?: unknown }).hasOwn).toBe(origHasOwn);
+    expect(Array.prototype.at).toBe(origAt);
+    (Object as { hasOwn?: unknown }).hasOwn = undefined;
+    (Array.prototype as { at?: unknown }).at = undefined;
+    try {
+      expect(objectHasOwnAvailable()).toBe(false);
+      expect(arrayAtAvailable()).toBe(false);
+      expect(installObjectHasOwnShim()).toBe(true);
+      expect(installArrayAtShim()).toBe(true);
+      const hasOwn = (Object as unknown as { hasOwn: (t: object, p: PropertyKey) => boolean }).hasOwn;
+      expect(hasOwn({ a: 1 }, 'a')).toBe(true);
+      expect(hasOwn({ a: 1 }, 'b')).toBe(false);
+      expect(hasOwn({}, 'toString')).toBe(false); // own only, never inherited
+      expect(hasOwn(Object.create({ x: 1 }), 'x')).toBe(false);
+      expect(() => hasOwn(null as never, 'a')).toThrow(TypeError);
+      expect(() => hasOwn(undefined as never, 'a')).toThrow(TypeError);
+      const at = Array.prototype.at as (this: readonly number[], i: number) => number | undefined;
+      const src = [10, 20, 30];
+      expect(at.call(src, 0)).toBe(10);
+      expect(at.call(src, -1)).toBe(30);
+      expect(at.call(src, -3)).toBe(10);
+      expect(at.call(src, 3)).toBe(undefined);
+      expect(at.call(src, -4)).toBe(undefined);
+      expect(at.call(src, 1.9)).toBe(20); // trunc toward zero
+      expect(at.call(src, Number.NaN)).toBe(10); // NaN -> 0 per spec
+      const installedHasOwn = (Object as { hasOwn?: unknown }).hasOwn; const installedAt = Array.prototype.at;
+      expect(installObjectHasOwnShim()).toBe(true);
+      expect(installArrayAtShim()).toBe(true);
+      expect((Object as { hasOwn?: unknown }).hasOwn).toBe(installedHasOwn);
+      expect(Array.prototype.at).toBe(installedAt);
+    } finally { (Object as { hasOwn?: unknown }).hasOwn = origHasOwn; (Array.prototype as { at?: unknown }).at = origAt; }
+  });
+
+  it('installAbortSignalTimeoutShim also installs Object.hasOwn + Array#at (one choke point, #29953700)', () => {
+    const origHasOwn = (Object as { hasOwn?: unknown }).hasOwn;
+    const origAt = Array.prototype.at;
+    (Object as { hasOwn?: unknown }).hasOwn = undefined;
+    (Array.prototype as { at?: unknown }).at = undefined;
+    try {
+      expect(objectHasOwnAvailable()).toBe(false);
+      expect(arrayAtAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(objectHasOwnAvailable()).toBe(true);
+      expect(arrayAtAvailable()).toBe(true);
+    } finally { (Object as { hasOwn?: unknown }).hasOwn = origHasOwn; (Array.prototype as { at?: unknown }).at = origAt; }
   });
 
   it('installAbortSignalTimeoutShim also installs findLast/toSorted (one choke point, #29953698)', () => {

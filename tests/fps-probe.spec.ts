@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
+import { realConsoleErrors } from './e2e-errors';
 
 // Lane-1 #29953659 perf probe (kept committed: the human "very
 // slow/laggy" acceptance gate needs a reproducible sampler on the
@@ -20,6 +21,7 @@ test('fps probe logs median/p95 frame time (RTX 2060 acceptance sampler)', async
   test.setTimeout(120_000);
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
   await page.goto('/');
   await page.getByPlaceholder('Tank Commander').fill('FPS Probe');
   await page.getByRole('button', { name: 'Start Game' }).click();
@@ -54,7 +56,7 @@ test('fps probe logs median/p95 frame time (RTX 2060 acceptance sampler)', async
   console.log(`[fps-probe] ${JSON.stringify(stats)}`);
   mkdirSync('docs/screenshots', { recursive: true });
   await page.screenshot({ path: 'docs/screenshots/fps-probe-1280x720.png' });
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
   test.skip(stats.n < 20, `only ${stats.n} frames in 8s — software renderer? sampler inconclusive (${stats.renderer})`);
   expect(stats.renderer).not.toContain('SwiftShader');
@@ -70,6 +72,7 @@ test('fps probe @390x844 (phone viewport, touch context, driving)', async ({ bro
   const page = await ctx.newPage();
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
   await page.goto('/');
   await page.getByPlaceholder('Tank Commander').fill('FPS Phone');
   await page.getByRole('button', { name: 'Start Game' }).click();
@@ -107,7 +110,7 @@ test('fps probe @390x844 (phone viewport, touch context, driving)', async ({ bro
   console.log(`[fps-probe 390x844] ${JSON.stringify(stats)}`);
   mkdirSync('docs/screenshots', { recursive: true });
   await page.screenshot({ path: 'docs/screenshots/fps-probe-390x844.png' });
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
   test.skip(stats.n < 20, `only ${stats.n} frames in 8s — software renderer? sampler inconclusive (${stats.renderer})`);
   expect(stats.renderer).not.toContain('SwiftShader');

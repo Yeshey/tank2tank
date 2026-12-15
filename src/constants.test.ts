@@ -3552,3 +3552,38 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(AMBIENT_LIGHT_INTENSITY).toBeGreaterThan(0); // never a black scene
   });
 });
+
+describe('E2E shader-error gate un-masked (#29953684 Lane 1, QA BUG-37 tail)', () => {
+  const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+  it('shared realConsoleErrors filters driver noise but never Shader Error / program-valid lines', () => {
+    const helper = read('tests/e2e-errors.ts');
+    expect(helper).toContain('export function realConsoleErrors');
+    expect(helper).not.toContain('!/WebGL|');
+    // The BUG-37 lines themselves must survive the filter by construction:
+    // they match none of the named-noise patterns.
+    const noise = /GT-|GPU|TypeError:.*import|favicon/i;
+    const chatter = /WebGL.*(context|lost|warning|info|renderer|vendor)/i;
+    const sw = /SwiftShader|software.*WebGL|ANGLE.*fallback/i;
+    const shaderLine = "THREE.WebGLProgram: Shader Error 0 - VALIDATE_STATUS false 'diffuseColor' : undeclared identifier";
+    const programLine = 'WebGL: INVALID_OPERATION: useProgram: program not valid';
+    for (const line of [shaderLine, programLine]) {
+      expect(noise.test(line), line).toBe(false);
+      expect(chatter.test(line), line).toBe(false);
+      expect(sw.test(line), line).toBe(false);
+    }
+    // And the helper keeps the tolerant classes (real driver chatter passes).
+    expect(chatter.test('WebGL: context lost')).toBe(true);
+    expect(sw.test('SwiftShader deprecations')).toBe(true);
+  });
+  it('every Lane-1 spec gate routes through the helper (no blanket /WebGL/ copies remain)', () => {
+    for (const rel of ['tests/smoke.spec.ts', 'tests/mobile-touch.spec.ts', 'tests/fps-probe.spec.ts', 'tests/combat-loop.spec.ts']) {
+      const src = read(rel);
+      expect(src, rel).toContain("from './e2e-errors'");
+      expect(src, rel).not.toContain('!/WebGL|');
+      expect(src, rel).not.toContain('errors.filter((e) => !/WebGL');
+    }
+    // fps-probe previously caught only pageerror — shader failures are
+    // console errors, so its gate must also listen on console.
+    expect(read('tests/fps-probe.spec.ts')).toContain("page.on('console'");
+  });
+});

@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
+import { realConsoleErrors } from './e2e-errors';
 
 // Mobile playability (human directive 2026-12-14): 390x844 touch viewport
 // must show the twin thumbsticks + FIRE, drive + aim + fire with
@@ -518,7 +519,7 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   expect(moved, 'drive stick did not move the tank off spawn').toBe(true);
 
   await page.screenshot({ path: 'test-results/mobile-390x844.png' });
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
 });
 
@@ -572,7 +573,7 @@ test('mobile 390x844 stick-right drives right-screen from +Z spawn', async ({ pa
     .toBeGreaterThan(0.3 * travel);
   await page.screenshot({ path: 'test-results/mobile-stick-right-390x844.png' });
   await touch([{ id: 70, x: dcx + 48, y: dcy }], 'touchEnd');
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
 });
 
@@ -641,7 +642,7 @@ for (const dir of [
       .toBeGreaterThan(dir.bound * travel);
     await page.screenshot({ path: `test-results/mobile-stick-${dir.name}-390x844.png` });
     await touch([{ id: 80, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchEnd');
-    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    const real = realConsoleErrors(errors);
     expect(real, real.join('\n')).toEqual([]);
   });
 }
@@ -701,7 +702,7 @@ test('mobile 390x844 stick-up-right drives up-right-screen from +Z spawn', async
     .toBeGreaterThan(0.5 * travel);
   await page.screenshot({ path: 'test-results/mobile-stick-up-right-390x844.png' });
   await touch([{ id: 90, x: dcx + 34, y: dcy - 34 }], 'touchEnd');
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
 });
 
@@ -753,7 +754,7 @@ test('mobile 390x844 stick-down-left drives down-left-screen from +Z spawn', asy
     .toBeGreaterThan(0.5 * travel);
   await page.screenshot({ path: 'test-results/mobile-stick-down-left-390x844.png' });
   await touch([{ id: 91, x: dcx - 34, y: dcy + 34 }], 'touchEnd');
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
 });
 
@@ -810,7 +811,7 @@ for (const dir of [
       .toBeGreaterThan(0.3 * travel);
     await page.screenshot({ path: `test-results/mobile-stick-${dir.name}-390x844.png` });
     await touch([{ id: 92, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchEnd');
-    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    const real = realConsoleErrors(errors);
     expect(real, real.join('\n')).toEqual([]);
   });
 }
@@ -894,7 +895,7 @@ test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD 
   expect(stillReleased, 'still-down finger re-acquired a stick after rotate flip').toBe(true);
   await touch2([{ id: 50, x: pcx, y: pcy - 48 }, { id: 51, x: lfcx, y: lfcy }], 'touchEnd');
   await page.screenshot({ path: 'test-results/mobile-rotated-844x390.png' });
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
 });
 
@@ -999,7 +1000,7 @@ test.describe('mobile landscape 844x390', () => {
     expect(moved, 'drive stick did not move the tank off spawn').toBe(true);
 
     await page.screenshot({ path: 'test-results/mobile-844x390.png' });
-    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    const real = realConsoleErrors(errors);
     expect(real, real.join('\n')).toEqual([]);
   });
 });
@@ -1062,7 +1063,7 @@ for (const dir of [
       .toBeGreaterThan(dir.bound * travel);
     await page.screenshot({ path: `test-results/mobile-land-stick-${dir.name}-844x390.png` });
     await touch([{ id: 71, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchEnd');
-    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    const real = realConsoleErrors(errors);
     expect(real, real.join('\n')).toEqual([]);
   });
 }
@@ -1140,7 +1141,7 @@ test.describe('mobile 844x390 entry screen', () => {
     await expect.poll(async () => Math.round((await boxWhenReady(page, 'home-screen-box', 2_000)).height), { timeout: 15_000 }).toBeGreaterThan(Math.round(landH));
     await assertFits(390, 844);
     await page.screenshot({ path: 'test-results/mobile-home-390x844.png' });
-    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    const real = realConsoleErrors(errors);
     expect(real, real.join('\n')).toEqual([]);
   });
 });
@@ -1214,7 +1215,7 @@ test('mobile 390x844 mid-screen thumb spawns floating stick below HUD and drives
   expect(alongUp, `mid-screen stick-up did not drive up-screen (alongUp=${alongUp.toFixed(2)} travel=${travel.toFixed(2)})`).toBeGreaterThan(0.5 * travel);
   await page.screenshot({ path: 'test-results/mobile-mid-screen-spawn-390x844.png' });
   await touch([{ id: 100, x: 90, y: 332 }], 'touchEnd');
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
 });
 
@@ -1277,7 +1278,7 @@ test('mobile 390x844 mid-screen stick-right drives right-screen (no clamp bias)'
   expect(alongRight, `mid-screen stick-right did not drive right-screen (alongRight=${alongRight.toFixed(2)} travel=${travel.toFixed(2)}; clamp-biased stick reads up-screen)`).toBeGreaterThan(0.5 * travel);
   await page.screenshot({ path: 'test-results/mobile-mid-screen-right-390x844.png' });
   await touch([{ id: 101, x: 142, y: 380 }], 'touchEnd');
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
 });
 
@@ -1355,7 +1356,7 @@ test.describe('mobile 844x390 mid-screen floating sticks', () => {
     expect(alongUp, `landscape mid-screen stick-up did not drive up-screen (alongUp=${alongUp.toFixed(2)} travel=${travel.toFixed(2)})`).toBeGreaterThan(0.5 * travel);
     await page.screenshot({ path: 'test-results/mobile-land-mid-screen-spawn-844x390.png' });
     await touch([{ id: 110, x: 90, y: 82 }], 'touchEnd');
-    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    const real = realConsoleErrors(errors);
     expect(real, real.join('\n')).toEqual([]);
   });
 
@@ -1412,7 +1413,7 @@ test.describe('mobile 844x390 mid-screen floating sticks', () => {
     expect(alongRight, `landscape mid-screen stick-right did not drive right-screen (alongRight=${alongRight.toFixed(2)} travel=${travel.toFixed(2)}; clamp-biased stick reads up-screen)`).toBeGreaterThan(0.5 * travel);
     await page.screenshot({ path: 'test-results/mobile-land-mid-screen-right-844x390.png' });
     await touch([{ id: 111, x: 128, y: 120 }], 'touchEnd');
-    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    const real = realConsoleErrors(errors);
     expect(real, real.join('\n')).toEqual([]);
   });
 });
@@ -1470,7 +1471,7 @@ for (const cfg of [
 
       await expectNonOverlappingHud(page, cfg.width, cfg.height);
       await page.screenshot({ path: cfg.shot });
-      const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+      const real = realConsoleErrors(errors);
       expect(real, real.join('\n')).toEqual([]);
     });
   });
@@ -1546,7 +1547,7 @@ for (const cfg of [
       await expectNonOverlappingHud(page, cfg.width, cfg.height);
       await page.waitForTimeout(2500);
       await page.screenshot({ path: cfg.shot });
-      const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+      const real = realConsoleErrors(errors);
       expect(real, real.join('\n')).toEqual([]);
     });
   });
@@ -1605,7 +1606,7 @@ for (const cfg of [
       // proves nothing, #29953652).
       await page.waitForTimeout(2500);
       await page.screenshot({ path: cfg.shot });
-      const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+      const real = realConsoleErrors(errors);
       expect(real, real.join('\n')).toEqual([]);
     });
   });
@@ -1764,7 +1765,7 @@ test('mobile 390x844 stick-up drives up-screen from arbitrary heading (yaw~pi/2)
     .toBeGreaterThan(0.5 * travel);
   await page.screenshot({ path: 'test-results/mobile-stick-up-arbheading-390x844.png' });
   await touch([{ id: 95, x: dcx, y: dcy - 48 }], 'touchEnd');
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
 });
 
@@ -1908,7 +1909,7 @@ for (const cfg of [
       // pill — the capped render is the moment under test, and a
       // later capture shows the cleared pill (eyeballed here).
       await page.screenshot({ path: cfg.shot });
-      const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+      const real = realConsoleErrors(errors);
       expect(real, real.join('\n')).toEqual([]);
     });
   });
@@ -1983,7 +1984,7 @@ for (const cfg of [
       expect(fit!.right, `hinted pill right ${fit!.right.toFixed(0)} off-viewport (${cfg.width})`).toBeLessThanOrEqual(cfg.width);
       await expectNonOverlappingHud(page, cfg.width, cfg.height);
       await page.screenshot({ path: cfg.shot });
-      const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+      const real = realConsoleErrors(errors);
       expect(real, real.join('\n')).toEqual([]);
     });
   });
@@ -2053,7 +2054,7 @@ test('mobile 390x844 aim-release holds turret heading until real mouse moves', a
   })();
   expect(reclaim, `turret did not follow a real mouse move after the hold (moved ${reclaim.toFixed(3)} rad)`).toBeGreaterThan(0.35);
   await page.screenshot({ path: 'test-results/mobile-aim-release-reclaim-390x844.png' });
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
 });
 
@@ -2123,7 +2124,7 @@ test.describe('mobile 844x390 aim-side floating spawn', () => {
     await page.waitForTimeout(600);
     await page.screenshot({ path: 'test-results/mobile-land-aim-spawn-844x390.png' });
     await touch([{ id: 120, x: 760, y: 158 }], 'touchEnd');
-    const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+    const real = realConsoleErrors(errors);
     expect(real, real.join('\n')).toEqual([]);
   });
 });

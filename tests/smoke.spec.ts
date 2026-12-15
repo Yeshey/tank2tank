@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
+import { realConsoleErrors } from './e2e-errors';
 
 // Hermetic smoke test: runs against a local js-libp2p relay (same helper as
 // the P2P test) so it never depends on skyloft reachability, and tolerates
@@ -784,10 +785,6 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   // errors must FAIL this gate: they are never filtered here. What stays
   // filtered is driver chatter (context-loss notices, GPU process
   // warnings, SwiftShader feature nags, favicon/import noise).
-  const real = errors.filter((e) =>
-    !/GT-|GPU|TypeError:.*import|favicon/i.test(e) &&
-    !/WebGL.*(context|lost|warning|info|renderer|vendor)/i.test(e) &&
-    !/SwiftShader|software.*WebGL|ANGLE.*fallback/i.test(e),
-  );
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
 });

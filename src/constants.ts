@@ -856,17 +856,17 @@ export function pruneBursts<T extends BurstLifetime>(
 // 260 permanent planes). Now: paired strips offset to the tread centres,
 // dropped by DISTANCE travelled, yaw-correct at any heading, fading out
 // over TREAD_MARK_LIFE_SECONDS and pruned (pure helpers, unit-tested).
-export const TREAD_MARK_SPACING = 0.55; // world units of travel between drops
+export const TREAD_MARK_SPACING = 0.62; // world units of travel between drops (#29953695: dash pitch — see LENGTH)
 export const TREAD_MARK_MIN_SPEED = 1.5; // below this the tank is effectively parked
-export const TREAD_MARK_LIFE_SECONDS = 14; // fade+expire window (long enough to read a trail, short enough to not litter)
+export const TREAD_MARK_LIFE_SECONDS = 8; // fade+expire window (#29953695: was 14 — a 14s full-strength trail read as a long solid ribbon; ref dashes die within ~2-3 tank lengths)
 export const TREAD_MARK_MAX = 220; // max live PAIRS (each pair = 2 planes)
-export const TREAD_MARK_OPACITY = 0.38; // faint, per reference
+export const TREAD_MARK_OPACITY = 0.22; // #29953695 measured: juice-accel trail pixels (~197 lum) vs clean floor (~223-229) and ref dashes (~150-185 near tank fading to floor by ~2 tank lengths) — 0.38 with the #9aa0a6 grey blended ~0.13-0.26 too dark for its full 8.4s plateau; 0.22 lands the fresh dash in the ref near-tank band and the fade-out carries the rest
 /** Tread-strip grey (Effects.TreadMark; was a private '#9aa0a6' literal
  *  — same hex as MINIMAP_DEAD_BLIP_COLOR by design, kept semantically
  *  separate so either can restyle independently, #29953623 Lane 1). */
 export const TREAD_MARK_COLOR = '#9aa0a6';
 export const TREAD_MARK_WIDTH = TREAD_THICKNESS; // strip matches the tread it trails
-export const TREAD_MARK_LENGTH = 0.75; // slightly > spacing so consecutive drops overlap into a track
+export const TREAD_MARK_LENGTH = 0.42; // #29953695: was 0.75 > spacing 0.55, so consecutive strips OVERLAPPED into one continuous ribbon — ref tracks are SHORT SEPARATED dashes (dash ~0.6u pitch, gap visible). 0.42 < spacing 0.62 leaves a 0.20u floor gap between dashes, matching the reference dotted trail
 export const TREAD_MARK_Y = 0.02; // just above the floor/grid
 // (internal-only since #29953634: de-exported — pruneTreads' generic is
 // the only consumer; nothing outside this file ever named it.)

@@ -267,6 +267,24 @@ export function isInsecureWsAddr(addr: string): boolean {
  * https filter only applies on https:; the capability filter
  * applies on every origin (no transport registered = undialable
  * anywhere). Two-arg calls read real globals.
+ *
+ * #29953686 (Safari-chain completion, bootstrap-dial leg): also drop
+ * addrs with NO browser transport at all (`isBrowserDialableBootstrapAddr`:
+ * raw TCP, plain QUIC, destination-less). The dynamic `./bootstrap.json`
+ * path already applies that gate in `parseBootstrapJson`, but the OTHER
+ * three sources feeding this function — `DEFAULT_BOOTSTRAP`, an explicit
+ * `?bootstrap=` list, and a caller-supplied `bootstrapList` — bypassed it,
+ * so a swarm addr (Kubo advertises raw `/tcp/4001` + plain-QUIC `/udp/4001`
+ * in the same `id` payload a dashboard lists) reached `dialBootstrap()`
+ * and the bootstrap service verbatim: a guaranteed-failed dial on every
+ * round, churned into the `bootstrap dial failed` error pill while :8453
+ * WSS carried the node online — the same stillborn-dial class as the
+ * gated WT leg, on the only sources that can carry it. This function is
+ * the single choke point every source passes through, so gating HERE
+ * covers all of them; the https-ws and capability legs are unchanged.
+ * (Omitted-caps calls stay honest: with both globals absent a WT addr
+ * is dropped by the capability leg AND would also pass the dialable
+ * gate — the two filters are independent.)
  */
 export function usableBootstrap(
   list: string[],
@@ -274,6 +292,7 @@ export function usableBootstrap(
   caps: BrowserCapabilities = defaultBrowserCapabilities(),
 ): string[] {
   return list.filter((ma) => {
+    if (!isBrowserDialableBootstrapAddr(ma)) return false;
     if (protocol === 'https:' && isInsecureWsAddr(ma)) return false;
     if (/\/webtransport(\/|$)/.test(ma) && !caps.webTransport) return false;
     if (/\/webrtc-direct(\/|$)/.test(ma) && !caps.rtcPeerConnection) return false;

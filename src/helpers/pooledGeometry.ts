@@ -46,9 +46,9 @@ export function pooledCylinderGeometry(radiusTop: number, radiusBottom: number, 
     () => new THREE.CylinderGeometry(radiusTop, radiusBottom, height, radialSegments)) as THREE.CylinderGeometry;
 }
 
-export function pooledSphereGeometry(radius: number, widthSegments: number, heightSegments: number): THREE.SphereGeometry {
-  return pooled(geometryCache, `sp:${radius},${widthSegments},${heightSegments}`,
-    () => new THREE.SphereGeometry(radius, widthSegments, heightSegments)) as THREE.SphereGeometry;
+export function pooledSphereGeometry(radius: number, widthSegments: number, heightSegments: number, thetaLength: number = Math.PI): THREE.SphereGeometry {
+  return pooled(geometryCache, `sp:${radius},${widthSegments},${heightSegments},${thetaLength}`,
+    () => new THREE.SphereGeometry(radius, widthSegments, heightSegments, 0, Math.PI * 2, 0, thetaLength)) as THREE.SphereGeometry;
 }
 
 export function pooledPlaneGeometry(width: number, height: number): THREE.PlaneGeometry {

@@ -18,7 +18,7 @@ import {
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
   TURRET_WIDTH_FACTOR, TURRET_DEPTH_FACTOR, TREAD_CENTER_INSET, TREAD_Y_DROP, TURRET_VISUAL_SCALE_Y,
-  TURRET_DOME_FACTOR, TURRET_DOME_SQUASH, TURRET_DOME_Y_OFFSET,
+  TURRET_DOME_FACTOR, TURRET_DOME_SQUASH, TURRET_DOME_Y_OFFSET, TURRET_DOME_THETA_FACTOR,
   WHEEL_OR_HUB_CASTS_SHADOW,
 } from '../../constants';
 
@@ -47,7 +47,10 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       hull: pooledRoundedBoxGeometry(BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_SMOOTHNESS, BODY_EDGE_RADIUS),
       tread: pooledRoundedBoxGeometry(TREAD_THICKNESS, TREAD_HEIGHT, TREAD_LENGTH, TREAD_SMOOTHNESS, TREAD_EDGE_RADIUS),
       turret: pooledRoundedBoxGeometry(TURRET_RADIUS * TURRET_WIDTH_FACTOR, TURRET_HEIGHT, TURRET_RADIUS * TURRET_DEPTH_FACTOR, TURRET_SMOOTHNESS, TURRET_EDGE_RADIUS),
-      dome: pooledSphereGeometry(TURRET_RADIUS * TURRET_DOME_FACTOR, TURRET_SMOOTHNESS * 6, TURRET_SMOOTHNESS * 3),
+      // Hemisphere cap (#29953680): thetaLength just past the equator so
+      // the rim tucks into the turret box — a true dome, not the old
+      // full squashed sphere whose lower half merged into a mushroom disc.
+      dome: pooledSphereGeometry(TURRET_RADIUS * TURRET_DOME_FACTOR, TURRET_SMOOTHNESS * 6, TURRET_SMOOTHNESS * 3, Math.PI * TURRET_DOME_THETA_FACTOR),
       wheel: pooledCylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_SEGMENTS),
       hub: pooledCylinderGeometry(WHEEL_HUB_RADIUS, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS),
       barrel: pooledCylinderGeometry(BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH, BARREL_SEGMENTS),
@@ -105,10 +108,10 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             centre so the barrel pivots where it leaves the turret. */}
        <group ref={barrelRef}>
         <mesh geometry={geos.turret} material={mats.turret} castShadow receiveShadow />
-        {/* Domed cupola (#29953670 Lane 1, reference remodel): a flattened
-            sphere cap sitting on the turret box so the turret reads domed
-            like arena-view.jpg instead of a flat slab. Squash Y only on
-            the mesh — geometry/material stay pooled, aim/muzzle math
+        {/* Domed cupola (#29953670/#29953680 Lane 1, reference remodel):
+            a hemisphere cap sitting on the turret box so the turret reads
+            domed like arena-view.jpg instead of a flat slab. Squash Y only
+            on the mesh — geometry/material stay pooled, aim/muzzle math
             (outer barrel group) untouched. */}
         <mesh geometry={geos.dome} material={mats.turret} castShadow receiveShadow position={[0, TURRET_DOME_Y_OFFSET, 0]} scale={[1, TURRET_DOME_SQUASH, 1]} />
         <mesh geometry={geos.barrel} material={mats.barrel} castShadow position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]} />

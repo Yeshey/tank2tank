@@ -82,6 +82,7 @@ import {
   TURRET_DOME_FACTOR,
   TURRET_DOME_SQUASH,
   TURRET_DOME_Y_OFFSET,
+  TURRET_DOME_THETA_FACTOR,
   wallCornerRadius,
   wallGeometryBucketKey,
   CAMERA_X_OFFSET,
@@ -168,7 +169,7 @@ import {
   SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, WALL_METALNESS, WALL_ROUGHNESS, WALL_SMOOTHNESS,
   HULL_METALNESS, HULL_ROUGHNESS, TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_EDGE_RADIUS, TREAD_SMOOTHNESS,
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
-  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
+  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, BODY_EDGE_RADIUS, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   springStep, springStepInto, springKick, springKickInto, hullAccelFromVelocity, hullAccelInto, springTargets, springTargetsInto, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
@@ -1744,9 +1745,9 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
     // pinning the darker greys.
     expect(1 - wall).toBeGreaterThan(0.2); // vs white clear colour
     expect(grid - wall).toBeGreaterThan(0.05); // walls still below grid lines
-    expect(WALL_COLOR).toBe('#bcc5cf');
-    expect(wall).toBeLessThan(luminance('#d9dde2')); // below the old washed-out pale
-    expect(wall).toBeGreaterThan(luminance('#a9b2bd')); // paler than the prior blue-grey slab
+    expect(WALL_COLOR).toBe('#bfc7d5'); // #29953680 paler neutral slab
+    expect(wall).toBeLessThan(luminance('#ccd3df')); // below the washed-out pale (#29953680)
+    expect(wall).toBeGreaterThan(luminance('#bcc5cf')); // paler than the #29953677 slab, still below the grid
   });
 });
 
@@ -1765,7 +1766,7 @@ describe('radar palette wired + walls contrast on the white disc (QA P3 @002970d
   it('player dot + border are the near-black/blue accents, wired sizes positive', () => {
     expect(MINIMAP_PLAYER_DOT_SIZE_PX).toBe(10); // radius 5, as hardcoded before
     expect(MINIMAP_WALL_DOT_MIN_SIZE_PX).toBeGreaterThanOrEqual(2);
-    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#0b6fd4');
+    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#0d5cb8'); // #29953680 measured reference blue
     expect(MINIMAP_BACKGROUND_COLOR).toContain('255,255,255');
     for (const c of [MINIMAP_BORDER_COLOR, MINIMAP_RING_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_DEAD_BLIP_COLOR]) {
       expect(c).toMatch(/^#|^rgba?\(/);
@@ -1887,14 +1888,14 @@ describe('desktop P2P pill anchor (QA P3 @ca83ceb: bottom-centre pills crowded)'
 
 describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
   it('TANK_HULL_COLOR is the saturated-blue literal Tank/TankModel/Hud shared', () => {
-    expect(TANK_HULL_COLOR).toBe('#0b6fd4');
+    expect(TANK_HULL_COLOR).toBe('#0d5cb8'); // #29953680 measured reference blue
     // Drift guard (same class as the bootstrap.json mirror guards): the
     // three consumers read the constant, never a private literal.
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     for (const rel of ['src/components/game/Tank.tsx', 'src/components/game/TankModel.tsx', 'src/components/ui/Hud.tsx']) {
       const src = read(rel);
       expect(src, `${rel} must consume TANK_HULL_COLOR`).toContain('TANK_HULL_COLOR');
-      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#0b6fd4'");
+      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#0d5cb8'");
     }
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
@@ -1989,7 +1990,7 @@ describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
     expect(AMBER_COLOR).toBe('#f5c542');
     expect(SHELL_COLOR).toBe(AMBER_COLOR);
     expect(SHELL_EMISSIVE_COLOR).toBe('#f39c12');
-    expect(BARREL_COLOR).toBe('#3c434c');
+    expect(BARREL_COLOR).toBe('#22262d'); // charcoal cannon (#29953680)
     expect(MUZZLE_BORE_COLOR).toBe('#0b0d10');
     expect(TREAD_MARK_COLOR).toBe('#9aa0a6');
   });
@@ -1997,7 +1998,7 @@ describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     const guards: [string, string[], string[]][] = [
       ['src/components/game/Shells.tsx', ['SHELL_COLOR', 'SHELL_EMISSIVE_COLOR'], ["'#f5c542'", '"#f5c542"', '"#f39c12"']],
-      ['src/components/game/TankModel.tsx', ['BARREL_COLOR', 'MUZZLE_BORE_COLOR'], ["'#3c434c'", '"#3c434c"', '"#0b0d10"']],
+      ['src/components/game/TankModel.tsx', ['BARREL_COLOR', 'MUZZLE_BORE_COLOR'], ["'#22262d'", '"#22262d"', '"#0b0d10"']],
       ['src/components/game/Effects.tsx', ['TREAD_MARK_COLOR'], ["'#9aa0a6'", '"#9aa0a6"']],
       ['src/components/ui/Hud.tsx', ['AMBER_COLOR', 'STATUS_ERROR_COLOR', 'STATUS_OK_COLOR', 'STATUS_ERROR_TEXT_COLOR'], ["'#f5c542'", '"#f5c542"', "'#e74c3c'", "'#2ecc71'", "'#c0392b'"]],
     ];
@@ -2221,8 +2222,8 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(WALL_METALNESS).toBe(0.05);
     expect(WALL_ROUGHNESS).toBe(0.85);
     expect(WALL_SMOOTHNESS).toBe(2);
-    expect(HULL_METALNESS).toBe(0.15);
-    expect(HULL_ROUGHNESS).toBe(0.55);
+    expect(HULL_METALNESS).toBe(0); // matte toy paint (#29953680)
+    expect(HULL_ROUGHNESS).toBe(0.6);
     expect(TREAD_METALNESS).toBe(0.1);
     expect(TREAD_ROUGHNESS).toBe(0.9);
     expect(TREAD_EDGE_RADIUS).toBe(0.16);
@@ -2235,12 +2236,12 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(WHEEL_HUB_ROUGHNESS).toBe(0.6);
     expect(TURRET_EDGE_RADIUS).toBe(0.24);
     expect(TURRET_SMOOTHNESS).toBe(4);
-    expect(TURRET_METALNESS).toBe(0.2);
-    expect(TURRET_ROUGHNESS).toBe(0.5);
+    expect(TURRET_METALNESS).toBe(0); // matte toy paint (#29953680)
+    expect(TURRET_ROUGHNESS).toBe(0.6);
     expect(BARREL_END_RADIUS_FACTOR).toBe(1.25);
     expect(BARREL_SEGMENTS).toBe(16);
-    expect(BARREL_METALNESS).toBe(0.55);
-    expect(BARREL_ROUGHNESS).toBe(0.4);
+    expect(BARREL_METALNESS).toBe(0.3); // charcoal cannon (#29953680)
+    expect(BARREL_ROUGHNESS).toBe(0.45);
     expect(BARREL_Y_OFFSET).toBe(0.03);
     expect(MUZZLE_BORE_RADIUS_FACTOR).toBe(0.62);
     expect(MUZZLE_BORE_THICKNESS).toBe(0.02);
@@ -2291,8 +2292,8 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     expect(SUN_HEIGHT).toBe(24);
     expect(SUN_HORIZONTAL_MAGNITUDE).toBe(12);
     expect(SUN_SHADOW_RADIUS).toBe(4);
-    expect(SUN_LIGHT_INTENSITY).toBe(2.6);
-    expect(AMBIENT_LIGHT_INTENSITY).toBe(0.7);
+    expect(SUN_LIGHT_INTENSITY).toBe(1.6); // softer studio sun (#29953680)
+    expect(AMBIENT_LIGHT_INTENSITY).toBe(0.3);
     expect(SUN_SHADOW_MAP_SIZE).toBe(2048);
     expect(SUN_SHADOW_BIAS).toBe(-0.0004);
     expect(ENVIRONMENT_BLUR).toBe(0.04);
@@ -2574,7 +2575,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(CANVAS_DPR[1]).toBeLessThan(2);
   });
   it('walls are slim slabs ~1.2-1.6x tank height at presentation, not fat bars', () => {
-    expect(WALL_PRESENTATION_HEIGHT).toBe(1.65);
+    expect(WALL_PRESENTATION_HEIGHT).toBe(1.65); // ~1.4x tank height at BODY_HEIGHT 0.68 (1.2-1.6x gate)
     const tankH = BODY_HEIGHT + TURRET_HEIGHT;
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.8);
@@ -2586,7 +2587,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(WALL_PRESENTATION_THICKNESS / 2);
   });
   it('chunky saturated toy tank: wider/shorter hull, short thick barrel, dome turret', () => {
-    expect(TANK_HULL_COLOR).toBe('#0b6fd4');
+    expect(TANK_HULL_COLOR).toBe('#0d5cb8'); // #29953680 measured reference blue
     expect(PLAYER_COLORS[0]).toBe(TANK_HULL_COLOR);
     expect(MINIMAP_PLAYER_DOT_COLOR).toBe(TANK_HULL_COLOR);
     expect(BODY_WIDTH).toBeGreaterThanOrEqual(1.6);
@@ -2600,16 +2601,19 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // Barrel: fat stub — radius up, length down from the 0.16/0.78 stick;
     // the exposed run past the turret face (front at -TURRET_RADIUS +
     // embed) stays short vs the turret depth, like the reference cannon.
-    expect(BARREL_RADIUS).toBe(0.19);
-    expect(BARREL_LENGTH).toBe(0.62);
+    expect(BARREL_RADIUS).toBe(0.215); // fatter stub (#29953680)
+    expect(BARREL_LENGTH).toBe(0.56);
     expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(3.5); // stubby, not a stick
+    // #29953680 reference remodel: barrel reads charcoal + stubby, not steel-blue
+    expect(BARREL_COLOR).toBe('#22262d');
+    expect(BARREL_METALNESS).toBeLessThanOrEqual(0.3);
     const turretDepth = TURRET_RADIUS * TURRET_DEPTH_FACTOR;
     const exposed = BARREL_LENGTH - BARREL_EMBED_DEPTH;
     expect(exposed).toBeLessThan(turretDepth); // never out-runs the turret
     expect(BARREL_Z_OFFSET).toBeCloseTo(-(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH), 12);
     // Wheels: small pale discs whose rim stays INSIDE the charcoal pod
     // silhouette (pod height TREAD_HEIGHT, centres on WHEEL_Y_OFFSET).
-    expect(WHEEL_RADIUS).toBe(0.19);
+    expect(WHEEL_RADIUS).toBe(0.215); // chunky discs (#29953680)
     expect(WHEEL_RADIUS * 2).toBeLessThan(TREAD_HEIGHT); // disc < pod height
     expect(WHEEL_SPIN_PER_SPEED).toBeCloseTo(1 / WHEEL_RADIUS, 12); // spin derives
     expect(WHEEL_HUB_RADIUS).toBeCloseTo(WHEEL_RADIUS * 0.45, 12);
@@ -3420,5 +3424,46 @@ describe('instanced burst pool + zero-alloc FX twin (#29953679 Lane 1 — TOP MI
     expect(pool).toContain('__tank2tankBurstInstances');
     expect(pool).not.toContain('new THREE.MeshBasicMaterial');
     expect(pool).not.toContain('setBursts');
+  });
+});
+
+describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', () => {
+  it('saturated blue family: hull == PLAYER_COLORS[0] == minimap dot, deep + matte', () => {
+    expect(TANK_HULL_COLOR).toBe('#0d5cb8');
+    expect(PLAYER_COLORS[0]).toBe(TANK_HULL_COLOR);
+    expect(MINIMAP_PLAYER_DOT_COLOR).toBe(TANK_HULL_COLOR);
+    expect(HULL_METALNESS).toBe(0); // matte toy paint — metalness washed it sky-blue
+    expect(TURRET_METALNESS).toBe(0);
+    const c = new THREE.Color(TANK_HULL_COLOR);
+    expect(c.b).toBeGreaterThan(c.g); // blue-dominant, not cyan-washed
+    expect(c.g).toBeGreaterThan(c.r);
+  });
+  it('domed hemisphere turret + charcoal stub barrel + chunky pods', () => {
+    expect(TURRET_DOME_THETA_FACTOR).toBeGreaterThan(0.5); // past equator, rim tucks in
+    expect(TURRET_DOME_THETA_FACTOR).toBeLessThan(0.75);
+    expect(TURRET_DOME_FACTOR).toBeLessThanOrEqual(1.2); // cap fits the turret box, no mushroom disc
+    expect(TURRET_DOME_SQUASH).toBeGreaterThan(0.6);
+    expect(BARREL_COLOR).toBe('#22262d');
+    expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.2);
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(3); // stubby cannon
+    expect(TREAD_HEIGHT).toBeGreaterThanOrEqual(0.55); // pods read as track slabs
+    expect(TREAD_THICKNESS).toBeGreaterThanOrEqual(0.38);
+    expect(WHEEL_RADIUS).toBeGreaterThanOrEqual(0.2);
+    expect(WHEEL_RADIUS * 2).toBeLessThan(TREAD_HEIGHT); // wheel still inside pod silhouette
+    expect(BODY_HEIGHT).toBeGreaterThanOrEqual(0.66); // chunkier hull
+    expect(BODY_EDGE_RADIUS).toBeGreaterThanOrEqual(0.25);
+    // walls stay 1.2-1.6x the (now taller) tank silhouette
+    const tankH = BODY_HEIGHT + TURRET_HEIGHT;
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.6);
+    // TankModel wires the dome theta + matte materials (no steel-blue barrel restatement)
+    const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    expect(tm).toContain('TURRET_DOME_THETA_FACTOR');
+    expect(tm).not.toContain('#3c434c');
+  });
+  it('softer studio rig: whites stay white, forms read (no env wash)', () => {
+    expect(SUN_LIGHT_INTENSITY).toBeLessThanOrEqual(1.8);
+    expect(AMBIENT_LIGHT_INTENSITY).toBeLessThanOrEqual(0.35);
+    expect(AMBIENT_LIGHT_INTENSITY).toBeGreaterThan(0); // never a black scene
   });
 });

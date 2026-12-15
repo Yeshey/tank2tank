@@ -67,7 +67,56 @@ export function abortSignalTimeoutAvailable(): boolean {
  * returns whether the static is available afterwards. Pure-ish
  * (reads globals only) + unit-tested with the static deleted.
  */
+/** `AbortSignal.any` is absent before Safari 17.4 (shipped Chrome 116 /
+ *  Firefox 124 / Safari 17.4; per MDN the static landed in Safari 17.4).
+ *  Upstream bundles the maintained `any-signal` polyfill (verified in
+ *  installed sources: `any-signal/dist/src/index.js` is itself just the
+ *  AbortController+listener merge below), and libp2p's dial-queue /
+ *  upgrader merge per-address `AbortSignal.timeout` signals with outer
+ *  dial signals — but any libp2p/Helia minor that switches to the NATIVE
+ *  `AbortSignal.any` would throw `AbortSignal.any is not a function` on
+ *  Safari ≤17.3 in exactly the same silent-async-dial way the `.timeout`
+ *  shim (#29953693) fixed. Same capability-shim shape: install the
+ *  missing static = AbortController + abort listeners (reason propagated
+ *  from the first aborted input), no-op where native. Pure globals read. */
+export function abortSignalAnyAvailable(): boolean {
+  return typeof AbortSignal !== 'undefined' && typeof (AbortSignal as { any?: unknown }).any === 'function';
+}
+
+export function installAbortSignalAnyShim(): boolean {
+  if (typeof AbortSignal === 'undefined') return false;
+  if (abortSignalAnyAvailable()) return true;
+  try {
+    const shim = (signals: Iterable<AbortSignal>): AbortSignal => {
+      const controller = new AbortController();
+      const list: AbortSignal[] = [];
+      try { for (const s of signals ?? []) { if (s) list.push(s); } } catch { /* non-iterable input reads as no inputs */ }
+      const onAbort = (): void => {
+        if (controller.signal.aborted) return;
+        const aborted = list.find((s) => s.aborted);
+        try { controller.abort(aborted?.reason); } catch { controller.abort(); }
+        for (const s of list) { try { s.removeEventListener?.('abort', onAbort); } catch { /* best-effort detach */ } }
+      };
+      for (const s of list) {
+        if (s.aborted) { onAbort(); break; }
+        try { s.addEventListener?.('abort', onAbort, { once: true }); } catch { /* a signal without listeners can never fire the merge */ }
+      }
+      return controller.signal;
+    };
+    Object.defineProperty(AbortSignal, 'any', { value: shim, configurable: true, writable: true });
+    return abortSignalAnyAvailable();
+  } catch {
+    return false;
+  }
+}
+
 export function installAbortSignalTimeoutShim(): boolean {
+  // #29953695: also install the sibling `.any` static in the same call —
+  // the one pre-createLibp2p choke point covers both missing statics, so
+  // no future upstream switch to the native merge can strand an older
+  // Safari in the silent never-online class. Each half is feature-
+  // detected independently (a browser may have one without the other).
+  installAbortSignalAnyShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

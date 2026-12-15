@@ -666,7 +666,7 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
 // (Upstream libp2p's DialQueue also wraps per-address budgets in the
 // native static — out of lane scope; if it fires here it surfaces as
 // a named error below, not a silent pass.)
-test('Safari <16 surface (no WebTransport, no AbortSignal.timeout) comes online via :8453 WSS alone', async ({ browser }) => {
+test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes online via :8453 WSS alone', async ({ browser }) => {
   test.setTimeout(180_000);
   const WT = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
   const WSS = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
@@ -676,8 +676,13 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout) comes online 
     try { delete (window as unknown as Record<string, unknown>).WebTransport; } catch { /* fall through */ }
     try { Object.defineProperty(window, 'WebTransport', { value: undefined, configurable: true }); } catch { /* already undefined */ }
     // Safari <16: AbortSignal exists, its .timeout static does not.
+    // #29953695: .any is ALSO deleted (absent before Safari 17.4) \u2014 the
+    // strictest statics surface: both missing statics must be shimmed at
+    // the pre-createLibp2p choke point for the node to come online.
     try { delete (AbortSignal as unknown as Record<string, unknown>).timeout; } catch { /* fall through */ }
     try { Object.defineProperty(AbortSignal, 'timeout', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (AbortSignal as unknown as Record<string, unknown>).any; } catch { /* fall through */ }
+    try { Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true }); } catch { /* already undefined */ }
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
@@ -687,6 +692,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout) comes online 
   await page.goto(`/?bootstrap=${bootstrap}`);
   expect(await page.evaluate(() => typeof (globalThis as { WebTransport?: unknown }).WebTransport)).toBe('undefined');
   expect(await page.evaluate(() => typeof (AbortSignal as unknown as { timeout?: unknown }).timeout)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (AbortSignal as unknown as { any?: unknown }).any)).toBe('undefined');
   await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -696,7 +702,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout) comes online 
   }, { timeout: 90_000, message: `Safari<16-surface peer never came online via :8453 WSS\nSTART: ${startLines.join(' | ')}\nERRS: ${errs.join(' | ').slice(0, 1500)}` }).toBe(true);
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function/i.test(e)), errs.join('\n')).toEqual([]);
+  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function/i.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs);
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);

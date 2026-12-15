@@ -168,7 +168,7 @@ import {
   SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, WALL_METALNESS, WALL_ROUGHNESS, WALL_SMOOTHNESS,
   HULL_METALNESS, HULL_ROUGHNESS, TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_EDGE_RADIUS, TREAD_SMOOTHNESS,
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
-  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
+  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   springStep, springStepInto, springKick, springKickInto, hullAccelFromVelocity, hullAccelInto, springTargets, springTargetsInto, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
@@ -2579,7 +2579,11 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.8);
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(1.4 / 2);
-    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBe(WALL_CORNER_RADIUS);
+    // visual-slim split (#29953679 Lane 1): rendered thin axis is the slim
+    // presentation thickness (0.9u), radius clamps to half of it (0.45) so
+    // the ends read fully pillowed like the reference bullnose slabs.
+    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS]);
+    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(WALL_PRESENTATION_THICKNESS / 2);
   });
   it('chunky saturated toy tank: wider/shorter hull, short thick barrel, dome turret', () => {
     expect(TANK_HULL_COLOR).toBe('#0b6fd4');
@@ -2841,6 +2845,65 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
   });
 });
 
+describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright slabs, presentation only)', () => {
+  it('canonical walls slim the thin axis to 0.9u in BOTH orientations; long axis + centreline length preserved; height unchanged', () => {
+    expect(WALL_PRESENTATION_THICKNESS).toBe(0.9);
+    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.9]); // horiz run
+    expect(wallPresentationSize([1.4, 2.2, 6])).toEqual([0.9, WALL_PRESENTATION_HEIGHT, 6]); // vert run
+    // slim share of the 1.4u collider footprint: ~64%, inside the collider on both sides (0.25u inset/side) so nothing pokes through the visible face
+    expect(WALL_PRESENTATION_THICKNESS / 1.4).toBeCloseTo(0.9 / 1.4);
+    expect(WALL_PRESENTATION_THICKNESS).toBeLessThan(1.4);
+    expect((1.4 - WALL_PRESENTATION_THICKNESS) / 2).toBeCloseTo(0.25);
+    // bullnose clamps to exactly half the slim face -> ends fully pillowed
+    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(0.45);
+    expect(wallCornerRadius(wallPresentationSize([1.4, 2.2, 6]))).toBeCloseTo(0.45);
+  });
+  it('never fattens a thinner wall and never propagates NaN: degenerate axes fall back to the presentation thickness', () => {
+    expect(wallPresentationSize([6, 2.2, 0.6])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.6]); // thinner stays thinner
+    expect(wallPresentationSize([0.5, 2.2, 6])).toEqual([0.5, WALL_PRESENTATION_HEIGHT, 6]);
+    expect(wallPresentationSize([0, 2.2, 1.4])).toEqual([WALL_PRESENTATION_THICKNESS, WALL_PRESENTATION_HEIGHT, 1.4]); // 0 thin axis -> presentation, long axis untouched... sx is thin here so it slims to 0.9 either way
+    expect(wallPresentationSize([Number.NaN, 2.2, 6])).toEqual([WALL_PRESENTATION_THICKNESS, WALL_PRESENTATION_HEIGHT, 6]);
+    expect(wallPresentationSize([6, 2.2, Number.POSITIVE_INFINITY])).toEqual([6, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS]);
+    for (const v of wallPresentationSize([Number.NaN, Number.NaN, Number.NaN])) expect(Number.isFinite(v)).toBe(true);
+  });
+  it('bucket key carries the slim thickness in both orientations (instancing stays pooled per slim size)', () => {
+    const horiz = wallGeometryBucketKey([6, 2.2, 1.4]);
+    const vert = wallGeometryBucketKey([1.4, 2.2, 6]);
+    expect(horiz).not.toBe(vert); // orientation in the key
+    expect(horiz).toContain('6x1.65x0.9r0.45'); // long run + presentation height + slim thickness + clamped radius
+    expect(vert).toContain('0.9x1.65x6');
+    expect(wallGeometryBucketKey([6, 2.2, 1.41])).toBe(horiz); // generator thickness never leaks into the rendered bucket
+  });
+  it('colliders + radar keep the full generator box: MazeField collides on w.size, MiniMap draws w.size — slimming is presentation-only', () => {
+    const mf = readFileSync(resolve(process.cwd(), 'src/components/game/MazeField.tsx'), 'utf8');
+    expect(mf).toContain('w.size[0] / 2');
+    expect(mf).toContain('w.size[2] / 2');
+    expect(mf).not.toContain('WALL_PRESENTATION_THICKNESS');
+    const mm = readFileSync(resolve(process.cwd(), 'src/components/ui/MiniMap.tsx'), 'utf8');
+    expect(mm).toContain('w.size[0]');
+    expect(mm).toContain('w.size[2]');
+    expect(mm).not.toContain('WALL_PRESENTATION');
+    // both presentation consumers (single wall + instances) go through the tested helper
+    const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
+    expect(rw).toContain('wallPresentationSize');
+    expect(rw).not.toContain('WALL_PRESENTATION_THICKNESS'); // no private re-slimming outside the tested helper
+  });
+  it('live generator walls: every streamed wall renders slimmer or equal on its thin axis, never longer, never outside its collider', () => {
+    const seen = new Set<string>();
+    for (let cx = -2; cx <= 2; cx++) for (let cz = -2; cz <= 2; cz++) for (const w of getChunkWalls(cx, cz)) {
+      const p = wallPresentationSize(w.size);
+      const thin = Math.min(w.size[0], w.size[2]);
+      const pThin = Math.min(p[0], p[2]);
+      expect(pThin).toBeLessThanOrEqual(thin); // inside the collider face
+      expect(pThin).toBeLessThanOrEqual(WALL_PRESENTATION_THICKNESS);
+      expect(Math.max(p[0], p[2])).toBe(Math.max(w.size[0], w.size[2])); // run length exact
+      expect(p[1]).toBe(WALL_PRESENTATION_HEIGHT);
+      seen.add(`${w.size[0]}x${w.size[2]}`);
+    }
+    expect(seen.size).toBeGreaterThan(0);
+  });
+});
+
 describe('instanced maze walls (#29953663 Lane 1 — TOP MISSION B)', () => {
   it('bucket key describes the rendered size + radius; same render shares a bucket', () => {
     const horiz = wallGeometryBucketKey([7.4, 2.2, 1.4]);
@@ -2946,7 +3009,7 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(WALL_BEVEL_SIZE).toBe(0.12);
     expect(WALL_BEVEL_SEGMENTS).toBe(3);
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.7);
-    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 1.4]);
+    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS]);
     // wiring: flat-top slab geometry serves both the single wall and the
     // instances; RoundedBox/WALL_SMOOTHNESS blobby look is gone from walls.
     const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');

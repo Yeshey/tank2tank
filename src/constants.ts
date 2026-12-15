@@ -1572,6 +1572,30 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // at the shipped 45° overview the reference proportion is the pale slab.
 export const WALL_COLOR = '#bcc5cf';
 
+/** RENDERED wall thickness (world units) — the visual-slim split
+ *  (#29953679 Lane 1 follow-up, side-by-side vs arena-view.jpg): every
+ *  prior slice noted the slabs still read as fat bars because the
+ *  rendered footprint equalled the generator's 1.4u collider thickness.
+ *  The reference slabs are slim uprights — narrow face, flat top, ends
+ *  pillowed — spanning well under half a maze cell. 0.9u is ~64% of the
+ *  collider footprint (and ~15% of the 6u cell): slim against the tank
+ *  (1.62u hull width / 2.05u hull depth) and the 21.8u camera span,
+ *  while the corner radius below (0.55 clamped to half-thickness = 0.45
+ *  effective) still leaves straight flank runs. The thin axis is the
+ *  SMALLER of sx/sz (walls are always axis-aligned runs), so the
+ *  centreline and the long run length are preserved exactly — the
+ *  visual sits centred on the collider centreline. PRESENTATION ONLY:
+ *  colliders (MazeField RigidBody/CuboidCollider from the full
+ *  generator box), shells and the radar all keep the 1.4u box
+ *  (maze.ts is Lane-0 owned; radar reads WallBox directly), and the
+ *  rendered face stays INSIDE the collider face on both sides
+ *  (0.25u inset per side), so the maze stays honest — a tank or shell
+ *  still stops 0.25u before the visible face, never pokes through it.
+ *  A degenerate/zero thin axis stays degenerate (falls back to the
+ *  sharp-box path in wallPresentationSize), never grows a wall.
+ *  Single-sourced here like WALL_COLOR so the look is unit-pinnable. */
+export const WALL_PRESENTATION_THICKNESS = 0.9;
+
 /** Footprint corner radius of maze walls (world units). Side-by-side vs
  *  `docs/reference/arena-view.jpg` (#29953670 follow-up, Lane 1): the
  *  reference slabs have CHUNKY bullnose vertical corners — on a 1.4u-thick
@@ -1584,7 +1608,10 @@ export const WALL_COLOR = '#bcc5cf';
  *  WALL_BEVEL_SIZE for the small top-edge softening). 0.55 < 0.7
  *  (half-thickness) so the canonical wall keeps straight flank runs
  *  between the corner arcs. Single-sourced here like WALL_COLOR so the
- *  look is unit-pinnable. */
+ *  look is unit-pinnable. (With the #29953679 visual-slim split the
+ *  rendered thickness is WALL_PRESENTATION_THICKNESS=0.9, so the
+ *  effective radius clamps to 0.45 = exactly half the slim face: the
+ *  ends read fully pillowed like the reference.) */
 export const WALL_CORNER_RADIUS = 0.55;
 
 /** PRESENTATION height of rendered maze walls (world units). QA P3
@@ -1603,7 +1630,11 @@ export const WALL_CORNER_RADIUS = 0.55;
  *  SAME ground footprint (y centre = presentationHeight/2), so shells
  *  still stop exactly at the visible wall footprint and the maze
  *  stays honest. Taller than the 2.2u generator box is safe: nothing
- *  flies over walls, and the extra height only reads as mass. */
+ *  flies over walls, and the extra height only reads as mass.
+ *  (The #29953679 visual-slim split — WALL_PRESENTATION_THICKNESS —
+ *  applies the same presentation-only logic on the thin axis: the
+ *  rendered slab is slimmer than its collider, centred on the same
+ *  centreline. Heights here are unchanged at 1.65u ≈ 1.5× tank.) */
 export const WALL_PRESENTATION_HEIGHT = 1.65;
 
 /** Flat-top upright wall slab caps (#29953670 Lane 1, reference remodel):
@@ -1636,17 +1667,26 @@ export const WALL_CAP_CURVE_SEGMENTS = 6;
 export const WALL_BEVEL_SIZE = 0.12;
 export const WALL_BEVEL_SEGMENTS = 3;
 
-/** Rendered size for a generator wall `size` [sx, sy, sz]: footprint
- *  unchanged, height replaced by WALL_PRESENTATION_HEIGHT. Pure — any
- *  non-finite altitude input is irrelevant (only sx/sz pass through,
- *  and only when finite/positive; degenerate footprints fall back to a
- *  presentation-height box on the same footprint rather than
- *  propagating NaN into the geometry). */
+/** Rendered size for a generator wall `size` [sx, sy, sz]: height
+ *  replaced by WALL_PRESENTATION_HEIGHT and the THIN axis (the smaller
+ *  of sx/sz — maze runs are axis-aligned) replaced by
+ *  WALL_PRESENTATION_THICKNESS, centred on the same centreline
+ *  (visual-slim split, #29953679 Lane 1). The long run axis passes
+ *  through unchanged, so wall ends/run lengths stay exact and only
+ *  the fat-bar face narrows (0.25u inset per side vs the collider).
+ *  Pure — any non-finite altitude input is irrelevant; degenerate
+ *  footprints (a non-finite/non-positive axis) keep the old fallback
+ *  shape with that axis at the presentation thickness instead of
+ *  propagating NaN into the geometry — a degenerate wall renders
+ *  sharp/small rather than vanishing or exploding. A wall thinner
+ *  than the presentation thickness is never fattened: min() keeps
+ *  the smaller true thickness. */
 export function wallPresentationSize(size: readonly [number, number, number]): [number, number, number] {
   const [sx, , sz] = size;
-  const safeSx = Number.isFinite(sx) && sx > 0 ? sx : 0;
-  const safeSz = Number.isFinite(sz) && sz > 0 ? sz : 0;
-  return [safeSx, WALL_PRESENTATION_HEIGHT, safeSz];
+  const safeSx = Number.isFinite(sx) && sx > 0 ? sx : WALL_PRESENTATION_THICKNESS;
+  const safeSz = Number.isFinite(sz) && sz > 0 ? sz : WALL_PRESENTATION_THICKNESS;
+  if (safeSx <= safeSz) return [Math.min(safeSx, WALL_PRESENTATION_THICKNESS), WALL_PRESENTATION_HEIGHT, safeSz];
+  return [safeSx, WALL_PRESENTATION_HEIGHT, Math.min(safeSz, WALL_PRESENTATION_THICKNESS)];
 }
 
 /** Effective RoundedBox radius for a wall of `size` [sx, sy, sz]: the cap

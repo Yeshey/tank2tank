@@ -20,7 +20,7 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
   const traceA: string[] = [];
   const traceB: string[] = [];
   for (const [p, n] of [[pageA, 'A'], [pageB, 'B']] as const) {
-    p.on('pageerror', (e) => errs.push(`${n} pageerror: ${e.message}`));
+    p.on('pageerror', (e) => errs.push(`${n} pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
     // GAP-1: keep upgrade-dial breadcrumbs for trace loops (filter at
     // the listener or the tail window is evicted by console spam —
     // same lesson as p2p.spec #29953644).
@@ -178,7 +178,7 @@ test('two HTTPS-origin browsers mesh through real Kubo (secure transport)', asyn
   const pageB = await ctxB.newPage();
   const errs: string[] = [];
   for (const [p, n] of [[pageA, 'A'], [pageB, 'B']] as const) {
-    p.on('pageerror', (e) => errs.push(`${n} pageerror: ${e.message}`));
+    p.on('pageerror', (e) => errs.push(`${n} pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
     p.on('console', (m) => { if (m.type() === 'error') errs.push(`${n} console: ${m.text()}`); });
   }
   const join = async (p: import('@playwright/test').Page, name: string) => {
@@ -303,7 +303,7 @@ test('bootstrap.json ships in the build — joined peer has zero console errors 
     const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await ctx.newPage();
     const errs: string[] = [];
-    page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+    page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
     page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
     await page.goto(`${base}/ipfs/bafybeife6ilqyshmcvp5qezsopz4hwyye3g52zuxgl5bnm3yksguwba4fe/`);
     await page.getByPlaceholder('Tank Commander').fill('BootAlpha');
@@ -342,7 +342,7 @@ test('browser comes online via :8453 WSS-only bootstrap (zero-expiry fallback)',
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   const errs: string[] = [];
-  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
   page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
   await page.goto(`/?bootstrap=${encodeURIComponent(WSS_ONLY)}`);
   await page.getByPlaceholder('Tank Commander').fill('WssAlpha');
@@ -388,7 +388,7 @@ test('Safari-class browser (no WebTransport global) comes online via :8453 WSS a
   const page = await ctx.newPage();
   const errs: string[] = [];
   const startLines: string[] = [];
-  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
   page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred')) startLines.push(m.text()); });
   await page.goto(`/?bootstrap=${bootstrap}`);
   // Sanity: the capability deletion actually landed before app code.
@@ -446,7 +446,7 @@ test('RTC-less + WT-less browser comes online via :8453 WSS alone (no stillborn 
   const page = await ctx.newPage();
   const errs: string[] = [];
   const startLines: string[] = [];
-  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
   page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); });
   await page.goto(`/?bootstrap=${bootstrap}`);
   // Sanity: both capability deletions landed before app code.
@@ -524,7 +524,7 @@ test('Safari-class browser on HTTPS origin comes online via :8453 WSS alone', as
     const page = await ctx.newPage();
     const errs: string[] = [];
     const startLines: string[] = [];
-    page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+    page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
     page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred')) startLines.push(m.text()); });
     // NO ?bootstrap= override: the real https user path (defaults +
     // in-CID ./bootstrap.json dynamic merge, both WT-first).
@@ -619,7 +619,7 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
     });
     const page = await ctx.newPage();
     const startLines: string[] = [];
-    page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+    page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
     page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred')) startLines.push(m.text()); });
     await page.goto(`/?bootstrap=${encodeURIComponent(WSS_ONLY)}`);
     const caps = await page.evaluate(() => ({
@@ -682,7 +682,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout) comes online 
   const page = await ctx.newPage();
   const errs: string[] = [];
   const startLines: string[] = [];
-  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
   page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred')) startLines.push(m.text()); });
   await page.goto(`/?bootstrap=${bootstrap}`);
   expect(await page.evaluate(() => typeof (globalThis as { WebTransport?: unknown }).WebTransport)).toBe('undefined');

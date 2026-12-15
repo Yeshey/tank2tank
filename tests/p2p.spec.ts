@@ -20,7 +20,7 @@ test.afterAll(async () => {
 
 async function join(page: import('@playwright/test').Page, name: string, trace?: string[], startLines?: string[]) {
   const errors: string[] = [];
-  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(`console: ${m.text()}`);
     // #29953644: keep upgrade-dial breadcrumbs for the trace loops

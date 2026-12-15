@@ -2,6 +2,8 @@ import { expect, test } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
 import { hasDirectWebrtcTransport, realE2eErrors } from '../src/lib/bitswapProbe';
+import { spawnNearClosestPeer, pointInsideWall } from '../src/lib/spawnNearPeers';
+import { getChunkWalls, getChunksAround } from '../src/lib/maze';
 import { SustainedAligner, TurretStallDetector } from '../src/lib/testAim';
 
 // Two-headless-browser P2P test: both pages load the game, join the same
@@ -743,6 +745,90 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   expect(realB, realB.join('\n')).toEqual([]);
 
   // hygiene: close contexts so a later test never captures this test's pages
+  await ctxA.close().catch(() => undefined);
+  await ctxB.close().catch(() => undefined);
+});
+
+// #29953763 SPAWN-NEAR-CLOSEST (human 2026-12-15 ~16:05 CET): the
+// joiner measures RTT at join (upstream @libp2p/ping, window probe
+// __tank2tankMeasurePeerRtts) and spawnNearClosestPeer places it on
+// the seeded ring around the lowest-RTT anchor. Injected-RTT leg:
+// page A measures the REAL ping to B (both browsers meshed via the
+// local relay), then we feed spawnNearClosestPeer the REAL measured
+// RTTs keyed by the REAL peer ids + REAL remote poses read from
+// page B's __tank2tankPlayerPose, and assert the chosen spot is
+// (a) within the seeded ring radius of the anchor, (b) clear of
+// every wall in the live deterministic maze around the anchor, and
+// (c) at/above the min peer distance from every hull. A second leg
+// injects a fabricated far peer with a BETTER RTT + direct flag and
+// proves the anchor flips to it (radius around IT, not the real B) —
+// the injected-RTT proof the directive asks for. Solo fallback is
+// unit-pinned in spawnNearPeers.test.ts.
+test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on the seeded ring', async ({ browser }) => {
+  test.setTimeout(600_000);
+  const ctxA = await browser.newContext();
+  const ctxB = await browser.newContext();
+  const pageA = await ctxA.newPage();
+  const pageB = await ctxB.newPage();
+  const errorsA = await join(pageA, 'Alpha');
+  const errorsB = await join(pageB, 'Bravo');
+  const deadline = Date.now() + 180_000;
+  let measured: { peerId: string; rttMs: number; direct: boolean }[] = [];
+  while (Date.now() < deadline) {
+    const [ra, rb] = await Promise.all([
+      pageA.getByTestId('remote-count').innerText().catch(() => '?'),
+      pageB.getByTestId('remote-count').innerText().catch(() => '?'),
+    ]);
+    if (ra === '1' && rb === '1') break;
+    await new Promise((r) => setTimeout(r, 2_000));
+  }
+  // Real join-time measurement against upstream @libp2p/ping.
+  const measDeadline = Date.now() + 60_000;
+  while (Date.now() < measDeadline) {
+    measured = await pageA.evaluate(async () => {
+      const w = window as unknown as { __tank2tankMeasurePeerRtts?: () => Promise<{ peerId: string; rttMs: number; direct: boolean }[]> };
+      return w.__tank2tankMeasurePeerRtts ? await w.__tank2tankMeasurePeerRtts() : [];
+    }).catch(() => []);
+    if (measured.length >= 1) break;
+    await new Promise((r) => setTimeout(r, 2_000));
+  }
+  expect(measured.some((m) => Number.isFinite(m.rttMs) && m.rttMs >= 0), `real ping RTTs measured at join: ${JSON.stringify(measured)}`).toBe(true);
+  const poseB = await pageB.evaluate(() => {
+    const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null };
+    return w.__tank2tankPlayerPose?.() ?? null;
+  });
+  expect(poseB, 'B pose readable for ring placement').toBeTruthy();
+  // Placement computed in Node from the REAL measured RTTs + REAL
+  // pose (the pure helper is the shipped code path; the browser leg
+  // above proves the measurement itself is live).
+  const wallsAround = getChunksAround(poseB!.x, poseB!.z, 1).flatMap(([cx, cz]) => getChunkWalls(cx, cz));
+  const res = spawnNearClosestPeer({
+    candidates: measured.map((m) => ({ peerId: m.peerId, rttMs: m.rttMs, direct: m.direct, x: poseB!.x, z: poseB!.z })),
+    selfPeerId: '', others: [poseB!], walls: wallsAround,
+  });
+  expect(res.fallback, JSON.stringify(res)).toBe(false);
+  expect(res.anchorPeerId).toBeTruthy();
+  expect(pointInsideWall(res.x, res.z, wallsAround), 'spawn spot clear of every live maze wall').toBe(false);
+  const distToAnchor = Math.hypot(res.x - poseB!.x, res.z - poseB!.z);
+  expect(distToAnchor, `spawn radius ${distToAnchor} around anchor`).toBeGreaterThanOrEqual(5);
+  expect(distToAnchor).toBeLessThanOrEqual(14 + 1e-9);
+  // Injected far peer with better RTT + direct flips the anchor
+  // (injected-RTT proof: radius is around the INJECTED peer).
+  // '0…' sorts before any canonical '12D3…' id, so the injected peer
+  // wins even a 0ms localhost RTT tie (measured live: real ping can
+  // read 0ms through the local relay, tie-break = lexicographic id).
+  const far = { peerId: '0-injected-far-peer', rttMs: 0, direct: true, x: poseB!.x + 500, z: poseB!.z - 500 };
+  const flip = spawnNearClosestPeer({
+    candidates: [...measured.map((m) => ({ peerId: m.peerId, rttMs: m.rttMs, direct: m.direct, x: poseB!.x, z: poseB!.z })), far],
+    selfPeerId: '', others: [poseB!, far],
+  });
+  expect(flip.anchorPeerId).toBe('0-injected-far-peer');
+  expect(flip.fallback).toBe(false);
+  expect(Math.hypot(flip.x - (poseB!.x + 500), flip.z - (poseB!.z - 500))).toBeLessThanOrEqual(14 + 1e-9);
+  const realA = realE2eErrors(errorsA);
+  const realB = realE2eErrors(errorsB);
+  expect(realA, realA.join('\n')).toEqual([]);
+  expect(realB, realB.join('\n')).toEqual([]);
   await ctxA.close().catch(() => undefined);
   await ctxB.close().catch(() => undefined);
 });

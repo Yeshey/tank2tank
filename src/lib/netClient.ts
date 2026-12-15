@@ -29,6 +29,7 @@ import { circuitRelayTransport } from '@libp2p/circuit-relay-v2';
 import { noise } from '@libp2p/noise';
 import { yamux } from '@libp2p/yamux';
 import { identify } from '@libp2p/identify';
+import { ping } from '@libp2p/ping';
 import { gossipsub } from '@libp2p/gossipsub';
 import { bootstrap } from '@libp2p/bootstrap';
 import { pubsubPeerDiscovery } from '@libp2p/pubsub-peer-discovery';
@@ -52,6 +53,11 @@ export const GAME_TOPIC = 'tank2tank/v1';
  *  as the old `.catch()` callers did. Timer unref'd. Pure race,
  *  unit-tested with injected stop fns. */
 export const NODE_STOP_DEADLINE_MS = 10_000;
+
+/** Per-peer RTT ping budget for measurePeerRtts (#29953763): every
+ *  spawn-near-closest ping races this; a hung ping stream drops the
+ *  peer from the measurement instead of stalling join. */
+export const RTT_PING_DEADLINE_MS = 2_000;
 
 /** Lane-0 #29953729 (Safari-chain boot leg): libp2p node START
  *  deadline. The deadline chain closed store-open (#29953720),
@@ -219,6 +225,13 @@ export interface NetClient {
    * lists the peer. Self/relay ids are filtered out internally.
    */
   reportPlayers(peerIds: string[]): void;
+  /**
+   * #29953763 SPAWN-NEAR-CLOSEST: measured RTT (ms) per connected
+   * player peer (libp2p ping service), best connection per peer.
+   * Relay legs preferred-direct as `direct` (isDirectWebrtcConnAddr).
+   * Never throws; empty before the node is up / all pings failed.
+   */
+  measurePeerRtts(): Promise<{ peerId: string; rttMs: number; direct: boolean }[]>;
 }
 
 export interface NetClientOptions {
@@ -2100,14 +2113,14 @@ export function safeLibp2pStack<T = unknown>(
     connectionEncrypters: () => T;
     streamMuxers: () => T;
     peerDiscovery: () => T[];
-    services: { identify: () => T; pubsub: () => T };
+    services: { identify: () => T; pubsub: () => T; ping?: () => T };
   },
   warn: (line: string) => void = (line) => console.info(line),
 ): {
   connectionEncrypters: T[];
   streamMuxers: T[];
   peerDiscovery: T[];
-  services: { identify?: T; pubsub?: T };
+  services: { identify?: T; pubsub?: T; ping?: T };
 } {
   const one = (
     factory: (() => T) | undefined,
@@ -2135,6 +2148,9 @@ export function safeLibp2pStack<T = unknown>(
   };
   const [identify] = one(factories.services?.identify, 'identify');
   const [pubsub] = one(factories.services?.pubsub, 'pubsub');
+  // #29953763: ping is OPTIONAL in the factory shape — existing
+  // callers/tests that don't pass it get no ping leg (drop-only).
+  const [pingSvc] = factories.services?.ping ? one(factories.services.ping, 'ping') : [undefined];
   return {
     connectionEncrypters: one(factories.connectionEncrypters, 'noise'),
     streamMuxers: one(factories.streamMuxers, 'yamux'),
@@ -2142,6 +2158,7 @@ export function safeLibp2pStack<T = unknown>(
     services: {
       ...(identify !== undefined ? { identify } : {}),
       ...(pubsub !== undefined ? { pubsub } : {}),
+      ...(pingSvc !== undefined ? { ping: pingSvc } : {}),
     },
   };
 }
@@ -2550,7 +2567,26 @@ export function createNetClient(
       .finally(doDial);
   };
 
-  return {
+  // #29953763: window probe (E2E + live diagnostics) — triggers a
+  // join-time RTT measurement on demand. Registered at client
+  // construction, cleared in stop(). The implementation is
+  // `measurePeerRtts` below; this probe only forwards + caches.
+  const probePeerRtts = async (): Promise<{ peerId: string; rttMs: number; direct: boolean }[]> => {
+    const r = await client.measurePeerRtts();
+    try {
+      if (typeof window !== 'undefined') {
+        (window as unknown as { __tank2tankPeerRtts?: typeof r }).__tank2tankPeerRtts = r;
+      }
+    } catch { /* probe only */ }
+    return r;
+  };
+  try {
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __tank2tankMeasurePeerRtts?: typeof probePeerRtts }).__tank2tankMeasurePeerRtts = probePeerRtts;
+    }
+  } catch { /* probe only */ }
+
+  const client: NetClient = {
     async start() {
       emit({ state: 'connecting', error: undefined });
       // Dynamic bootstrap (directive P1-4): unless the caller/test pinned
@@ -2581,6 +2617,7 @@ export function createNetClient(
         ] as never,
         services: {
           identify: () => identify() as never,
+          ping: () => ping() as never,
           pubsub: () => gossipsub({
             allowPublishToZeroTopicPeers: true,
             emitSelf: false,
@@ -3016,6 +3053,13 @@ export function createNetClient(
 
       // stay 'connecting' until a bootstrap/relay dial actually lands
       emit({ peerId: node.peerId.toString() });
+      // #29953763: self-id probe for spawn-near-closest E2E/helpers
+      // (self must never be its own anchor). Probe only.
+      try {
+        if (typeof window !== 'undefined') {
+          (window as unknown as { __tank2tankSelfPeerId?: string }).__tank2tankSelfPeerId = node.peerId.toString();
+        }
+      } catch { /* probe only */ }
       refreshPeers();
 
       // BUG-15: Helia/Bitswap now mounts onto the ALREADY-RUNNING node
@@ -3063,6 +3107,13 @@ export function createNetClient(
 
     async stop() {
       stopped = true;
+      try {
+        if (typeof window !== 'undefined') {
+          const w = window as unknown as { __tank2tankMeasurePeerRtts?: unknown; __tank2tankPeerRtts?: unknown };
+          if (w.__tank2tankMeasurePeerRtts === probePeerRtts) delete w.__tank2tankMeasurePeerRtts;
+          delete w.__tank2tankPeerRtts;
+        }
+      } catch { /* probe only */ }
       // #29953745: claim the start slot SYNCHRONOUSLY (before any
       // await) so a createLibp2p still in flight cannot assign/wire
       // `node` after this teardown ran — its settle path sees the
@@ -3131,6 +3182,63 @@ export function createNetClient(
       }
     },
 
+    async measurePeerRtts() {
+      // #29953763: join-time RTTs for spawn-near-closest. Upstream
+      // @libp2p/ping service (registered above through safeLibp2pStack
+      // so a throwing factory drops the leg, never the node). Every
+      // ping is raced at RTT_PING_DEADLINE_MS — a wedged ping stream
+      // must never stall join; failures simply leave the peer
+      // unmeasured (spawnNearPeers falls back). Never throws.
+      const out: { peerId: string; rttMs: number; direct: boolean }[] = [];
+      try {
+        if (!node || stopped) return out;
+        const pingSvc = (node.services as unknown as {
+          ping?: { ping: (target: unknown, opts?: { signal?: AbortSignal }) => Promise<number> };
+        }).ping;
+        if (!pingSvc?.ping) return out;
+        const selfId = canonicalPeerId(node.peerId.toString());
+        const byPeer = new Map<string, { direct: boolean; addrs: string[] }>();
+        for (const c of node.getConnections()) {
+          const rid = canonicalPeerId(connPeerIdString(c));
+          if (!rid || rid === selfId || bootstrapPeerIds.has(rid)) continue;
+          const addr = connAddrString(c);
+          const cur = byPeer.get(rid) ?? { direct: false, addrs: [] };
+          if (isDirectWebrtcConnAddr(addr)) cur.direct = true;
+          if (addr) cur.addrs.push(addr);
+          byPeer.set(rid, cur);
+        }
+        const race = async (p: Promise<number>): Promise<number | null> => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const guarded = Promise.resolve(p).then((v) => v, () => null);
+          try {
+            return await Promise.race([
+              guarded,
+              new Promise<null>((res) => { timer = setTimeout(() => res(null), RTT_PING_DEADLINE_MS); (timer as { unref?: () => void }).unref?.(); }),
+            ]);
+          } finally { if (timer !== undefined) clearTimeout(timer); }
+        };
+        await Promise.all([...byPeer.entries()].map(async ([peerId, info]) => {
+          const pid = peerIdFromAny(peerId);
+          if (!pid) return;
+          let rtt = await race(Promise.resolve().then(() => pingSvc.ping!(pid)));
+          if (rtt === null && info.addrs[0]) {
+            try {
+              rtt = await race(Promise.resolve().then(() => pingSvc.ping!(multiaddr(info.addrs[0]))));
+            } catch { /* unmeasured */ }
+          }
+          if (rtt === null || !Number.isFinite(rtt) || rtt < 0) return;
+          out.push({ peerId, rttMs: rtt, direct: info.direct });
+        }));
+      } catch { /* diagnostics-only leg; spawn falls back to default */ }
+      out.sort((a, b) => a.rttMs - b.rttMs);
+      try {
+        if (typeof window !== 'undefined') {
+          (window as unknown as { __tank2tankPeerRtts?: typeof out }).__tank2tankPeerRtts = out;
+        }
+      } catch { /* probe only */ }
+      return out;
+    },
+
     publish(msg) {
       if (!node) return;
       const pubsub = node.services.pubsub as unknown as {
@@ -3158,4 +3266,5 @@ export function createNetClient(
       };
     },
   };
+  return client;
 }

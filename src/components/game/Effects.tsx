@@ -25,7 +25,7 @@ import {
   IMPACT_SPHERE_MIN_SCALE,
   type BurstVisualResult,
 } from '../../constants';
-import { pooledPlaneGeometry, pooledRingGeometry, pooledSphereGeometry, pooledBasicMaterial } from '../../helpers/pooledGeometry';
+import { pooledPlaneGeometry, pooledRingGeometry, pooledSphereGeometry } from '../../helpers/pooledGeometry';
 
 /** Expanding ring + flash sphere at an impact point. Animates over
  *  IMPACT_BURST_LIFE_SECONDS (ring grows ease-out, sphere shrinks, both
@@ -76,6 +76,57 @@ export function ImpactBurst({ position, color = BURST_DEFAULT_COLOR, bornAt }: {
       <mesh ref={ringRef} material={ringMat} geometry={ringGeo} rotation={[-Math.PI / 2, 0, 0]} />
     </group>
   );
+}
+
+/** Per-instance fade for the pooled instanced FX (QA BUG-37, P1): injects
+ *  an `aFade` instanced attribute through a name-matched varying.
+ *
+ *  The original patch (47339ad) assigned `vFade = aFade;` in a vertex
+ *  shader that never declared the varying, and wrote
+ *  `diffuseColor.a *= vFade;` as the first line of `void main()` — BEFORE
+ *  three.js declares `vec4 diffuseColor` (in meshbasic_frag's main, after
+ *  `#include <clipping_planes_fragment>`). Both errors are hard
+ *  WebGLProgram compile failures: the tread trail and the burst pool
+ *  NEVER COMPILED (no tread marks ever rendered), and every E2E masked
+ *  them behind the `/WebGL/` error filter. Fix, per the upstream
+ *  `onBeforeCompile` idiom:
+ *   1. declare `varying float vFade;` in BOTH shaders (vertex gets
+ *      `attribute float aFade;` too, written by the value in `begin_vertex`);
+ *   2. multiply AFTER `#include <color_fragment>` — `diffuseColor` exists
+ *      by then and vertex colours (if any) have already been applied;
+ *   3. give the material a `customProgramCacheKey` — the default cache key
+ *      hashes `onBeforeCompile.toString()` and three.js dedups programs
+ *      by key, so an unkeyed patched material shares its program slot
+ *      with the UNPATCHED pool twin (and vice versa) depending on mount
+ *      order. The key makes the patched slot distinct and stable.
+ *
+ *  These materials are deliberately NOT pool-served via
+ *  `pooledBasicMaterial`: `onBeforeCompile` is assigned after the pool
+ *  returns the shared instance, so the last mounted consumer's patch
+ *  would mutate the material every other (unpatched) consumer renders
+ *  with — the latent collision the missing cache key compounded. Fresh
+ *  material per consumer (trail = 1, burst pool = 4) is invisible.
+ *  Disposal stays with the USE sites' existing owners (the trail/burst
+ *  geometries are pooled and never disposed; the materials are
+ *  app-lifetime singletons like every other pooled resource — the pool
+ *  never grows past these four). */
+const FADE_VERTEX_DECL = 'attribute float aFade;\nvarying float vFade;\n';
+const FADE_FRAGMENT_DECL = 'varying float vFade;\n';
+const FADE_PROGRAM_CACHE_KEY = 'tank2tank-instanced-fade-v1';
+// eslint-disable-next-line react-refresh/only-export-components -- exported for the BUG-37 behavioural unit test (constants.test.ts runs the patch on a probe material); the file's components stay the default surface
+export function applyInstanceFade(material: THREE.MeshBasicMaterial): THREE.MeshBasicMaterial {
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = FADE_VERTEX_DECL + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n\tvFade = aFade;',
+    );
+    shader.fragmentShader = FADE_FRAGMENT_DECL + shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      '#include <color_fragment>\n\tdiffuseColor.a *= vFade;',
+    );
+  };
+  material.customProgramCacheKey = () => FADE_PROGRAM_CACHE_KEY;
+  return material;
 }
 
 /** Faint tread-mark trail per docs/reference/arena-view.jpg: a PAIRED strip
@@ -154,20 +205,10 @@ export function TreadTrail({ strips }: { strips: readonly TreadStripRecord[] }) 
     g.setAttribute('aFade', new THREE.InstancedBufferAttribute(new Float32Array(count), 1));
     return g;
   }, [count]);
-  const mat = useMemo(() => {
-    const m = pooledBasicMaterial({ color: TREAD_MARK_COLOR, transparent: true, depthWrite: false, side: THREE.DoubleSide });
-    m.onBeforeCompile = (shader) => {
-      shader.vertexShader = 'attribute float aFade;\nvarying float vFade;\n' + shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        '#include <begin_vertex>\n\tvFade = aFade;',
-      );
-      shader.fragmentShader = 'varying float vFade;\n' + shader.fragmentShader.replace(
-        'void main() {',
-        'void main() {\n\tdiffuseColor.a *= vFade;',
-      );
-    };
-    return m;
-  }, []);
+  const mat = useMemo(
+    () => applyInstanceFade(new THREE.MeshBasicMaterial({ color: TREAD_MARK_COLOR, transparent: true, depthWrite: false, side: THREE.DoubleSide })),
+    [],
+  );
   const sig = strips.map((s) => s.id).join(',');
   const sigRef = useRef('');
   useFrame(({ clock }) => {
@@ -244,18 +285,7 @@ const _burstS = new THREE.Vector3();
 const _ringQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
 
 function burstFadeMaterial(color: string): THREE.MeshBasicMaterial {
-  const m = pooledBasicMaterial({ color, transparent: true, depthWrite: false, side: THREE.DoubleSide });
-  m.onBeforeCompile = (shader) => {
-    shader.vertexShader = 'attribute float aFade;\nvarying float vFade;\n' + shader.vertexShader.replace(
-      '#include <begin_vertex>',
-      '#include <begin_vertex>\n\tvFade = aFade;',
-    );
-    shader.fragmentShader = 'varying float vFade;\n' + shader.fragmentShader.replace(
-      'void main() {',
-      'void main() {\n\tdiffuseColor.a *= vFade;',
-    );
-  };
-  return m;
+  return applyInstanceFade(new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
 }
 
 /** Pooled instanced impact bursts (#29953679): up to IMPACT_BURST_MAX

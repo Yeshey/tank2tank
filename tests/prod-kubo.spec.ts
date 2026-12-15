@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { realE2eErrors } from '../src/lib/bitswapProbe';
+import { gap1Verdict, realE2eErrors } from '../src/lib/bitswapProbe';
 
 // PRODUCTION-topology P2P test (QA BUG-1 regression): two headless browsers,
 // DEFAULT bootstrap (skyloft Kubo IPv6 WS swarm), no local test relay.
@@ -72,21 +72,41 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
   // show only the locator — useless for classifying mesh-vs-
   // signaling stalls; snapshot both statuses + upgrade tails.
   {
+    // #29953688: host-state-aware verdict (pure `gap1Verdict` in
+    // bitswapProbe.ts, unit-pinned). Kubo's `/hop` registration
+    // flips with AutoNAT reachability (present #29953685,
+    // `/stop`-only #29953686/#29953688 live probes): on a no-hop
+    // relay no client can reserve/DCUtR-signal, so the old
+    // unconditional 120s poll burned its budget then failed
+    // looking like a client bug. Now: mesh (remote=1 both ways,
+    // asserted above) + BOTH peers' deferred-evidence lines say
+    // `no` → classify host-no-hop and finish fast (loud log;
+    // TANK2TANK_REQUIRE_HOP=1 forces the strict failure so QA/CI
+    // can still demand hop). Either peer `yes` → strict poll for
+    // the direct `webrtc` label (120s); timeout there is a REAL
+    // client/upstream failure. `upgraded` short-circuits either way.
+    const REQUIRE_HOP = process.env.TANK2TANK_REQUIRE_HOP === '1';
     const deadline = Date.now() + 120_000;
     let last = '';
-    let upgraded = false;
+    let verdict: ReturnType<typeof gap1Verdict> = 'keep-polling';
     while (Date.now() < deadline) {
       try {
         const [ta, tb] = await Promise.all([
           pageA.getByTestId('p2p-status').innerText(),
           pageB.getByTestId('p2p-status').innerText(),
         ]);
-        if (ta.split(':')[2]?.includes('webrtc') || tb.split(':')[2]?.includes('webrtc')) { upgraded = true; break; }
+        const upgraded = Boolean(ta.split(':')[2]?.includes('webrtc') || tb.split(':')[2]?.includes('webrtc'));
+        verdict = gap1Verdict([...traceA, ...traceB], upgraded);
+        if (verdict === 'upgraded') break;
+        if (verdict === 'host-no-hop' && !REQUIRE_HOP) break;
         last = `A[${ta} remote=${await pageA.getByTestId('remote-count').innerText().catch(() => '?')}] B[${tb} remote=${await pageB.getByTestId('remote-count').innerText().catch(() => '?')}] upgradeA=${traceA.slice(-3).join(' | ')} upgradeB=${traceB.slice(-3).join(' | ')}`;
       } catch { /* page mid-nav; keep polling */ }
       await new Promise((r) => setTimeout(r, 10_000));
     }
-    expect(upgraded, `neither peer upgraded to direct webrtc through prod Kubo (GAP-1) — timed out after 120000ms. Last trace: ${last}`).toBe(true);
+    if (verdict === 'host-no-hop') {
+      console.log(`[GAP-1] host-no-hop: Kubo identify proves no /libp2p/circuit/relay/0.2.0/hop on BOTH peers (AutoNAT Private host state) — direct-webrtc leg classified unprovable this run, mesh remote=1 held. Re-run with TANK2TANK_REQUIRE_HOP=1 to force strict failure. Last trace: ${last}`);
+    }
+    expect(verdict === 'upgraded' || (verdict === 'host-no-hop' && !REQUIRE_HOP), `neither peer upgraded to direct webrtc through prod Kubo (GAP-1, verdict=${verdict}) — timed out after 120000ms. Last trace: ${last}`).toBe(true);
   }
   // cross-fire still works through production topology
   await pageA.mouse.move(1000, 380); await pageA.mouse.down(); await pageA.waitForTimeout(150);

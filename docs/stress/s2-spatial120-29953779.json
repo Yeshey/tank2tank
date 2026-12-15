@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "runId": "s2-spatial120-29953779",
+  "seed": 42,
+  "scenario": "smoke",
+  "mode": "relay-gossipsub-scale",
+  "startedAt": "2026-12-15T21:09:48.513Z",
+  "durationMs": 57359,
+  "valid": true,
+  "invalidReasons": [],
+  "generator": {
+    "cpuPercent": 31,
+    "eventLoopLagP95Ms": 25.1,
+    "workers": 6
+  },
+  "relay": {
+    "relayPeerId": "12D3KooWNyvasuXa5tQpkmfW5BbyTd3iXbQC2MQct8qedGXwA8e3",
+    "cpuPercent": 76.9,
+    "rssBytes": 54890496,
+    "openFds": 128,
+    "fdLimit": 65535,
+    "connsInbound": 120,
+    "reservations": 120,
+    "reservationDenials": 0,
+    "noResourcesDenials": 0,
+    "mbpsIn": 0,
+    "mbpsOut": 0,
+    "gameplayBytes": 0,
+    "peak": {
+      "connections": 120,
+      "inbound": 120,
+      "openFds": 128,
+      "fdPercent": 0.2,
+      "cpuPercent": 76.9,
+      "rssBytes": 54890496,
+      "reservations": 0
+    },
+    "end": {
+      "connections": 5,
+      "inbound": 5,
+      "openFds": 13,
+      "reservations": 0
+    }
+  },
+  "targetPeers": 120,
+  "achievedPeers": 120,
+  "joinsAttempted": 120,
+  "joinsCompleted": 120,
+  "timeToFirstPeerMs": {
+    "p50": null,
+    "p95": null
+  },
+  "timeToDirectMs": {
+    "p50": null,
+    "p95": null
+  },
+  "directUpgradeRate": 0,
+  "frameP95Ms": null,
+  "perClientDownstreamKBs": 0,
+  "failures": {
+    "dialTimeout": 0,
+    "dialRefused": 0,
+    "reservationDenied": 0,
+    "noResources": 0,
+    "noiseHandshake": 0,
+    "yamuxReset": 0,
+    "other": 0
+  },
+  "profile": "spatial",
+  "s2": {
+    "measuredDownstreamKBs": 0,
+    "isolatedPeers": 71,
+    "gate": "FAIL at 120 peers (0KB/s/client, isolated=71, joins=120/120)",
+    "measuredContactPeers": 49,
+    "diag": {
+      "discEmitsMean": 53,
+      "dialAttemptsMean": 59.3,
+      "dialledMean": 15.3,
+      "dialOkMean": 7.9,
+      "dialFailMean": 51.4,
+      "beaconsLearnedMean": 0.4,
+      "openConnsMean": 8.7,
+      "subsGameMean": 4.5,
+      "subsShardMean": 2.6
+    },
+    "relayPeak": {
+      "connections": 120,
+      "reservations": 0,
+      "openFds": 128,
+      "fdPercent": 0.2,
+      "cpuPercent": 76.9,
+      "rssMiB": 52.3
+    }
+  }
+}

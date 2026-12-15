@@ -129,6 +129,21 @@ export interface StressReport {
       cpuPercent: number;
       rssMiB: number;
     };
+    /** #29953779 diagnostics (additive; gate logic untouched): per-peer
+     *  means of the worker's mesh-formation counters — names WHICH leg
+     *  failed (discovery emits / dial attempts / beacons learned / open
+     *  conns / topic subscribers) instead of a bare isolated count. */
+    diag?: {
+      discEmitsMean: number;
+      dialAttemptsMean: number;
+      dialledMean: number;
+      dialOkMean: number;
+      dialFailMean: number;
+      beaconsLearnedMean: number;
+      openConnsMean: number;
+      subsGameMean: number;
+      subsShardMean: number;
+    };
   };
 }
 

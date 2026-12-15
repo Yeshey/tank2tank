@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WALL_EMIT_RATE, WORLD_SEED, cellCenter, getChunkWalls, getChunksAround, isOpenBetween,
+  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WALL_EMIT_RATE, WALL_MIN_GAP, WALL_THICKNESS, WORLD_SEED, cellCenter, getChunkWalls, getChunksAround, isOpenBetween,
 } from './maze';
 
 describe('deterministic maze', () => {
@@ -91,16 +91,29 @@ describe('deterministic maze', () => {
   // + SPAWN_CLEAR_RADIUS 10->14 (live 13-pose sweep: spawn 4 runs/30u
   // intersecting, nearest centre 15u; generic 2-5 runs, no voids; 3x3 len
   // ~277u, longest run 13.4u).
-  it('open-plaza geometry (#29953732): 6u cells, 85% braid, >=3 boundary openings, 0.20 per-edge emission, 14u spawn plaza, short isolated slabs', () => {
+  // #29953733 follow-up (SAME complaint third time): density-only dials
+  // trade hedge-survivors (parallel slabs one CELL apart, 3.2-3.9u surface
+  // gaps + touching L/T pairs at generic poses) against voids. Fix is a
+  // spacing GUARANTEE: WALL_MIN_GAP 8u local-minimum thinning over the
+  // emit hash (candidate rate back to 0.34, SPAWN_CLEAR_RADIUS 14->16).
+  // Live 13-pose sweep (shipped footprint, corrected perpendicular scan):
+  // spawn 2 runs/15u, nearest surface 12.1u, min pair gap 32.6u; generic
+  // 1-4 runs, no voids, every non-touching pair >=9.2u; 3x3 len ~265u,
+  // longest run 13.4u. Thinning only removes walls
+  // (spanning-tree/boundary/spawn overrides preserved by construction);
+  // every input is a pure (seed,orientation,line,from) hash, so both
+  // peers + both chunks sharing an edge agree bit-for-bit.
+  it('open-plaza geometry (#29953733): 6u cells, 85% braid, >=3 boundary openings, 0.34 candidates + 8u min-gap thinning, 16u spawn plaza, short isolated slabs', () => {
     expect(CELL).toBe(6);
     expect(CHUNK_CELLS).toBe(8); // 48u chunks (was 5x12u=60u)
     expect(BRAID_REMOVAL_RATE).toBe(0.85);
     expect(BOUNDARY_OPENINGS_MIN).toBe(3);
     expect(BOUNDARY_OPENINGS_MIN).toBeGreaterThanOrEqual(2); // connectivity margin kept
     expect(WALL_EMIT_RATE).toBeGreaterThan(0);
-    expect(WALL_EMIT_RATE).toBeLessThan(0.5); // the scatter dial — >=0.5 creeps back to hedge (sweep)
-    expect(WALL_EMIT_RATE).toBeLessThanOrEqual(0.22); // #29953732: 0.34 read hedge at spawn; 0.20 sits in the sweep band
-    expect(SPAWN_CLEAR_RADIUS).toBe(14); // #29953732: 10->14 — nearest spawn slab centre 12.4u->15u
+    expect(WALL_EMIT_RATE).toBeLessThan(0.5); // candidate cap — 0.50+GAP8 swept no better (sparser minima win)
+    expect(WALL_EMIT_RATE).toBe(0.34); // #29953733: candidate rate back up; WALL_MIN_GAP does the spacing
+    expect(WALL_MIN_GAP).toBe(8); // >=3-4 tank lengths of open floor between slabs (BODY_DEPTH 2.05u)
+    expect(SPAWN_CLEAR_RADIUS).toBe(16); // #29953733: 14->16 — nearest spawn slab surface 10.6u->12.1u
     // geo-deduped wall length over the streamed 3x3 chunks around origin
     const seen = new Map<string, { len: number; x: number; z: number }>();
     for (const [cx, cz] of getChunksAround(0, 0, 1))
@@ -121,20 +134,54 @@ describe('deterministic maze', () => {
     // 7.4-13.4u slabs scattered per-edge instead of 13.4-27u merged bars;
     // the old dense CELL6 maze was 3588u). Kept in a band: sparse, but
     // chunks still stream real walls (never an empty void world).
-    expect(totalLen).toBeGreaterThan(200); // #29953732 measured ~277u (was ~466u at emit 0.34)
-    expect(totalLen).toBeLessThan(400);
+    expect(totalLen).toBeGreaterThan(200); // #29953733 measured ~265u (was ~277u at emit 0.20 no-gap)
+    expect(totalLen).toBeLessThan(450);
     // No long bars in the streamed window: the human complaint shape
     // was 13-27u merged walls. Per-edge emission keeps runs short —
     // measured live over these 3x3 chunks: 20x 7.4u (one cell), 3x 13.4u
     // (two), 1x 19.4u (three, the rare tail). Pin the tail, not a fantasy.
     for (const p of seen.values()) expect(p.len).toBeLessThanOrEqual(15); // #29953732 measured worst 13.4u
-    // spawn disc (R10) stays wall-free (plaza override), nearest slab
-    // centre is 12.4u out (measured live) — no ring hugging the tank.
+    // spawn disc (R16) stays wall-free (plaza override), nearest slab
+    // centre is ~15u+ out (measured live) — no ring hugging the tank.
     const near18 = [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 18);
-    expect(near18.length).toBeLessThanOrEqual(4); // #29953732 measured 2 centres within 18u (both at 15u)
+    expect(near18.length).toBeLessThanOrEqual(4); // #29953733 measured 2 centres within 18u
     for (const p of seen.values()) {
-      if (Math.hypot(p.x, p.z) < 18) expect(Math.hypot(p.x, p.z)).toBeGreaterThan(10);
+      if (Math.hypot(p.x, p.z) < 18) expect(Math.hypot(p.x, p.z)).toBeGreaterThan(12);
     }
+    // SPACING GUARANTEE (#29953733, the actual complaint): no two separate
+    // emitted slabs in the streamed 3x3 come closer than WALL_MIN_GAP
+    // surface-to-surface, unless they touch (gap <= THICKNESS: a corner-
+    // touching L/T pair reads as ONE slab — centreline distance 0 is the
+    // only sub-gap case the thinning rule cannot separate, and it merges
+    // visually into a single short slab). Segment distance over the
+    // geo-deduped runs the renderer actually draws/collides with.
+    const runs = [...seen.entries()].map(([key, p]) => {
+      const horiz = key.startsWith('h-');
+      return horiz
+        ? { x1: p.x - p.len / 2, z1: p.z, x2: p.x + p.len / 2, z2: p.z }
+        : { x1: p.x, z1: p.z - p.len / 2, x2: p.x, z2: p.z + p.len / 2 };
+    });
+    const segDist = (a: (typeof runs)[number], b: (typeof runs)[number]) => {
+      const pt = (px: number, pz: number, x1: number, z1: number, x2: number, z2: number) => {
+        const dx = x2 - x1, dz = z2 - z1, l2 = dx * dx + dz * dz || 1e-9;
+        let t = ((px - x1) * dx + (pz - z1) * dz) / l2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        return Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz));
+      };
+      if ((a.x1 === a.x2) !== (b.x1 === b.x2)) {
+        const vx = a.x1 === a.x2 ? a.x1 : b.x1;
+        const v1 = a.x1 === a.x2 ? a.z1 : b.z1, v2 = a.x1 === a.x2 ? a.z2 : b.z2;
+        const hz = a.x1 === a.x2 ? b.z1 : a.z1;
+        const h1 = a.x1 === a.x2 ? b.x1 : a.x1, h2 = a.x1 === a.x2 ? b.x2 : a.x2;
+        if (vx >= Math.min(h1, h2) && vx <= Math.max(h1, h2) && hz >= Math.min(v1, v2) && hz <= Math.max(v1, v2)) return 0;
+      }
+      return Math.min(pt(a.x1, a.z1, b.x1, b.z1, b.x2, b.z2), pt(a.x2, a.z2, b.x1, b.z1, b.x2, b.z2), pt(b.x1, b.z1, a.x1, a.z1, a.x2, a.z2), pt(b.x2, b.z2, a.x1, a.z1, a.x2, a.z2));
+    };
+    for (let i = 0; i < runs.length; i++)
+      for (let j = i + 1; j < runs.length; j++) {
+        const surface = segDist(runs[i], runs[j]) - WALL_THICKNESS;
+        if (surface > WALL_THICKNESS) expect(surface).toBeGreaterThanOrEqual(WALL_MIN_GAP - 1e-9);
+      }
     // shipped-camera window (R27 centre-in): ~6 short isolated slabs —
     // measured live 7 runs / 14 segs centred at spawn, none centred in
     // the 10u disc, every run a single 7.4u slab (not a bar).
@@ -143,11 +190,11 @@ describe('deterministic maze', () => {
       .filter((p) => Math.hypot(p.x, p.z) < 27)
       .map((p) => p.len);
     const segs27 = runs27.reduce((s, len) => s + segCount(len), 0);
-    expect(runs27.length).toBeGreaterThanOrEqual(2); // #29953732 measured 3 runs / 6 segs centred at spawn
+    expect(runs27.length).toBeGreaterThanOrEqual(2); // #29953733 measured 2 runs centred at spawn (footprint sweep: 2 runs/15u)
     expect(runs27.length).toBeLessThanOrEqual(6);
     expect(segs27).toBeLessThanOrEqual(10);
     for (const p of [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 27)) {
-      expect(Math.hypot(p.x, p.z)).toBeGreaterThan(10);
+      expect(Math.hypot(p.x, p.z)).toBeGreaterThan(12);
     }
     // Emission is deterministic and agreed across chunks: re-reading the
     // same chunk is bit-identical (two peers), and a different seed

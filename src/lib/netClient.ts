@@ -20,9 +20,10 @@
 
 import { createLibp2p } from 'libp2p';
 import { FaultTolerance } from '@libp2p/interface';
-import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, aggregateErrorAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, installAggregateErrorShim, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, float16ArrayAvailable, installAbortSignalTimeoutShim, installArrayAtShim, installArrayCopyMethodsShim, installArrayFindLastShim, installArrayToSortedShim, installBroadcastChannelShim, installDomExceptionShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installSymbolDisposeShim, installUint8ArrayBase64HexShim, kickBitswapPeers, withHeliaStopDeadline, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, mountHeliaWithDeadline, seedWithRetries, startIpfsSeed, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, queueMicrotaskAvailable, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, aggregateErrorAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, installAggregateErrorShim, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, float16ArrayAvailable, installAbortSignalTimeoutShim, installArrayAtShim, installArrayCopyMethodsShim, installArrayFindLastShim, installArrayToSortedShim, installBroadcastChannelShim, installDomExceptionShim, installFetchSourceTap, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installSymbolDisposeShim, installUint8ArrayBase64HexShim, kickBitswapPeers, withHeliaStopDeadline, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, mountHeliaWithDeadline, seedWithRetries, startIpfsSeed, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, queueMicrotaskAvailable, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
 import type { Libp2p, Libp2pInit } from 'libp2p';
 import { webSockets } from '@libp2p/websockets';
+import { buildBootstrapDiag, buildReservationDiag, countDirectWebrtcPeers, emptyJoinDiag, shouldEmitDiagTick, type JoinDiag } from './joinDiag';
 import { webRTC, webRTCDirect } from '@libp2p/webrtc';
 import { webTransport } from '@libp2p/webtransport';
 import { circuitRelayTransport } from '@libp2p/circuit-relay-v2';
@@ -257,10 +258,19 @@ export interface NetStatus {
   bytesFetched: number;
   blocksServed: number;
   bytesServed: number;
+  /** JOINING DIAGNOSTICS (#29953767): rich display snapshot for the
+   *  joining screen — per-bootstrap connect states, reservation/hop
+   *  evidence, topic/player counts, direct-WebRTC peer count, Helia
+   *  CID + fetched/served split by source. Emitted at most ~4 Hz;
+   *  the last snapshot rides along unchanged between ticks. Display
+   *  ONLY: joinGate never gates on it. Optional so Lane-1 status
+   *  literals that predate the diag keep compiling. Honest zeros
+   *  until the underlying signals land (see src/lib/joinDiag.ts). */
+  joinDiag?: JoinDiag;
 }
 
 const emptyIpfsStats = (): IpfsSeedStats => ({
-  cid: null, seeded: false, blocksSeeded: 0, walkIncomplete: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0,
+  cid: null, seeded: false, blocksSeeded: 0, walkIncomplete: false, blocksFetched: 0, bytesFetched: 0, blocksFetchedGateway: 0, bytesFetchedGateway: 0, blocksFetchedBitswap: 0, bytesFetchedBitswap: 0, blocksServed: 0, bytesServed: 0,
 });
 
 export interface NetClient {
@@ -465,7 +475,7 @@ let dynamicBootstrapLastProbeMs: number | null = null;
 // (defined there, re-exported here): Safari <16 has no AbortSignal.timeout
 // static — the discovery fetch, the bootstrap/upgrade dials and the
 // Bitswap walk all degrade to AbortController+timer via ONE builder.
-export { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, aggregateErrorAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, float16ArrayAvailable, installAbortSignalTimeoutShim, installArrayAtShim, installArrayCopyMethodsShim, installArrayFindLastShim, installArrayToSortedShim, installBroadcastChannelShim, installDomExceptionShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installSymbolDisposeShim, installUint8ArrayBase64HexShim, objectFromEntriesAvailable, objectHasOwnAvailable, promiseAllSettledAvailable, promiseAnyAvailable, promiseWithResolversAvailable, queueMicrotaskAvailable, regExpLookbehindAvailable, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable };
+export { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, aggregateErrorAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, float16ArrayAvailable, installAbortSignalTimeoutShim, installArrayAtShim, installArrayCopyMethodsShim, installArrayFindLastShim, installArrayToSortedShim, installBroadcastChannelShim, installDomExceptionShim, installFetchSourceTap, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installSymbolDisposeShim, installUint8ArrayBase64HexShim, objectFromEntriesAvailable, objectHasOwnAvailable, promiseAllSettledAvailable, promiseAnyAvailable, promiseWithResolversAvailable, queueMicrotaskAvailable, regExpLookbehindAvailable, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable };
 
 async function probeDynamicBootstrap(timeoutMs: number): Promise<string[]> {
   try {
@@ -2356,7 +2366,7 @@ export function createNetClient(
   const nodeStartSlot: { current: Libp2p | 'stopped' | null } = { current: null };
   const ipfsHandleRef: { current: IpfsSeedHandle | null } = { current: null };
   const ipfsStats: IpfsSeedStats = emptyIpfsStats();
-  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [], topicPeers: 0, topicJoined: false, ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 };
+  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [], topicPeers: 0, topicJoined: false, ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0, joinDiag: emptyJoinDiag() };
   const listeners = new Set<(s: NetStatus) => void>();
   let retryTimer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
@@ -2425,9 +2435,16 @@ export function createNetClient(
     // here only as a working set, never as the sole source.
     const directPlayers = canonSet(reportedPlayers);
     const seen = new Set<string>();
+    // JOINING DIAGNOSTICS (#29953767): per-conn evidence for the diag
+    // snapshot (connected bootstrap ids + direct-WebRTC player peers).
+    // Collected in the SAME loop — no new scans, no new signals.
+    const connectedPeerIds = new Set<string>();
+    const directWebrtcConns: { peerId: string; direct: boolean }[] = [];
     for (const c of conns) {
       for (const l of transportLabel([c.remoteAddr])) transports.add(l); // BUG-39: transportLabel tolerates an unsettled (undefined) remoteAddr
       const rid = canonicalPeerId(connPeerIdString(c));
+      if (rid) connectedPeerIds.add(rid);
+      directWebrtcConns.push({ peerId: rid, direct: isDirectWebrtcConnAddr(connAddrString(c)) });
       if (seen.has(rid)) continue;
       seen.add(rid);
       if (bootstrapPeerIds.has(rid)) relayPeers += 1;
@@ -2465,7 +2482,48 @@ export function createNetClient(
     const playerPeers = playerPeerIds(reportedPlayers, directPlayers).size;
     // honest state: 'online' only with a live connection (relay or player)
     const connected = relayPeers + playerPeers > 0;
+    // JOINING DIAGNOSTICS (#29953767): rebuild the nested snapshot at
+    // most ~4 Hz (shouldEmitDiagTick, 250 ms); between ticks the last
+    // snapshot rides along unchanged via the status spread.
+    const nowMs = Date.now();
+    let joinDiagPatch: Partial<NetStatus> = {};
+    if (shouldEmitDiagTick(lastDiagEmitMs, nowMs)) {
+      lastDiagEmitMs = nowMs;
+      joinDiagPatch = {
+        joinDiag: {
+          peerId: status.peerId,
+          bootstraps: buildBootstrapDiag(bootstrapList, {
+            connectedPeerIds,
+            inFlightAddrs: bootstrapDialInFlight,
+            failedPeerIds: bootstrapFailedPeers,
+          }),
+          reservation: buildReservationDiag(node.getMultiaddrs().map((ma) => addrString(ma)), relayHopEvidence.values()),
+          topicPeers,
+          playerPeers,
+          directWebrtcPeers: countDirectWebrtcPeers(directWebrtcConns),
+          relayPeers,
+          transports: [...transports],
+          ipfs: {
+            cid: ipfsStats.cid,
+            seeded: ipfsStats.seeded,
+            blocksSeeded: ipfsStats.blocksSeeded,
+            walkIncomplete: ipfsStats.walkIncomplete,
+            blocksFetched: ipfsStats.blocksFetched,
+            bytesFetched: ipfsStats.bytesFetched,
+            blocksServed: ipfsStats.blocksServed,
+            bytesServed: ipfsStats.bytesServed,
+            fetchedBySource: {
+              blocksGateway: ipfsStats.blocksFetchedGateway ?? 0,
+              bytesGateway: ipfsStats.bytesFetchedGateway ?? 0,
+              blocksBitswap: ipfsStats.blocksFetchedBitswap ?? 0,
+              bytesBitswap: ipfsStats.bytesFetchedBitswap ?? 0,
+            },
+          },
+        },
+      };
+    }
     emit({
+      ...joinDiagPatch,
       peers: seen.size,
       relayPeers,
       playerPeers,
@@ -2491,6 +2549,12 @@ export function createNetClient(
   // QA BUG-26 (#29953645): single-flight bootstrap dials — addrs
   // with a dial currently in flight (see nextBootstrapDialTargets).
   const bootstrapDialInFlight = new Set<string>();
+  // JOINING DIAGNOSTICS (#29953767): canonical ids whose latest
+  // settled bootstrap dial failed (cleared on success) + the diag
+  // emission clock. Declared here (after refreshPeers) because
+  // refreshPeers only READS them at call time; stop() resets both.
+  const bootstrapFailedPeers = new Set<string>();
+  let lastDiagEmitMs = -Infinity;
   const dialBootstrap = () => {
     if (!node || stopped) return;
     const targets = nextBootstrapDialTargets(bootstrapList, bootstrapDialInFlight);
@@ -2502,12 +2566,19 @@ export function createNetClient(
           // latch the single-flight slot forever (its finally would
           // never run and the 5s retry could never re-dial :8453).
           await withBootstrapDialDeadline(() => node!.dial(multiaddr(ma), { signal: timeoutSignal(BOOTSTRAP_DIAL_TIMEOUT_MS) }));
+          // JOINING DIAGNOSTICS (#29953767): a landed dial clears the
+          // peer's failure memory (the panel then reads connected).
+          { const sid = canonicalPeerId((/\/p2p\/([^/]+)\s*$/.exec(ma) ?? [])[1] ?? ''); if (sid) bootstrapFailedPeers.delete(sid); }
         } catch (e) {
           // surface (was silently swallowed — QA BUG-6) and keep retrying;
           // console line so E2E traces can classify connecting:0 stalls
           // (BUG-26: overlapping 15s rounds were invisible).
           const msg = e instanceof Error ? e.message : String(e);
           console.info('[netClient] bootstrap dial failed:', msg.slice(0, 180));
+          // JOINING DIAGNOSTICS (#29953767): remember the failure per
+          // bootstrap peer for the panel's per-bootstrap state
+          // (cleared on the next success below). Display only.
+          { const fid = canonicalPeerId((/\/p2p\/([^/]+)\s*$/.exec(ma) ?? [])[1] ?? ''); if (fid) bootstrapFailedPeers.add(fid); }
           emit({ error: `bootstrap dial failed: ${msg.slice(0, 160)}` });
         } finally {
           bootstrapDialInFlight.delete(ma);
@@ -3292,6 +3363,8 @@ export function createNetClient(
       // taken slot, bounded-stops the surplus node, and throws.
       allocateNodeStartSlot<Libp2p | 'stopped'>(nodeStartSlot, 'stopped');
       bootstrapDialInFlight.clear();
+      lastDiagEmitMs = -Infinity;
+      bootstrapFailedPeers.clear();
       if (retryTimer) {
         clearInterval(retryTimer);
         retryTimer = null;

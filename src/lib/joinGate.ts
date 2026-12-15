@@ -40,6 +40,14 @@
 
 export const JOIN_DEADLINE_MS = 20_000;
 
+// JOINING DIAGNOSTICS (#29953767): the gate carries the latest
+// diagnostics snapshot for DISPLAY only (Lane-1's overlay renders
+// it). The snapshot is deliberately NOT part of JoinGateState's
+// transitions — reduceJoinGate/reducer events never read it, so a
+// diag can neither ready nor block the join (seeding-never-gates
+// extended to every diag field). The import is type-only.
+import type { JoinDiag } from './joinDiag';
+
 export type JoinStage = 'scene' | 'node' | 'bootstrap' | 'topic' | 'ready' | 'blocked' | 'offline';
 
 export interface JoinGateState {
@@ -51,6 +59,9 @@ export interface JoinGateState {
   error: string | null;
   /** last transient context error (bootstrap dial etc.) — never blocks */
   lastError: string | null;
+  /** #29953767: latest diagnostics snapshot for display (null before
+   *  the first enriched status). NEVER a gate input — see above. */
+  diag: JoinDiag | null;
   startedAtMs: number;
   deadlineMs: number;
 }
@@ -83,6 +94,7 @@ export function initialJoinGate(atMs: number, deadlineMs: number = JOIN_DEADLINE
     lastError: null,
     startedAtMs: finiteOr(atMs, 0),
     deadlineMs: dl > 0 ? dl : JOIN_DEADLINE_MS,
+    diag: null,
   };
 }
 
@@ -160,6 +172,9 @@ export interface JoinGateView {
   canRetry: boolean;
   error: string | null;
   lastError: string | null;
+  /** #29953767: latest diagnostics snapshot for display (null before
+   *  the first enriched status). NEVER a gate input — see above. */
+  diag: JoinDiag | null;
   nodeStarted: boolean;
   topicJoined: boolean;
   online: boolean;
@@ -208,6 +223,7 @@ export function joinGateView(state: JoinGateState, nowMs: number): JoinGateView 
     canRetry: blocked,
     error,
     lastError: state.lastError,
+    diag: state.diag,
     nodeStarted: state.nodeStarted,
     topicJoined: state.topicJoined,
     online: state.online,
@@ -224,6 +240,8 @@ export interface JoinStatusSnapshot {
   topicJoined?: boolean;
   online?: boolean;
   error?: string;
+  /** #29953767: display-only diagnostics (NetStatus.joinDiag). */
+  joinDiag?: JoinDiag | null;
 }
 
 /**
@@ -234,6 +252,16 @@ export interface JoinStatusSnapshot {
  * transient context (bootstrap dial retries continue underneath).
  * `online` defaults to state==='online' when not given explicitly.
  */
+/** Attach the latest diag snapshot to the gate state WITHOUT
+ *  touching any transition input (reduceJoinGate/stageFromFlags
+ *  never read `diag`). joinGateFromStatus calls this on every
+ *  snapshot that carries one; a snapshot without one keeps the
+ *  previous diag (the ≤4 Hz tick may lag the other fields). */
+export function withJoinDiag(state: JoinGateState, diag: JoinDiag | null | undefined): JoinGateState {
+  if (diag == null) return state;
+  return { ...state, diag };
+}
+
 export function joinGateFromStatus(
   prev: JoinGateState,
   snap: JoinStatusSnapshot,
@@ -251,7 +279,9 @@ export function joinGateFromStatus(
   if (typeof snap.error === 'string' && snap.error && snap.state !== 'online') {
     s = reduceJoinGate(s, { type: 'TRANSIENT_ERROR', atMs: nowMs, error: snap.error });
   }
-  return s;
+  // #29953767: diag rides along for display; it can never change
+  // the stage (applied AFTER every transition, read by none).
+  return withJoinDiag(s, snap.joinDiag);
 }
 
 /** `?joinDeadlineMs=` test/ops override (mirrors `?bootstrap=`): a

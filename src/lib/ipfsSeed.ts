@@ -27,6 +27,20 @@ export interface IpfsSeedStats {
   walkIncomplete: boolean;
   blocksFetched: number;
   bytesFetched: number;
+  /** JOINING DIAGNOSTICS (#29953767): fetched split by SOURCE — blocks
+   *  landed via HTTP gateway brokers vs Bitswap peers. Attributed at
+   *  the broker `retrieve` edge (installFetchSourceTap), NOT at the
+   *  blockstore (which cannot tell sources apart): a block counts
+   *  here only when that broker's retrieve RESOLVED (the put is the
+   *  same block landing — the two counters move together; a failed
+   *  retrieve counts in neither). Honest zeros until a broker
+   *  resolves; the HTTP broker is dropped post-walk, so post-walk
+   *  fetches read bitswap-only by construction. Display only —
+   *  never a gate input. Optional so pre-diag literals keep compiling. */
+  blocksFetchedGateway?: number;
+  bytesFetchedGateway?: number;
+  blocksFetchedBitswap?: number;
+  bytesFetchedBitswap?: number;
   blocksServed: number;
   bytesServed: number;
 }
@@ -2087,6 +2101,10 @@ export async function startIpfsSeed(
 
   // BUG-2 audit fix: honest wire-level served counter (see above).
   installBitswapServedCounter(helia, stats);
+  // JOINING DIAGNOSTICS (#29953767): gateway-vs-Bitswap fetch split
+  // for the joining panel (see installFetchSourceTap). Installed
+  // next to the served counter — same feature-detect discipline.
+  installFetchSourceTap(helia, stats);
   return {
     helia: helia as unknown,
     node,
@@ -2190,6 +2208,55 @@ export function dropHttpBlockBrokers(helia: unknown): number {
     }
     return removed;
   } catch { return 0; }
+}
+
+/** JOINING DIAGNOSTICS (#29953767): broker `retrieve` source tap.
+ *  The blockstore put-tap in countingBlockstore sees every landed
+ *  block but not WHICH broker fetched it; the source lives on the
+ *  broker edge. @helia/interface's BlockBroker contract is
+ *  `retrieve(cid, options?) -> Promise<Uint8Array>` (bitswap
+ *  block-broker.d.ts + trustless-gateway broker.js, verified against
+ *  the installed @helia/bitswap@4.0.22 / @helia/trustless-gateway-
+ *  client@1.0.9 sources): wrapping each broker's `retrieve` and
+ *  counting RESOLVED values attributes exactly the blocks that
+ *  entered the store (NetworkedStorage puts a resolved retrieve
+ *  result; a rejection puts nothing). Gateway brokers are the HTTP
+ *  names in HTTP_BROKER_NAMES (above); every other broker counts
+ *  as bitswap/mesh. Feature-detected +
+ *  total: a broker without a `retrieve` function is skipped, a
+ *  throwing byte-count never breaks the fetch (the wrapper is
+ *  pass-through), and re-installing is a no-op (flag on the
+ *  wrapper). Returns the number of brokers tapped. */
+export function installFetchSourceTap(helia: unknown, stats: IpfsSeedStats): number {
+  let tapped = 0;
+  try {
+    const brokers = (helia as { blockBrokers?: unknown })?.blockBrokers;
+    if (!Array.isArray(brokers)) return 0;
+    for (const broker of brokers as Array<{ name?: unknown; retrieve?: unknown }>) {
+      const orig = broker?.retrieve;
+      if (typeof orig !== 'function') continue;
+      if ((orig as { __t2tSourceTap?: boolean }).__t2tSourceTap) continue;
+      const isGateway = typeof broker.name === 'string' && HTTP_BROKER_NAMES.has(broker.name);
+      const wrapped = async function (this: unknown, ...args: unknown[]): Promise<Uint8Array> {
+        const out = (await (orig as (...a: unknown[]) => Promise<Uint8Array>).apply(this, args)) as Uint8Array;
+        try {
+          const bytes = out?.byteLength ?? 0;
+          if (isGateway) {
+            stats.blocksFetchedGateway = (stats.blocksFetchedGateway ?? 0) + 1;
+            stats.bytesFetchedGateway = (stats.bytesFetchedGateway ?? 0) + bytes;
+          } else {
+            stats.blocksFetchedBitswap = (stats.blocksFetchedBitswap ?? 0) + 1;
+            stats.bytesFetchedBitswap = (stats.bytesFetchedBitswap ?? 0) + bytes;
+          }
+        } catch { /* counter must never break a fetch */ }
+        return out;
+      } as typeof orig & { __t2tSourceTap?: boolean };
+      wrapped.__t2tSourceTap = true;
+      broker.retrieve = wrapped;
+      tapped += 1;
+    }
+  } catch { /* feature-detect: never throw into Helia startup */ }
+  return tapped;
 }
 
 /** Re-fire Bitswap's `peer:connected` for every peer we are ALREADY

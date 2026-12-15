@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, mountHeliaWithDeadline, HELIA_MOUNT_DEADLINE_MS, HELIA_IMPORT_DEADLINE_MS, withHeliaStopDeadline, HELIA_STOP_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, WALK_HARD_GRACE_MS, SEED_LEG_DEADLINE_MS, withSeedLegDeadline, withIteratorDeadline, fetchBlockDag, seedCurrentPage, seedWithRetries, retryPause, RETRY_POLL_MS, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installFetchSourceTap, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, mountHeliaWithDeadline, HELIA_MOUNT_DEADLINE_MS, HELIA_IMPORT_DEADLINE_MS, withHeliaStopDeadline, HELIA_STOP_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, WALK_HARD_GRACE_MS, SEED_LEG_DEADLINE_MS, withSeedLegDeadline, withIteratorDeadline, fetchBlockDag, seedCurrentPage, seedWithRetries, retryPause, RETRY_POLL_MS, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -2146,5 +2146,49 @@ describe('seed iterator hard deadline (#29953752)', () => {
     // signal + race share the budget; no bare signal-only leg remains in the walk
     expect(seed.match(/timeoutSignal\(perNodeMs\)/g)?.length).toBeGreaterThanOrEqual(3);
     expect(seed).not.toContain('timeoutSignal(PER_NODE_TIMEOUT_MS)');
+  });
+});
+
+describe('installFetchSourceTap (joining-diagnostics fetch split #29953767)', () => {
+  const fakeBrokers = () => {
+    const gw = { name: 'trustless-gateway', retrieve: async () => new Uint8Array(100) };
+    const bs = { name: 'bitswap', retrieve: async () => new Uint8Array(50) };
+    const other = { name: 'http', retrieve: async () => new Uint8Array(25) };
+    return { helia: { blockBrokers: [gw, bs, other] }, gw, bs, other };
+  };
+  it('attributes resolved retrieves by broker source (gateway vs bitswap)', async () => {
+    const { helia, gw, bs, other } = fakeBrokers();
+    const stats = freshStats();
+    expect(installFetchSourceTap(helia, stats)).toBe(3);
+    await (gw.retrieve as (c: unknown) => Promise<Uint8Array>)(new Uint8Array(0));
+    await (other.retrieve as (c: unknown) => Promise<Uint8Array>)(new Uint8Array(0));
+    await (bs.retrieve as (c: unknown) => Promise<Uint8Array>)(new Uint8Array(0));
+    expect(stats.blocksFetchedGateway).toBe(2);
+    expect(stats.bytesFetchedGateway).toBe(125);
+    expect(stats.blocksFetchedBitswap).toBe(1);
+    expect(stats.bytesFetchedBitswap).toBe(50);
+  });
+  it('a rejected retrieve counts in NEITHER source (nothing landed)', async () => {
+    const { helia, gw } = fakeBrokers();
+    gw.retrieve = async () => { throw new Error('gateway down'); };
+    const stats = freshStats();
+    installFetchSourceTap(helia, stats);
+    await expect((gw.retrieve as (c: unknown) => Promise<Uint8Array>)(new Uint8Array(0))).rejects.toThrow('gateway down');
+    expect(stats.blocksFetchedGateway ?? 0).toBe(0);
+    expect(stats.bytesFetchedGateway ?? 0).toBe(0);
+  });
+  it('re-install is a no-op (wrapped once — counts once per fetch)', async () => {
+    const { helia, bs } = fakeBrokers();
+    const stats = freshStats();
+    expect(installFetchSourceTap(helia, stats)).toBe(3);
+    expect(installFetchSourceTap(helia, stats)).toBe(0);
+    await (bs.retrieve as (c: unknown) => Promise<Uint8Array>)(new Uint8Array(0));
+    expect(stats.blocksFetchedBitswap).toBe(1);
+  });
+  it('feature-detects: no brokers / no retrieve / garbage input never throw', () => {
+    const stats = freshStats();
+    expect(installFetchSourceTap({}, stats)).toBe(0);
+    expect(installFetchSourceTap(null, stats)).toBe(0);
+    expect(installFetchSourceTap({ blockBrokers: [{ name: 'bitswap' }] }, stats)).toBe(0);
   });
 });

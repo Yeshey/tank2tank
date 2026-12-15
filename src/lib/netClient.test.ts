@@ -1928,7 +1928,7 @@ describe('httpsOnlineTransport + transportLabel (BUG-36: HTTPS secure-transport 
     // the upgrade-completion readers route through the same predicate
     // via the BUG-39 safe accessors (never an unguarded .toString() scan)
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
-    expect(src.match(/isDirectWebrtcConnAddr\(connAddrString\(c\)\)/g)?.length).toBe(2);
+    expect(src.match(/isDirectWebrtcConnAddr\(connAddrString\(c\)\)/g)?.length).toBe(3); // +1: #29953767 diag direct-WebRTC conn collection (same BUG-39 safe accessor)
     expect(src).not.toMatch(/remoteAddr\.toString\(\)/);
     expect(src).not.toMatch(/remotePeer\.toString\(\)/);
   });

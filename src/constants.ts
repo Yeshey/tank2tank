@@ -200,7 +200,7 @@ export const WHEEL_THICKNESS = 0.64; // #29953741: 0.56->0.64 — disc face 0.04
 // BODY_WIDTH pads in Tank.tsx), muzzle math and wire are untouched;
 // per-wheel spin divides track speed by each wheel's own radius.
 export const WHEEL_ZS = [-2 * WHEEL_PITCH, -WHEEL_PITCH, 0, WHEEL_PITCH, 2 * WHEEL_PITCH];
-export const WHEEL_CORNER_RADIUS_FACTOR = 1.55; // #29953751: restored into the human 1.4-1.7x band via middles r0.21 (corner r0.3255, loop geometry ~preserved; QA @aab7d77: corners must read visibly taller). Was 1.35 (#29953747). Visual only.
+export const WHEEL_CORNER_RADIUS_FACTOR = 1.6; // #29953759 Lane 1 QA @9638425 BUG-QA-963-3: 1.55 step still unreadable at 100% spawn zoom (corner r0.3255 vs middle r0.21, Δr 0.1155u ≈ 11px) — 1.55->1.6 (corner r0.336, Δr 0.126u) + the human 1.4-1.7 band top half; corner gap 0.68-0.336-0.21=0.134u still >=0.12 pin; loop/TREAD derive. Was 1.55 (#29953751). // #29953751: restored into the human 1.4-1.7x band via middles r0.21 (corner r0.3255, loop geometry ~preserved; QA @aab7d77: corners must read visibly taller). Was 1.35 (#29953747). Visual only.
 export const WHEEL_CORNER_RADIUS = WHEEL_RADIUS * WHEEL_CORNER_RADIUS_FACTOR;
 // 0.22u (was 0.11): at overview zoom the loop must read as a continuous
 // charcoal BAND first (human directive 2026-12-15) — 0.11u rendered as
@@ -1659,7 +1659,7 @@ export const AMBIENT_LIGHT_INTENSITY = 0.12; // flat floor only (#29953696: hemi
  *  SceneSetup wires `<hemisphereLight args={[SKY, GROUND, INTENSITY]} />`. */
 export const HEMISPHERE_SKY_COLOR = '#ffffff';
 export const HEMISPHERE_GROUND_COLOR = '#dfe6ee';
-export const HEMISPHERE_LIGHT_INTENSITY = 0.24; // #29953757 Lane 1 QA @755e6ec BUG-QA-755-1: 0.30->0.24 — less fill => deeper, more visible cast shadows approaching the ref studio read (total fill 0.36 still sun-modelled, flanks lift retained). Was 0.30 (#29953738 flank lift from 0.22 #29953696).
+export const HEMISPHERE_LIGHT_INTENSITY = 0.2; // #29953759 Lane 1 QA @9638425 BUG-QA-963-3: cast shadows still lighter than the ref studio read at 0.24 — 0.24->0.20 (total fill 0.32, sun 1.6 unchanged) deepens floor shadows a further ~10%; tops stay <250 (lum pins). Was 0.24 (#29953757). // #29953757 Lane 1 QA @755e6ec BUG-QA-755-1: 0.30->0.24 — less fill => deeper, more visible cast shadows approaching the ref studio read (total fill 0.36 still sun-modelled, flanks lift retained). Was 0.30 (#29953738 flank lift from 0.22 #29953696).
 /** Sun shadow-map resolution. #29953719 Lane 1 (TOP MISSION B re-measure
  *  at HEAD b5b6983, hyrulecastle RTX 2060): quiet-slot fps-probe idle +
  *  driving now sit at median 16.7ms / p95 16.8ms desktop AND mobile —

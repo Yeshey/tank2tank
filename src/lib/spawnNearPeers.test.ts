@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { getChunkWalls, getChunksAround } from './maze';
 import {
-  DEFAULT_SPAWN, SPAWN_RING_MAX_LIVE, SPAWN_RING_RADII, clampToRingEnvelope, pickSpawnAnchor, pointInsideWall, spawnNearClosestPeer, spawnRingCandidates,
+  DEFAULT_SPAWN, SPAWN_RING_MAX_LIVE, SPAWN_RING_RADII, clampToRingEnvelope, pickSpawnAnchor, pointInsideWall, shouldPlaceNearAnchor, spawnNearClosestPeer, spawnRingCandidates,
   type SpawnAnchorCandidate,
 } from './spawnNearPeers';
 
@@ -61,7 +61,7 @@ describe('pickSpawnAnchor (#29953763 spawn-near-closest)', () => {
 describe('spawnNearClosestPeer ring legality', () => {
   it('solo ⇒ default spawn (0,0), fallback, no anchor', () => {
     const r = spawnNearClosestPeer({ candidates: [], selfPeerId: SELF, others: [], walls: [] });
-    expect(r).toEqual({ x: DEFAULT_SPAWN.x, z: DEFAULT_SPAWN.z, anchorPeerId: null, anchorRttMs: null, radius: null, fallback: true });
+    expect(r).toEqual({ x: DEFAULT_SPAWN.x, z: DEFAULT_SPAWN.z, anchorPeerId: null, anchorRttMs: null, radius: null, fallback: true, anchorPose: null });
     expect(DEFAULT_SPAWN).toEqual({ x: 0, z: 0 });
   });
   it('open ground: first seeded candidate at the nearest radius wins, deterministically', () => {
@@ -168,6 +168,32 @@ describe('ring envelope (BUG-QA-9E8-1): radii + final clamp keep live dist insid
     const d = Math.hypot(r.x - 100, r.z - 100);
     expect(d).toBeLessThanOrEqual(SPAWN_RING_MAX_LIVE + 1e-9);
     expect(d).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe('one-mover gate + placement anchor (BUG-QA-963-1, QA @9638425)', () => {
+  it('anchorPose records the placement-time anchor (null on fallback)', () => {
+    const ok = spawnNearClosestPeer({ candidates: [cand(A, 20, 100, 100)], selfPeerId: SELF, others: [{ x: 100, z: 100 }], walls: [] });
+    expect(ok.anchorPose).toEqual({ x: 100, z: 100 });
+    const d = Math.hypot(ok.x - ok.anchorPose!.x, ok.z - ok.anchorPose!.z);
+    expect(d).toBeGreaterThanOrEqual(5);
+    expect(d).toBeLessThanOrEqual(Math.max(...SPAWN_RING_RADII) + 1e-9);
+    const fb = spawnNearClosestPeer({ candidates: [], selfPeerId: SELF, others: [], walls: [] });
+    expect(fb.anchorPose).toBeNull();
+  });
+  it('shouldPlaceNearAnchor: only the higher-seq (newcomer) peer moves', () => {
+    expect(shouldPlaceNearAnchor(500, 120)).toBe(true);
+    expect(shouldPlaceNearAnchor(120, 500)).toBe(false); // veteran stands
+    expect(shouldPlaceNearAnchor(120, 120)).toBe(false); // tie: nobody teleports
+    expect(shouldPlaceNearAnchor(0, 0)).toBe(false);
+    expect(shouldPlaceNearAnchor(5, 0)).toBe(true);
+  });
+  it('shouldPlaceNearAnchor: junk seqs fail closed (stay put)', () => {
+    expect(shouldPlaceNearAnchor(Number.NaN, 5)).toBe(false);
+    expect(shouldPlaceNearAnchor(5, Number.NaN)).toBe(false);
+    expect(shouldPlaceNearAnchor(Infinity, 5)).toBe(false);
+    expect(shouldPlaceNearAnchor(-1, -5)).toBe(false);
+    expect(shouldPlaceNearAnchor(5, -1)).toBe(false);
   });
 });
 

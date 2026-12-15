@@ -15,7 +15,13 @@ export interface RemoteTank {
   alive: boolean;
 }
 
-export const REMOTE_TIMEOUT_MS = 6000;
+export const REMOTE_TIMEOUT_MS = 20000; // BUG-QA-963-2 (QA @9638425 cross-host): 6s pruned a
+// still-connected peer once its direct webrtc conn closed and the
+// mesh-publish leg (floodPublish:false) starved state ticks past 6s —
+// the sky leg LOST a roster entry castle kept via circuit-relay.
+// 20s spans several gossipsub heartbeat/graft cycles on the healthy
+// relay leg; a genuinely gone peer vanishes <=20s later (was 6s) —
+// acceptable for fairness (its tank freezes meanwhile anyway).
 
 export class RemoteWorld {
   private tanks = new Map<string, RemoteTank>();

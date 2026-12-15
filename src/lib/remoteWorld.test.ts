@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { RemoteWorld } from './remoteWorld';
+import { REMOTE_TIMEOUT_MS, RemoteWorld } from './remoteWorld';
 import type { StateMessage } from './protocol';
 
 const state = (over: Partial<StateMessage>): StateMessage => ({
@@ -58,6 +58,20 @@ describe('RemoteWorld', () => {
     expect(gone).toEqual(['old']);
     expect(w.size).toBe(1);
     expect(w.get('fresh')).toBeDefined();
+  });
+
+  it('BUG-QA-963-2: default prune timeout is 20s (mesh-publish starvation tolerance)', () => {
+    // QA @9638425 cross-host: the 6s default pruned a still-connected
+    // peer after its direct conn closed and mesh state ticks starved
+    // past 6s on the slower leg. 20s spans several heartbeat cycles.
+    expect(REMOTE_TIMEOUT_MS).toBe(20000);
+    let now = 0;
+    const w = new RemoteWorld(() => now);
+    w.applyState(state({ peerId: 'peer-a', seq: 1, t: 0 }));
+    now = 15000; // past the old 6s, well inside 20s: kept
+    expect(w.prune()).toEqual([]);
+    now = 20001;
+    expect(w.prune()).toEqual(['peer-a']);
   });
 
   it('BUG-11: bare + CID/base32 spellings of one peer are ONE tank (no ghost dup)', () => {

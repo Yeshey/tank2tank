@@ -2821,7 +2821,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // middles shrink to r0.20 inside the loop; corner wheels grow to
     // 1.6x and fill the stadium corners. All loop dims derive.
     expect(WHEEL_RADIUS).toBe(0.21); // #29953751 middles r0.21 (0.42u = 39% of loop) — corner step restored (was r0.24 equal-disc read, QA @aab7d77)
-    expect(WHEEL_CORNER_RADIUS_FACTOR).toBe(1.55); // #29953751 human 1.4-1.7 band restored (was 1.35 #29953747)
+    expect(WHEEL_CORNER_RADIUS_FACTOR).toBe(1.6); // #29953759 QA @9638425 BUG-QA-963-3: 1.55 step unreadable at 100% zoom (was 1.55 #29953751, 1.35 #29953747)
     expect(WHEEL_CORNER_RADIUS).toBeCloseTo(WHEEL_RADIUS * WHEEL_CORNER_RADIUS_FACTOR, 12);
     expect(WHEEL_RADIUS * 2).toBeLessThan(TREAD_HEIGHT); // middle disc < loop height
     expect(WHEEL_SPIN_PER_SPEED).toBeCloseTo(1 / WHEEL_RADIUS, 12); // spin derives
@@ -4168,8 +4168,8 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     // Hemisphere palette/intensity pinned; total fill stays bounded.
     expect(HEMISPHERE_SKY_COLOR).toBe('#ffffff');
     expect(HEMISPHERE_GROUND_COLOR).toBe('#dfe6ee');
-    expect(HEMISPHERE_LIGHT_INTENSITY).toBe(0.24); // #29953757 QA @755e6ec BUG-QA-755-1 shadow-strength fill cut (was 0.30 #29953738)
-    expect(HEMISPHERE_LIGHT_INTENSITY + AMBIENT_LIGHT_INTENSITY).toBeLessThanOrEqual(0.45); // #29953757: 0.36 total fill, sun-modelled, shadows deepen
+    expect(HEMISPHERE_LIGHT_INTENSITY).toBe(0.2); // #29953759 QA @9638425 BUG-QA-963-3: shadows still light at 0.24 (was 0.24 #29953757, 0.30 #29953696)
+    expect(HEMISPHERE_LIGHT_INTENSITY + AMBIENT_LIGHT_INTENSITY).toBeLessThanOrEqual(0.45); // #29953759: 0.32 total fill, sun-modelled, shadows deepen
     // Wiring: Canvas keeps the default PCFSoft kernel (shadows prop,
     // never 'percentage' — the streaking PCF cut) and SceneSetup
     // renders the hemisphere from the constants.
@@ -4476,6 +4476,14 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     // offline-chosen players must NOT be measured/placed (their
     // candidates are nobody), and retry must re-arm the leg.
     expect(gs).toContain("stage === 'offline'");
+    // BUG-QA-963-1 (QA @9638425): exactly ONE peer moves — the newcomer
+    // (higher state seq) places; the veteran stands. Both clients fire
+    // this effect, so without the gate each teleports onto a ring
+    // around the other's belief pose and the final distance escapes
+    // [5,11] on either bound (4.79 / 15.83). Pin the gate + its inputs.
+    expect(gs).toContain('shouldPlaceNearAnchor(seqRef.current, bestSelfSeq)');
+    expect(gs).toContain('if (!isMover) return; // veteran stands');
+    expect(gs).toContain('const anchorSeq = rt.buffer.latest?.seq ?? Number.NaN;');
     expect(gs).toContain('spawnNearPlacedRef.current = false');
     const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
     expect(tank).toContain('holdControls');

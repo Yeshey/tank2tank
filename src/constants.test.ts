@@ -2227,8 +2227,8 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(WALL_SMOOTHNESS).toBe(2);
     expect(HULL_METALNESS).toBe(0); // matte toy paint (#29953680)
     expect(HULL_ROUGHNESS).toBe(0.6);
-    expect(HULL_ENVMAP_INTENSITY).toBe(0.35); // RoomEnv IBL wash guard (#29953682)
-    expect(TURRET_ENVMAP_INTENSITY).toBe(0.35);
+    expect(HULL_ENVMAP_INTENSITY).toBe(0.12); // RoomEnv IBL wash guard (#29953682/#29953688: lit median (105,166,231) vs ref (63,135,205))
+    expect(TURRET_ENVMAP_INTENSITY).toBe(0.12);
     expect(TREAD_METALNESS).toBe(0.1);
     expect(TREAD_ROUGHNESS).toBe(0.9);
     expect(TREAD_EDGE_RADIUS).toBe(0.16);

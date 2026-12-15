@@ -1340,7 +1340,6 @@ export function installCryptoGetRandomValuesShim(): boolean {
       try { Object.defineProperty(g.crypto, 'getRandomValues', { value: fill, configurable: true, writable: true }); }
       catch { (g.crypto as { getRandomValues?: unknown }).getRandomValues = fill; }
     }
-    // eslint-disable-next-line no-console
     console.warn('[netClient] crypto.getRandomValues missing — emergency non-CSPRNG fallback installed (key material degraded on this engine only)');
     return cryptoGetRandomValuesAvailable();
   } catch { return false; }
@@ -1628,6 +1627,48 @@ export function installBitswapServedCounter(helia: unknown, stats: IpfsSeedStats
   return false;
 }
 
+/** #29953720: IndexedDB availability + open deadline for the Helia
+ *  stores. The old `startIpfsSeed` awaited `blockstore.open()` +
+ *  `datastore.open()` with NO deadline inside the memory-fallback
+ *  try — a hung/blocked IDB open (Safari private-mode quota, a
+ *  second tab holding an older DB version, a wedged IDB factory)
+ *  never rejects, so Helia NEVER mounted: no Bitswap handler, no
+ *  seeding walk, pill stuck at `IPFS idle` while gameplay ran fine
+ *  over :8453 WSS — the silent half-dead class (node online, IPFS
+ *  inert, zero console errors). The open now races a 5s deadline
+ *  and falls back to the SAME in-memory stores the catch path
+ *  already used (seed-for-session only); a late-landing IDB open
+ *  is closed again so it cannot leak a second live store. Native
+ *  fast path unchanged: a healthy IDB opens in ms and the timer
+ *  is cleared. */
+export const IDB_STORE_OPEN_DEADLINE_MS = 5_000;
+
+export function indexedDbAvailable(): boolean {
+  try {
+    return typeof indexedDB !== 'undefined';
+  } catch {
+    return false;
+  }
+}
+
+export async function withStoreOpenDeadline<T>(
+  open: Promise<T>,
+  deadlineMs: number = IDB_STORE_OPEN_DEADLINE_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      open,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`indexedDB store open timed out after ${deadlineMs}ms`)), deadlineMs);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /**
  * Create Helia (+ Bitswap + HTTP gateway broker) sharing an EXISTING,
  * already-started libp2p node — BUG-15 fix (QA @3d68165 suspect #1).
@@ -1678,17 +1719,35 @@ export async function startIpfsSeed(
   let blockstore: object;
   let datastore: object;
   try {
+    if (!indexedDbAvailable()) throw new Error('indexedDB unavailable on this engine');
     const [{ IDBBlockstore }, { IDBDatastore }] = await Promise.all([
       import('blockstore-idb'),
       import('datastore-idb'),
     ]);
     blockstore = new IDBBlockstore('tank2tank-blocks');
     datastore = new IDBDatastore('tank2tank-datastore');
-    await Promise.all([
+    const openPromise = Promise.all([
       (blockstore as { open(): Promise<void> }).open(),
       (datastore as { open(): Promise<void> }).open(),
     ]);
-  } catch {
+    try {
+      await withStoreOpenDeadline(openPromise);
+    } catch (openErr) {
+      // #29953720: close a late-landing open so the abandoned IDB
+      // stores cannot leak as a second live store behind the
+      // memory fallback below.
+      void openPromise
+        .then(async () => {
+          await Promise.allSettled([
+            (blockstore as { close?(): Promise<void> }).close?.() ?? Promise.resolve(),
+            (datastore as { close?(): Promise<void> }).close?.() ?? Promise.resolve(),
+          ]);
+        })
+        .catch(() => undefined);
+      throw openErr;
+    }
+  } catch (storeErr) {
+    console.warn('[ipfsSeed] persistent stores unavailable/slow — in-memory stores (session-only seeding):', storeErr);
     const [{ MemoryBlockstore }, { MemoryDatastore }] = await Promise.all([
       import('blockstore-core'),
       import('datastore-core'),

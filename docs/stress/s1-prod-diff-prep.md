@@ -63,9 +63,17 @@ behind Caddy TLS for WSS — 4102 deliberately has NO OCI ingress rule**.
 - **Primary path needs no CA at all:** WebTransport/WebRTC-Direct on
   udp/4101 use `/certhash/`-pinned self-signed certs (multiaddr carries
   the hashes; browsers accept via WebTransport API) — no DNS, no CA.
-- **WSS fallback via declarative NixOS Caddy** (skyloft already runs
-  `services.caddy` — see `openhands.nix`: internal-TLS vhost on :9443;
-  reuse the module, new vhost). Spec:
+- **WSS fallback via declarative NixOS Caddy** (module exists in this
+  flake — `openhands.nix` `services.caddy` internal-TLS :9443 vhost, but
+  **not enabled on skyloft today**: `nix eval …services.caddy.enable` =
+  `false`, no unit installed. Prod unit must set `enable = true`.)
+  **Version (verified 2026-12-15):** skyloft's flake evaluates
+  `pkgs.caddy.version = 2.11.7` (store latest 2.11.9, 2026-11-05; bump
+  opportunistically, not required). Caddy `v2.11.7`'s ACME issuer
+  supports `profile` + `disable_tlsalpn_challenge` (verified in
+  `modules/caddytls/acmeissuer.go@v2.11.7`); Let's Encrypt's
+  `shortlived` profile (6-day IP certs) is GA per LE docs/profiles.
+  Spec:
 
   ```nix
   # LOCKED DECISION (human, 2026-12-15 ~23:35 CET): Let's Encrypt
@@ -94,7 +102,27 @@ behind Caddy TLS for WSS — 4102 deliberately has NO OCI ingress rule**.
   ```
 
   Caddy terminates TLS on 443, proxies WS upgrades to the daemon's
-  loopback :4102; certs rotate automatically (~6 days). **Client check
+  loopback :4102; certs rotate automatically (~6 days).
+
+  **Empty-SNI / per-IP cert selection (browsers omit SNI on literal-IP
+  `wss://` URLs, RFC 6066):** Caddy selects the serving cert by SNI name
+  first, then falls back to the *default* certificate for the listen
+  address. With one vhost per literal IP as spec'd above
+  (`143.47.53.175` and the IPv6 literal as separate site blocks, each
+  with its own `shortlived` issuer block → per-IP cert), an empty-SNI
+  ClientHello arriving on :443 is served that address's site — i.e. the
+  cert whose SAN is the IP the client dialed, which is exactly what
+  browsers validate for `wss://<IP>/`. Belt-and-braces (do BOTH in prod):
+  (1) set the global `default_sni 143.47.53.175` so any empty-SNI hello
+  that matches no site still presents the IPv4 IP cert instead of
+  Caddy's internal placeholder; (2) keep the per-IP site blocks so
+  SNI-bearing and IP-literal connects each land on the right cert.
+  Verify post-deploy with `openssl s_client -connect 143.47.53.175:443
+  -noservername` (expect the LE shortlived IP cert, CN/SAN = the IP)
+  and the same against `[2603:…]:443` (IPv6 cert). NoClientAuth /
+  `on_demand` not needed; HTTP-01 on :80 must stay reachable for renewals.
+
+  **Client check
   (verified in installed sources 2026-12-15):** upstream
   `@libp2p/websockets` dial/listen filter admits
   `/ip4/<IP>/tcp/443/tls/ws` and `/ip6/<IP>/tcp/443/tls/ws` natively

@@ -20,7 +20,7 @@
 
 import { createLibp2p } from 'libp2p';
 import { FaultTolerance } from '@libp2p/interface';
-import { abortSignalTimeoutAvailable, announceToBitswapPeers, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedWithRetries, startIpfsSeed, timeoutSignal, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalTimeoutAvailable, announceToBitswapPeers, installAbortSignalTimeoutShim, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedWithRetries, startIpfsSeed, timeoutSignal, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
 import type { Libp2p, Libp2pInit } from 'libp2p';
 import { webSockets } from '@libp2p/websockets';
 import { webRTC, webRTCDirect } from '@libp2p/webrtc';
@@ -221,26 +221,26 @@ let dynamicBootstrapCache: Promise<string[]> | null = null;
 // (defined there, re-exported here): Safari <16 has no AbortSignal.timeout
 // static — the discovery fetch, the bootstrap/upgrade dials and the
 // Bitswap walk all degrade to AbortController+timer via ONE builder.
-export { abortSignalTimeoutAvailable, timeoutSignal };
+export { abortSignalTimeoutAvailable, installAbortSignalTimeoutShim, timeoutSignal };
 
 export async function fetchDynamicBootstrap(timeoutMs = 2500): Promise<string[]> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return [];
   dynamicBootstrapCache ??= (async () => {
     try {
       const url = new URL('./bootstrap.json', window.location.href).toString();
-      // #29953690 (Safari-chain): AbortSignal.timeout is absent on
-      // Safari <16 — feature-detect and degrade to AbortController.
-      // (Fallback timers unref'd in timeoutSignal; the clearTimeout below
-      // still releases the discovery probe's timer on success.)
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const signal = abortSignalTimeoutAvailable()
-        ? AbortSignal.timeout(timeoutMs)
-        : (() => { const c = new AbortController(); timer = setTimeout(() => { c.abort(); }, timeoutMs); return c.signal; })();
+      // #29953693 (Safari-chain completion): route through the ONE
+      // shared builder like every other site (dials #29953692, walk
+      // in ipfsSeed) — this site kept its own inline ternary, so the
+      // raw static still appeared at a call site outside the
+      // feature-detect. `timeoutSignal` feature-detects internally
+      // (native static when present, AbortController+timer otherwise;
+      // fallback timers unref'd there).
+      const signal = timeoutSignal(timeoutMs);
       try {
         const res = await fetch(url, { signal });
         if (!res.ok) return [];
         return parseBootstrapJson(await res.json());
-      } finally { if (timer !== undefined) clearTimeout(timer); }
+      } catch { return []; }
     } catch { return []; }
   })();
   return dynamicBootstrapCache;
@@ -1840,6 +1840,16 @@ export function createNetClient(
       // to a dial-only node (no listens) instead of stranding the
       // player in the permanent error state (GameScene's catch).
       // One retry, only on that error class, only while not stopped.
+      // #29953693 (Safari-chain completion): upstream libp2p calls
+      // `AbortSignal.timeout(...)` internally (dial-queue, upgrader,
+      // connection-manager, circuit-relay discovery, autonat —
+      // installed-source verified). On a no-static browser (Safari
+      // <16) those throws die silently in async dial paths: node
+      // starts, never comes online, zero console errors (live-
+      // proven by the Safari<16-surface E2E). Install the missing
+      // static (capability shim, no-op where native) BEFORE
+      // createLibp2p so upstream internals ride the same builder.
+      installAbortSignalTimeoutShim();
       let dialOnlyStart = false;
       try {
         node = await createLibp2p(libp2pOptions);

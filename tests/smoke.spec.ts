@@ -417,8 +417,14 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     Math.abs(sunRig!.targetPosition[0]) > 3 || Math.abs(sunRig!.targetPosition[2]) > 3,
     `sun rig target still at spawn: ${JSON.stringify(sunRig)}`,
   ).toBe(true);
-  expect(sunRig!.lightPosition[0] - sunRig!.targetPosition[0]).toBe(12); // SUN_OFFSET.x (#29953659 reference sun)
-  expect(sunRig!.lightPosition[2] - sunRig!.targetPosition[2]).toBe(4); // SUN_OFFSET.z
+  // SUN_OFFSET (#29953677 Lane 1): reference high-left sun derived from the
+  // 45° camera — horizontal magnitude 12 opposite the screen-right/down
+  // shadow direction, i.e. x≈-11.88, z≈+1.70 (was hand-placed [12,20,4]).
+  const sunDx = sunRig!.lightPosition[0] - sunRig!.targetPosition[0];
+  const sunDz = sunRig!.lightPosition[2] - sunRig!.targetPosition[2];
+  expect(Math.hypot(sunDx, sunDz)).toBeCloseTo(12, 6);
+  expect(sunDx).toBeLessThan(-11); // sun LEFT of frame (reference)
+  expect(sunRig!.lightPosition[1]).toBe(24); // SUN_HEIGHT
 
   // Stale-key fail-safe (#29953591): a keyup lost to blur must not
   // leave the tank pinned at full throttle. Hold W, let it move off

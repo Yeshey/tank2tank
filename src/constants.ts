@@ -64,7 +64,7 @@ export const BODY_SMOOTHNESS = 4;
  *  — the wash is white specular/env light (metalness + hot ambient),
  *  so hex deepens to #0d5cb8 AND hull/turret metalness goes to 0 with
  *  roughness up (matte toy paint); the rig softens to match. */
-export const TANK_HULL_COLOR = '#0d5cb8';
+export const TANK_HULL_COLOR = '#0a4fa3'; // measured vs arena-view.jpg (#29953692 round: ours median (73,141,219) vs ref (58,131,204) — hex 0.87x on G/B, pin below)
 
 export const TURRET_RADIUS = 0.5;
 export const TURRET_HEIGHT = 0.55;
@@ -93,13 +93,20 @@ export const MUZZLE_RIM_COLOR = '#c8cfd8';
 export const MUZZLE_RIM_RADIUS_FACTOR = 1.38;
 export const MUZZLE_RIM_THICKNESS = 0.06;
 export const MUZZLE_RIM_SEGMENTS = 16;
-/** Short thick barrel (#29953673 Lane 1, TOP MISSION A): the reference
+/** Short thick PALALLEL barrel (#29953692 Lane 1): ref cannon is a
+ *  near-parallel charcoal tube, only slightly thicker at the rim —
+ *  the 1.25x end taper read as a flared rocket cone in crops. Radius
+ *  0.215->0.2, length 0.56->0.5, end factor 1.25->1.0 (BARREL_Z_OFFSET
+ *  derives). MUZZLE_RIM (1.38x = 0.276r) still clears the straight
+ *  0.2r tip by 0.076u — the pale lip frames the same bore. Visual
+ *  only — muzzle world pos moves with the mesh, shell spawn math separate.
+ *  Short thick barrel (#29953673 Lane 1, TOP MISSION A): the reference
  *  cannon is a stubby fat tube barely longer than the turret is deep;
  *  ours read as a long thin stick at overview zoom. Radius 0.16->0.19,
  *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
  *  muzzle world pos moves with the mesh, shell spawn math is separate. */
-export const BARREL_RADIUS = 0.215; // fatter stub (#29953680 reference remodel)
-export const BARREL_LENGTH = 0.56;
+export const BARREL_RADIUS = 0.2; // stub (#29953692: was 0.215 — fat tapered cone read as a rocket, not the ref parallel charcoal tube)
+export const BARREL_LENGTH = 0.5; // parallel stub (#29953692; was 0.56)
 export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box
 export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH);
 
@@ -181,7 +188,7 @@ export const WHEEL_BOLT_OFFSET = WHEEL_RADIUS * 0.68;
 // the local player (TankModel default TANK_HULL_COLOR only covers the
 // no-prop path) — the two must stay identical inside the family.
 // #29953673 Lane 1: #1e88e5 -> #0b6fd4 (see TANK_HULL_COLOR).
-export const PLAYER_COLORS = ['#0d5cb8', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3']; // [0] = TANK_HULL_COLOR (#29953680)
+export const PLAYER_COLORS = ['#0a4fa3', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3']; // [0] = TANK_HULL_COLOR (#29953680)
 
 // --- Combat ---
 export const MAX_HP = 100;
@@ -370,12 +377,12 @@ export const WHEEL_ROUGHNESS = 0.85; // matte toy finish matching tread paint
 export const WHEEL_HUB_SEGMENTS = 12;
 export const WHEEL_HUB_METALNESS = 0; // matte hub cap (#29953689, same wash-out as the disc)
 export const WHEEL_HUB_ROUGHNESS = 0.85;
-export const TURRET_EDGE_RADIUS = 0.24;
+export const TURRET_EDGE_RADIUS = 0.2; // slab radius under the dome (#29953692; was 0.24 — must stay <= half the 0.55 height)
 export const TURRET_SMOOTHNESS = 4;
 export const TURRET_METALNESS = 0; // matte toy paint (#29953680)
 export const TURRET_ROUGHNESS = 0.6;
 export const TURRET_ENVMAP_INTENSITY = 0.12; // dome catches most env (#29953682/#29953688)
-export const BARREL_END_RADIUS_FACTOR = 1.25;
+export const BARREL_END_RADIUS_FACTOR = 1.0; // parallel tube (#29953692; was 1.25 flared cone)
 export const BARREL_SEGMENTS = 16;
 export const BARREL_METALNESS = 0.3; // dark charcoal cannon, low sheen (#29953680)
 export const BARREL_ROUGHNESS = 0.45;
@@ -398,12 +405,18 @@ export const MUZZLE_BORE_INSET = 0.005;
  *  (radius ×TURRET_DOME_FACTOR, squashed to TURRET_DOME_SQUASH of its
  *  height) seated on the turret box — the reference's domed/cupola turret
  *  read instead of a flat slab. Pure size constants; TankModel consumes. */
-export const TURRET_DOME_FACTOR = 1.05; // hemisphere cap radius x TURRET_RADIUS (#29953680)
-export const TURRET_DOME_SQUASH = 0.78;
-export const TURRET_DOME_Y_OFFSET = 0.14; // dome centre above the turret box centre
+export const TURRET_DOME_FACTOR = 1.35; // hemisphere cap radius x TURRET_RADIUS (#29953692 dome-led turret; was 1.05 buried under the box)
+export const TURRET_DOME_SQUASH = 0.62; // low wide cupola (#29953692; was 0.78 tall egg)
+export const TURRET_DOME_Y_OFFSET = 0.16; // dome centre above the turret box centre (#29953692; rim tucks into the shrunk box)
 export const TURRET_DOME_THETA_FACTOR = 0.55; // sphere thetaLength x PI — just past the equator so the rim tucks into the turret box (#29953680)
-export const TURRET_WIDTH_FACTOR = 1.95;
-export const TURRET_DEPTH_FACTOR = 2.3;
+export const TURRET_WIDTH_FACTOR = 1.6; // box subordinate to the dome (#29953692; was 1.95 slab)
+/** Dome-led turret box (#29953692): the reference turret is a smooth
+ *  blue cupola with a flat-ish base slab peeking below it — ours read
+ *  as a rounded rectangular BOX with a small egg on top (crops). Shrink
+ *  the box to a base slab (1.6 x 1.9 x TURRET_HEIGHT) under a 1.35x
+ *  dome squashed to 0.62, so the silhouette is dome-first. TURRET_HEIGHT
+ *  itself is unchanged (collider/framing math), visual-only. */
+export const TURRET_DEPTH_FACTOR = 1.9; // was 2.3 (#29953692)
 /** Turret dome squat (#29953659 Lane 1): the reference turret reads as a
  *  low wide dome, not a tall box — presentation scale applied to a
  *  dedicated inner group in TankModel (the physics-sized outer turret
@@ -1852,7 +1865,7 @@ export const MINIMAP_VIEW_RANGE_RADIUS = 55; // Radar range in world units
 // #c9ced6 on a white disc washed out). Wall grey now sits well below the
 // white background (pinned by unit test) so the maze reads on the radar;
 // background keeps the near-white disc look the hardcoded fill already had.
-export const MINIMAP_PLAYER_DOT_COLOR = '#0d5cb8'; // = PLAYER_COLORS[0] / TANK_HULL_COLOR family (#29953680)
+export const MINIMAP_PLAYER_DOT_COLOR = '#0a4fa3'; // = PLAYER_COLORS[0] / TANK_HULL_COLOR family (#29953680; deepened #29953692)
 export const MINIMAP_PLAYER_DOT_SIZE_PX = 10; // centre-dot diameter (radius 5, as before)
 export const MINIMAP_WALL_DOT_COLOR = '#788597'; // mid grey walls on the white radar disc
 export const MINIMAP_WALL_DOT_MIN_SIZE_PX = 3;

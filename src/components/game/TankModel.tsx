@@ -124,13 +124,14 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             on fire springs back with overshoot). Origin at the turret
             centre so the barrel pivots where it leaves the turret. */}
        <group ref={barrelRef}>
-        <mesh geometry={geos.turret} material={mats.turret} castShadow receiveShadow />
-        {/* Domed cupola (#29953670/#29953680 Lane 1, reference remodel):
-            a hemisphere cap sitting on the turret box so the turret reads
-            domed like arena-view.jpg instead of a flat slab. Squash Y only
-            on the mesh — geometry/material stay pooled, aim/muzzle math
-            (outer barrel group) untouched. */}
+        {/* Domed cupola FIRST (#29953692 Lane 1): the reference turret is
+            a smooth wide dome on a low base slab — dome radius 1.35x now
+            dominates the shrunk 1.6x1.9 box (was 1.05x on a 1.95x2.3 slab,
+            reading as an egg on a box in crops). Squash Y only on the
+            mesh — geometry/material stay pooled, aim/muzzle math (outer
+            barrel group) untouched. */}
         <mesh geometry={geos.dome} material={mats.turret} castShadow receiveShadow position={[0, TURRET_DOME_Y_OFFSET, 0]} scale={[1, TURRET_DOME_SQUASH, 1]} />
+        <mesh geometry={geos.turret} material={mats.turret} castShadow receiveShadow />
         <mesh geometry={geos.barrel} material={mats.barrel} castShadow position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]} />
         {/* hollow muzzle: pale rim lip + inset black bore (#29953686) */}
         <mesh geometry={geos.rim} material={mats.rim}

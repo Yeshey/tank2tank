@@ -135,8 +135,18 @@ export const Tank = forwardRef<TankRef, TankProps>(
       // the body to the spawn point — the two writes agree on respawn,
       // and while dead respawn's teleport is then overridden next frame
       // until the fighters-state flip lands the same tick).
-      if (dead && !parkedRef.current) {
-        parkedRef.current = true;
+      if (dead) {
+        // ALWAYS re-assert the park while dead (QA BUG-QA90-1): the
+        // park used to run once (parkedRef latch), so GameScene.respawn's
+        // teleport+rotation writes — which land BEFORE the alive state
+        // commits — raced this leg: under load the respawn rotation was
+        // written to the parked body, then a late park frame un-parked
+        // with this leg's heading... except when a SECOND respawn tick
+        // (200ms poll, fightersRef already alive) re-wrote position only
+        // and the heading read as the pre-death yaw ±π. Re-asserting
+        // every dead frame makes the un-park leg below the single
+        // authoritative heading write after any respawn.
+        if (!parkedRef.current) parkedRef.current = true;
         rb.setTranslation({ x: 0, y: DEAD_TANK_PARK_Y, z: 0 }, true);
         rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
         rb.setAngvel({ x: 0, y: 0, z: 0 }, true);

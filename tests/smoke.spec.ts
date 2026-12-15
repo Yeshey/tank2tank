@@ -666,6 +666,10 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   // class: Rapier torque→yaw is convention-dependent).
   const poseRespawn = await readPose();
   expect(poseRespawn, 'player pose missing at respawn (heading leg)').not.toBeNull();
+  // QA BUG-QA90-2 (P3 evidence hygiene): capture the respawn frame BEFORE
+  // the heading assert so a failure here leaves visual evidence instead
+  // of losing latest.png (only written at the very end of this spec).
+  await page.screenshot({ path: 'docs/screenshots/latest.png' }).catch(() => {});
   const headingErr = Math.atan2(Math.sin(poseRespawn!.hullYaw - Math.PI / 2), Math.cos(poseRespawn!.hullYaw - Math.PI / 2));
   expect(
     Math.abs(headingErr),

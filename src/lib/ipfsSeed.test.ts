@@ -40,6 +40,7 @@ function fakeHelia(opts: {
   tree: Map<string, FakeEntry[]>;
   catCids?: Set<string>;
   pinError?: Error;
+  pinHang?: boolean;
 }) {
   const announced: string[] = [];
   const catCalls: string[] = [];
@@ -52,6 +53,7 @@ function fakeHelia(opts: {
     blockBrokers: [broker],
     pins: {
       add: async function* () {
+        if (opts.pinHang) await new Promise(() => { /* never settles: wedged pin walker */ });
         if (opts.pinError) throw opts.pinError;
         yield 'pinned';
       },
@@ -314,7 +316,7 @@ describe('seedCurrentPage (BUG-2)', () => {
     const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
     expect(seed).toContain('withSeedLegDeadline(() => Promise.all([');
     expect(seed).toContain('opts.importDeadlineMs ?? SEED_LEG_DEADLINE_MS');
-    expect(seed).toContain('await withSeedLegDeadline(() => pinDrain, 20_000);');
+    expect(seed).toContain('await withSeedLegDeadline(() => pinDrain, opts.pinDeadlineMs ?? 20_000);');
     expect(seed).not.toContain("new Promise<never>((_, rej) => setTimeout(() => rej(new Error('pin timeout')), 20_000))");
   });
   // #29953736 (Safari<16.4 fallback residual): the pure-blockstore walk's
@@ -519,8 +521,48 @@ describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswa
     const announceIdx = seed.indexOf('await announceToBitswapPeers(h, walked);');
     expect(dropIdx).toBeGreaterThan(-1);
     expect(announceIdx).toBeGreaterThan(dropIdx);
-    // the pin-drain + announce timers are the only remaining bare setTimeout races without a finally-clear in this file's announce/pin legs
-    expect(seed).toContain('await withSeedLegDeadline(() => pinDrain, 20_000);');
+    // the pin-drain via withSeedLegDeadline clears its timer on settle (#29953730)
+    expect(seed).toContain('await withSeedLegDeadline(() => pinDrain, opts.pinDeadlineMs ?? 20_000);');
+  });
+
+  // Lane-0 #29953755: the pin drain (20s race) sat BEFORE the HTTP-
+  // broker drop, so a hung pin walker delayed the gateway drop by its
+  // full budget — the #29953754 announce class one leg further up the
+  // tail. Now the drop lands before pin AND announce; pin budget is
+  // overridable (`pinDeadlineMs`) so tests never wait out 20s.
+  it('seedCurrentPage drops the HTTP broker BEFORE a hanging pin drain (#29953755)', async () => {
+    const root = cid(85); const file = cid(86);
+    const http = { name: 'http', retrieve: vi.fn(async () => undefined) };
+    const { helia, announced } = fakeHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: file }]]]),
+      catCids: new Set([file.toString()]),
+      pinHang: true,
+    });
+    (helia as { blockBrokers: unknown[] }).blockBrokers.push(http);
+    const stats = freshStats();
+    const t0 = Date.now();
+    await seedCurrentPage(helia, stats, root.toString(), { pinDeadlineMs: 60 });
+    // pre-fix: the 20s pin race (or the test's own budget) delayed the
+    // drop past this window — walk still resolves via the pin deadline.
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    const names = (helia as { blockBrokers: Array<{ name?: string }> }).blockBrokers.map((b) => b.name);
+    expect(names).toEqual(['bitswap']); // drop landed despite the hung pin
+    expect(stats.seeded).toBe(true); // pin failure/hang never blocks seeded
+    expect(announced).toContain(file.toString()); // announce still ran after the pin deadline
+  });
+
+  it('source guard: pin budget overridable + drop precedes pin drain and announce (#29953755)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
+    expect(seed).toContain('await withSeedLegDeadline(() => pinDrain, opts.pinDeadlineMs ?? 20_000);');
+    expect(seed).toContain('pinDeadlineMs?: number;');
+    expect(seed.match(/const dropped = dropHttpBlockBrokers\(h\);/g)?.length).toBe(1);
+    const dropIdx = seed.indexOf('const dropped = dropHttpBlockBrokers(h);');
+    const pinIdx = seed.indexOf('const pinGen = h.pins.add(root);');
+    const announceIdx = seed.indexOf('await announceToBitswapPeers(h, walked);');
+    expect(dropIdx).toBeGreaterThan(-1);
+    expect(pinIdx).toBeGreaterThan(dropIdx);
+    expect(announceIdx).toBeGreaterThan(pinIdx);
   });
 
   it('seedCurrentPage KEEPS the HTTP broker on a deadline-cut partial walk (QA @b425b33 nit)', async () => {

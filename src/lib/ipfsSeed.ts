@@ -2284,6 +2284,11 @@ export interface SeedWalkOptions {
    *  race below frees the slot at this budget \u2014 the same number
    *  the signal already promised. */
   perNodeDeadlineMs?: number;
+  /** #29953755: bound for the post-walk pin drain (default 20_000).
+   *  Now runs AFTER the HTTP-broker drop (see seedCurrentPage) and is
+   *  bookkeeping only — pin failure/hang never blocks `seeded`, the
+   *  drop, or the announce. */
+  pinDeadlineMs?: number;
 }
 
 const PER_NODE_TIMEOUT_MS = 30_000;
@@ -2626,6 +2631,24 @@ export async function seedCurrentPage(
     stats.walkIncomplete = incomplete || !landedSet.has(root.toString());
     console.info('[ipfsSeed] walk done, landed=', walked.length, 'incomplete=', stats.walkIncomplete);
 
+    // Lane-0 #29953755: drop the HTTP broker BEFORE the pin drain,
+    // extending #29953754's drop-before-announce one leg further up
+    // the tail. The pin drain is raced at 20s; a pin walker wedged
+    // refetching from the network (WT-less Safari class) delayed
+    // the gateway drop by that full budget — every concurrent
+    // retrieval in that window raced the same-origin gateway and
+    // won it, the exact BUG-2 serve-starvation the drop prevents.
+    // BUG-2 root cause #7 gate (see below): only a COMPLETED walk
+    // (walked>0, not walkIncomplete) drops — a deadline-cut partial
+    // walk still needs the gateway for its unlanded remainder.
+    // The splice is synchronous (ms); pinning is bookkeeping only
+    // (protects blocks from GC; serving needs blocks stored +
+    // announced, which the walk already did), so nothing is lost
+    // by racing it after the splice.
+    if (walked.length > 0 && !stats.walkIncomplete) {
+      const dropped = dropHttpBlockBrokers(h);
+      if (dropped > 0) console.info('[ipfsSeed] dropped HTTP block broker(s) post-walk:', dropped);
+    }
     // Pinning is bookkeeping only (protects blocks from GC; serving
     // needs the blocks stored + announced, which the walk already
     // did). The pin walker re-walks the DAG through the blockstore
@@ -2639,7 +2662,7 @@ export async function seedCurrentPage(
       // an already-settled race — harmless in browsers, but it kept
       // test/node processes alive and obscured the bound). Route
       // through withSeedLegDeadline (clears its timer) at 20s.
-      await withSeedLegDeadline(() => pinDrain, 20_000);
+      await withSeedLegDeadline(() => pinDrain, opts.pinDeadlineMs ?? 20_000);
     } catch (e) {
       const msg = e instanceof Error ? `${e.name} ${e.message}` : String(e);
       console.info('[ipfsSeed] pin failed (non-fatal):', msg.slice(0, 200));
@@ -2659,20 +2682,18 @@ export async function seedCurrentPage(
     // a deadline-cut partial walk (walkIncomplete) still needs the
     // gateway for the unlanded remainder, and dropping it early
     // would strand those blocks for the whole session (no re-add).
-    // Lane-0 #29953754: drop BEFORE the announce. The drop is a
-    // synchronous splice (ms); the announce is raced at 15s. Awaiting
-    // the announce first meant a broker whose announce ignores that
-    // race's resolution window (wedged Bitswap notify on WT-less
-    // Safari) delayed the gateway drop by the full announce budget —
-    // every concurrent retrieval in that window raced the same-origin
-    // gateway and won it, starving the BUG-2 Bitswap-serve path the
-    // drop exists to force. Announce is notify-to-current-peers only
-    // (already-connected peers also get it via per-connect re-announce),
-    // so racing it after the splice loses nothing.
-    if (walked.length > 0 && !stats.walkIncomplete) {
-      const dropped = dropHttpBlockBrokers(h);
-      if (dropped > 0) console.info('[ipfsSeed] dropped HTTP block broker(s) post-walk:', dropped);
-    }
+    // Lane-0 #29953754: drop BEFORE the announce (and, since
+    // #29953755, before the pin drain too). The drop is a
+    // synchronous splice (ms); the announce is raced at 15s and the
+    // pin drain at 20s. Awaiting either first meant a wedged leg
+    // (Bitswap notify / pin refetch on WT-less Safari) delayed the
+    // gateway drop by its full budget — every concurrent retrieval
+    // in that window raced the same-origin gateway and won it,
+    // starving the BUG-2 Bitswap-serve path the drop exists to
+    // force. Announce is notify-to-current-peers only
+    // (already-connected peers also get it via per-connect
+    // re-announce), and pinning is GC bookkeeping, so racing both
+    // after the splice loses nothing.
     if (walked.length > 0) await announceToBitswapPeers(h, walked);
   } catch (e) {
     // Seeding is best-effort (dev origin/offline): log at info level so

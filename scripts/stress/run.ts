@@ -207,7 +207,7 @@ async function main() {
 
   const perWorker = Math.max(1, Math.ceil(targetPeers / workers));
   // S2 (#29953770): per-peer measured counters (heard senders + bytes).
-  const peerStats: { heardPeers: number; bytesReceived: number; holdMs: number }[] = [];
+  const peerStats: { heardPeers: number; bytesReceived: number; holdMs: number; expectedNeighbours: number }[] = [];
   const failures = emptyFailures();
   const firstPeerSamples: number[] = [];
   let joinsCompleted = 0;
@@ -234,15 +234,21 @@ async function main() {
       seed: seed + w * 977,
       staggerMs,
       profile,
+      // S2 (#29953776): global peer indexing for the spatial world
+      // shape — each shard owns a contiguous global range so
+      // expectedNeighbours counts the WHOLE cohort, not just its own
+      // slice (a peer's neighbours live in other shards too).
+      totalPeers: targetPeers,
+      shardOffset: w * perWorker,
     };
-    // Shard = real child process via vite-node (a vitest transitive dep,
+    const cfgJson = JSON.stringify(cfg);
     // always installed; `tsx` is NOT in our lockfile — the #29953768
     // `npx tsx` runs worked only via npx cache). vite-node resolves the
     // same module graph the unit tests use.
     const child = spawn(nodeBin, ['node_modules/vite-node/dist/cli.mjs', 'scripts/stress/worker.ts'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true, // own process group so cleanup kills the whole shard tree
-      env: { ...process.env, STRESS_WORKER_JSON: JSON.stringify(cfg) },
+      env: { ...process.env, STRESS_WORKER_JSON: cfgJson },
     });
     children.add(child);
     // Shard stderr straight through (worker logs peer failures itself;
@@ -258,13 +264,13 @@ async function main() {
             const line = buf.slice(0, idx);
             buf = buf.slice(idx + 1);
             if (!line.trim()) continue;
-            let m: { type: string; firstPeerMs?: number | null; kind?: string; message?: string; lagP95Ms?: number; cpuPercent?: number; peer?: number; heardPeers?: number; bytesReceived?: number; holdMs?: number };
+            let m: { type: string; firstPeerMs?: number | null; kind?: string; message?: string; lagP95Ms?: number; cpuPercent?: number; peer?: number; heardPeers?: number; bytesReceived?: number; holdMs?: number; expectedNeighbours?: number };
             try { m = JSON.parse(line); } catch { continue; }
             if (m.type === 'peer-up') {
               joinsCompleted++;
               if (typeof m.firstPeerMs === 'number') firstPeerSamples.push(m.firstPeerMs);
             } else if (m.type === 'peer-stats') {
-              peerStats.push({ heardPeers: m.heardPeers ?? 0, bytesReceived: m.bytesReceived ?? 0, holdMs: m.holdMs ?? 0 });
+              peerStats.push({ heardPeers: m.heardPeers ?? 0, bytesReceived: m.bytesReceived ?? 0, holdMs: m.holdMs ?? 0, expectedNeighbours: m.expectedNeighbours ?? 0 });
             } else if (m.type === 'failure' && m.kind && m.kind in failures) {
               failures[m.kind as keyof typeof failures]++;
               if (m.message) console.error(`[s0-worker-failure] peer=${m.peer} kind=${m.kind}: ${m.message}`);
@@ -325,7 +331,14 @@ async function main() {
   const s2MeasuredKBs = peerStats.length > 0
     ? Math.round((peerStats.reduce((a, p) => a + (p.holdMs > 0 ? p.bytesReceived / (p.holdMs / 1000) / 1024 : 0), 0) / peerStats.length) * 10) / 10
     : null;
-  const s2Isolated = peerStats.filter((p) => p.heardPeers === 0).length;
+  // S2 (#29953776): isolated = heard ZERO senders DESPITE having seeded
+  // neighbours in its 3×3 shard neighbourhood. A peer in an empty-shard
+  // by construction (expectedNeighbours===0) hearing nobody is the
+  // honest solo case, not a partition — the s2-spatial300 run counted
+  // 181 such loners as partitions. Pubsub profile: expectedNeighbours
+  // is 0 for every peer, so pubsub isolation keeps counting heard==0
+  // (everyone shares tank2tank/v1 — zero-heard IS a partition there).
+  const s2Isolated = peerStats.filter((p) => p.heardPeers === 0 && (profile !== 'spatial' || p.expectedNeighbours > 0)).length;
   // #29953773: gate also requires EVERY targeted peer joined — p2p12-009
   // read PASS at 9/12 joins because peer-stats only covered survivors.
   const s2AllJoined = joinsCompleted >= targetPeers && peerStats.length >= targetPeers;

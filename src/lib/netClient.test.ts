@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -2411,6 +2411,34 @@ describe('S2 gossipsub commute (#29953770): GOSSIPSUB_OPTS + spatial sharding', 
     expect(src).toContain('clearInterval(spatialTimer)');
     // topicJoined stays the plain-topic subscribe verdict (join gate unchanged)
     expect(src).toContain('topicJoined: topicWired');
+  });
+
+  // Lane-0 #29953776 (S2 gate): GameScene wiring is behind a TWO-factor
+  // build-flag gate. Default (flags unset) ⇒ oracle undefined ⇒ plain
+  // topic. Returning to the pre-#29953776 GameScene (no oracle passed)
+  // must flip the GameScene wiring test RED.
+  it('spatialShardingEnabled: both flags required, malformed ⇒ off', () => {
+    const on = { VITE_SPATIAL_SHARDING: '1', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '1000' };
+    expect(spatialShardingEnabled(on)).toBe(true);
+    expect(spatialShardingEnabled({})).toBe(false);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1' })).toBe(false);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '1000' })).toBe(false);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: 'true', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '1000' })).toBe(false);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: 'abc' })).toBe(false);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '1.5' })).toBe(false);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '0' })).toBe(false);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '  ' })).toBe(false);
+    expect(spatialShardingEnabled(undefined as never)).toBe(false);
+    expect(spatialShardingEnabled(null as never)).toBe(false);
+  });
+
+  it('wiring: GameScene passes an oracle ONLY behind the two-factor gate', () => {
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('spatialShardingEnabled()');
+    expect(gs).toContain('spatialPosition: spatialPositionRef.current');
+    const arm = gs.indexOf('spatialPositionRef.current = spatialShardingEnabled()');
+    expect(arm).toBeGreaterThan(-1);
+    expect(gs.slice(arm, arm + 600)).toContain(': undefined');
   });
 });
 

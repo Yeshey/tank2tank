@@ -1,0 +1,71 @@
+// Lane-0 #29953776 (S2 gate): partition-aware isolation semantics.
+//
+// The spatial profile seeds peers over a 480x480u world (5x5 shards).
+// Most peers sit in singleton shards by construction — hearing zero
+// senders there is the honest solo case, NOT a partition. The parent
+// (scripts/stress/run.ts) counts isolated as
+// `heardPeers===0 && expectedNeighbours>0`; these pins drive the SAME
+// pure helpers the worker uses (spatialPosFor /
+// expectedSpatialNeighbours) against that rule so worker + parent
+// cannot drift, and pin the world shape the gate measured.
+import { describe, it, expect } from 'vitest';
+import { spatialPosFor, expectedSpatialNeighbours } from './worker';
+import { SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor } from '../../src/lib/netClient';
+
+const isolated = (heardPeers: number, expectedNeighbours: number, profile: string): boolean =>
+  heardPeers === 0 && (profile !== 'spatial' || expectedNeighbours > 0);
+
+describe('S2 spatial gate: expectedNeighbours world shape (#29953776)', () => {
+  it('spatialPosFor matches the 5x5x96 seeded world', () => {
+    expect(SPATIAL_SHARD_WORLD).toBe(96);
+    expect(spatialPosFor(0)).toEqual({ x: 48, z: 48 });
+    expect(spatialPosFor(1)).toEqual({ x: 144, z: 48 });
+    expect(spatialPosFor(5)).toEqual({ x: 48, z: 144 });
+    expect(spatialPosFor(24)).toEqual({ x: 432, z: 432 });
+    // index wraps z every 25 peers (5x5 world repeats)
+    expect(spatialPosFor(25)).toEqual(spatialPosFor(0));
+  });
+
+  it('same-shard peers expect each other; far shards expect nobody', () => {
+    // peer 25 lands in shard (0,0) — same as peer 0.
+    expect(expectedSpatialNeighbours(0, 26)).toBeGreaterThanOrEqual(1);
+    // peer 12 is shard (2,2) — diagonal-adjacent to (1,1) but not (0,0).
+    const p12 = spatialPosFor(12);
+    const nb12 = spatialTopicsFor(p12.x, p12.z);
+    expect(nb12).toContain(spatialTopicFor(144, 144)); // (1,1)
+    expect(nb12).not.toContain(spatialTopicFor(48, 48)); // (0,0)
+  });
+
+  it('degenerate totals expect nobody (honest solo)', () => {
+    expect(expectedSpatialNeighbours(0, 0)).toBe(0);
+    expect(expectedSpatialNeighbours(0, 1)).toBe(0);
+    expect(expectedSpatialNeighbours(0, -3)).toBe(0);
+    expect(expectedSpatialNeighbours(0, 2.5)).toBe(0);
+  });
+
+  it('isolation rule: solo-shard loners are NOT partitions; neighbours-but-deaf ARE', () => {
+    // spatial300 shape: peer in singleton shard, heard 0 -> not isolated
+    expect(isolated(0, 0, 'spatial')).toBe(false);
+    // spatial peer WITH seeded neighbours, heard 0 -> partitioned
+    expect(isolated(0, 5, 'spatial')).toBe(true);
+    // heard someone -> never isolated
+    expect(isolated(3, 5, 'spatial')).toBe(false);
+    // pubsub profile keeps the strict rule (shared topic: 0-heard IS a partition)
+    expect(isolated(0, 0, 'pubsub')).toBe(true);
+    expect(isolated(1, 0, 'pubsub')).toBe(false);
+  });
+
+  it('300-peer seeded world: most peers expect neighbours, corners fewest', () => {
+    let withNeighbours = 0;
+    let total = 0;
+    for (let i = 0; i < 300; i++) {
+      const n = expectedSpatialNeighbours(i, 300);
+      total += n;
+      if (n > 0) withNeighbours++;
+    }
+    // 300 peers over 25 distinct positions = 12/shard-position spread;
+    // every peer has same-position peers (i, i+25, ...) in its shard.
+    expect(withNeighbours).toBe(300);
+    expect(total).toBeGreaterThan(0);
+  });
+});

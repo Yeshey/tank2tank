@@ -45,7 +45,38 @@ interface WorkerCfg {
   seed: number;
   staggerMs?: number;
   profile?: 'pubsub' | 'reserve' | 'spatial';
+  // S2 (#29953776): total target peers across all shards (parent passes
+  // it so each shard can compute the seeded spatial world shape and
+  // therefore WHICH peers are its expected neighbours).
+  totalPeers?: number;
+  shardOffset?: number;
 }
+
+/**
+ * S2 (#29953776) spatial world shape: deterministic spread over a
+ * 480x480u world (5x5 shards at 96u) keyed by GLOBAL peer index —
+ * the SAME function the position assignment uses below. A peer's
+ * expected neighbourhood = other peers whose shard ∈ 3×3 around its
+ * own. Empty ⇒ honestly alone ⇒ hearing 0 senders is NOT a partition.
+ * Pure + exported for unit pins (tests/stress-gate.test.ts drives it
+ * against the parent's isolation rule so the two can't drift).
+ */
+export const spatialPosFor = (index: number): { x: number; z: number } => ({
+  x: (index % 5) * SPATIAL_SHARD_WORLD + 48,
+  z: (Math.floor(index / 5) % 5) * SPATIAL_SHARD_WORLD + 48,
+});
+
+export const expectedSpatialNeighbours = (index: number, totalPeers: number): number => {
+  if (!Number.isInteger(totalPeers) || totalPeers <= 1) return 0;
+  const mine = new Set(spatialTopicsFor(spatialPosFor(index).x, spatialPosFor(index).z));
+  let n = 0;
+  for (let j = 0; j < totalPeers; j++) {
+    if (j === index) continue;
+    const p = spatialPosFor(j);
+    if (mine.has(spatialTopicFor(p.x, p.z))) n++;
+  }
+  return n;
+};
 
 const cfg = JSON.parse(process.env.STRESS_WORKER_JSON ?? '{}') as WorkerCfg;
 const send = (m: unknown) => process.stdout.write(`${JSON.stringify(m)}\n`);
@@ -247,9 +278,16 @@ async function runPeer(index: number, rand: () => number) {
   // (5x5 shards at 96u) keyed by global peer index — neighbours overlap,
   // distant shards partition by design. Pubsub profile: everyone at
   // (0,0) on the plain topic (today's behaviour).
-  const pos = profile === 'spatial'
-    ? { x: (index % 5) * SPATIAL_SHARD_WORLD + 48, z: Math.floor(index / 5) % 5 * SPATIAL_SHARD_WORLD + 48 }
-    : { x: 0, z: 0 };
+  const pos = profile === 'spatial' ? spatialPosFor(index) : { x: 0, z: 0 };
+  // S2 (#29953776): expected in-neighbourhood publishers for THIS peer
+  // (0 for pubsub profile / solo shards — parent counts isolated only
+  // when this is > 0). Global index across shards: parent passes
+  // cfg.totalPeers + cfg.shardOffset (below) — default offset 0 keeps
+  // legacy single-shard runs backing out to index.
+  const globalIndex = index + (cfg.shardOffset ?? 0);
+  const expectedNeighbours = profile === 'spatial'
+    ? expectedSpatialNeighbours(globalIndex, cfg.totalPeers ?? cfg.peerCount)
+    : 0;
   const myTopics = profile === 'spatial' ? spatialTopicsFor(pos.x, pos.z) : ['tank2tank/v1'];
   let heardPeers = 0;
   let bytesReceived = 0;
@@ -272,6 +310,15 @@ async function runPeer(index: number, rand: () => number) {
     // mesh; the shape is pinned by the report.test.ts gate tests.)
     const ps = node.services.pubsub as unknown as { addEventListener: (t: string, cb: (e: { detail: { data?: Uint8Array; from?: { toString(): string }; topic?: string } }) => void) => void };
     const heard = new Set<string>();
+    // S2 (#29953776): partition-aware isolation. A spatial peer whose
+    // shard neighbourhood is EMPTY of publishers honestly heard 0
+    // senders on its own topics — so when the world is seeded, the
+    // spatial profile must pass the peer's expected NEIGHBOUR SET
+    // upstream (`peer-stats.expectedNeighbours`) and the parent must
+    // count `heard==0 && expectedNeighbours>0` as isolated. Counting
+    // empty-shard loners as partitions was the false-isolation bug in
+    // s2-spatial300 (181/304 isolated on a world where most peers sit
+    // in singleton shards by construction).
     // S2 gate measurement (#29953773): ONLY gameplay topics count —
     // discovery-topic broadcasts (`_peer-discovery._p2p._pubsub`, emitted
     // by pubsubPeerDiscovery) are NOT gameplay senders. Counting them
@@ -331,7 +378,7 @@ async function runPeer(index: number, rand: () => number) {
   }
   // S2 measurement snapshot: distinct senders heard + payload bytes
   // received over the hold. Parent aggregates per-client KB/s + isolates.
-  send({ type: 'peer-stats', peer: index, heardPeers, bytesReceived, holdMs: cfg.holdMs });
+  send({ type: 'peer-stats', peer: index, heardPeers, bytesReceived, holdMs: cfg.holdMs, expectedNeighbours });
   await node.stop().catch(() => undefined);
 }
 

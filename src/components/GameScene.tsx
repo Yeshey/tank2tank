@@ -18,7 +18,7 @@ import { JoiningOverlay } from './ui/JoiningOverlay';
 import { SandboxPen, sandboxWallBoxes } from './game/SandboxPen';
 import { touchInput, invalidateTouchInputEpoch } from '../helpers/touchInput';
 import { useTouchLayout } from '../hooks/useTouchLayout';
-import { createNetClient, type NetStatus } from '../lib/netClient';
+import { createNetClient, spatialShardingEnabled, type NetStatus } from '../lib/netClient';
 import { RemoteWorld } from '../lib/remoteWorld';
 import { spawnNearClosestPeer, type SpawnNearResult } from '../lib/spawnNearPeers';
 import { canonicalPeerId } from '../lib/peerId';
@@ -356,7 +356,24 @@ export function GameScene({ playerName }: GameSceneProps) {
     setJoinEpoch((e) => e + 1);
     setNetStatus({ state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 });
   }, []);
-  const netRef = useRef<ReturnType<typeof createNetClient> | null>(null);
+    const netRef = useRef<ReturnType<typeof createNetClient> | null>(null);
+  // Lane-0 #29953776 (S2 gate): spatial-sharding oracle, wired ONLY
+  // when BOTH build flags opt in (see netClient.spatialShardingEnabled).
+  // Default off ⇒ NO oracle ⇒ plain single-topic path, byte-identical
+  // to today. When on, netClient routes `state` to its 96u shard topic
+  // and resubscribes the 3×3 neighbourhood from this oracle (cheap;
+  // never throws — a throw falls back to the plain topic per tick).
+  // The oracle reads the SAME group world position the 12 Hz publish
+  // tick uses, so shard + payload can never disagree.
+  const spatialPositionRef = useRef<(() => { x: number; z: number } | null) | undefined>(undefined);
+  spatialPositionRef.current = spatialShardingEnabled()
+    ? () => {
+        const tank = tankRef.current;
+        if (!tank?.group) return null;
+        tank.group.getWorldPosition(_mp);
+        return { x: _mp.x, z: _mp.z };
+      }
+    : undefined;
   const seqRef = useRef(1);
   const localPeerIdRef = useRef('');
   const rosterKeyRef = useRef('');
@@ -649,7 +666,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   // (joinEpoch: Retry button restarts the client; unmount cancels)
   useEffect(() => {
     void joinEpoch;
-    const client = createNetClient(handleRemoteMessage, {});
+    const client = createNetClient(handleRemoteMessage, { spatialPosition: spatialPositionRef.current });
     netRef.current = client;
     const off = client.onStatus((s) => {
       setNetStatus(s);

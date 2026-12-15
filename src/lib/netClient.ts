@@ -118,6 +118,29 @@ export const GOSSIPSUB_OPTS = {
  *  the same `(shardX, shardZ)` from world coords. */
 export const SPATIAL_SHARD_WORLD = 96;
 
+/**
+ * Lane-0 #29953776 (S2 gate): GameScene spatial-sharding enable.
+ * The pure parsers below are the wiring gate: `spatialShardingEnabled`
+ * is true ONLY when BOTH `VITE_SPATIAL_SHARDING=1` AND
+ * `VITE_SPATIAL_SHARDING_PUBLISHER_COUNT=<int>=true-pool>` parse in
+ * the client's favour — an explicit publisher-count opt-in is
+ * required so a stray build flag never shards a small room (the
+ * 3×3 neighbourhood design needs a real pool to partition against).
+ * Default (flags unset/malformed) = false ⇒ GameScene passes NO
+ * `spatialPosition` oracle ⇒ plain single-topic behaviour,
+ * byte-identical to pre-S2. Flip both build vars only after the
+ * 1000-client S2 gate + QA pass.
+ */
+export const spatialShardingEnabled = (env: Readonly<Record<string, string | undefined>> = import.meta.env as Readonly<Record<string, string | undefined>>): boolean => {
+  try {
+    const flag = env.VITE_SPATIAL_SHARDING;
+    const pool = env.VITE_SPATIAL_SHARDING_PUBLISHER_COUNT;
+    return flag === '1' && pool !== undefined && Number.isInteger(Number(pool)) && Number(pool) >= 1;
+  } catch {
+    return false;
+  }
+};
+
 /** The plain (non-sharded) game topic carrying EVENT kinds always. */
 export const spatialTopicFor = (x: number, z: number, shardWorld: number = SPATIAL_SHARD_WORLD): string => {
   const w = Number.isFinite(shardWorld) && shardWorld > 0 ? shardWorld : SPATIAL_SHARD_WORLD;

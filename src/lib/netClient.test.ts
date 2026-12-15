@@ -5,6 +5,7 @@ import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
 import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
+import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
@@ -1397,7 +1398,12 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     expect(body).toContain('await withNodeStopDeadline(() => Promise.resolve(node!.stop()));');
     // Anchor on the EXECUTABLE statements (the comment above them
     // also mentions both — first-mention games would be brittle).
-    expect(body.indexOf('await ipfsHandleRef.current.stop()')).toBeLessThan(body.indexOf('await withNodeStopDeadline'));
+    // #29953742: the Helia leg is stopped through withHeliaStopDeadline
+    // at this call site (a handle whose own stop() never settles must
+    // not strand the finally's node stop) — pin the bounded shape.
+    expect(body).toContain('await withHeliaStopDeadline(() => Promise.resolve(handle.stop()));');
+    expect(body.indexOf('await withHeliaStopDeadline(() => Promise.resolve(handle.stop()));')).toBeLessThan(body.indexOf('await withNodeStopDeadline'));
+    expect(body).not.toContain('await ipfsHandleRef.current.stop().catch(() => undefined);');
     expect(body).toContain('} finally {');
     expect(body).not.toContain('} else {\n          await Promise.resolve(node.stop()).catch(() => undefined);');
     expect(body).not.toContain('await Promise.resolve(node.stop()).catch(() => undefined);');
@@ -1420,6 +1426,28 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src).toContain('libp2p node stop timed out after');
     expect(src).toContain('await withNodeStopDeadline(() => Promise.resolve(node!.stop()));');
+  });
+
+  // #29953742: the Helia-handle stop leg in netClient.stop() is raced
+  // with the Helia deadline AT THE CALL SITE — the handle's own stop()
+  // wrapping (#29953727) does not bound a handle whose stop() itself
+  // never settles, and that await sat BEFORE the finally's node stop
+  // (ghost peer behind every remount). Bounded here: fast settle passes
+  // through, reject/throw resolve, hung handle resolves at deadline.
+  it('#29953742: Helia handle stop bounded at netClient call site (never strands node stop)', async () => {
+    const { withHeliaStopDeadline: race } = await import('./ipfsSeed');
+    await expect(race(async () => undefined, 1000)).resolves.toBeUndefined();
+    await expect(race(async () => { throw new Error('handle wedged'); }, 1000)).resolves.toBeUndefined();
+    await expect(race(() => { throw new Error('sync boom'); }, 1000)).resolves.toBeUndefined();
+    const hung = () => new Promise<void>(() => undefined);
+    const t0 = Date.now();
+    await expect(race(hung, 40)).resolves.toBeUndefined();
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(HELIA_STOP_DEADLINE_MS).toBe(10_000);
+    expect(HELIA_STOP_DEADLINE_MS).toBeLessThan(NODE_STOP_DEADLINE_MS + 10_000);
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('await withHeliaStopDeadline(() => Promise.resolve(handle.stop()));');
+    expect(src).not.toContain('await ipfsHandleRef.current.stop().catch(() => undefined);');
   });
 
   // #29953729 (boot leg): createLibp2p raced against NODE_START_DEADLINE_MS —

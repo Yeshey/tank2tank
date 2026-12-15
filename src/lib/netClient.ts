@@ -20,7 +20,7 @@
 
 import { createLibp2p } from 'libp2p';
 import { FaultTolerance } from '@libp2p/interface';
-import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, aggregateErrorAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, installAggregateErrorShim, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, float16ArrayAvailable, installAbortSignalTimeoutShim, installArrayAtShim, installArrayCopyMethodsShim, installArrayFindLastShim, installArrayToSortedShim, installBroadcastChannelShim, installDomExceptionShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installSymbolDisposeShim, installUint8ArrayBase64HexShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, mountHeliaWithDeadline, seedWithRetries, startIpfsSeed, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, queueMicrotaskAvailable, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, aggregateErrorAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, installAggregateErrorShim, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, float16ArrayAvailable, installAbortSignalTimeoutShim, installArrayAtShim, installArrayCopyMethodsShim, installArrayFindLastShim, installArrayToSortedShim, installBroadcastChannelShim, installDomExceptionShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installSymbolDisposeShim, installUint8ArrayBase64HexShim, kickBitswapPeers, withHeliaStopDeadline, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, mountHeliaWithDeadline, seedWithRetries, startIpfsSeed, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, queueMicrotaskAvailable, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
 import type { Libp2p, Libp2pInit } from 'libp2p';
 import { webSockets } from '@libp2p/websockets';
 import { webRTC, webRTCDirect } from '@libp2p/webrtc';
@@ -2815,7 +2815,15 @@ export function createNetClient(
         // upstream (libp2p Node.stop() no-ops when not started).
         try {
           if (ipfsHandleRef.current) {
-            await ipfsHandleRef.current.stop().catch(() => undefined);
+            // #29953742: bound at THIS call site too — the handle's own
+            // stop() wraps helia.stop() (#29953727), but a handle whose
+            // stop() itself never settles (wedged broker teardown)
+            // stranded this await BEFORE the finally's node stop could
+            // run (ghost peer, React remounts pile up). Race it here so
+            // teardown proceeds to node.stop() regardless of handle
+            // shape; never throws (finally still runs).
+            const handle = ipfsHandleRef.current;
+            await withHeliaStopDeadline(() => Promise.resolve(handle.stop()));
             ipfsHandleRef.current = null;
           }
         } finally {

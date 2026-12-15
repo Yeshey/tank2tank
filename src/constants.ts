@@ -64,7 +64,7 @@ export const BODY_SMOOTHNESS = 4;
  *  — the wash is white specular/env light (metalness + hot ambient),
  *  so hex deepens to #0d5cb8 AND hull/turret metalness goes to 0 with
  *  roughness up (matte toy paint); the rig softens to match. */
-export const TANK_HULL_COLOR = '#0a4fa3'; // measured vs arena-view.jpg (#29953692 round: ours median (73,141,219) vs ref (58,131,204) — hex 0.87x on G/B, pin below)
+export const TANK_HULL_COLOR = '#084186'; // measured vs arena-view.jpg (#29953694 round: juice-idle crop median ours (96,160,228) vs ref (64,134,200) — hex ~0.82x, pin below; was #0a4fa3)
 
 export const TURRET_RADIUS = 0.5;
 export const TURRET_HEIGHT = 0.55;
@@ -106,7 +106,7 @@ export const MUZZLE_RIM_SEGMENTS = 16;
  *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
  *  muzzle world pos moves with the mesh, shell spawn math is separate. */
 export const BARREL_RADIUS = 0.2; // stub (#29953692: was 0.215 — fat tapered cone read as a rocket, not the ref parallel charcoal tube)
-export const BARREL_LENGTH = 0.5; // parallel stub (#29953692; was 0.56)
+export const BARREL_LENGTH = 0.62; // parallel stub, exposed run restored (#29953694: was 0.5 — side-by-side crops showed the 0.4u exposed stub buried in the dome, ref cannon protrudes ~1 turret-radius past the cupola face; BARREL_Z_OFFSET derives)
 export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box
 export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH);
 
@@ -188,7 +188,7 @@ export const WHEEL_BOLT_OFFSET = WHEEL_RADIUS * 0.68;
 // the local player (TankModel default TANK_HULL_COLOR only covers the
 // no-prop path) — the two must stay identical inside the family.
 // #29953673 Lane 1: #1e88e5 -> #0b6fd4 (see TANK_HULL_COLOR).
-export const PLAYER_COLORS = ['#0a4fa3', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3']; // [0] = TANK_HULL_COLOR (#29953680)
+export const PLAYER_COLORS = ['#084186', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3']; // [0] = TANK_HULL_COLOR (#29953680; deepened #29953694)
 
 // --- Combat ---
 export const MAX_HP = 100;
@@ -1865,7 +1865,7 @@ export const MINIMAP_VIEW_RANGE_RADIUS = 55; // Radar range in world units
 // #c9ced6 on a white disc washed out). Wall grey now sits well below the
 // white background (pinned by unit test) so the maze reads on the radar;
 // background keeps the near-white disc look the hardcoded fill already had.
-export const MINIMAP_PLAYER_DOT_COLOR = '#0a4fa3'; // = PLAYER_COLORS[0] / TANK_HULL_COLOR family (#29953680; deepened #29953692)
+export const MINIMAP_PLAYER_DOT_COLOR = '#084186'; // = PLAYER_COLORS[0] / TANK_HULL_COLOR family (#29953680; deepened #29953692/#29953694)
 export const MINIMAP_PLAYER_DOT_SIZE_PX = 10; // centre-dot diameter (radius 5, as before)
 export const MINIMAP_WALL_DOT_COLOR = '#788597'; // mid grey walls on the white radar disc
 export const MINIMAP_WALL_DOT_MIN_SIZE_PX = 3;

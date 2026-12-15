@@ -1773,7 +1773,7 @@ describe('radar palette wired + walls contrast on the white disc (QA P3 @002970d
   it('player dot + border are the near-black/blue accents, wired sizes positive', () => {
     expect(MINIMAP_PLAYER_DOT_SIZE_PX).toBe(10); // radius 5, as hardcoded before
     expect(MINIMAP_WALL_DOT_MIN_SIZE_PX).toBeGreaterThanOrEqual(2);
-    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#0a4fa3'); // #29953680 measured reference blue
+    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#084186'); // #29953680 measured reference blue
     expect(MINIMAP_BACKGROUND_COLOR).toContain('255,255,255');
     for (const c of [MINIMAP_BORDER_COLOR, MINIMAP_RING_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_DEAD_BLIP_COLOR]) {
       expect(c).toMatch(/^#|^rgba?\(/);
@@ -1895,14 +1895,14 @@ describe('desktop P2P pill anchor (QA P3 @ca83ceb: bottom-centre pills crowded)'
 
 describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
   it('TANK_HULL_COLOR is the saturated-blue literal Tank/TankModel/Hud shared', () => {
-    expect(TANK_HULL_COLOR).toBe('#0a4fa3'); // #29953680 measured reference blue
+    expect(TANK_HULL_COLOR).toBe('#084186'); // #29953680 measured reference blue
     // Drift guard (same class as the bootstrap.json mirror guards): the
     // three consumers read the constant, never a private literal.
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     for (const rel of ['src/components/game/Tank.tsx', 'src/components/game/TankModel.tsx', 'src/components/ui/Hud.tsx']) {
       const src = read(rel);
       expect(src, `${rel} must consume TANK_HULL_COLOR`).toContain('TANK_HULL_COLOR');
-      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#0a4fa3'");
+      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#084186'");
     }
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
@@ -2597,7 +2597,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(WALL_PRESENTATION_THICKNESS / 2);
   });
   it('chunky saturated toy tank: wider/shorter hull, short thick barrel, dome turret', () => {
-    expect(TANK_HULL_COLOR).toBe('#0a4fa3'); // #29953680 measured reference blue
+    expect(TANK_HULL_COLOR).toBe('#084186'); // #29953680 measured reference blue
     expect(PLAYER_COLORS[0]).toBe(TANK_HULL_COLOR);
     expect(MINIMAP_PLAYER_DOT_COLOR).toBe(TANK_HULL_COLOR);
     expect(BODY_WIDTH).toBeGreaterThanOrEqual(1.6);
@@ -2612,7 +2612,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // the exposed run past the turret face (front at -TURRET_RADIUS +
     // embed) stays short vs the turret depth, like the reference cannon.
     expect(BARREL_RADIUS).toBe(0.2); // parallel stub (#29953692; was 0.215 flared cone)
-    expect(BARREL_LENGTH).toBe(0.5); // #29953692 (was 0.56)
+    expect(BARREL_LENGTH).toBe(0.62); // #29953694 exposed run restored (was 0.5 buried stub, #29953692)
     expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(3.5); // stubby, not a stick
     // #29953680 reference remodel: barrel reads charcoal + stubby, not steel-blue
     expect(BARREL_COLOR).toBe('#22262d');
@@ -3616,13 +3616,20 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(TURRET_RADIUS * TURRET_WIDTH_FACTOR).toBeLessThan(1.0); // slab < hull width 1.62u
     expect(BARREL_END_RADIUS_FACTOR).toBe(1); // parallel tube, no flare
     expect(BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_RADIUS * BARREL_END_RADIUS_FACTOR); // rim lip still clears the tip
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThanOrEqual(2.5); // stubby read retained
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThanOrEqual(3.2); // #29953694: 0.62/0.2=3.1 stubby-parallel, exposed 0.52 < turret depth 0.95
+    // #29953694 side-by-side crops (ref-tank vs juice-idle, same resize):
+    // blue median ours (96,160,228) vs ref (64,134,200) and the 0.5 barrel's
+    // 0.4u exposed run read as a nub buried in the dome — ref cannon
+    // protrudes ~1 turret-radius past the cupola face. Deepen + expose.
+    expect(BARREL_LENGTH - BARREL_EMBED_DEPTH).toBeGreaterThanOrEqual(0.5); // 0.52 exposed, not a nub
+    expect(BARREL_LENGTH - BARREL_EMBED_DEPTH).toBeLessThan(TURRET_RADIUS * TURRET_DEPTH_FACTOR); // still stubby vs turret depth
+    expect(TANK_HULL_COLOR).toBe('#084186'); // ~0.82x #0a4fa3 toward ref median (64,134,200)
     const c = new THREE.Color(TANK_HULL_COLOR);
     expect(c.b).toBeGreaterThan(c.g);
     expect(c.g).toBeGreaterThan(c.r);
   });
   it('saturated blue family: hull == PLAYER_COLORS[0] == minimap dot, deep + matte', () => {
-    expect(TANK_HULL_COLOR).toBe('#0a4fa3');
+    expect(TANK_HULL_COLOR).toBe('#084186');
     expect(PLAYER_COLORS[0]).toBe(TANK_HULL_COLOR);
     expect(MINIMAP_PLAYER_DOT_COLOR).toBe(TANK_HULL_COLOR);
     expect(HULL_METALNESS).toBe(0); // matte toy paint — metalness washed it sky-blue
@@ -3638,7 +3645,7 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(TURRET_DOME_SQUASH).toBeGreaterThan(0.6);
     expect(BARREL_COLOR).toBe('#22262d');
     expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.2);
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(3); // stubby cannon
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThanOrEqual(3.2); // stubby cannon (#29953694: 3.1)
     expect(TREAD_HEIGHT).toBeGreaterThanOrEqual(0.55); // pods read as track slabs
     expect(TREAD_THICKNESS).toBeGreaterThanOrEqual(0.38);
     expect(WHEEL_RADIUS).toBeGreaterThanOrEqual(0.2);

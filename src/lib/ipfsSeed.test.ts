@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayFindLastAvailable, arrayToSortedAvailable, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, pageCidFromLocation, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, pageCidFromLocation, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -753,6 +753,51 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(installArrayToSortedShim()).toBe(true);
       expect(proto.toSorted).toBe(installed);
     } finally { proto.toSorted = orig; }
+  });
+
+  // #29953699: ES2023 copying completion (toReversed/toSpliced/with) —
+  // zero bundle call sites today (bundle-token audited), same Safari-16
+  // gap as toSorted; defensive sibling of #29953695/97.
+  it('installArrayCopyMethodsShim: toReversed/with/toSpliced semantics; copy-never-mutate; idempotent; no-op when native', () => {
+    const proto = Array.prototype as unknown as { toReversed?: unknown; toSpliced?: unknown; with?: unknown };
+    const origTR = proto.toReversed; const origTS = proto.toSpliced; const origW = proto.with;
+    expect(installArrayCopyMethodsShim()).toBe(true);
+    expect(proto.toReversed).toBe(origTR); expect(proto.toSpliced).toBe(origTS); expect(proto.with).toBe(origW);
+    proto.toReversed = undefined; proto.toSpliced = undefined; proto.with = undefined;
+    try {
+      expect(arrayCopyMethodsAvailable()).toBe(false);
+      expect(installArrayCopyMethodsShim()).toBe(true);
+      const tr = proto.toReversed as (this: readonly number[]) => number[];
+      const ts = proto.toSpliced as (this: readonly number[], s: number, c?: number, ...i: number[]) => number[];
+      const w = proto.with as (this: readonly number[], i: number, v: number) => number[];
+      const src = [1, 2, 3];
+      expect(tr.call(src)).toEqual([3, 2, 1]); expect(src).toEqual([1, 2, 3]);
+      const sparse: number[] = [1]; sparse[3] = 4;
+      const rev = tr.call(sparse); expect(rev.length).toBe(4); expect(1 in rev).toBe(false); expect(rev[3]).toBe(1); expect(rev[0]).toBe(4);
+      expect(w.call(src, 1, 9)).toEqual([1, 9, 3]); expect(src).toEqual([1, 2, 3]);
+      expect(w.call(src, -1, 9)).toEqual([1, 2, 9]);
+      expect(() => w.call(src, 3, 9)).toThrow(RangeError);
+      expect(() => w.call(src, -4, 9)).toThrow(RangeError);
+      expect(ts.call(src, 1, 1)).toEqual([1, 3]);
+      expect(ts.call(src, 1)).toEqual([1]); // omitted count -> to end
+      expect(ts.call(src, -1, 1, 9, 8)).toEqual([1, 2, 9, 8]);
+      expect(ts.call(src, 99, 1)).toEqual([1, 2, 3]); // start clamped, nothing deleted
+      expect(src).toEqual([1, 2, 3]); // never mutated
+      const installed = proto.toReversed;
+      expect(installArrayCopyMethodsShim()).toBe(true);
+      expect(proto.toReversed).toBe(installed);
+    } finally { proto.toReversed = origTR; proto.toSpliced = origTS; proto.with = origW; }
+  });
+
+  it('installAbortSignalTimeoutShim also installs toReversed/toSpliced/with (one choke point, #29953699)', () => {
+    const proto = Array.prototype as unknown as { toReversed?: unknown; toSpliced?: unknown; with?: unknown };
+    const origTR = proto.toReversed; const origTS = proto.toSpliced; const origW = proto.with;
+    proto.toReversed = undefined; proto.toSpliced = undefined; proto.with = undefined;
+    try {
+      expect(arrayCopyMethodsAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(arrayCopyMethodsAvailable()).toBe(true);
+    } finally { proto.toReversed = origTR; proto.toSpliced = origTS; proto.with = origW; }
   });
 
   it('installAbortSignalTimeoutShim also installs findLast/toSorted (one choke point, #29953698)', () => {

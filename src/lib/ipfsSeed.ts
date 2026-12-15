@@ -252,6 +252,76 @@ export function installArrayToSortedShim(): boolean {
   }
 }
 
+/** Array.prototype.toReversed/toSpliced/with — the remaining ES2023
+ *  copying methods, siblings of the shimmed toSorted (all four shipped
+ *  Safari 16; toReversed/toSpliced share toSorted's gap exactly).
+ *  Verified in today's bundle: ZERO native call sites (`.toReversed`/
+ *  `.toSpliced` 0, every `.with(` hit is a value receiver, not
+ *  Array#with) — and the adjacent `Uint8Array.toHex`/`fromHex`
+ *  feature-detects (`[toHex]=="function"&&…` in the bundle, so upstream
+ *  is safe there). These three are the #29953695/97 defensive shape:
+ *  an upstream minor switching to a native copying method would
+ *  otherwise strand the <16 surface in `x.toReversed is not a
+ *  function` inside async dial/router paths. Semantics per spec:
+ *  toReversed = reversed copy (holes preserved); with(i,v) = copy with
+ *  index replaced (negative index counts from end, RangeError out of
+ *  bounds); toSpliced(start,count,…items) = copy with the splice
+ *  applied (never mutates; negative start from end, count clamped at
+ *  0, omitted count splices to end). Each independently detected,
+ *  no-op where native — installed at the same pre-createLibp2p choke
+ *  point so the whole ES2023 copying family is covered by one audit. */
+export function arrayCopyMethodsAvailable(): boolean {
+  if (typeof Array === 'undefined') return false;
+  const p = Array.prototype as unknown as Record<string, unknown>;
+  return typeof p.toReversed === 'function'
+    && typeof p.toSpliced === 'function'
+    && typeof p.with === 'function';
+}
+
+export function installArrayCopyMethodsShim(): boolean {
+  if (typeof Array === 'undefined') return false;
+  if (arrayCopyMethodsAvailable()) return true;
+  try {
+    const proto = Array.prototype as unknown as Record<string, unknown>;
+    const define = (name: string, fn: (...args: never[]) => unknown): void => {
+      if (typeof proto[name] !== 'function') {
+        Object.defineProperty(Array.prototype, name, { value: fn, configurable: true, writable: true });
+      }
+    };
+    define('toReversed', function toReversed<T>(this: readonly T[]): T[] {
+      const out: T[] = new Array(this.length);
+      for (let i = 0; i < this.length; i += 1) {
+        if (i in this) out[this.length - 1 - i] = this[i];
+      }
+      return out;
+    } as never);
+    define('with', function withAt<T>(this: readonly T[], index: number, value: T): T[] {
+      const len = this.length;
+      const relative = Math.trunc(index);
+      const actual = relative >= 0 ? relative : len + relative;
+      if (!(actual >= 0 && actual < len)) throw new RangeError(`Invalid index: ${index}`);
+      const out = Array.from(this);
+      out[actual] = value;
+      return out;
+    } as never);
+    define('toSpliced', function toSpliced<T>(this: readonly T[], start: number, ...rest: unknown[]): T[] {
+      const len = this.length;
+      const relativeStart = Math.trunc(start) || 0;
+      const actualStart = relativeStart < 0 ? Math.max(len + relativeStart, 0) : Math.min(relativeStart, len);
+      let deleteCount: number;
+      let items: unknown[];
+      if (rest.length === 0) { deleteCount = len - actualStart; items = []; }
+      else { deleteCount = Math.min(Math.max(Math.trunc(rest[0] as number) || 0, 0), len - actualStart); items = rest.slice(1); }
+      const out: T[] = Array.from(this);
+      out.splice(actualStart, deleteCount, ...(items as T[]));
+      return out;
+    } as never);
+    return arrayCopyMethodsAvailable();
+  } catch {
+    return false;
+  }
+}
+
 export function installAbortSignalTimeoutShim(): boolean {
   // #29953695: also install the sibling `.any` static in the same call —
   // the one pre-createLibp2p choke point covers both missing statics, so
@@ -269,6 +339,11 @@ export function installAbortSignalTimeoutShim(): boolean {
   // absent on WebKit that also lacks `.timeout`, same silent class.
   installArrayFindLastShim();
   installArrayToSortedShim();
+  // #29953699: ES2023 copying completion (toReversed/toSpliced/with) —
+  // zero bundle call sites today, same Safari-16 gap as toSorted; the
+  // one choke point covers the whole family so a future upstream
+  // native call cannot strand the <16 surface (see audit above).
+  installArrayCopyMethodsShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

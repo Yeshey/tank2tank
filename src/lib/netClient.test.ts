@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -327,7 +327,7 @@ describe('usableBootstrap', () => {
     // Construction path: rawBootstrap (defaults / ?bootstrap= / caller list).
     expect(src).toContain('let bootstrapList = usableBootstrap(rawBootstrap, pageProtocol, browserCaps);');
     // Dynamic ./bootstrap.json merge path re-filters through the same choke point.
-    expect(src).toContain('bootstrapList = usableBootstrap([...new Set([...dyn, ...bootstrapList])], pageProtocol, browserCaps);');
+    expect(src).toContain('bootstrapList = mergeDynamicBootstrap(bootstrapList, dyn, pageProtocol, browserCaps);');
     // The gate itself: browser-dialability is the first filter leg.
     expect(src).toContain('if (!isBrowserDialableBootstrapAddr(ma)) return false;');
   });
@@ -1311,6 +1311,26 @@ describe('fetchDynamicBootstrap (BUG-13: single same-origin probe, session-cache
     expect(urls[0]).not.toContain('/ipfs/bootstrap.json');
   });
 
+  // Lane-0 #29953712 (continuous rediscovery): a forced refresh
+  // bypasses the session cache and REPLACES it, so rotated WT
+  // certhashes are picked up without a page reload; the plain
+  // fetch stays cached afterwards (no probe storm).
+  it('refreshDynamicBootstrap forces a fresh probe and replaces the cache', async () => {
+    const OLD = '/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiOLD/p2p/12D3KooW';
+    const NEW = '/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiNEW/p2p/12D3KooW';
+    const urls: string[] = [];
+    stubWindow('https://127.0.0.1:9/ipfs/bafyCID/');
+    let payload: unknown = { bootstrap: [OLD] };
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => { urls.push(String(u)); return { ok: true, json: async () => payload }; }));
+    expect(await fetchDynamicBootstrap()).toEqual([OLD]);
+    expect(await fetchDynamicBootstrap()).toEqual([OLD]); // cached
+    payload = { bootstrap: [NEW] };
+    expect(await refreshDynamicBootstrap()).toEqual([NEW]);
+    expect(await fetchDynamicBootstrap()).toEqual([NEW]); // cache replaced, no third probe
+    expect(urls).toHaveLength(2);
+    expect(lastDynamicBootstrapProbeMs()).not.toBeNull();
+  });
+
   it('a rejected fetch resolves [] instead of throwing', async () => {
     stubWindow('https://127.0.0.1:9/');
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
@@ -1509,6 +1529,40 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
         }
       }
     }
+  });
+  // Lane-0 #29953712 (continuous rediscovery): the retry loop
+  // re-probes the LIVE ./bootstrap.json (throttled) only while no
+  // relay is connected, merging fresh addrs ahead of the current
+  // list — rotated WT certhashes refresh without a page reload,
+  // while explicit ?bootstrap= lists are never widened.
+  it('dynamic bootstrap refresh: throttle predicate + merge semantics + wiring guard', () => {
+    const WT_NEW = '/ip6/2603::9/udp/4001/quic-v1/webtransport/certhash/uEiNEW9/p2p/12D3KooW';
+    const WSS = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooW';
+    const WS = '/ip6/2603::1/tcp/4002/ws/p2p/12D3KooW';
+    const FULL = { webTransport: true, rtcPeerConnection: true };
+    const NO_WT = { webTransport: false, rtcPeerConnection: true };
+    // Throttle: never-probed is always due; interval gates re-probes.
+    expect(DYNAMIC_BOOTSTRAP_REFRESH_MS).toBe(600_000);
+    expect(claimDynamicBootstrapRefresh(null, 1_000_000)).toBe(true);
+    expect(claimDynamicBootstrapRefresh(undefined, 1_000_000)).toBe(true);
+    expect(claimDynamicBootstrapRefresh(1_000_000, 1_000_000 + DYNAMIC_BOOTSTRAP_REFRESH_MS - 1)).toBe(false);
+    expect(claimDynamicBootstrapRefresh(1_000_000, 1_000_000 + DYNAMIC_BOOTSTRAP_REFRESH_MS)).toBe(true);
+    expect(claimDynamicBootstrapRefresh(Number.NaN, 1_000_000)).toBe(true);
+    // Merge: fresh addrs ahead, deduped, re-filtered through the one
+    // choke point (https drops ws; WT-absent drops WT; empty = unchanged).
+    expect(mergeDynamicBootstrap([WSS], [WT_NEW, WSS], 'https:', FULL)).toEqual([WT_NEW, WSS]);
+    expect(mergeDynamicBootstrap([WSS], [WT_NEW], 'https:', NO_WT)).toEqual([WSS]);
+    expect(mergeDynamicBootstrap([WSS], [WS], 'https:', FULL)).toEqual([WSS]);
+    expect(mergeDynamicBootstrap([WSS], [], 'https:', FULL)).toEqual([WSS]);
+    expect(mergeDynamicBootstrap([WSS], null, 'https:', FULL)).toEqual([WSS]);
+    expect(mergeDynamicBootstrap([WSS], [''], 'https:', FULL)).toEqual([WSS]);
+    // Wiring: retry loop refreshes ONLY behind the relayPeers===0 gate
+    // and the explicit-bootstrap guard, via the throttled claim.
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('claimDynamicBootstrapRefresh(lastDynamicBootstrapProbeMs(), Date.now())');
+    expect(src).toContain('if (!explicitBootstrap && claimDynamicBootstrapRefresh');
+    expect(src).toContain('const merged = mergeDynamicBootstrap(bootstrapList, fresh, pageProtocol, browserCaps);');
+    expect(src).toContain('bootstrapList = mergeDynamicBootstrap(bootstrapList, dyn, pageProtocol, browserCaps);');
   });
   it('source guard: NO_FATAL + capability-gated registration on BOTH createLibp2p calls', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');

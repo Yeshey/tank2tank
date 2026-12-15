@@ -245,6 +245,10 @@ export function parseBootstrapJson(data: unknown): string[] {
  * DEFAULT_BOOTSTRAP fallback. Short timeout; [] falls back.
  */
 let dynamicBootstrapCache: Promise<string[]> | null = null;
+/** Lane-0 #29953712: last dynamic-probe wall-clock ms (null = never
+ *  probed this session); the retry-loop refresh throttle reads it
+ *  via `lastDynamicBootstrapProbeMs` + `claimDynamicBootstrapRefresh`. */
+let dynamicBootstrapLastProbeMs: number | null = null;
 
 // abortSignalTimeoutAvailable/timeoutSignal are shared with ipfsSeed
 // (defined there, re-exported here): Safari <16 has no AbortSignal.timeout
@@ -252,32 +256,65 @@ let dynamicBootstrapCache: Promise<string[]> | null = null;
 // Bitswap walk all degrade to AbortController+timer via ONE builder.
 export { abortSignalAnyAvailable, aggregateErrorAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, float16ArrayAvailable, installAbortSignalTimeoutShim, installArrayAtShim, installArrayCopyMethodsShim, installArrayFindLastShim, installArrayToSortedShim, installBroadcastChannelShim, installDomExceptionShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installUint8ArrayBase64HexShim, objectFromEntriesAvailable, objectHasOwnAvailable, promiseAllSettledAvailable, promiseAnyAvailable, promiseWithResolversAvailable, queueMicrotaskAvailable, stringReplaceAllAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable };
 
+async function probeDynamicBootstrap(timeoutMs: number): Promise<string[]> {
+  try {
+    const url = new URL('./bootstrap.json', window.location.href).toString();
+    // #29953693 (Safari-chain completion): route through the ONE
+    // shared builder like every other site (dials #29953692, walk
+    // in ipfsSeed) — this site kept its own inline ternary, so the
+    // raw static still appeared at a call site outside the
+    // feature-detect. `timeoutSignal` feature-detects internally
+    // (native static when present, AbortController+timer otherwise;
+    // fallback timers unref'd there).
+    const signal = timeoutSignal(timeoutMs);
+    try {
+      const res = await fetch(url, { signal });
+      if (!res.ok) return [];
+      return parseBootstrapJson(await res.json());
+    } catch { return []; }
+  } catch { return []; }
+}
+
 export async function fetchDynamicBootstrap(timeoutMs = 2500): Promise<string[]> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return [];
-  dynamicBootstrapCache ??= (async () => {
-    try {
-      const url = new URL('./bootstrap.json', window.location.href).toString();
-      // #29953693 (Safari-chain completion): route through the ONE
-      // shared builder like every other site (dials #29953692, walk
-      // in ipfsSeed) — this site kept its own inline ternary, so the
-      // raw static still appeared at a call site outside the
-      // feature-detect. `timeoutSignal` feature-detects internally
-      // (native static when present, AbortController+timer otherwise;
-      // fallback timers unref'd there).
-      const signal = timeoutSignal(timeoutMs);
-      try {
-        const res = await fetch(url, { signal });
-        if (!res.ok) return [];
-        return parseBootstrapJson(await res.json());
-      } catch { return []; }
-    } catch { return []; }
-  })();
+  if (!dynamicBootstrapCache) {
+    dynamicBootstrapLastProbeMs = Date.now();
+    dynamicBootstrapCache = probeDynamicBootstrap(timeoutMs);
+  }
+  return dynamicBootstrapCache;
+}
+
+/** Lane-0 #29953712: last dynamic-probe wall-clock ms (null = never
+ *  probed this session). Read by the client's continuous-rediscovery
+ *  throttle (`claimDynamicBootstrapRefresh`). */
+export function lastDynamicBootstrapProbeMs(): number | null {
+  return dynamicBootstrapLastProbeMs;
+}
+
+/**
+ * Lane-0 #29953712 (continuous rediscovery): force ONE fresh
+ * `./bootstrap.json` probe, bypassing the session cache — the retry
+ * loop calls this (throttled by `claimDynamicBootstrapRefresh`) when
+ * no relay is connected, so rotated WebTransport certhashes are
+ * picked up WITHOUT a page reload (the pinned-CID copy is immutable
+ * by definition; only a re-probe of the live origin can see a
+ * rotation). The fresh result REPLACES the session cache (later
+ * plain fetches stay cached) and stamps the probe clock; a failed
+ * probe caches `[]` exactly like the first probe, so the fallback
+ * (pinned copy + defaults via `mergeDynamicBootstrap`) still holds.
+ * No-op (resolves `[]`) when there is no window/fetch.
+ */
+export async function refreshDynamicBootstrap(timeoutMs = 2500): Promise<string[]> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return [];
+  dynamicBootstrapLastProbeMs = Date.now();
+  dynamicBootstrapCache = probeDynamicBootstrap(timeoutMs);
   return dynamicBootstrapCache;
 }
 
 /** Test-only: drop the session cache so a fresh probe can be simulated. */
 export function __resetDynamicBootstrapCacheForTests(): void {
   dynamicBootstrapCache = null;
+  dynamicBootstrapLastProbeMs = null;
 }
 
 /**
@@ -873,6 +910,50 @@ export function nextBootstrapDialTargets(list: readonly string[], inFlight: Set<
     targets.push(ma);
   }
   return targets;
+}
+
+/**
+ * Lane-0 #29953712: refresh the dynamic `./bootstrap.json` discovery
+ * at most once per session — an expired WebTransport certhash must
+ * refresh WITHOUT a page reload, but a flapping origin must not
+ * re-probe every retry tick. Pure throttle predicate (last ms + now +
+ * interval in, boolean out); `0`/missing last probe = never probed =
+ * claimable. The interval floors at 0, so a degenerate/NaN interval
+ * can never wedge the refresh shut forever (NaN comparisons read as
+ * "due", the safe direction for rediscovery).
+ */
+export const DYNAMIC_BOOTSTRAP_REFRESH_MS = 10 * 60_000;
+export function claimDynamicBootstrapRefresh(
+  lastProbeMs: number | null | undefined,
+  nowMs: number,
+  intervalMs: number = DYNAMIC_BOOTSTRAP_REFRESH_MS,
+): boolean {
+  if (lastProbeMs == null || !Number.isFinite(lastProbeMs)) return true;
+  if (!Number.isFinite(nowMs)) return false;
+  const interval = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : 0;
+  return nowMs - lastProbeMs >= interval;
+}
+
+/**
+ * Lane-0 #29953712: the dynamic-merge line, extracted pure so the
+ * continuous-rediscovery invariant is unit-pinned in one place —
+ * fresh `./bootstrap.json` addrs go AHEAD of the current list
+ * (new certhashes dial first), de-duplicated, then re-filtered
+ * through the SAME `usableBootstrap` choke point every other source
+ * passes (https-ws + WT/RTCDIRECT capability + browser-dialable
+ * legs all re-applied to the fresh set). Empty/missing dynamic =
+ * current list unchanged (the `[]` fallback is the pinned CID copy
+ * + defaults, never an empty boot).
+ */
+export function mergeDynamicBootstrap(
+  current: readonly string[],
+  dynamic: readonly string[] | null | undefined,
+  protocol: string | undefined,
+  caps: BrowserCapabilities = defaultBrowserCapabilities(),
+): string[] {
+  const dyn = (dynamic ?? []).filter((ma) => typeof ma === 'string' && ma.length > 0);
+  if (dyn.length === 0) return [...current];
+  return usableBootstrap([...new Set([...dyn, ...current])], protocol, caps);
 }
 
 /**
@@ -1762,7 +1843,7 @@ export function createNetClient(
       if (!explicitBootstrap) {
         const dyn = await fetchDynamicBootstrap();
         if (dyn.length > 0 && !stopped) {
-          bootstrapList = usableBootstrap([...new Set([...dyn, ...bootstrapList])], pageProtocol, browserCaps);
+          bootstrapList = mergeDynamicBootstrap(bootstrapList, dyn, pageProtocol, browserCaps);
           collectBootstrapIds(bootstrapList);
         }
       }
@@ -2062,7 +2143,32 @@ export function createNetClient(
         // raced with this tick must not re-fire a redundant round —
         // and now single-flight makes any overlap a no-op anyway).
         refreshPeers();
-        if (status.relayPeers === 0) dialBootstrap();
+        if (status.relayPeers === 0) {
+          dialBootstrap();
+          // Lane-0 #29953712 (continuous rediscovery): no relay after
+          // the dial round — re-probe the LIVE ./bootstrap.json
+          // (throttled, matured certhashes rotate every ~14d and the
+          // pinned-CID copy is immutable) and merge any fresh addrs
+          // ahead of the current list for the NEXT round. Explicit
+          // ?bootstrap=/caller lists keep their semantics (never
+          // silently widened by a same-origin file in tests), and
+          // the refresh never fires while a relay is connected.
+          if (!explicitBootstrap && claimDynamicBootstrapRefresh(lastDynamicBootstrapProbeMs(), Date.now())) {
+            void refreshDynamicBootstrap()
+              .then((fresh) => {
+                if (stopped || fresh.length === 0) return;
+                const merged = mergeDynamicBootstrap(bootstrapList, fresh, pageProtocol, browserCaps);
+                const added = merged.filter((ma) => bootstrapList.indexOf(ma) < 0);
+                if (added.length === 0) return;
+                bootstrapList = merged;
+                collectBootstrapIds(merged);
+                console.info('[netClient] dynamic bootstrap refresh:', added.length, 'new addr(s)');
+                refreshPeers();
+                dialBootstrap();
+              })
+              .catch(() => undefined);
+          }
+        }
         // Mesh membership can change with no event we subscribed to
         // (fanout/heartbeat) — poll, but only while the topic-derived
         // player count could still change the pill: until we have

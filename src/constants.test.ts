@@ -3935,3 +3935,40 @@ describe('respawn heading cannot be eaten by a sleeping body (#29953715 Lane 1, 
     expect(tank).not.toContain('__t2tUnpark');
   });
 });
+
+describe('kinematic dead-park cannot free-fall (BUG-QAE677-1, Lane 1 #29953722)', () => {
+  // Trace-proven live (bodyPos y=-100→-163, vy≈-5.4 sustained, unpark
+  // y=-100.01 vs passing y=0.50): a DYNAMIC parked body integrates
+  // gravity between Tank's priority-0 useFrame setLinvel(0) and the
+  // Physics fixed-step (Tank runs after the stepper on hitch frames),
+  // so the respawn teleport races a falling body and the rendered hull
+  // strands at the pre-death yaw (smoke err≈π/2). The park must be
+  // kinematic+gravityless, and EVERY respawn writer must restore
+  // Dynamic+gravity BEFORE its teleport/heading writes.
+  it('Tank dead leg kinematic-parks once; un-park restores Dynamic before teleport', () => {
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    expect(tank).toContain('rb.setBodyType(2, true)');
+    expect(tank).toContain('rb.setGravityScale(0, true)');
+    const unparkAt = tank.indexOf('rb.setBodyType(0, true)');
+    const teleportAt = tank.indexOf('rb.setTranslation({ x: px ?? 0', unparkAt);
+    expect(unparkAt).toBeGreaterThan(-1);
+    expect(teleportAt).toBeGreaterThan(unparkAt);
+    // No trace litter in the 60Hz path.
+    expect(tank).not.toContain('__tank2tankLegs');
+    expect(tank).not.toContain('__tank2tankTankState');
+  });
+  it('GameScene.respawn restores Dynamic before its teleport writes', () => {
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    const at = gs.indexOf('ref.rigidBody.setBodyType(0, true)');
+    const tp = gs.indexOf('ref.rigidBody.setTranslation', at);
+    expect(at).toBeGreaterThan(-1);
+    expect(tp).toBeGreaterThan(at);
+    expect(gs).toContain('ref.rigidBody.setGravityScale(1, true)');
+  });
+  it('pose surface keeps the body-vs-rendered readback pin (QA BUG-QAE677-1 ask)', () => {
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('bodyYaw');
+    expect(gs).toContain('renderedYaw');
+    expect(gs).toContain('hullYawFromQuaternion(q)');
+  });
+});

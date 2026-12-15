@@ -270,6 +270,8 @@ import {
   ipfsHudSummary,
   cooldownLeftAt, cooldownNextWakeMs, reloadFraction, COOLDOWN_UI_STEP_MS,
   FIRE_COOLDOWN,
+  joinStageFor, joinDiagnostics, shortPeerId, shouldRefreshJoinDiagnostics,
+  JOIN_DEADLINE_MS, JOIN_DIAGNOSTICS_REFRESH_MS, JOIN_STAGE_ORDER,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -4156,5 +4158,76 @@ describe('kinematic dead-park cannot free-fall (BUG-QAE677-1, Lane 1 #29953722)'
     expect(gs).toContain('bodyYaw');
     expect(gs).toContain('renderedYaw');
     expect(gs).toContain('hullYawFromQuaternion(q)');
+  });
+});
+
+describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 16:20/16:35 CET)', () => {
+  const base = { peerId: '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ', relayPeers: 1, playerPeers: 1, topicPeers: 2, transports: ['webrtc'] };
+  it('stage progression is monotonic scene->node->connecting->topic->ready', () => {
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: false }).stage).toBe('scene');
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: {} }).stage).toBe('node');
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: { peerId: 'x' } }).stage).toBe('connecting');
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: { peerId: 'x', relayPeers: 1 } }).stage).toBe('topic');
+    const ready = joinStageFor({ elapsedMs: 100, sceneReady: true, status: base });
+    expect(ready).toMatchObject({ stage: 'ready', unlocked: true, timedOut: false, stageIndex: 4 });
+    // topicPeers alone (no players yet) also counts as in-topic:
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: { peerId: 'x', transports: ['wss'], topicPeers: 3 } }).stage).toBe('ready');
+    expect(JOIN_STAGE_ORDER).toEqual(['scene', 'node', 'connecting', 'topic', 'ready']);
+  });
+  it('locked stages never unlock input; ready/offline do', () => {
+    for (const st of [{}, { peerId: 'x' }, { peerId: 'x', relayPeers: 1 }]) {
+      expect(joinStageFor({ elapsedMs: 10, sceneReady: true, status: st }).unlocked).toBe(false);
+    }
+    expect(joinStageFor({ elapsedMs: 10, sceneReady: false, offlineChosen: true })).toMatchObject({ stage: 'offline', unlocked: true });
+    expect(joinStageFor({ elapsedMs: 10, sceneReady: true, status: { state: 'offline' } })).toMatchObject({ stage: 'offline', unlocked: true });
+  });
+  it('error state wins immediately with the named error; deadline only sets timedOut', () => {
+    const err = joinStageFor({ elapsedMs: 10, sceneReady: true, status: { state: 'error', error: 'UnsupportedListenAddressesError: boom' } });
+    expect(err).toMatchObject({ stage: 'error', unlocked: false });
+    expect(err.errorText).toContain('UnsupportedListen');
+    const wedged = joinStageFor({ elapsedMs: JOIN_DEADLINE_MS + 1, sceneReady: true, status: { peerId: 'x' } });
+    expect(wedged).toMatchObject({ stage: 'connecting', unlocked: false, timedOut: true });
+    // ready past the deadline still wins (no timedOut on ready):
+    expect(joinStageFor({ elapsedMs: JOIN_DEADLINE_MS + 5000, sceneReady: true, status: base })).toMatchObject({ stage: 'ready', timedOut: false });
+    // invalid elapsed reads as 0 (never timed out):
+    expect(joinStageFor({ elapsedMs: NaN, sceneReady: true, status: { peerId: 'x' } }).timedOut).toBe(false);
+  });
+  it('diagnostics: honest zeros, sanitized counts, WebRTC + relay evidence, short ids', () => {
+    const empty = joinDiagnostics(null);
+    expect(empty.shortPeerId).toBe('');
+    expect(empty.lines.join(' ')).toContain('Transports none yet');
+    expect(empty.lines.join(' ')).toContain('Blocks fetched 0 (0 B)');
+    expect(empty.hasWebRtc).toBe(false);
+    expect(empty.relayState).toBe('no reservation yet');
+    const live = joinDiagnostics({ ...base, ipfsCid: 'bafybeig54hnymrptjzscadwxop753mroe343g62abqt7eleqgjzz3f2zjy', ipfsSeeded: true, blocksServed: 12.9, blocksFetched: -3, bytesServed: 2048, bytesFetched: NaN });
+    expect(live.shortPeerId).toBe('12D3KooW…wQWZ');
+    expect(live.hasWebRtc).toBe(true);
+    expect(live.relayState).toContain('reserved');
+    expect(live.ipfs.served).toBe(12);
+    expect(live.ipfs.fetched).toBe(0);
+    expect(live.bytesServed).toBe(2048);
+    expect(live.bytesFetched).toBe(0);
+    expect(live.lines.join(' ')).toContain('Direct WebRTC yes');
+    expect(shortPeerId('abc')).toBe('abc');
+    expect(shortPeerId(null)).toBe('');
+    expect(shortPeerId('   ')).toBe('');
+  });
+  it('diagnostics refresh is capped at ~4Hz except on stage change', () => {
+    expect(JOIN_DIAGNOSTICS_REFRESH_MS).toBe(250);
+    expect(shouldRefreshJoinDiagnostics(1000, 1100, false)).toBe(false);
+    expect(shouldRefreshJoinDiagnostics(1000, 1300, false)).toBe(true);
+    expect(shouldRefreshJoinDiagnostics(1000, 1001, true)).toBe(true);
+    expect(shouldRefreshJoinDiagnostics(NaN, 1001, false)).toBe(true);
+  });
+  it('GameScene wires the gate: overlay mount, holdControls, fire/publish locks, retry epoch', () => {
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('<JoiningOverlay');
+    expect(gs).toContain('holdControls={joinHold}');
+    expect(gs).toContain('if (!joinStateRef.current.unlocked) return;');
+    expect(gs).toContain('setJoinEpoch((e) => e + 1)');
+    expect(gs).toContain('data-testid="join-stage-value"');
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    expect(tank).toContain('holdControls');
+    expect(tank).toContain('!dummy && !dead && !holdControls');
   });
 });

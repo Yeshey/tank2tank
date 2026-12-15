@@ -14,6 +14,7 @@ import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
 import { TouchControls } from './ui/TouchControls';
+import { JoiningOverlay } from './ui/JoiningOverlay';
 import { touchInput, invalidateTouchInputEpoch } from '../helpers/touchInput';
 import { useTouchLayout } from '../hooks/useTouchLayout';
 import { createNetClient, type NetStatus } from '../lib/netClient';
@@ -25,7 +26,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
-  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, type KillFeedEntry,
+  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, joinStageFor, JOIN_DEADLINE_MS, type KillFeedEntry,
 } from '../constants';
 
 interface GameSceneProps {
@@ -253,6 +254,41 @@ export function GameScene({ playerName }: GameSceneProps) {
   const remoteWorld = useMemo(() => new RemoteWorld(), []);
   const [remoteRoster, setRemoteRoster] = useState<RemoteRosterEntry[]>([]);
   const [netStatus, setNetStatus] = useState<NetStatus>({ state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 });
+  // Join gate (#29953739 Lane 1, 0a2 slice 1): honest stages +
+  // diagnostics panel until ready/offline-chosen. `joinStateRef`
+  // mirrors the gate for the fire/publish intervals without
+  // re-subscribing them; `joinHold` = gate locked (no drive/fire/
+  // publish). Held via ?holdJoin=1 for E2E; sceneReady flips when the
+  // canvas mounts (the Tank below), so the fast path never waits on it.
+  const [offlineChosen, setOfflineChosen] = useState(false);
+  const [joinEpoch, setJoinEpoch] = useState(0);
+  const joinStartedAtRef = useRef(nowMs());
+  const joinStateRef = useRef(joinStageFor({ elapsedMs: 0, sceneReady: false }));
+  const [holdJoin] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('holdJoin') === '1');
+  const sceneReadyRef = useRef(false);
+  // Derived gate (recomputed each render; the 4Hz clock tick above
+  // advances it when NetStatus is silent). sceneReady flips true in
+  // the Canvas onCreated below. ?holdJoin=1 (E2E) pins the gate at
+  // the topic stage regardless of NetStatus.
+  const joinGate = joinStageFor({
+    elapsedMs: nowMs() - joinStartedAtRef.current,
+    totalMs: JOIN_DEADLINE_MS,
+    status: netStatus,
+    sceneReady: sceneReadyRef.current,
+    offlineChosen,
+  });
+  const effectiveGate = holdJoin && !offlineChosen && netStatus.state !== 'error'
+    ? { ...joinGate, stage: 'topic' as const, stageIndex: 3, unlocked: false }
+    : joinGate;
+  joinStateRef.current = effectiveGate;
+  const joinHold = !effectiveGate.unlocked && effectiveGate.stage !== 'ready';
+  const playOffline = useCallback(() => setOfflineChosen(true), []);
+  const retryJoin = useCallback(() => {
+    setOfflineChosen(false);
+    joinStartedAtRef.current = nowMs();
+    setJoinEpoch((e) => e + 1);
+    setNetStatus({ state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 });
+  }, []);
   const netRef = useRef<ReturnType<typeof createNetClient> | null>(null);
   const seqRef = useRef(1);
   const localPeerIdRef = useRef('');
@@ -445,8 +481,22 @@ export function GameScene({ playerName }: GameSceneProps) {
     return () => { delete w.__tank2tankInjectNetError; };
   }, []);
 
-  // start/stop the libp2p node for the lifetime of the scene
+  // Join-gate clock: recomputes the pure stage at ~4Hz so the
+  // deadline/text advance even when NetStatus is silent (wedged
+  // bootstrap = zero emissions). Cheap: one setState at 4Hz max.
+  const [, setJoinClockTick] = useState(0);
   useEffect(() => {
+    // Tick only while the gate is locked (deadline/stage advance);
+    // once unlocked this costs zero re-renders in steady-state play.
+    const id = window.setInterval(() => {
+      if (!joinStateRef.current.unlocked) setJoinClockTick((t) => t + 1);
+    }, 250);
+    return () => window.clearInterval(id);
+  }, []);
+  // start/stop the libp2p node for the lifetime of the scene
+  // (joinEpoch: Retry button restarts the client; unmount cancels)
+  useEffect(() => {
+    void joinEpoch;
     const client = createNetClient(handleRemoteMessage, {});
     netRef.current = client;
     const off = client.onStatus((s) => {
@@ -465,13 +515,15 @@ export function GameScene({ playerName }: GameSceneProps) {
       void client.stop().catch(() => undefined);
       netRef.current = null;
     };
-  }, [handleRemoteMessage, remoteWorld, refreshRoster]);
+  }, [handleRemoteMessage, remoteWorld, refreshRoster, joinEpoch]);
 
   // publish local state at ~12 Hz (STATE_PUBLISH_INTERVAL_MS)
   useEffect(() => {
     const id = window.setInterval(() => {
       const client = netRef.current;
       const tank = tankRef.current;
+      // Join gate: no state/fire publishing until ready/offline (0a2).
+      if (!joinStateRef.current.unlocked) return;
       if (!client || !tank?.group || !localPeerIdRef.current) return;
       const g = tank.group;
       g.getWorldPosition(_mp);
@@ -603,6 +655,8 @@ export function GameScene({ playerName }: GameSceneProps) {
   const fire = useCallback(() => {
     const tank = tankRef.current;
     const me = fightersRef.current[localKey];
+    // Join gate: firing is locked until ready/offline-chosen (0a2).
+    if (!joinStateRef.current.unlocked) return;
     if (!tank || !me?.alive || cooldownRef.current > 0) return;
     if (!tank.getMuzzleWorld(_mp, _md)) return;
     cooldownRef.current = FIRE_COOLDOWN;
@@ -931,6 +985,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         gl={{ antialias: true }}
         dpr={dpr}
         onCreated={({ gl }) => {
+          sceneReadyRef.current = true;
           gl.setClearColor(SCENE_CLEAR_COLOR);
           // On-demand shadow map (#29953683): SceneSetup's gate flags
           // needsUpdate only when a caster moved (0.5s heartbeat floor).
@@ -948,7 +1003,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         <Physics gravity={[0, -9.81, 0]}>
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
-            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} />
+            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={joinHold} />
             {DUMMIES.map((d) => (
               <Tank
                 key={d.key}
@@ -990,7 +1045,11 @@ export function GameScene({ playerName }: GameSceneProps) {
           drive/fire after the rotate (#29953598, sixth leg of
           #29953591-95). Remount drops every owner/id/knob; the finger must
           lift and re-touch, exactly like the blur/pagehide releases. */}
-      {touchLayout && <TouchControls key={touchSignature} enabled={alive} stickBasePx={touchCss.stickBasePx} stickTravelPx={touchCss.stickTravelPx} firePx={touchCss.firePx} floatZonePx={touchCss.floatZonePx} hudClearBottomPx={touchCss.hudClearBottomPx} aimHudClearBottomPx={touchCss.aimHudClearBottomPx} />}
+      {touchLayout && <TouchControls key={touchSignature} enabled={alive && !joinHold} stickBasePx={touchCss.stickBasePx} stickTravelPx={touchCss.stickTravelPx} firePx={touchCss.firePx} floatZonePx={touchCss.floatZonePx} hudClearBottomPx={touchCss.hudClearBottomPx} aimHudClearBottomPx={touchCss.aimHudClearBottomPx} />}
+      {joinHold && (
+        <JoiningOverlay gate={effectiveGate} status={netStatus} startedAtMs={joinStartedAtRef.current} held={holdJoin} onPlayOffline={playOffline} onRetry={retryJoin} />
+      )}
+      <span data-testid="join-stage-value" style={{ display: 'none' }}>{effectiveGate.stage}</span>
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
       <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>
       <span data-testid="p2p-status" style={{ display: 'none' }}>{netStatus.state}:{netStatus.peers}:{netStatus.transports.join(',')}:{netStatus.peerId}:{netStatus.relayPeers}:{netStatus.playerPeers}:{netStatus.topicPeers}:{netStatus.ipfsSeeded ? 1 : 0}:{netStatus.blocksServed}:{netStatus.blocksFetched}</span>

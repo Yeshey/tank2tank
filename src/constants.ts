@@ -3037,3 +3037,193 @@ export function ipfsHudSummary(input?: {
   const compactText = !hasCid ? 'IPFS idle' : partial ? `IPFS partial ${served}↑/${fetched}↓` : `IPFS ${served}↑/${fetched}↓`;
   return { text, compactText, hasCid, seeded, partial, blocksSeeded, served, fetched, shortCid };
 }
+
+/** ---- Join gate + joining-screen diagnostics (human 2026-12-15
+ *  ~16:20/16:35 CET, Lane-1 slice 1 of the 0a2 mandate): after Start
+ *  Game the player must see HONEST join stages (scene -> node ->
+ *  bootstrappers -> topic/players -> ready) with a live Helia/P2P
+ *  diagnostics panel, instead of a tank already driving in a silently
+ *  half-connected arena while the pill says CONNECTING. This slice
+ *  ships the pure state machine + formatting + the overlay panel;
+ *  the sandbox pen (drive/fire while waiting) is the NEXT slice.
+ *  ADR (carry-over, decided now so the sandbox slice inherits it):
+ *  sandbox points/upgrades CARRY INTO the real arena unchanged —
+ *  one continuous survival economy, no conversion/reset — and when
+ *  P2P fails the sandbox becomes the labelled offline mode. */
+export type JoinStage =
+  | 'scene'
+  | 'node'
+  | 'connecting'
+  | 'topic'
+  | 'ready'
+  | 'offline'
+  | 'error';
+
+export const JOIN_STAGE_ORDER: readonly JoinStage[] = [
+  'scene', 'node', 'connecting', 'topic', 'ready',
+];
+
+export const JOIN_STAGE_LABELS: Record<JoinStage, string> = {
+  scene: 'Loading scene',
+  node: 'Starting P2P node',
+  connecting: 'Connecting to bootstrappers',
+  topic: 'Joining topic',
+  ready: 'Ready',
+  offline: 'Offline mode',
+  error: 'Connection failed',
+};
+
+/** Join deadline: past this without `ready`, the gate offers the
+ *  labelled offline choice (or retry after an error). Normal joins
+ *  complete in seconds — the deadline only bounds a wedged join. */
+export const JOIN_DEADLINE_MS = 20_000;
+/** Diagnostics-panel refresh cap (~4Hz): NetStatus already arrives
+ *  event-driven; the overlay re-renders at most this often so a
+ *  chatty node can never churn React at frame rate on a phone. */
+export const JOIN_DIAGNOSTICS_REFRESH_MS = 250;
+
+export interface JoinStatusLike {
+  state?: string;
+  peerId?: string;
+  peers?: number;
+  relayPeers?: number;
+  playerPeers?: number;
+  topicPeers?: number;
+  transports?: readonly string[];
+  error?: string;
+  ipfsCid?: string | null;
+  ipfsSeeded?: boolean;
+  ipfsBlocksSeeded?: number;
+  ipfsWalkIncomplete?: boolean;
+  blocksFetched?: number;
+  bytesFetched?: number;
+  blocksServed?: number;
+  bytesServed?: number;
+}
+
+export interface JoinGateInput {
+  elapsedMs: number;
+  totalMs?: number;
+  status?: JoinStatusLike | null;
+  sceneReady?: boolean;
+  offlineChosen?: boolean;
+}
+
+export interface JoinGateState {
+  stage: JoinStage;
+  /** input/fire/publish unlocked (ready, or player chose offline) */
+  unlocked: boolean;
+  /** deadline passed without ready/error: offer offline/retry */
+  timedOut: boolean;
+  /** stage index in JOIN_STAGE_ORDER (-1 for offline/error) */
+  stageIndex: number;
+  errorText: string;
+}
+
+function joinCleanCount(v: number | undefined): number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+}
+
+/** Pure join state machine. Transitions (monotonic along
+ *  JOIN_STAGE_ORDER except the terminal offline/error exits):
+ *  scene --sceneReady--> node --peerId--> connecting --relayPeers>0 OR
+ *  transports>0--> topic --playerPeers>0 OR topicPeers>0--> ready.
+ *  `error` state wins immediately (named error shown, retry offered);
+ *  `offline` NetStatus or an explicit player choice -> offline /
+ *  unlocked; elapsed >= deadline without ready -> stage stays but
+ *  `timedOut` unlocks the offline choice. Invalid elapsed reads as 0. */
+export function joinStageFor(input: JoinGateInput): JoinGateState {
+  const elapsed = typeof input.elapsedMs === 'number' && Number.isFinite(input.elapsedMs) && input.elapsedMs > 0 ? input.elapsedMs : 0;
+  const total = typeof input.totalMs === 'number' && Number.isFinite(input.totalMs) && input.totalMs > 0 ? input.totalMs : JOIN_DEADLINE_MS;
+  const timedOut = elapsed >= total;
+  const s = input.status ?? null;
+  const errorText = netErrorDisplayText(typeof s?.error === 'string' ? s.error : undefined);
+  const done = (stage: JoinStage, unlocked: boolean, to: boolean): JoinGateState =>
+    ({ stage, unlocked, timedOut: to && stage !== 'ready', stageIndex: JOIN_STAGE_ORDER.indexOf(stage), errorText });
+  if (input.offlineChosen || s?.state === 'offline') return done('offline', true, timedOut);
+  if (s?.state === 'error') return done('error', false, timedOut);
+  if (!input.sceneReady) return done('scene', false, timedOut);
+  const hasNode = typeof s?.peerId === 'string' && s.peerId.trim().length > 0;
+  if (!hasNode) return done('node', false, timedOut);
+  const connected = joinCleanCount(s?.relayPeers) > 0 || (Array.isArray(s?.transports) && s.transports.length > 0);
+  if (!connected) return done('connecting', false, timedOut);
+  const inTopic = joinCleanCount(s?.playerPeers) > 0 || joinCleanCount(s?.topicPeers) > 0;
+  if (!inTopic) return done('topic', false, timedOut);
+  return done('ready', true, false);
+}
+
+/** True when a status emission may re-render the diagnostics panel:
+ *  the first emission always paints; later ones at most every
+ *  JOIN_DIAGNOSTICS_REFRESH_MS. Stage/error changes paint immediately
+ *  (the player must never stare at a stale stage). Invalid stamps
+ *  read as "paint" (fail-open to showing fresh data, never stale). */
+export function shouldRefreshJoinDiagnostics(
+  lastPaintMs: number,
+  nowMsValue: number,
+  stageChanged: boolean,
+): boolean {
+  if (stageChanged) return true;
+  if (!Number.isFinite(lastPaintMs) || !Number.isFinite(nowMsValue)) return true;
+  return nowMsValue - lastPaintMs >= JOIN_DIAGNOSTICS_REFRESH_MS;
+}
+
+export interface JoinDiagnostics {
+  shortPeerId: string;
+  transports: string;
+  relayPeers: number;
+  playerPeers: number;
+  topicPeers: number;
+  hasWebRtc: boolean;
+  relayState: string;
+  ipfs: IpfsHudSummary;
+  bytesFetched: number;
+  bytesServed: number;
+  lines: string[];
+}
+
+/** `12D3KooW…xYz9` style short id; '' when unknown (never invents one). */
+export function shortPeerId(peerId: string | null | undefined): string {
+  const id = typeof peerId === 'string' ? peerId.trim() : '';
+  if (id.length === 0) return '';
+  return id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+}
+
+function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${Math.floor(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+/** Pure diagnostics formatter for the joining panel: honest zeros
+ *  until the node reports real values, all counts sanitized
+ *  (NaN/∞/negative/fractional -> non-negative int), CID/page and
+ *  blocks/bytes split gateway-vs-Bitswap honestly (this client only
+ *  knows Bitswap blockstore traffic, so fetched = Bitswap-served
+ *  blocks; the page CID line names the origin CID when present). */
+export function joinDiagnostics(status: JoinStatusLike | null | undefined): JoinDiagnostics {
+  const s = status ?? {};
+  const ipfs = ipfsHudSummary(s);
+  const transports = Array.isArray(s.transports) ? s.transports.filter((t) => typeof t === 'string' && t.trim().length > 0) : [];
+  const relayPeers = joinCleanCount(s.relayPeers);
+  const playerPeers = joinCleanCount(s.playerPeers);
+  const topicPeers = joinCleanCount(s.topicPeers);
+  const bytesFetched = joinCleanCount(s.bytesFetched);
+  const bytesServed = joinCleanCount(s.bytesServed);
+  const hasWebRtc = transports.some((t) => t.toLowerCase().includes('webrtc'));
+  const relayState = relayPeers > 0 || transports.some((t) => t.toLowerCase().includes('circuit'))
+    ? 'reserved (relay connected)'
+    : 'no reservation yet';
+  const shortId = shortPeerId(s.peerId);
+  const lines = [
+    `Peer ${shortId || '—'}`,
+    `Transports ${transports.join(' + ') || 'none yet'}`,
+    `Relay peers ${relayPeers} · ${relayState}`,
+    `Topic players ${playerPeers} (topic peers ${topicPeers})`,
+    `Direct WebRTC ${hasWebRtc ? 'yes' : 'no'}`,
+    ipfs.hasCid ? `Page CID ${ipfs.shortCid}` : 'Page CID — (not an /ipfs/ origin)',
+    `IPFS ${ipfs.text}`,
+    `Blocks fetched ${ipfs.fetched} (${formatBytes(bytesFetched)}) · served ${ipfs.served} (${formatBytes(bytesServed)})`,
+  ];
+  return { shortPeerId: shortId, transports: transports.join(' + '), relayPeers, playerPeers, topicPeers, hasWebRtc, relayState, ipfs, bytesFetched, bytesServed, lines };
+}

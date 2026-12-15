@@ -1671,8 +1671,8 @@ describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
     // (1.5u) read coarser than the reference's dense fine tiles — the
     // whole frame showed only a handful of crossing lines. 8 tiles.
     expect(GRID_MAJOR_SIZE).toBe(CELL);
-    expect(GRID_MINOR_SIZE).toBeCloseTo(CELL / 12);
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(12);
+    expect(GRID_MINOR_SIZE).toBeCloseTo(CELL / 8); // 0.75u: 0.5u aliased <1px at overview (#29953690)
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(8);
     expect(GRID_MINOR_SIZE).toBeLessThan(CELL / 4); // finer than the 1.5u QA nit
   });
   it('InfiniteGridHelper carries the configured sizes/colour/fade', () => {
@@ -2678,8 +2678,17 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     for (const n of ['WHEEL_BOLT_COLOR', 'WHEEL_BOLT_RADIUS', 'WHEEL_BOLT_THICKNESS', 'WHEEL_BOLT_OFFSET']) expect(tm3, `TankModel must consume ${n}`).toContain(n);
     expect(tm3).toContain('geos.bolt'); // dot mesh present in the spin group
   });
-  it('fine diamond grid: 12 minor tiles per 6u maze cell', () => {
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(12);
+  it('fine diamond grid: 8 minor tiles per 6u maze cell (#29953690)', () => {
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(8);
+    // Line colour measured vs reference (arena-view.jpg floor crop): fill lum ~0.947,
+    // line pixels ~0.67. Previous #c9d1db (lum 0.816) blended to gap 0.16 vs ref 0.24
+    // and read near-white at overview; #a7b4c2 (lum ~0.70) restores the ref gap.
+    expect(GRID_COLOR).toBe(0xa7b4c2);
+    const r = (GRID_COLOR >> 16 & 255) / 255, g = (GRID_COLOR >> 8 & 255) / 255, b = (GRID_COLOR & 255) / 255;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b; // sRGB-space, vs ref line 0.67 / fill 0.95
+    expect(lum).toBeGreaterThan(0.62);
+    expect(lum).toBeLessThan(0.78);
+    expect(0.947 - lum).toBeGreaterThan(0.18); // ref-like gap to the reference fill
   });
   it('grid shader gives minor lines FULL weight (QA @e216088 P3 coarse graph-paper)', () => {
     // The old fragment dimmed minors to 0.5x (mix(0.5*a, a, g2)), so only

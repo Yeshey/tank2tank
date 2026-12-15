@@ -83,6 +83,7 @@ import {
   TURRET_DOME_SQUASH,
   TURRET_DOME_Y_OFFSET,
   TURRET_DOME_THETA_FACTOR,
+  TURRET_HATCH_RADIUS, TURRET_HATCH_THICKNESS, TURRET_HATCH_COLOR, TURRET_HATCH_X_OFFSET, TURRET_HATCH_Z_OFFSET, TURRET_HATCH_Y_OFFSET,
   wallCornerRadius,
   wallGeometryBucketKey,
   CAMERA_X_OFFSET,
@@ -2424,8 +2425,8 @@ describe('tank physics/placement single-source (#29953644 Lane 1)', () => {
     expect(WHEEL_HUB_PROTRUSION).toBe(0.06); // #29953689 (was 0.04)
     expect(WHEEL_HUB_THICKNESS).toBe(WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION);
     expect(TREAD_CENTER_INSET).toBe(0.04);
-    expect(TURRET_WIDTH_FACTOR).toBe(1.6); // #29953692 dome-led base slab (was 1.95)
-    expect(TURRET_DEPTH_FACTOR).toBe(1.9); // #29953692 (was 2.3)
+    expect(TURRET_WIDTH_FACTOR).toBe(1.7); // #29953698 measured cupola slab (was 1.6 #29953692)
+    expect(TURRET_DEPTH_FACTOR).toBe(2.0); // #29953698 (was 1.9)
     expect(TANK_COLLIDER_HALF_WIDTH_PAD).toBe(0.12);
     expect(TANK_BODY_MASS).toBe(50);
     expect(TANK_LINEAR_DAMPING).toBe(0.5);
@@ -2650,7 +2651,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // the exposed run past the turret face (front at -TURRET_RADIUS +
     // embed) stays short vs the turret depth, like the reference cannon.
     expect(BARREL_RADIUS).toBe(0.2); // parallel stub (#29953692; was 0.215 flared cone)
-    expect(BARREL_LENGTH).toBe(0.62); // #29953694 exposed run restored (was 0.5 buried stub, #29953692)
+    expect(BARREL_LENGTH).toBe(0.68); // #29953698 measured: clears the narrower cupola face (was 0.62 #29953694)
     expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(3.5); // stubby, not a stick
     // #29953680 reference remodel: barrel reads charcoal + stubby, not steel-blue
     expect(BARREL_COLOR).toBe('#22262d');
@@ -3653,17 +3654,31 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     const boxHalfD = (TURRET_RADIUS * TURRET_DEPTH_FACTOR) / 2;
     expect(domeR).toBeGreaterThan(boxHalfW); // cupola overhangs the slab sides
     expect(domeR).toBeGreaterThan(boxHalfD); // ...and front/back — dome-first read
-    expect(TURRET_DOME_FACTOR).toBe(1.35);
-    expect(TURRET_DOME_SQUASH).toBeLessThan(0.7); // low wide cupola, not an egg
+    expect(TURRET_DOME_FACTOR).toBe(1.05); // #29953698 measured pancake fix (was 1.35 #29953692)
+    expect(TURRET_DOME_SQUASH).toBe(0.85); // #29953698 taller cupola (was 0.62 flat ellipsoid)
     expect(TURRET_RADIUS * TURRET_WIDTH_FACTOR).toBeLessThan(1.0); // slab < hull width 1.62u
+    // #29953698 Lane 1 measured cupola (TOP MISSION A.1 residual): juice-
+    // idle crop (480+260x220+320, 4x) vs arena-view.jpg crop (800+500x350+
+    // 350, 2x) — ours was a 1.35x-dome ellipsoid 83% of hull width with the
+    // barrel tip buried in it; ref cupola is ~60% hull width, taller, with
+    // a short barrel clearing its face + a dark roof hatch top-rear-left.
+    expect(TURRET_RADIUS * TURRET_DOME_FACTOR * 2).toBeLessThan(BODY_WIDTH * 0.7); // cupola diameter < 70% hull width (ref ~60%)
+    expect(BARREL_LENGTH - BARREL_EMBED_DEPTH).toBeGreaterThan(TURRET_RADIUS * TURRET_DOME_FACTOR); // barrel clears the dome front face
+    // hatch seated on the dome sphere (derived Y, half-embedded) + wired in TankModel
+    expect(TURRET_HATCH_Y_OFFSET).toBeCloseTo(TURRET_DOME_Y_OFFSET + TURRET_DOME_SQUASH * Math.sqrt(Math.max(0, (TURRET_RADIUS * TURRET_DOME_FACTOR) ** 2 - TURRET_HATCH_X_OFFSET ** 2 - TURRET_HATCH_Z_OFFSET ** 2)) - 0.015, 12);
+    expect(TURRET_HATCH_THICKNESS).toBe(0.04);
+    expect(TURRET_HATCH_RADIUS).toBeLessThan(TURRET_RADIUS * TURRET_DOME_FACTOR * 0.5);
+    expect(TURRET_HATCH_COLOR).toBe('#232830');
+    const tmHatch = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    for (const n of ['TURRET_HATCH_RADIUS', 'TURRET_HATCH_THICKNESS', 'TURRET_HATCH_Y_OFFSET', 'geos.hatch']) expect(tmHatch, `TankModel must consume ${n}`).toContain(n);
     expect(BARREL_END_RADIUS_FACTOR).toBe(1); // parallel tube, no flare
     expect(BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_RADIUS * BARREL_END_RADIUS_FACTOR); // rim lip still clears the tip
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThanOrEqual(3.2); // #29953694: 0.62/0.2=3.1 stubby-parallel, exposed 0.52 < turret depth 0.95
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThanOrEqual(3.5); // #29953698: 0.68/0.2=3.4 stubby-parallel, exposed 0.58 < turret depth 1.0
     // #29953694 side-by-side crops (ref-tank vs juice-idle, same resize):
     // blue median ours (96,160,228) vs ref (64,134,200) and the 0.5 barrel's
     // 0.4u exposed run read as a nub buried in the dome — ref cannon
     // protrudes ~1 turret-radius past the cupola face. Deepen + expose.
-    expect(BARREL_LENGTH - BARREL_EMBED_DEPTH).toBeGreaterThanOrEqual(0.5); // 0.52 exposed, not a nub
+    expect(BARREL_LENGTH - BARREL_EMBED_DEPTH).toBeGreaterThanOrEqual(0.55); // #29953698: 0.58 exposed past the narrower dome face, not a nub
     expect(BARREL_LENGTH - BARREL_EMBED_DEPTH).toBeLessThan(TURRET_RADIUS * TURRET_DEPTH_FACTOR); // still stubby vs turret depth
     expect(TANK_HULL_COLOR).toBe('#084186'); // ~0.82x #0a4fa3 toward ref median (64,134,200)
     const c = new THREE.Color(TANK_HULL_COLOR);
@@ -3683,11 +3698,11 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
   it('domed hemisphere turret + charcoal stub barrel + chunky pods', () => {
     expect(TURRET_DOME_THETA_FACTOR).toBeGreaterThan(0.5); // past equator, rim tucks in
     expect(TURRET_DOME_THETA_FACTOR).toBeLessThan(0.75);
-    expect(TURRET_DOME_FACTOR).toBeLessThanOrEqual(1.4); // dome-led cupola #29953692 (was <=1.2 buried egg); dominance pinned above
-    expect(TURRET_DOME_SQUASH).toBeGreaterThan(0.6);
+    expect(TURRET_DOME_FACTOR).toBeLessThanOrEqual(1.4); // dome-led cupola #29953692/#29953698; dominance pinned above
+    expect(TURRET_DOME_SQUASH).toBeGreaterThan(0.6); // #29953698: 0.85 taller cupola, still <1
     expect(BARREL_COLOR).toBe('#22262d');
     expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.2);
-    expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThanOrEqual(3.2); // stubby cannon (#29953694: 3.1)
+    expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThanOrEqual(3.5); // stubby cannon (#29953698: 3.4)
     expect(TREAD_HEIGHT).toBeGreaterThanOrEqual(0.55); // pods read as track slabs
     expect(TREAD_THICKNESS).toBeGreaterThanOrEqual(0.38);
     expect(WHEEL_RADIUS).toBeGreaterThanOrEqual(0.2);

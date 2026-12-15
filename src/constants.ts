@@ -106,7 +106,7 @@ export const MUZZLE_RIM_SEGMENTS = 16;
  *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
  *  muzzle world pos moves with the mesh, shell spawn math is separate. */
 export const BARREL_RADIUS = 0.2; // stub (#29953692: was 0.215 — fat tapered cone read as a rocket, not the ref parallel charcoal tube)
-export const BARREL_LENGTH = 0.62; // parallel stub, exposed run restored (#29953694: was 0.5 — side-by-side crops showed the 0.4u exposed stub buried in the dome, ref cannon protrudes ~1 turret-radius past the cupola face; BARREL_Z_OFFSET derives)
+export const BARREL_LENGTH = 0.68; // parallel stub (#29953698 measured vs ref crop: the 1.35x pancake dome swallowed the 0.62 tip in the juice-idle crop — narrower cupola + 0.06 longer so the charcoal tube + pale rim clear the dome face by >=0.5u; BARREL_Z_OFFSET derives; was 0.62 #29953694)
 export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box
 export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH);
 
@@ -415,18 +415,31 @@ export const MUZZLE_BORE_INSET = 0.005;
  *  (radius ×TURRET_DOME_FACTOR, squashed to TURRET_DOME_SQUASH of its
  *  height) seated on the turret box — the reference's domed/cupola turret
  *  read instead of a flat slab. Pure size constants; TankModel consumes. */
-export const TURRET_DOME_FACTOR = 1.35; // hemisphere cap radius x TURRET_RADIUS (#29953692 dome-led turret; was 1.05 buried under the box)
-export const TURRET_DOME_SQUASH = 0.62; // low wide cupola (#29953692; was 0.78 tall egg)
-export const TURRET_DOME_Y_OFFSET = 0.16; // dome centre above the turret box centre (#29953692; rim tucks into the shrunk box)
+export const TURRET_DOME_FACTOR = 1.05; // cupola radius x TURRET_RADIUS (#29953698 measured vs arena-view.jpg crop: ref cupola ~0.6x hull width vs ours 1.35x=0.83x pancake that swallowed the barrel; was 1.35 #29953692 — still overhangs the 1.7-factor box half-width 0.425)
+export const TURRET_DOME_SQUASH = 0.85; // taller cupola (#29953698; was 0.62 flat ellipsoid — narrower+taller reads domed, not a pancake)
+export const TURRET_DOME_Y_OFFSET = 0.1; // dome centre above the turret box centre (#29953698; was 0.16 — rim tucks into the box slab at the narrower footprint)
+/** Roof hatch (#29953698 Lane 1, TOP MISSION A.1 residual): the reference
+ *  cupola carries a small dark hatch disc on its top-rear-left. Charcoal
+ *  (colour-agnostic across PLAYER_COLORS), half-embedded in the dome
+ *  surface — Y derives from the dome sphere equation at the hatch's
+ *  radial offset so a dome retune can never float or sink it. Visual
+ *  only; no shadow cast (sub-mm detail, same policy as wheels). */
+export const TURRET_HATCH_RADIUS = 0.13;
+export const TURRET_HATCH_THICKNESS = 0.04;
+export const TURRET_HATCH_SEGMENTS = 16;
+export const TURRET_HATCH_COLOR = '#232830';
+export const TURRET_HATCH_X_OFFSET = -0.18;
+export const TURRET_HATCH_Z_OFFSET = 0.15;
+export const TURRET_HATCH_Y_OFFSET = TURRET_DOME_Y_OFFSET + TURRET_DOME_SQUASH * Math.sqrt(Math.max(0, (TURRET_RADIUS * TURRET_DOME_FACTOR) ** 2 - TURRET_HATCH_X_OFFSET ** 2 - TURRET_HATCH_Z_OFFSET ** 2)) - 0.015;
 export const TURRET_DOME_THETA_FACTOR = 0.55; // sphere thetaLength x PI — just past the equator so the rim tucks into the turret box (#29953680)
-export const TURRET_WIDTH_FACTOR = 1.6; // box subordinate to the dome (#29953692; was 1.95 slab)
+export const TURRET_WIDTH_FACTOR = 1.7; // base slab under the narrower cupola (#29953698; was 1.6 — half-width 0.425 still < domeR 0.525, slab peeks front/back like the reference)
 /** Dome-led turret box (#29953692): the reference turret is a smooth
  *  blue cupola with a flat-ish base slab peeking below it — ours read
  *  as a rounded rectangular BOX with a small egg on top (crops). Shrink
  *  the box to a base slab (1.6 x 1.9 x TURRET_HEIGHT) under a 1.35x
  *  dome squashed to 0.62, so the silhouette is dome-first. TURRET_HEIGHT
  *  itself is unchanged (collider/framing math), visual-only. */
-export const TURRET_DEPTH_FACTOR = 1.9; // was 2.3 (#29953692)
+export const TURRET_DEPTH_FACTOR = 2.0; // was 1.9 (#29953698 slab peek under cupola; half-depth 0.5 ~ domeR 0.525)
 /** Turret dome squat (#29953659 Lane 1): the reference turret reads as a
  *  low wide dome, not a tall box — presentation scale applied to a
  *  dedicated inner group in TankModel (the physics-sized outer turret

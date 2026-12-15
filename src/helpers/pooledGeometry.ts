@@ -127,6 +127,44 @@ export function pooledWallSlabGeometry(width: number, height: number, depth: num
   }) as THREE.BufferGeometry;
 }
 
+/** Continuous track loop (#29953728 Lane 1, human directive 2026-12-15
+ *  ~13:45 CET): ONE charcoal band per tank side forming a closed
+ *  stadium/rounded-rectangle loop around the running gear — flat bottom
+ *  run on the ground, arcs wrapping the front/rear corner wheels, top
+ *  run tucked under the hull — instead of the old flat tread POD box
+ *  behind the discs. Built as an extruded stadium RING (outer stadium
+ *  minus inner stadium hole, halfStraight = corner-wheel centre offset,
+ *  bandWidth = radial band width; bandWidth >= outerRadius yields the
+ *  solid stadium the backing panel uses). Shape XY (x=tank Z, y=tank Y)
+ *  extruded along +Z, then centred and rotateY(90deg) so the extrusion
+ *  runs along tank X (sign-symmetric footprint, arc direction invisible).
+ *  Pooled/process-lifetime like every entry here; never disposed. */
+export function pooledTrackLoopGeometry(halfStraight: number, outerRadius: number, bandWidth: number, thickness: number, curveSegments = 12): THREE.BufferGeometry {
+  return pooled(geometryCache, `tl:${halfStraight},${outerRadius},${bandWidth},${thickness},${curveSegments}`, () => {
+    const a = Number.isFinite(halfStraight) && halfStraight > 0 ? halfStraight : 0;
+    const rOut = Number.isFinite(outerRadius) && outerRadius > 0 ? outerRadius : 0.01;
+    const thick = Number.isFinite(thickness) && thickness > 0 ? thickness : 0.01;
+    const bw = Number.isFinite(bandWidth) && bandWidth > 0 ? bandWidth : 0;
+    const rIn = rOut - bw;
+    const stadium = <T extends THREE.Shape | THREE.Path>(target: T, r: number): T => {
+      target.moveTo(-a, -r);
+      target.lineTo(a, -r);
+      target.absarc(a, 0, r, -Math.PI / 2, Math.PI / 2, false);
+      target.lineTo(-a, r);
+      target.absarc(-a, 0, r, Math.PI / 2, Math.PI * 1.5, false);
+      target.closePath();
+      return target;
+    };
+    const shape = stadium(new THREE.Shape(), rOut);
+    if (rIn > 0.001) shape.holes.push(stadium(new THREE.Path(), rIn) as THREE.Path);
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: thick, bevelEnabled: false, curveSegments });
+    geo.translate(0, 0, -thick / 2); // extrusion centred on the band centreline
+    geo.rotateY(Math.PI / 2); // shape X -> tank -Z (symmetric), shape Y -> tank Y, extrusion -> tank X
+    geo.computeVertexNormals();
+    return geo;
+  }) as THREE.BufferGeometry;
+}
+
 export function pooledStandardMaterial(params: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial {
   const key = `std:${params.color}|${params.metalness}|${params.roughness}|${params.envMapIntensity}|${params.emissive}|${params.emissiveIntensity}`;
   return pooled(standardMaterialCache, key, () => new THREE.MeshStandardMaterial(params));

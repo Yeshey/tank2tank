@@ -76,7 +76,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
       bob: { x: 0, v: 0 } as SpringState,
       recoil: { x: 0, v: 0 } as SpringState,
       squash: { x: 0, v: 0 } as SpringState,
-      prevVx: 0, prevVz: 0, wheelAngle: 0, wheelAngleLeft: 0, wheelAngleRight: 0, prevYaw: null as number | null, seeded: false,
+      prevVx: 0, prevVz: 0, wheelAngle: 0, wheelAngleLeft: 0, wheelAngleRight: 0, wheelAngles: new Array<number>(WHEEL_ZS.length * 2).fill(0), prevYaw: null as number | null, seeded: false,
       // Reused scratch for the in-place juice step (#29953676) — seeded
       // once with the ref, never re-minted per frame.
       acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, trk: { left: 0, right: 0 },
@@ -157,7 +157,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         jResyncRef.current = true;
         const j = juiceRef.current;
         j.pitch.x = 0; j.pitch.v = 0; j.roll.x = 0; j.roll.v = 0; j.bob.x = 0; j.bob.v = 0;
-        j.wheelAngle = 0; j.wheelAngleLeft = 0; j.wheelAngleRight = 0;
+        j.wheelAngle = 0; j.wheelAngleLeft = 0; j.wheelAngleRight = 0; j.wheelAngles.fill(0);
         j.prevVx = 0; j.prevVz = 0; j.prevYaw = null; j.seeded = false;
       },
       kickVisual: (kind) => {
@@ -252,7 +252,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         jResyncRef.current = false;
         const jj = juiceRef.current;
         jj.pitch.x = 0; jj.pitch.v = 0; jj.roll.x = 0; jj.roll.v = 0;
-        jj.bob.x = 0; jj.bob.v = 0; jj.wheelAngleLeft = 0; jj.wheelAngleRight = 0; jj.wheelAngle = 0;
+        jj.bob.x = 0; jj.bob.v = 0; jj.wheelAngleLeft = 0; jj.wheelAngleRight = 0; jj.wheelAngle = 0; jj.wheelAngles.fill(0);
         j.prevVx = vel.x; j.prevVz = vel.z; j.prevYaw = null; j.seeded = false;
         jPrevVelRef.current = { x: vel.x, z: vel.z };
         jPrevYawRef.current = null;
@@ -298,6 +298,13 @@ export const Tank = forwardRef<TankRef, TankProps>(
       j.wheelAngleLeft = wheelTrackAngleStep(j.wheelAngleLeft, j.trk.left, dt);
       j.wheelAngleRight = wheelTrackAngleStep(j.wheelAngleRight, j.trk.right, dt);
       j.wheelAngle = (j.wheelAngleLeft + j.wheelAngleRight) / 2;
+      // Per-wheel angles (#29953728): corner wheels roll at their own
+      // (larger) radius — same ground speed, fewer rad/s than middles.
+      for (let wi = 0; wi < j.wheelAngles.length; wi++) {
+        const sideIdx = wi < WHEEL_ZS.length ? wi : wi - WHEEL_ZS.length;
+        const speed = wi < WHEEL_ZS.length ? j.trk.left : j.trk.right;
+        j.wheelAngles[wi] = wheelTrackAngleStep(j.wheelAngles[wi], speed, dt, sideIdx);
+      }
       const jg = juiceGroupRef.current;
       if (jg) { jg.rotation.set(j.pitch.x, 0, j.roll.x); jg.position.set(0, j.bob.x, 0); }
       if (barrelRef.current) barrelRef.current.rotation.set(j.recoil.x, 0, 0);
@@ -306,8 +313,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         if (!w) continue;
         // TankModel index: side*WHEEL_ZS.length + wheel — first half is
         // side −1 (left when facing forward), second half side +1.
-        const ang = wi < WHEEL_ZS.length ? j.wheelAngleLeft : j.wheelAngleRight;
-        w.rotation.x = -ang;
+        w.rotation.x = -(j.wheelAngles[wi] ?? (wi < WHEEL_ZS.length ? j.wheelAngleLeft : j.wheelAngleRight));
       }
       const g = visualGroupRef.current;
       if (g) {

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { CELL, getChunksAround, getChunkWalls } from './lib/maze';
 import { InfiniteGridHelper } from './helpers/InfiniteGridHelper';
-import { pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledPlaneGeometry, pooledRingGeometry, pooledStandardMaterial, pooledBasicMaterial, pooledWallSlabGeometry } from './helpers/pooledGeometry';
+import { pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledPlaneGeometry, pooledRingGeometry, pooledStandardMaterial, pooledBasicMaterial, pooledWallSlabGeometry, pooledTrackLoopGeometry } from './helpers/pooledGeometry';
 import {
   BURST_DEFAULT_COLOR,
   BURST_TANK_COLOR,
@@ -139,6 +139,7 @@ import {
   WHEEL_BOLT_THICKNESS,
   WHEEL_BOLT_OFFSET,
   WHEEL_RADIUS,
+  WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS_FACTOR, WHEEL_CORNER_SPIN_PER_SPEED, TRACK_BAND_WIDTH, TRACK_PANEL_RADIUS, wheelSpinPerSpeedForIndex, wheelRadiusForIndex, WHEEL_CORNER_HUB_RADIUS,
   WHEEL_THICKNESS,
   WHEEL_X_OFFSET,
   TREAD_HEIGHT,
@@ -2508,7 +2509,7 @@ describe('tank physics/placement single-source (#29953644 Lane 1)', () => {
     expect(DUMMY_TURRET_SWEEP_SPEED).toBe(0.35);
     expect(DUMMY_TURRET_SWEEP_AMPLITUDE).toBe(0.9);
     expect(DEAD_TANK_PARK_Y).toBe(-100);
-    expect(TREAD_Y_DROP).toBe(0.02);
+    expect(TREAD_Y_DROP).toBe(0); // #29953728: loop seats on the wheel line (was 0.02 pod drop — band bottom IS the ground tangent)
     // spawn aliases the remote-pose ground height — one height, two surfaces
     expect(SPAWN_POSITION).toEqual([0, TANK_GROUND_Y, 0]);
     expect(SPAWN_POSITION[1]).toBe(0.5);
@@ -2742,16 +2743,47 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(BARREL_Z_OFFSET).toBeCloseTo(-(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH), 12);
     // Wheels: small pale discs whose rim stays INSIDE the charcoal pod
     // silhouette (pod height TREAD_HEIGHT, centres on WHEEL_Y_OFFSET).
-    expect(WHEEL_RADIUS).toBe(0.23); // big pale reference discs (#29953691; was 0.205 tiny at spawn zoom)
-    expect(WHEEL_RADIUS * 2).toBeLessThan(TREAD_HEIGHT); // disc < pod height
+    // #29953728 continuous-loop remodel (human directive 2026-12-15):
+    // middles shrink to r0.20 inside the loop; corner wheels grow to
+    // 1.6x and fill the stadium corners. All loop dims derive.
+    expect(WHEEL_RADIUS).toBe(0.2); // middle discs inside the loop (was uniform 0.23 family)
+    expect(WHEEL_CORNER_RADIUS_FACTOR).toBeGreaterThanOrEqual(1.4); expect(WHEEL_CORNER_RADIUS_FACTOR).toBeLessThanOrEqual(1.7);
+    expect(WHEEL_CORNER_RADIUS).toBeCloseTo(WHEEL_RADIUS * WHEEL_CORNER_RADIUS_FACTOR, 12);
+    expect(WHEEL_RADIUS * 2).toBeLessThan(TREAD_HEIGHT); // middle disc < loop height
     expect(WHEEL_SPIN_PER_SPEED).toBeCloseTo(1 / WHEEL_RADIUS, 12); // spin derives
+    expect(WHEEL_CORNER_SPIN_PER_SPEED).toBeCloseTo(1 / WHEEL_CORNER_RADIUS, 12);
+    expect(wheelSpinPerSpeedForIndex(0)).toBe(WHEEL_CORNER_SPIN_PER_SPEED);
+    expect(wheelSpinPerSpeedForIndex(WHEEL_ZS.length - 1)).toBe(WHEEL_CORNER_SPIN_PER_SPEED);
+    expect(wheelSpinPerSpeedForIndex(2)).toBe(WHEEL_SPIN_PER_SPEED);
+    expect(wheelRadiusForIndex(0)).toBe(WHEEL_CORNER_RADIUS);
+    expect(wheelRadiusForIndex(99)).toBe(WHEEL_RADIUS); // invalid index -> middle (never NaN)
+    expect(Math.abs(wheelTrackAngleStep(0, 3.2, 0.5, 0) - 3.2 * 0.5 / WHEEL_CORNER_RADIUS)).toBeLessThan(1e-12);
+    expect(Math.abs(wheelTrackAngleStep(0, 3.2, 0.5, 2) - 3.2 * 0.5 / WHEEL_RADIUS)).toBeLessThan(1e-12);
+    expect(wheelTrackAngleStep(1, 3.2, 0)).toBe(1); // zero-dt holds (legacy contract)
     expect(WHEEL_HUB_RADIUS).toBeCloseTo(WHEEL_RADIUS * 0.38, 12); // #29953689 (was 0.45)
-    // #29953691 reference proportions: discs >=45% of pitch diameter,
-    // pods lengthened so the whole family stays inside the pod run.
-    expect(WHEEL_PITCH - WHEEL_RADIUS * 2).toBeGreaterThanOrEqual(0.04); // 0.05u charcoal gap
-    expect(TREAD_LENGTH).toBe(2.6);
-    expect(TREAD_HEIGHT).toBe(0.62);
-    expect(Math.max(...WHEEL_ZS) + WHEEL_RADIUS).toBeLessThan(TREAD_LENGTH / 2);
+    expect(WHEEL_CORNER_HUB_RADIUS).toBeCloseTo(WHEEL_CORNER_RADIUS * 0.38, 12);
+    expect(WHEEL_PITCH - WHEEL_RADIUS * 2).toBeGreaterThanOrEqual(0.04); // charcoal gap between middles
+    // loop dims derive from corner radius + band (no restated pod literals)
+    expect(TREAD_HEIGHT).toBeCloseTo(2 * (WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH), 12);
+    expect(TREAD_LENGTH).toBeCloseTo(2 * (2 * WHEEL_PITCH + WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH), 12);
+    expect(Math.max(...WHEEL_ZS) + WHEEL_CORNER_RADIUS).toBeLessThan(TREAD_LENGTH / 2); // corner rim inside band end
+    // Loop geometry contract (#29953728): pooled stadium ring spans
+    // exactly the derived loop dims; the panel fills the interior.
+    const band = pooledTrackLoopGeometry(2 * WHEEL_PITCH, WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH, TRACK_BAND_WIDTH, 0.48, 12);
+    band.computeBoundingBox();
+    const bb = band.boundingBox!;
+    expect(bb.max.x - bb.min.x).toBeCloseTo(0.48, 6); // extrusion = band thickness
+    expect(bb.max.y - bb.min.y).toBeCloseTo(TREAD_HEIGHT, 6); // 2*(cornerR+band)
+    expect(bb.max.z - bb.min.z).toBeCloseTo(TREAD_LENGTH, 6); // 2*(2*pitch+cornerR+band)
+    const panel = pooledTrackLoopGeometry(2 * WHEEL_PITCH, TRACK_PANEL_RADIUS, TRACK_PANEL_RADIUS, 0.18, 12);
+    panel.computeBoundingBox();
+    expect(panel.boundingBox!.max.y - panel.boundingBox!.min.y).toBeCloseTo(2 * TRACK_PANEL_RADIUS, 6);
+    expect(TRACK_PANEL_RADIUS).toBeGreaterThan(WHEEL_CORNER_RADIUS); // panel reaches inside the band, not a smaller ledge
+    expect(TRACK_PANEL_RADIUS).toBeLessThanOrEqual(WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH);
+    // TankModel consumes the loop pool (no pod box, no tread rounded-box)
+    const tmLoop = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    for (const n of ['pooledTrackLoopGeometry', 'geos.trackBand', 'geos.trackPanel', 'geos.cornerWheel', 'WHEEL_CORNER_RADIUS']) expect(tmLoop, `TankModel must consume ${n}`).toContain(n);
+    expect(tmLoop).not.toContain('geos.tread');
   });
   it('road wheels are SEPARATED discs + pale muzzle rim frames the bore (#29953686, QA @e216088 P3)', () => {
     // QA: "5 road wheels/side + hollow muzzle still not discernible at
@@ -2763,7 +2795,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // barrel tip flare framing the pure-black bore.
     expect(WHEEL_RADIUS * 2).toBeLessThan(WHEEL_PITCH); // discs never overlap
     expect(WHEEL_PITCH - WHEEL_RADIUS * 2).toBeGreaterThan(0.02); // charcoal gap reads at zoom
-    expect(Math.max(...WHEEL_ZS) + WHEEL_RADIUS).toBeLessThan(2.6 / 2); // family inside pod (TREAD_LENGTH 2.6, #29953691)
+    expect(Math.max(...WHEEL_ZS) + WHEEL_CORNER_RADIUS).toBeLessThan(TREAD_LENGTH / 2); // corner rim inside band end (#29953728)
     expect(MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_END_RADIUS_FACTOR); // lip proud of tip flare
     expect(MUZZLE_RIM_THICKNESS).toBeGreaterThan(0);
     expect(MUZZLE_RIM_SEGMENTS).toBeGreaterThanOrEqual(BARREL_SEGMENTS); // round lip matching barrel
@@ -3508,7 +3540,7 @@ describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => 
     }
     // Primary casters that carry the reference shadow silhouette stay on.
     expect(tm).toMatch(/geos\.hull[^>]*castShadow receiveShadow/);
-    expect(tm).toMatch(/geos\.tread[^>]*castShadow receiveShadow/);
+    expect(tm).toMatch(/geos\.trackBand[^>]*castShadow receiveShadow/); // #29953728 loop band is the pod's primary caster
     expect(tm).toMatch(/geos\.turret\} material=\{mats\.turret\} castShadow receiveShadow/);
     expect(tm).toMatch(/geos\.barrel[^>]*castShadow/);
     expect(tm).toContain('WHEEL_OR_HUB_CASTS_SHADOW');

@@ -58,6 +58,8 @@ interface RemoteVisual {
    *  yaw-rate×half-track per side, mirroring Tank.tsx. */
   wheelAngleLeft: number;
   wheelAngleRight: number;
+  /** Per-wheel angles (#29953728): corner radius for the end wheels. */
+  wheelAngles: number[];
   trk: { left: number; right: number };
   prevHullYaw: number | null;
   lastRecoilAt: number | null;
@@ -88,7 +90,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
   }, [rosterIds]);
 
   const setVisual = (peerId: string, patch: Partial<RemoteVisual>) => {
-    const cur = visuals.current.get(peerId) ?? { group: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, wheelAngleLeft: 0, wheelAngleRight: 0, trk: { left: 0, right: 0 }, prevHullYaw: null, lastRecoilAt: null };
+    const cur = visuals.current.get(peerId) ?? { group: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, wheelAngleLeft: 0, wheelAngleRight: 0, wheelAngles: new Array<number>(WHEEL_ZS.length * 2).fill(0), trk: { left: 0, right: 0 }, prevHullYaw: null, lastRecoilAt: null };
     visuals.current.set(peerId, { ...cur, ...patch });
   };
 
@@ -173,12 +175,17 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
       wheelTrackSpeeds(v.trk, pose.alive ? fwdSpeed : 0, pose.alive ? yawRate : 0, WHEEL_TRACK_HALF_WIDTH);
       v.wheelAngleLeft = wheelTrackAngleStep(v.wheelAngleLeft, v.trk.left, dt);
       v.wheelAngleRight = wheelTrackAngleStep(v.wheelAngleRight, v.trk.right, dt);
+      for (let wi = 0; wi < v.wheelAngles.length; wi++) {
+        const sideIdx = wi < WHEEL_ZS.length ? wi : wi - WHEEL_ZS.length;
+        const speed = wi < WHEEL_ZS.length ? v.trk.left : v.trk.right;
+        v.wheelAngles[wi] = wheelTrackAngleStep(v.wheelAngles[wi], speed, dt, sideIdx);
+      }
       if (v.juiceGroup) { v.juiceGroup.rotation.set(v.pitch.x, 0, v.roll.x); v.juiceGroup.position.set(0, v.bob.x, 0); }
       if (v.barrel) v.barrel.rotation.set(v.recoilState.x, 0, 0);
       for (let wi = 0; wi < v.wheelRefs.length; wi++) {
         const w = v.wheelRefs[wi];
         if (!w) continue;
-        w.rotation.x = -(wi < WHEEL_ZS.length ? v.wheelAngleLeft : v.wheelAngleRight);
+        w.rotation.x = -(v.wheelAngles[wi] ?? (wi < WHEEL_ZS.length ? v.wheelAngleLeft : v.wheelAngleRight));
       }
       // Stamp alive flips (first sighting seeds the state without a
       // flip), then ease the group scale to/from 0 — hidden only at 0.

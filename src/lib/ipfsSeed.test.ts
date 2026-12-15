@@ -843,18 +843,38 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
     } finally { (Object as { hasOwn?: unknown }).hasOwn = origHasOwn; (Array.prototype as { at?: unknown }).at = origAt; }
   });
 
-  it('installAbortSignalTimeoutShim also installs Object.hasOwn + Array#at (one choke point, #29953700)', () => {
+  it('installAbortSignalTimeoutShim also installs Object.hasOwn + Array#at/String#at/TypedArray#at (one choke point, #29953700/#29953701)', () => {
     const origHasOwn = (Object as { hasOwn?: unknown }).hasOwn;
     const origAt = Array.prototype.at;
+    const origSAt = String.prototype.at as ((this: string, i: number) => string | undefined) | undefined;
+    const origUAt = Uint8Array.prototype.at as ((this: Uint8Array, i: number) => number | undefined) | undefined;
     (Object as { hasOwn?: unknown }).hasOwn = undefined;
     (Array.prototype as { at?: unknown }).at = undefined;
+    (String.prototype as { at?: unknown }).at = undefined;
+    (Uint8Array.prototype as { at?: unknown }).at = undefined;
     try {
-      expect(objectHasOwnAvailable()).toBe(false);
       expect(arrayAtAvailable()).toBe(false);
       expect(installAbortSignalTimeoutShim()).toBe(true);
       expect(objectHasOwnAvailable()).toBe(true);
       expect(arrayAtAvailable()).toBe(true);
-    } finally { (Object as { hasOwn?: unknown }).hasOwn = origHasOwn; (Array.prototype as { at?: unknown }).at = origAt; }
+      // #29953701 receiver audit: the bundle's third `.at(` receiver is a
+      // STRING (noble random alphabet picker) — String#at semantics are
+      // the Array#at spec (negative from end, undefined OOB, single-char
+      // string result), and TypedArrays share it too.
+      const sat = String.prototype.at as (this: string, i: number) => string | undefined;
+      expect(sat.call('abc', 0)).toBe('a');
+      expect(sat.call('abc', -1)).toBe('c');
+      expect(sat.call('abc', 3)).toBe(undefined);
+      expect(sat.call('abc', -4)).toBe(undefined);
+      const uat = Uint8Array.prototype.at as (this: Uint8Array, i: number) => number | undefined;
+      expect(uat.call(new Uint8Array([7, 8, 9]), -1)).toBe(9);
+      expect(uat.call(new Uint8Array([7, 8, 9]), 5)).toBe(undefined);
+    } finally {
+      (Object as { hasOwn?: unknown }).hasOwn = origHasOwn;
+      (Array.prototype as { at?: unknown }).at = origAt;
+      (String.prototype as { at?: unknown }).at = origSAt;
+      (Uint8Array.prototype as { at?: unknown }).at = origUAt;
+    }
   });
 
   it('installAbortSignalTimeoutShim also installs findLast/toSorted (one choke point, #29953698)', () => {

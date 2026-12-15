@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -1574,5 +1574,45 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
     expect(seed).toContain('installSymbolDisposeShim();');
     expect(seed).toContain("Symbol('Symbol.dispose')");
     expect(seed).toContain("Symbol('Symbol.asyncDispose')");
+  });
+});
+
+// #29953720: hung/blocked IndexedDB open must not strand Helia —
+// startIpfsSeed races the IDB store open against a deadline and
+// falls back to in-memory stores (the old code awaited open()
+// unbounded inside the try, so a never-settling open meant Helia
+// never mounted: pill stuck at IPFS idle, zero errors).
+describe('IDB store open deadline (#29953720)', () => {
+  it('resolves with the open value when the open settles in time; timer cleared', async () => {
+    await expect(withStoreOpenDeadline(Promise.resolve('ok'), 1000)).resolves.toBe('ok');
+  });
+  it('rejects with the open error itself when the open fails fast (no deadline wait)', async () => {
+    const boom = new Error('idb open failed');
+    await expect(withStoreOpenDeadline(Promise.reject(boom), 5000)).rejects.toBe(boom);
+  });
+  it('rejects at the deadline when the open hangs forever (the stranded-Helia shape)', async () => {
+    const hung = new Promise<string>(() => { /* never settles: blocked IDB open */ });
+    const started = Date.now();
+    await expect(withStoreOpenDeadline(hung, 40)).rejects.toThrow(/timed out after 40ms/);
+    expect(Date.now() - started).toBeLessThan(2000);
+    // Uncleared-timer tripwire: the watchdog above resolves quickly, so
+    // only a cleared/short timer lets this file finish — vitest would
+    // hang on a leaked 5s-class timer otherwise.
+  });
+  it('indexedDbAvailable() is false (not a throw) when the global is absent; source guards pin the wiring', async () => {
+    const g = globalThis as unknown as { indexedDB?: unknown };
+    const orig = g.indexedDB;
+    try {
+      delete g.indexedDB;
+      expect(indexedDbAvailable()).toBe(false);
+    } finally { g.indexedDB = orig; }
+    expect(IDB_STORE_OPEN_DEADLINE_MS).toBe(5000);
+    const { readFileSync } = await import('node:fs');
+    const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
+    // startIpfsSeed must gate on availability AND race the open —
+    // removing either reintroduces the unbounded-await strand.
+    expect(seed).toContain('if (!indexedDbAvailable()) throw');
+    expect(seed).toContain('await withStoreOpenDeadline(openPromise)');
+    expect(seed).toContain("console.warn('[ipfsSeed] persistent stores unavailable/slow");
   });
 });

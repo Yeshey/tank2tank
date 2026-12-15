@@ -965,3 +965,107 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);
 });
+
+// #29953720: a hung/blocked IndexedDB open must not strand Helia.
+// The old startIpfsSeed awaited blockstore.open()+datastore.open()
+// unbounded; a never-settling open (Safari private-mode quota,
+// second-tab version block, wedged IDB factory) meant Helia never
+// mounted — no Bitswap handler, no seeding walk, pill stuck at
+// `IPFS idle` while gameplay ran fine. This leg replaces
+// `window.indexedDB` with a stub whose open() never settles
+// BEFORE any app script runs, then loads the /ipfs/<CID>/ subpath:
+// the node must still come online via :8453 WSS AND the IPFS pill
+// must leave `idle` (in-memory fallback store seeded the page DAG;
+// cid flips on walk start) within the seeded poll. Pre-fix the pill
+// stayed `IPFS idle` forever (the discriminator).
+test('hung IndexedDB open falls back to in-memory stores and still seeds (#29953720)', async ({ browser }) => {
+  test.setTimeout(240_000);
+  const WSS_ONLY = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+  await ctx.addInitScript(() => {
+    // A request-shaped object whose success/error listeners NEVER
+    // fire — the wedged-IDB shape (idb-keyval's wrap() awaits the
+    // 'success' event; a bare object without addEventListener
+    // throws synchronously instead, which the OLD catch already
+    // handled — only a silent request strands the open).
+    const hungReq = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      result: undefined,
+      error: null,
+      onsuccess: null,
+      onerror: null,
+      onblocked: null,
+      onupgradeneeded: null,
+    };
+    const stub = {
+      open: () => hungReq,
+      deleteDatabase: () => hungReq,
+      databases: async () => [],
+    };
+    try { Object.defineProperty(window, 'indexedDB', { value: stub, configurable: true }); } catch { /* fall through */ }
+  });
+  const page = await ctx.newPage();
+  const errs: string[] = [];
+  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0, 200) ?? ''}`));
+  page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
+  // The hermetic in-spec HTTPS server pattern (BUG-13 leg above):
+  // plain `vite preview` 404s /ipfs/<CID>/ subpaths, which would
+  // strand this leg at the HomeScreen. Serve dist under the fake
+  // CID subpath so pageCidFromLocation flips seeded on walk start.
+  const { createServer } = await import('node:https');
+  const { readFile } = await import('node:fs/promises');
+  const { existsSync } = await import('node:fs');
+  const { extname, join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const certDir = mkdtempSync(join(tmpdir(), 'tank2tank-idbhang-'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-keyout', join(certDir, 'key.pem'), '-out', join(certDir, 'cert.pem'), '-days', '2', '-nodes', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost'], { stdio: 'ignore' });
+  const types: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.svg': 'image/svg+xml' };
+  const httpsServer = createServer({ key: await readFile(join(certDir, 'key.pem')), cert: await readFile(join(certDir, 'cert.pem')) }, async (req, res) => {
+    try {
+      let p = decodeURIComponent(new URL(req.url ?? '/', 'https://x').pathname);
+      if (p === '/ipfs' || p.startsWith('/ipfs/')) p = p.replace(/^\/ipfs\/[^/]+/, '') || '/';
+      if (p.endsWith('/')) p += 'index.html';
+      const file = join(process.cwd(), 'dist', p);
+      if (!existsSync(file)) { res.writeHead(404); res.end('not found'); return; }
+      res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' });
+      res.end(await readFile(file));
+    } catch { res.writeHead(500); res.end('error'); }
+  });
+  await new Promise<void>((r) => httpsServer.listen(0, '127.0.0.1', r));
+  const port = (httpsServer.address() as { port: number }).port;
+  const base = `https://127.0.0.1:${port}`;
+  try {
+  await page.goto(`${base}/ipfs/bafybeife6ilqyshmcvp5qezsopz4hwyye3g52zuxgl5bnm3yksguwba4fe/?bootstrap=${encodeURIComponent(WSS_ONLY)}`);
+  expect(await page.evaluate(() => typeof (window as unknown as { indexedDB?: { open?: unknown } }).indexedDB?.open)).toBe('function');
+  // Stub-liveness probe (discriminator hygiene): the hung stub must
+  // actually HANG or the leg passes vacuously on any build. A real
+  // open() request fires 'success'; our stub never does.
+  const stubHangs = await page.evaluate(async () => {
+    const r = (window as unknown as { indexedDB: { open(n: string, v: number): { addEventListener(t: string, f: () => void): void } } }).indexedDB.open('probe', 1);
+    return await Promise.race([
+      new Promise<string>((res) => { r.addEventListener('success', () => res('resolved')); r.addEventListener('error', () => res('error')); }),
+      new Promise<string>((res) => setTimeout(() => res('hung'), 400)),
+    ]);
+  });
+  expect(stubHangs, 'IDB stub must hang (else this leg is vacuous)').toBe('hung');
+  await page.getByPlaceholder('Tank Commander').fill(prodRunName('IdbHang', runTag()));
+  await page.getByRole('button', { name: 'Start Game' }).click();
+  await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => {
+    const t = await page.getByTestId('p2p-status').innerText();
+    return /^online:/.test(t) && t.includes('wss');
+  }, { timeout: 90_000, message: 'hung-IDB peer never came online via :8453 WSS' }).toBe(true);
+  await expect.poll(async () => {
+    const pill = await page.getByTestId('ipfs-status').innerText().catch(() => '');
+    return pill.length > 0 && !pill.includes('idle');
+  }, { timeout: 90_000, message: 'hung-IDB peer pill stayed at IPFS idle — Helia stranded behind the unbounded IDB open' }).toBe(true);
+  const real = realE2eErrors(errs);
+  expect(real, real.join('\n')).toEqual([]);
+  await ctx.close().catch(() => undefined);
+  } finally {
+    await new Promise<void>((r) => httpsServer.close(() => r()));
+  }
+});

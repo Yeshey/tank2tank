@@ -128,7 +128,7 @@ export const MUZZLE_RIM_SEGMENTS = 16;
  *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
  *  muzzle world pos moves with the mesh, shell spawn math is separate. */
 export const BARREL_RADIUS = 0.19; // #29953702 Lane 1 TOP MISSION A.1 re-measure (eye-balled same-pose ref crop /tmp/ref-same.png vs juice-idle): ref cannon is a SHORT THICK stub (dia ~0.29x dome diam, exposed run ~0.45x dome diam past the face) — #29953700's r0.13/L1.15 'long thin tube' rendered as a skinny stick in the juice crop. r0.19+L0.82 (L/r 4.3) restores the stub; BARREL_Z_OFFSET derives. Visual only.
-export const BARREL_LENGTH = 0.82; // #29953702 Lane 1 stub correction (see BARREL_RADIUS): tip 0.58u past dome face = 0.45x dome diam. BARREL_Z_OFFSET derives; collider/shell-spawn untouched.
+export const BARREL_LENGTH = 1.02; // #29953708 Lane 1 same-pose run-length correction: per-row blue runs on the ref-pose pair (ref barrel runs diagonally screen-left from the dome face at y~590-600 to the tip near (918,600), ~0.8u screen-projected past the face; ours stayed a short horizontal stub behind the mantlet at y~390-400) — r0.19 shaft kept, length 0.82->1.02 (L/r 5.4) puts tip ~0.78u past the dome face = 0.60x dome diam. BARREL_Z_OFFSET derives; collider/shell-spawn untouched.
 export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box (rear at turret-face -TURRET_RADIUS+embed; with L=0.82 the rear stays inside the 1.1-deep slab)
 /** Barrel mantlet collar (#29953699 Lane 1, TOP MISSION A.1 measured):
  *  the ref tank's cannon exits a blue raised collar on the cupola face;

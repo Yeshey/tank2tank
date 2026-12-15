@@ -46,3 +46,63 @@ describe('normalizeKuboGateway (QA @002970d env-override nit)', () => {
     expect(normalizeKuboGateway('127.0.0.1:8181')).toBe(FALLBACK);
   });
 });
+
+// #29953685 (QA BUG-37 lesson, Lane-1 smoke un-mask handed to Lane 0):
+// the Lane-0 zero-error gates in p2p.spec/prod-kubo.spec used the same
+// `/WebGL/` blanket Lane-1 removed from smoke — a shader-compile
+// failure (`THREE.WebGLProgram: Shader Error … VALIDATE_STATUS false`
+// + `WebGL: INVALID_OPERATION: useProgram`) sailed through. The pure
+// predicate now filters ONLY named driver noise.
+describe('realE2eErrors (BUG-37 un-mask: no /WebGL/ blanket)', () => {
+  it('shader-compile failures survive the gate (never filtered)', async () => {
+    const { realE2eErrors } = await import('./bitswapProbe');
+    const shader = "THREE.WebGLProgram: Shader Error 422: 'diffuseColor' : undeclared identifier";
+    const validate = 'WebGLProgram: VALIDATE_STATUS false: program not valid';
+    const invalid = 'WebGL: INVALID_OPERATION: useProgram: program not valid';
+    expect(realE2eErrors([shader, validate, invalid])).toEqual([shader, validate, invalid]);
+  });
+
+  it('named driver noise is filtered (context/renderer/SwiftShader/GT/GPU/favicon)', async () => {
+    const { realE2eErrors, isFilteredE2eError } = await import('./bitswapProbe');
+    const noise = [
+      'WebGL context lost',
+      'THREE.WebGLRenderer: context was restored',
+      'WebGL warning: swapBuffers',
+      'ANGLE (NVIDIA) via SwiftShader fallback',
+      'software WebGL renderer',
+      'GT-1234 GL driver banner',
+      'GPU process exited',
+      'favicon.ico 404',
+    ];
+    expect(realE2eErrors(noise)).toEqual([]);
+    for (const n of noise) expect(isFilteredE2eError(n)).toBe(true);
+  });
+
+  it('plain app errors survive; per-spec extras filter only their own lines (never re-blanket /WebGL/)', async () => {
+    const { realE2eErrors } = await import('./bitswapProbe');
+    const shader = "THREE.WebGLProgram: Shader Error 422: 'diffuseColor' : undeclared identifier";
+    expect(realE2eErrors(['TypeError: x is not a function', shader], [/RTCPeerConnection/i])).toEqual([
+      'TypeError: x is not a function',
+      shader,
+    ]);
+    expect(realE2eErrors(['RTCPeerConnection is not defined'], [/RTCPeerConnection is not defined/i])).toEqual([]);
+    expect(realE2eErrors(['net::ERR_FAILED'], [/net::ERR_FAILED/i])).toEqual([]);
+    expect(realE2eErrors([], [])).toEqual([]);
+  });
+
+  it('both Lane-0 specs consume the shared predicate (no blanket left)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const p2p = readFileSync(resolve(process.cwd(), 'tests/p2p.spec.ts'), 'utf8');
+    const prod = readFileSync(resolve(process.cwd(), 'tests/prod-kubo.spec.ts'), 'utf8');
+    // The old blanket shape must be gone from both specs…
+    expect(p2p).not.toContain('!/WebGL|');
+    expect(prod).not.toContain('!/WebGL|');
+    expect(p2p).not.toContain('!/WebGL');
+    expect(prod).not.toContain('!/WebGL');
+    // …and both gates route through realE2eErrors.
+    expect(p2p).toContain('realE2eErrors(errorsA)');
+    expect(p2p).toContain('realE2eErrors(errorsB)');
+    expect(prod).toContain('realE2eErrors(errs)');
+  });
+});

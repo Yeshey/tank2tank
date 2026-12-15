@@ -45,3 +45,41 @@ export function normalizeKuboGateway(raw: string | undefined): string {
   }
   return v;
 }
+
+/**
+ * Zero-error gate predicate for the Lane-0 E2E specs (`p2p.spec.ts`,
+ * `tests/prod-kubo.spec.ts`) — the Lane-1 smoke un-masking
+ * (#29953681, QA BUG-37 lesson) applied to the net specs. Lane-1
+ * handed this off explicitly: "Lane-0 `p2p.spec.ts` carries the same
+ * `/WebGL/` blanket — handoff noted, not edited here (lane boundary)."
+ *
+ * The old blanket filter (`!/WebGL|GT-|GPU|favicon/i`) masked EVERY
+ * WebGL-prefixed line, including a hard shader-compile failure —
+ * `THREE.WebGLProgram: Shader Error … VALIDATE_STATUS false` and the
+ * 257× `WebGL: INVALID_OPERATION: useProgram: program not valid`
+ * follow-ons sailed through two audits (BUG-37). Now only NAMED
+ * driver/process noise is filtered (context-loss notices, GPU
+ * process warnings, SwiftShader/software-renderer chatter, GT-*
+ * driver banners, favicon) — `Shader Error` / `VALIDATE_STATUS` /
+ * `INVALID_OPERATION` lines are NEVER filtered and FAIL the gate.
+ * Extra per-spec allowances (e.g. RTC-less `RTCPeerConnection is not
+ * defined`, or the prod mesh leg's 404/ERR_FAILED/WebSocket ignore
+ * set) are passed as regexes and ORed in — an extra allowance can
+ * never re-blanket `/WebGL/`. Pure + unit-tested (the probe below
+ * pins: shader lines survive, named noise is dropped, extras don't
+ * blanket).
+ */
+const WEBGL_DRIVER_NOISE_FILTERS: readonly RegExp[] = [
+  /WebGL.*(context|lost|warning|info|renderer|vendor)/i,
+  /SwiftShader|software.*WebGL|ANGLE.*fallback/i,
+];
+
+export function isFilteredE2eError(error: string, extraFilters: readonly RegExp[] = []): boolean {
+  if (/GT-|GPU|favicon/i.test(error)) return true;
+  if (WEBGL_DRIVER_NOISE_FILTERS.some((re) => re.test(error))) return true;
+  return extraFilters.some((re) => re.test(error));
+}
+
+export function realE2eErrors(errors: readonly string[], extraFilters: readonly RegExp[] = []): string[] {
+  return errors.filter((e) => !isFilteredE2eError(e, extraFilters));
+}

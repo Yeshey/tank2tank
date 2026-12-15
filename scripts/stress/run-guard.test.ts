@@ -53,14 +53,16 @@ describe('S2 preflight: per-worker generator cap (#29953777)', () => {
 });
 
 describe('S2 hold window: must outlive serial starts (#29953778)', () => {
-  it('arithmetic: ppw*600ms + 30s slack, degenerate counts fail safe to 1 peer', () => {
-    expect(SERIAL_START_SETTLE_MS).toBe(600);
+  it('arithmetic: ppw*700ms + 30s slack, degenerate counts fail safe to 1 peer', () => {
+    // #29953781: peer-up-driven serial starts budget 700ms/start;
+    // start retries ride inside the per-attempt dial timeouts.
+    expect(SERIAL_START_SETTLE_MS).toBe(700);
     expect(MESH_CONVERGENCE_SLACK_MS).toBe(30_000);
-    expect(requiredHoldMs(1)).toBe(30_600);
-    expect(requiredHoldMs(30)).toBe(48_000); // s2-spatial300 shape: 30/worker
-    expect(requiredHoldMs(100)).toBe(90_000); // preflight cap
-    expect(requiredHoldMs(0)).toBe(30_600);
-    expect(requiredHoldMs(NaN)).toBe(30_600);
+    expect(requiredHoldMs(1)).toBe(30_700);
+    expect(requiredHoldMs(30)).toBe(51_000); // s2-spatial300 shape: 30/worker
+    expect(requiredHoldMs(100)).toBe(100_000); // preflight cap
+    expect(requiredHoldMs(0)).toBe(30_700);
+    expect(requiredHoldMs(NaN)).toBe(30_700);
   });
   it('every legal ppw (<=cap) finishes inside the 8-min hard ceiling', () => {
     // Worst legal shape: MAX peers/worker. Hold + serial starts + drain

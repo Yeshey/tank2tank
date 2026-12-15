@@ -25,7 +25,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
-  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, type KillFeedEntry,
+  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, type KillFeedEntry,
 } from '../constants';
 
 interface GameSceneProps {
@@ -61,6 +61,8 @@ const _mp = new THREE.Vector3();
 const _md = new THREE.Vector3();
 const _dp = new THREE.Vector3();
 const _tp = new THREE.Vector3(); // FrameDriver tread anchor probe (#29953669: no per-frame Vector3)
+const _dq = new THREE.Quaternion();
+const _dp2 = new THREE.Vector3();
 
 export function GameScene({ playerName }: GameSceneProps) {
   // Adaptive DPR (#29953667 Lane 1, TOP MISSION B tail): starts at the
@@ -136,13 +138,18 @@ export function GameScene({ playerName }: GameSceneProps) {
   // steer/drive toward the dummy instead of guessing key timings.
   useEffect(() => {
     const w = window as unknown as {
-      __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null;
+      __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number; bodyYaw?: number; renderedYaw?: number; bodyQuat?: unknown; bodyPos?: unknown } | null;
     };
     w.__tank2tankPlayerPose = () => {
       const tank = tankRef.current;
       if (!tank?.group) return null;
       tank.group.getWorldPosition(_dp);
-      return { x: _dp.x, z: _dp.z, hullYaw: tank.getHullYaw() };
+      const rb = tank.rigidBody;
+      const q = rb?.rotation();
+      const bodyYaw = q ? hullYawFromQuaternion(q) : undefined;
+      tank.group.getWorldQuaternion(_dq);
+      _dp2.set(0, 0, -1).applyQuaternion(_dq);
+      return { x: _dp.x, z: _dp.z, hullYaw: tank.getHullYaw(), bodyYaw, renderedYaw: Math.atan2(_dp2.x, _dp2.z), bodyQuat: q, bodyPos: rb?.translation() };
     };
     return () => { delete w.__tank2tankPlayerPose; };
   }, []);
@@ -487,6 +494,11 @@ export function GameScene({ playerName }: GameSceneProps) {
   const respawn = useCallback((key: string) => {
     const ref = key === localKey ? tankRef.current : dummyRefs.current.get(key);
     if (ref?.rigidBody) {
+      // BUG-QAE677-1: dead tanks are kinematic-parked by Tank's useFrame;
+      // restore Dynamic+gravity BEFORE teleporting here, or these writes
+      // land on the kinematic ghost and the stepper discards them.
+      ref.rigidBody.setBodyType(0, true);
+      ref.rigidBody.setGravityScale(1, true);
       const spawn: [number, number, number] =
         key === localKey ? SPAWN_POSITION : (DUMMIES.find((d) => d.key === key)?.position ?? SPAWN_POSITION);
       ref.rigidBody.setTranslation({ x: spawn[0], y: spawn[1], z: spawn[2] }, true);

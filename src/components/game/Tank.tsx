@@ -155,12 +155,34 @@ export const Tank = forwardRef<TankRef, TankProps>(
         // and the heading read as the pre-death yaw ±π. Re-asserting
         // every dead frame makes the un-park leg below the single
         // authoritative heading write after any respawn.
-        if (!parkedRef.current) parkedRef.current = true;
+        if (!parkedRef.current) {
+          parkedRef.current = true;
+          // Kinematic park (BUG-QAE677-1, Lane 1 #29953722): a DYNAMIC body
+          // parked at y=-100 still integrates gravity between this leg's
+          // setLinvel(0) and the Physics step (Tank useFrame priority 0
+          // runs AFTER the stepper's fixed-step accumulator on hitch
+          // frames), so it free-falls (vy≈-5.4, y→-163) — then GameScene's
+          // respawn teleport lands the body at spawn heading-correct but
+          // the SAME frame's step + the sleeping-sync lag can strand the
+          // rendered hull at the pre-death yaw (smoke err≈π/2, 3/3 at QA
+          // @e677036, ~50% solo). KinematicPositionBased + gravityScale 0
+          // makes the park exact: the stepper cannot move it, and the
+          // un-park leg below restores Dynamic+gravity before teleport.
+          rb.setBodyType(2, true); // RigidBodyType.KinematicPositionBased
+          rb.setGravityScale(0, true);
+        }
         rb.setTranslation({ x: 0, y: DEAD_TANK_PARK_Y, z: 0 }, true);
         rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
         rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
       } else if (!dead && parkedRef.current) {
         parkedRef.current = false;
+        // Restore the dynamic body BEFORE the teleport (BUG-QAE677-1):
+        // setTranslation on a kinematic body moves the ghost but the
+        // dynamic solver state (and the mesh-sync previousState the
+        // stepper snapshots) stays parked — the hull then falls from
+        // the park velocity. Dynamic + gravity first, then teleport.
+        rb.setBodyType(0, true); // RigidBodyType.Dynamic
+        rb.setGravityScale(1, true);
         // Restore to the spawn `position` prop — the same point
         // GameScene.respawn teleports the body to, so the two writes agree.
         const [px, py, pz] = Array.isArray(position) ? position : [position.x, position.y, position.z];

@@ -183,6 +183,43 @@ describe('pinVerify marker contract (BUG-38 publish gate)', () => {
     expect(delegatedProviderFailures(200, 'anything', '').length).toBe(1);
   });
 
+  // Lane-0 #29953762 (deadline-chain audit): pin.sh's Kubo legs ran
+  // unbounded — one hung API call stalled the whole publish forever
+  // with zero diagnostics (the silent half-dead class the browser
+  // legs bounded, one layer out on the publish path). Every Kubo leg
+  // now goes through the `kubo` helper (GNU timeout, PIN_KUBO_TIMEOUT_S
+  // override, 0 disables); a timeout fails loudly (124), and the
+  // best-effort provide keeps warn-and-continue.
+  it('pin.sh bounds every Kubo leg via the kubo timeout helper (#29953762)', () => {
+    const sh = readFileSync(resolve(process.cwd(), 'scripts/pin.sh'), 'utf8');
+    expect(sh).toContain('PIN_KUBO_TIMEOUT_S="${PIN_KUBO_TIMEOUT_S:-300}"');
+    expect(sh).toContain('kubo() {');
+    expect(sh).toContain('timeout -k 10s "${PIN_KUBO_TIMEOUT_S}s" ipfs --api "$API" "$@"');
+    expect(sh).toContain('CID=$(kubo add -r -q --cid-version=1 --quieter "$DIR" | tail -1)');
+    expect(sh).toContain('kubo pin add --progress=false "$CID"');
+    expect(sh).toContain('kubo pin ls --type=recursive');
+    expect(sh).toContain('kubo provide once --enc=json "$CID"');
+    // no raw unbounded Kubo invocation remains outside the helper body:
+    // every `ipfs --api` executable line after the helper must be a
+    // kubo() call (the bare substring also appears in the usage
+    // comment, so pin the executable lines, not the substring)
+    const helper = sh.indexOf('kubo() {');
+    const afterHelper = sh.slice(helper);
+    for (const line of afterHelper.split('\n')) {
+      const t = line.trim();
+      if (t.startsWith('ipfs --api') || t.startsWith('timeout') && t.includes('ipfs --api')) {
+        // only the helper's own two body lines may carry a raw ipfs call
+        expect(t === 'ipfs --api "$API" "$@"' || t.endsWith('ipfs --api "$API" "$@"')).toBe(true);
+      }
+    }
+    expect(afterHelper).not.toContain('ipfs --api "$API" add');
+    expect(afterHelper).not.toContain('ipfs --api "$API" pin');
+    expect(afterHelper).not.toContain('ipfs --api "$API" provide');
+    expect((sh.match(/ipfs --api/g) ?? []).length).toBe(3); // helper x2 + usage comment only
+    // helper defined before the first leg runs
+    expect(sh.indexOf('kubo() {')).toBeLessThan(sh.indexOf('CID=$(kubo add'));
+  });
+
   it('shell twin verify-published.mjs carries the delegated leg (no drift) + pin.sh advertises it', () => {
     const mjs = readFileSync(resolve(process.cwd(), 'scripts/verify-published.mjs'), 'utf8');
     expect(mjs).toContain('--check-delegated');

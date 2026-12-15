@@ -36,6 +36,26 @@
 set -eu
 DIR="${1:-dist}"
 API="${IPFS_API:-/dns4/127.0.0.1/tcp/5001}"   # multiaddr form for `ipfs --api`
+# Lane-0 #29953762 (deadline-chain audit, fleet directive 14:25 CET):
+# every Kubo leg below ran UNBOUNDED — one hung API call (wedged Kubo
+# daemon / stalled socket behind it) stalled the whole publish forever
+# with zero diagnostics: exactly the silent half-dead class the browser
+# legs #29953720-#29953749 bounded, one layer out on the publish path,
+# and the worst place for it (the fleet-findability gate downstream
+# never even gets to run). Bound each leg through one `kubo` helper
+# (GNU timeout, coreutils in the nix dev shell; PIN_KUBO_TIMEOUT_S
+# overrides, 0 disables). A timeout fails the leg loudly (124) instead
+# of hanging silently; the best-effort `provide once` keeps its warn-
+# and-continue shape — a timed-out announce still never unpublish-es a
+# good pin (the DHT reprovide sweep picks it up).
+PIN_KUBO_TIMEOUT_S="${PIN_KUBO_TIMEOUT_S:-300}"
+kubo() {
+  if [ "$PIN_KUBO_TIMEOUT_S" != "0" ]; then
+    timeout -k 10s "${PIN_KUBO_TIMEOUT_S}s" ipfs --api "$API" "$@"
+  else
+    ipfs --api "$API" "$@"
+  fi
+}
 [ -d "$DIR" ] || { echo "pin.sh: $DIR not found — run npm run build first" >&2; exit 1; }
 if [ -z "${PIN_ALLOW_DIRTY:-}" ]; then
   # Build inputs = everything that can change dist bytes. public/ is not
@@ -69,12 +89,12 @@ fi
 if [ -z "${PIN_SKIP_VERIFY:-}" ]; then
   node "$(dirname "$0")/verify-pin.mjs" "$DIR"
 fi
-CID=$(ipfs --api "$API" add -r -q --cid-version=1 --quieter "$DIR" | tail -1)
-ipfs --api "$API" pin add --progress=false "$CID" >/dev/null
-ipfs --api "$API" pin ls --type=recursive >/dev/null
+CID=$(kubo add -r -q --cid-version=1 --quieter "$DIR" | tail -1)
+kubo pin add --progress=false "$CID" >/dev/null
+kubo pin ls --type=recursive >/dev/null
 # Announce now (see header): root CID only — Bitswap serves the DAG from us.
 if [ -z "${PIN_SKIP_PROVIDE:-}" ]; then
-  if ipfs --api "$API" provide once --enc=json "$CID" >/dev/null 2>&1; then
+  if kubo provide once --enc=json "$CID" >/dev/null 2>&1; then
     echo "pin.sh: announced $CID to the DHT (ipfs provide once)" >&2
   else
     echo "pin.sh: WARN provide once failed for $CID — pin is safe, DHT sweep will announce eventually" >&2

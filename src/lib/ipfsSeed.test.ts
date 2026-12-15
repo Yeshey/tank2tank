@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installStringReplaceAllShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, typedArrayMethodsAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -900,6 +900,64 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       (String.prototype as { at?: unknown }).at = origSAt;
       (Uint8Array.prototype as { at?: unknown }).at = origUAt;
     }
+  });
+
+  // #29953707: TypedArray-receiver family — the ES2023 copying
+  // methods + findLast/findLastIndex + at on ALL 12 TA prototypes
+  // (shared %TypedArray%.prototype), conversion-faithful (300->44
+  // wrap on u8.with, numeric TA default sort, same-type results,
+  // BigInt conversion TypeError), toSpliced deliberately absent on
+  // TAs (no native TA carries it). Deleting the concrete-proto
+  // shadow `at` re-exposes the family predicate (Uint8Array alone
+  // no longer suffices: every kind must carry at).
+  it('installTypedArrayMethodsShim: whole-family at/with/toReversed/toSorted/findLast conversion semantics; no toSpliced; idempotent; no-op when native', () => {
+    const g = globalThis as Record<string, unknown>;
+    const names = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];
+    const ctors = names.map((n) => g[n] as (new (len: number) => Record<string, unknown> & { length: number }) | undefined).filter((c): c is NonNullable<typeof c> => typeof c === 'function');
+    expect(typedArrayMethodsAvailable()).toBe(true);
+    expect(installTypedArrayMethodsShim()).toBe(true);
+    // #29953701's Uint8-only delete still drives arrayAtAvailable()
+    // false (family-wide predicate), and the choke point restores it.
+    const origUAt = (Uint8Array.prototype as { at?: unknown }).at;
+    (Uint8Array.prototype as { at?: unknown }).at = undefined;
+    try {
+      expect(arrayAtAvailable()).toBe(false);
+      expect(typedArrayMethodsAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(typedArrayMethodsAvailable()).toBe(true);
+      expect(arrayAtAvailable()).toBe(true);
+      const u8 = new Uint8Array([10, 9, 100]);
+      const withFn = (Uint8Array.prototype as unknown as { with: (this: Uint8Array, i: number, v: number) => Uint8Array }).with;
+      const wrapped = withFn.call(u8, 0, 300);
+      expect(wrapped instanceof Uint8Array).toBe(true); // same-type result, not a plain Array
+      expect([...wrapped]).toEqual([44, 9, 100]); // 300 wraps via TA [[Set]]
+      expect([...u8]).toEqual([10, 9, 100]); // never mutated
+      expect(() => withFn.call(u8, 3, 1)).toThrow(RangeError);
+      const fl = (Uint8Array.prototype as unknown as { findLast: (this: Uint8Array, p: (v: number) => boolean) => number | undefined }).findLast;
+      expect(fl.call(u8, (v) => v < 20)).toBe(9);
+      const sorted = (Uint8Array.prototype as unknown as { toSorted: (this: Uint8Array) => Uint8Array }).toSorted.call(u8);
+      expect(sorted instanceof Uint8Array).toBe(true);
+      expect([...sorted]).toEqual([9, 10, 100]); // TA default NUMERIC, never Array string order
+      const rev = (Uint8Array.prototype as unknown as { toReversed: (this: Uint8Array) => Uint8Array }).toReversed.call(u8);
+      expect(rev instanceof Uint8Array).toBe(true);
+      expect([...rev]).toEqual([100, 9, 10]);
+      // BigInt element conversion: number into a BigInt64Array throws (native TypeError).
+      const bwith = (BigInt64Array.prototype as unknown as { with: (this: BigInt64Array, i: number, v: unknown) => BigInt64Array }).with;
+      expect(() => bwith.call(new BigInt64Array([1n, 2n]), 0, 9)).toThrow(TypeError);
+      expect([...bwith.call(new BigInt64Array([1n, 2n]), 0, 9n)]).toEqual([9n, 2n]);
+      // toSpliced is NOT a TypedArray method natively — must stay absent.
+      expect((Uint8Array.prototype as unknown as { toSpliced?: unknown }).toSpliced).toBeUndefined();
+      // every concrete kind resolves the family through the shared carrier
+      for (const C of ctors) {
+        const p = (C as { prototype: Record<string, unknown> }).prototype;
+        expect(typeof p.at).toBe('function');
+        expect(typeof p.with).toBe('function');
+        expect(typeof p.toSorted).toBe('function');
+      }
+      const installed = (Uint8Array.prototype as unknown as { with?: unknown }).with;
+      expect(installTypedArrayMethodsShim()).toBe(true);
+      expect((Uint8Array.prototype as unknown as { with?: unknown }).with).toBe(installed); // idempotent
+    } finally { (Uint8Array.prototype as { at?: unknown }).at = origUAt; }
   });
 
   // #29953702: Promise.any ×4 + AggregateError ×10 (Safari 14 gap) +

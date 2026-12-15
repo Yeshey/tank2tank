@@ -483,10 +483,36 @@ export function installAbortSignalAnyShim(): boolean {
  *  ? -1 : String(a)>String(b) ? 1 : 0], holes preserved). Installed at
  *  the one pre-createLibp2p choke point, each independently detected,
  *  no-op where native. Pure globals read. */
+/** Every TypedArray prototype present in this realm (by global name —
+ *  `Float16Array` may be absent on older engines). All twelve share
+ *  ONE intrinsic prototype (`%TypedArray%.prototype`, reached via
+ *  `Object.getPrototypeOf(Uint8Array.prototype)`) where the ES2023 /
+ *  findLast / at methods natively live, so one definition per method
+ *  covers every concrete type. #29953707 (see
+ *  `installTypedArrayMethodsShim`). */
+function typedArrayProtos(): { name: string; proto: object }[] {
+  const g = globalThis as Record<string, unknown>;
+  const names = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];
+  const out: { name: string; proto: object }[] = [];
+  for (const name of names) {
+    const ctor = g[name] as ({ prototype?: object } & (new (...args: never[]) => unknown)) | undefined;
+    if (ctor && typeof ctor === 'function' && ctor.prototype && typeof ctor.prototype === 'object') out.push({ name, proto: ctor.prototype });
+  }
+  return out;
+}
+
+/** Does this TypedArray prototype chain carry `methods`? (Inherited
+ *  from `%TypedArray%.prototype` counts — that is where natives live.) */
+function typedArrayCarrierHas(proto: object, methods: readonly string[]): boolean {
+  const p = proto as Record<string, unknown>;
+  return methods.every((m) => typeof p[m] === 'function');
+}
+
 export function arrayFindLastAvailable(): boolean {
   return typeof Array !== 'undefined'
     && typeof (Array.prototype as { findLast?: unknown }).findLast === 'function'
-    && typeof (Array.prototype as { findLastIndex?: unknown }).findLastIndex === 'function';
+    && typeof (Array.prototype as { findLastIndex?: unknown }).findLastIndex === 'function'
+    && typedArrayProtos().every(({ proto }) => typedArrayCarrierHas(proto, ['findLast', 'findLastIndex']));
 }
 
 export function installArrayFindLastShim(): boolean {
@@ -522,7 +548,8 @@ export function installArrayFindLastShim(): boolean {
 
 export function arrayToSortedAvailable(): boolean {
   return typeof Array !== 'undefined'
-    && typeof (Array.prototype as { toSorted?: unknown }).toSorted === 'function';
+    && typeof (Array.prototype as { toSorted?: unknown }).toSorted === 'function'
+    && typedArrayProtos().every(({ proto }) => typedArrayCarrierHas(proto, ['toSorted']));
 }
 
 export function installArrayToSortedShim(): boolean {
@@ -591,9 +618,13 @@ export function installArrayToSortedShim(): boolean {
 export function arrayCopyMethodsAvailable(): boolean {
   if (typeof Array === 'undefined') return false;
   const p = Array.prototype as unknown as Record<string, unknown>;
+  // TypedArrays have NO toSpliced natively (verified Node 24: every
+  // TA prototype's toSpliced is undefined) — the TA leg requires only
+  // toReversed + with, the two copying methods TAs actually carry.
   return typeof p.toReversed === 'function'
     && typeof p.toSpliced === 'function'
-    && typeof p.with === 'function';
+    && typeof p.with === 'function'
+    && typedArrayProtos().every(({ proto }) => typedArrayCarrierHas(proto, ['toReversed', 'with']));
 }
 
 export function installArrayCopyMethodsShim(): boolean {
@@ -693,12 +724,127 @@ export function arrayAtAvailable(): boolean {
   // on Safari <15.4 still threw `x.at is not a function` in exactly the
   // same silent class. Available = all three prototypes carry it
   // (each installed independently below; browsers may differ).
+  // #29953707: the TA leg is now the WHOLE family (all 12 prototypes
+  // via the shared %TypedArray%.prototype), not Uint8Array alone —
+  // see installTypedArrayMethodsShim.
   return typeof Array !== 'undefined'
     && typeof (Array.prototype as { at?: unknown }).at === 'function'
     && typeof String !== 'undefined'
     && typeof (String.prototype as { at?: unknown }).at === 'function'
-    && typeof Uint8Array !== 'undefined'
-    && typeof (Uint8Array.prototype as { at?: unknown }).at === 'function';
+    && typedArrayProtos().every(({ proto }) => typedArrayCarrierHas(proto, ['at']));
+}
+
+/**
+ * #29953707 (Safari-chain completion-11 — TypedArray receivers): the
+ * ES2023 copying family (`toReversed`/`toSorted`/`with`, Safari 16),
+ * `findLast`/`findLastIndex` (15.4) and `at` (15.4) also live on
+ * `%TypedArray%.prototype` — the shared intrinsic prototype of all
+ * 12 TypedArray kinds — with the SAME Safari gaps as their Array
+ * siblings. The shipped shims covered Array (+String/`Uint8Array`
+ * for `at` only), so on a <16 engine any TypedArray-receiver call
+ * throws `x.with is not a function` — and the bundle is saturated
+ * with TypedArray receivers (666× `Uint8Array` tokens in dist:
+ * multiformats/hashes/multiaddr buffers). No TA-receiver call site
+ * exists TODAY (bundle audit: `.toSorted(` ×1 is an Array,
+ * `.with(`/`.toReversed(` ×0) — this is the #29953695 defensive
+ * shape again: one upstream minor calling `.with`/`.toSorted` on a
+ * buffer would strand the <16 surface in the same silent
+ * never-online class, and the generic Array bodies would be WRONG
+ * on TAs anyway (plain-Array result instead of a same-type TA;
+ * string-wise default sort instead of numeric; no element
+ * conversion — `u8.with(0,300)` wraps to 44 natively, the Array
+ * body would keep 300). Semantics (Node 24 native-verified):
+ * `with` copies via `this.constructor` then assigns through the
+ * TypedArray [[Set]] (ToNumber/ToBigInt conversion + wrap;
+ * Symbol throws TypeError, BigInt-typed arrays throw on number
+ * values); `toReversed` = reversed same-type copy; `toSorted` =
+ * same-type copy sorted with the TA default NUMERIC comparator
+ * (never the Array string comparator; holes impossible); `at` /
+ * `findLast` / `findLastIndex` = the generic bodies (dense, no
+ * holes on TAs). `toSpliced` is deliberately NOT installed — no
+ * TypedArray carries it natively (verified all 12 prototypes).
+ * Each method feature-detected per prototype chain, installed on
+ * the shared `%TypedArray%.prototype` (one definition covers all
+ * 12 kinds, exactly where engines put the natives), no-op where
+ * native. Called from the one pre-createLibp2p choke point via
+ * `installAbortSignalTimeoutShim`.
+ */
+export function typedArrayMethodsAvailable(): boolean {
+  return typedArrayProtos().every(({ proto }) => typedArrayCarrierHas(proto, ['at', 'with', 'toReversed', 'toSorted', 'findLast', 'findLastIndex']));
+}
+
+export function installTypedArrayMethodsShim(): boolean {
+  const protos = typedArrayProtos();
+  if (protos.length === 0) return false;
+  if (typedArrayMethodsAvailable()) return true;
+  try {
+    // `%TypedArray%.prototype` = the prototype of Uint8Array.prototype
+    // in every engine; fall back to each concrete prototype beside it.
+    const carrier = Object.getPrototypeOf(protos[0].proto) as object | null;
+    const targets: object[] = [];
+    if (carrier && typeof carrier === 'object') targets.push(carrier);
+    for (const { proto } of protos) {
+      if (proto !== carrier && !targets.includes(proto)) targets.push(proto);
+    }
+    const define = (name: string, fn: (...args: never[]) => unknown): void => {
+      for (const t of targets) {
+        if (typeof (t as Record<string, unknown>)[name] !== 'function') {
+          Object.defineProperty(t, name, { value: fn, configurable: true, writable: true });
+        }
+      }
+    };
+    // Generic bodies shared with the Array spec (dense TA: no holes).
+    define('at', function at<T>(this: { length: number } & Record<number, T>, index: number): T | undefined {
+      const len = this.length;
+      const relative = Math.trunc(index) || 0;
+      const actual = relative >= 0 ? relative : len + relative;
+      return actual >= 0 && actual < len ? this[actual] : undefined;
+    } as never);
+    define('findLast', function findLast<T>(this: ArrayLike<T>, predicate: (value: T, index: number, obj: ArrayLike<T>) => unknown, thisArg?: unknown): T | undefined {
+      for (let i = this.length - 1; i >= 0; i -= 1) {
+        if (predicate.call(thisArg, this[i], i, this)) return this[i];
+      }
+      return undefined;
+    } as never);
+    define('findLastIndex', function findLastIndex<T>(this: ArrayLike<T>, predicate: (value: T, index: number, obj: ArrayLike<T>) => unknown, thisArg?: unknown): number {
+      for (let i = this.length - 1; i >= 0; i -= 1) {
+        if (predicate.call(thisArg, this[i], i, this)) return i;
+      }
+      return -1;
+    } as never);
+    // Copying bodies: same-type result via the receiver's own
+    // constructor; element assignment goes through the TA [[Set]]
+    // (conversion + wrap) — never a plain-Array build.
+    define('toReversed', function toReversed<T>(this: ArrayLike<T>): T[] {
+      const Ctor = (this as unknown as { constructor: new (len: number) => Record<number, T> & { length: number } }).constructor;
+      const out = new Ctor(this.length);
+      for (let i = 0; i < this.length; i += 1) out[this.length - 1 - i] = this[i];
+      return out as T[];
+    } as never);
+    define('with', function withAt<T>(this: ArrayLike<T>, index: number, value: T): T[] {
+      const len = this.length;
+      const relative = Math.trunc(index) || 0;
+      const actual = relative >= 0 ? relative : len + relative;
+      if (!(actual >= 0 && actual < len)) throw new RangeError(`Invalid index: ${index}`);
+      const Ctor = (this as unknown as { constructor: new (len: number) => Record<number, T> & { length: number } }).constructor;
+      const out = new Ctor(len);
+      for (let i = 0; i < len; i += 1) out[i] = this[i];
+      out[actual] = value; // TA [[Set]]: ToNumber/ToBigInt + wrap (300->44 on u8)
+      return out as T[];
+    } as never);
+    define('toSorted', function toSorted<T>(this: ArrayLike<T>, compareFn?: (a: T, b: T) => number): T[] {
+      const Ctor = (this as unknown as { constructor: new (len: number) => Record<number, T> & { length: number } }).constructor;
+      const out = new Ctor(this.length);
+      for (let i = 0; i < this.length; i += 1) out[i] = this[i];
+      const sorted = out as unknown as { sort(cmp?: (a: T, b: T) => number): void };
+      if (compareFn === undefined) sorted.sort(); // TA default: NUMERIC (never Array's string order)
+      else sorted.sort(compareFn);
+      return out as T[];
+    } as never);
+    return typedArrayMethodsAvailable();
+  } catch {
+    return false;
+  }
 }
 
 export function installArrayAtShim(): boolean {
@@ -775,6 +921,12 @@ export function installAbortSignalTimeoutShim(): boolean {
   // unixfs-walk leg can reach one, where its per-node catch keeps
   // the node online WSS-only.)
   installStringReplaceAllShim();
+  // #29953707: the same ES2023/findLast/at family on every TypedArray
+  // prototype (shared %TypedArray%.prototype) — Array-only coverage
+  // left TA receivers (666x Uint8Array tokens in dist) throwing
+  // `x.with is not a function` on <16 engines; conversion-faithful
+  // same-type bodies, no-op where native.
+  installTypedArrayMethodsShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

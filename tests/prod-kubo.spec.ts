@@ -783,6 +783,18 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
     // reach one and its per-node catch keeps the node WSS-online.)
     try { delete (String.prototype as unknown as Record<string, unknown>).replaceAll; } catch { /* fall through */ }
     try { Object.defineProperty(String.prototype, 'replaceAll', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    // #29953707: TypedArray-receiver family — at/with/toReversed/
+    // toSorted/findLast/findLastIndex on %TypedArray%.prototype
+    // (shared by all 12 TA kinds; the natives live there, so
+    // deleting the carrier entry removes them from every concrete
+    // prototype at once). Safari 15.4/16 gaps, same class.
+    try {
+      const tap = Object.getPrototypeOf(Uint8Array.prototype) as unknown as Record<string, unknown>;
+      for (const m of ['at', 'with', 'toReversed', 'toSorted', 'findLast', 'findLastIndex']) {
+        try { delete tap[m]; } catch { /* fall through */ }
+        try { Object.defineProperty(tap, m, { value: undefined, configurable: true }); } catch { /* already undefined */ }
+      }
+    } catch { /* fall through */ }
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
@@ -809,6 +821,8 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (globalThis as { DOMException?: unknown }).DOMException)).toBe('undefined');
   expect(await page.evaluate(() => typeof (globalThis as { BroadcastChannel?: unknown }).BroadcastChannel)).toBe('undefined');
   expect(await page.evaluate(() => typeof (String.prototype as unknown as { replaceAll?: unknown }).replaceAll)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (Uint8Array.prototype as unknown as { with?: unknown }).with)).toBe('undefined'); // #29953707 TA family via %TypedArray%.prototype
+  expect(await page.evaluate(() => typeof (Uint8Array.prototype as unknown as { toSorted?: unknown }).toSorted)).toBe('undefined');
   await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -818,7 +832,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   }, { timeout: 90_000, message: `Safari<16-surface peer never came online via :8453 WSS\nSTART: ${startLines.join(' | ')}\nERRS: ${errs.join(' | ').slice(0, 1500)}` }).toBe(true);
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function/i.test(e)), errs.join('\n')).toEqual([]);
+  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|findLastIndex is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function/i.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs);
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);

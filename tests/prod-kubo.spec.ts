@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { gap1Verdict, hasDirectWebrtcTransport, prodMeshNames, realE2eErrors, rosterContainsNames } from '../src/lib/bitswapProbe';
+import { gap1VerdictPaired, hasDirectWebrtcTransport, prodMeshNames, realE2eErrors, rosterContainsNames } from '../src/lib/bitswapProbe';
 
 // BUG-QA686-2 (#29953714): parallel QA/builder slots announce into
 // the SHARED skyloft Kubo pubsub forwarder, so each slot's roster
@@ -124,7 +124,7 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
     const REQUIRE_HOP = process.env.TANK2TANK_REQUIRE_HOP === '1';
     const deadline = Date.now() + 120_000;
     let last = '';
-    let verdict: ReturnType<typeof gap1Verdict> = 'keep-polling';
+    let verdict: ReturnType<typeof gap1VerdictPaired> = 'keep-polling';
     while (Date.now() < deadline) {
       try {
         const [ta, tb] = await Promise.all([
@@ -132,7 +132,10 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
           pageB.getByTestId('p2p-status').innerText(),
         ]);
         const upgraded = hasDirectWebrtcTransport(ta.split(':')[2] ?? '') || hasDirectWebrtcTransport(tb.split(':')[2] ?? '');
-        verdict = gap1Verdict([...traceA, ...traceB], upgraded);
+        // #29953715: PAIRED per-peer-latest verdict — a stale early
+        // `yes` line (Kubo /hop flips with AutoNAT) must not mask a
+        // settled `no` on both peers for the whole 120s poll.
+        verdict = gap1VerdictPaired(traceA, traceB, upgraded);
         if (verdict === 'upgraded') break;
         if (verdict === 'host-no-hop' && !REQUIRE_HOP) break;
         last = `A[${ta} remote=${await pageA.getByTestId('remote-count').innerText().catch(() => '?')}] B[${tb} remote=${await pageB.getByTestId('remote-count').innerText().catch(() => '?')}] upgradeA=${traceA.slice(-3).join(' | ')} upgradeB=${traceB.slice(-3).join(' | ')}`;

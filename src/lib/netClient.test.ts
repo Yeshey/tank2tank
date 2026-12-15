@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -1944,9 +1944,64 @@ describe('httpsOnlineTransport + transportLabel (BUG-36: HTTPS secure-transport 
     // the upgrade-completion readers route through the same predicate
     // via the BUG-39 safe accessors (never an unguarded .toString() scan)
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
-    expect(src.match(/isDirectWebrtcConnAddr\(connAddrString\(c\)\)/g)?.length).toBe(3); // +1: #29953767 diag direct-WebRTC conn collection (same BUG-39 safe accessor)
+    expect(src.match(/isDirectWebrtcConnAddr\(connAddrString\(c\)\)/g)?.length).toBe(3); // +1: #29953767 diag direct-WebRTC conn collection (same BUG-39 safe accessor); summarizeConnEvidence reads via a local addr var (addrString path), so the count stays 3
     expect(src).not.toMatch(/remoteAddr\.toString\(\)/);
     expect(src).not.toMatch(/remotePeer\.toString\(\)/);
+  });
+  // 120s-relay-limit diagnosis (#29953790): upstream Connection has
+  // `direct` + `limits{seconds,bytes}` — NO `.limited`/`.transient`.
+  // The summarizer pins: relayed+limited reads the live countdown;
+  // direct WebRTC reads proven-direct WITHOUT limited; junk limits
+  // (negative/NaN/string/bigint-negative) read null, never throw;
+  // min-across-conns wins; unparseable peer ids are skipped; the
+  // window probe + client method + status field exist (source pins).
+  it('summarizeConnEvidence: relayed-limited countdown, direct-webrtc, junk limits (120s clue)', () => {
+    const P1 = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const P2 = '12D3KooWQ9fGcS3xV5mN7pR2tY8wZ4aB6cD1eF3gH5jK7mN9pQ2rS4tU';
+    const relayed = { remotePeer: P1, remoteAddr: `/dns4/x/tcp/8453/wss/p2p/ABC/p2p-circuit/webrtc/p2p/${P1}`, direct: false, limits: { seconds: 42, bytes: 1024n } };
+    const relayedLate = { remotePeer: P1, remoteAddr: `/dns4/x/tcp/8453/wss/p2p/ABC/p2p-circuit/webrtc/p2p/${P1}`, direct: false, limits: { seconds: 3, bytes: 512n } };
+    const directWrtc = { remotePeer: P2, remoteAddr: `/webrtc/p2p/${P2}`, direct: true };
+    const out = summarizeConnEvidence([relayed, relayedLate, directWrtc]);
+    expect(out).toHaveLength(2);
+    const e1 = out.find((e) => e.peerId === canonicalPeerId(P1))!;
+    expect(e1.transports).toEqual(['circuit-relay']);
+    expect(e1.direct).toBe(false);
+    expect(e1.directWebrtc).toBe(false);
+    expect(e1.limited).toBe(true);
+    expect(e1.limitSecondsLeft).toBe(3); // min countdown across conns (the leg about to die at the 120s cutoff)
+    expect(e1.limitBytesLeft).toBe(512);
+    const e2 = out.find((e) => e.peerId === canonicalPeerId(P2))!;
+    expect(e2.direct).toBe(true);
+    expect(e2.directWebrtc).toBe(true);
+    expect(e2.limited).toBe(false);
+    expect(e2.limitSecondsLeft).toBeNull();
+    expect(e2.limitBytesLeft).toBeNull();
+    // junk never throws, never fabricates a countdown
+    const junk = summarizeConnEvidence([
+      { remotePeer: P1, remoteAddr: '/webrtc', direct: 'yes', limits: { seconds: -5, bytes: -1n } },
+      { remotePeer: P1, remoteAddr: '/webrtc', limits: { seconds: Number.NaN, bytes: 'lots' } },
+      // canonicalPeerId passes unparseable ids through unchanged ('not-a-peer'
+      // stays its own row — callers filter self/relay; the summarizer never drops)
+      { remotePeer: 'not-a-peer', remoteAddr: '/webrtc' },
+      { remoteAddr: '/webrtc' }, // no remotePeer → '' → skipped (the only drop)
+    ] as never);
+    expect(junk).toHaveLength(2);
+    expect(junk[0].peerId).toBe(canonicalPeerId(P1));
+    expect(junk[1].peerId).toBe('not-a-peer'); // pass-through spelling, never dropped
+    expect(junk[0].direct).toBe(false); // 'yes' is not upstream true
+    expect(junk[0].limited).toBe(true); // limits object present…
+    expect(junk[0].limitSecondsLeft).toBeNull(); // …but unreadable values read null
+    expect(junk[0].limitBytesLeft).toBeNull();
+    expect(summarizeConnEvidence(null)).toEqual([]);
+    expect(summarizeConnEvidence(undefined)).toEqual([]);
+    expect(summarizeConnEvidence([])).toEqual([]);
+    // wiring pins: status field + client method + window probe + stop cleanup
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('connEvidence?: PeerConnEvidence[]');
+    expect(src).toContain('connEvidence(): PeerConnEvidence[]');
+    expect(src).toContain('__tank2tankConnEvidence');
+    expect(src).toContain('if (w.__tank2tankConnEvidence === probeConnEvidence) delete w.__tank2tankConnEvidence;');
+    expect(src).toContain('export function summarizeConnEvidence');
   });
   it('accepts webtransport OR wss (either secure transport), rejects bare ws/circuit-relay/empty', () => {
     expect(httpsOnlineTransport('webtransport')).toBe(true);

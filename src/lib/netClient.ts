@@ -349,6 +349,74 @@ export function connPeerIdString(conn: { remotePeer?: unknown } | null | undefin
   return conn ? addrString(conn.remotePeer) : '';
 }
 
+/** Per-peer connection-evidence snapshot for the 120s-relay-limit
+ *  diagnosis (BUG-QA-19-2 / BUG-QA-963-2 follow-up, human clue
+ *  2026-12-15 ~23:35 CET: roster lost at +128s sky / +146.5s castle
+ *  mirror ≈ Circuit Relay v2 default ConnectionDurationLimit 120s).
+ *  Built from the REAL upstream @libp2p/interface@3.4.0 Connection
+ *  shape (verified in node_modules): `direct: boolean` +
+ *  `limits?: { bytes?: bigint, seconds?: number }` (seconds is a
+ *  LIVE countdown getter — LimitTracker.getLimits() in
+ *  @libp2p/circuit-relay-v2@4.2.x reports seconds-remaining, so a
+ *  relayed leg about to hit the 120s cutoff reads ~0). There is NO
+ *  `.limited`/`.transient` field on Connection — the stress
+ *  s2-probe's `limited` read was always false; do not reintroduce it. */
+export interface PeerConnEvidence {
+  /** canonical peer id */
+  peerId: string;
+  /** transport labels for this peer's conns (transportLabel) */
+  transports: string[];
+  /** ANY conn is direct (upstream `direct:true` — not via relay) */
+  direct: boolean;
+  /** ANY conn proved direct browser<->browser WebRTC (isDirectWebrtcConnAddr) */
+  directWebrtc: boolean;
+  /** ANY conn carries relay limits (will be closed at the limit) */
+  limited: boolean;
+  /** min seconds-remaining across this peer's limited conns (live countdown; null = no limit / unreadable) */
+  limitSecondsLeft: number | null;
+  /** min bytes-remaining across this peer's limited conns (null = no limit / unreadable) */
+  limitBytesLeft: number | null;
+}
+
+/** Pure: fold raw connection records into per-peer evidence.
+ *  `conns` entries are duck-typed upstream Connection shapes
+ *  ({ remotePeer?, remoteAddr?, direct?, limits? }) — fields are
+ *  read defensively (junk/negative/NaN limits read as null, never
+ *  throw); ids are canonicalised and ''/self/relay filtering is
+ *  the CALLER's job (the summarizer must not silently drop a peer
+ *  a diagnosis is looking for). addr classification uses the same
+ *  predicates as transportLabel/isDirectWebrtcConnAddr so the
+diagnostic can never disagree with the pill. Exported for tests. */
+export function summarizeConnEvidence(
+  conns: readonly { remotePeer?: unknown; remoteAddr?: unknown; direct?: unknown; limits?: { bytes?: unknown; seconds?: unknown } | null }[] | null | undefined,
+): PeerConnEvidence[] {
+  const byPeer = new Map<string, PeerConnEvidence>();
+  for (const c of conns ?? []) {
+    const peerId = canonicalPeerId(connPeerIdString(c as { remotePeer?: unknown }));
+    if (!peerId) continue;
+    const addr = connAddrString(c as { remoteAddr?: unknown });
+    let e = byPeer.get(peerId);
+    if (!e) {
+      e = { peerId, transports: [], direct: false, directWebrtc: false, limited: false, limitSecondsLeft: null, limitBytesLeft: null };
+      byPeer.set(peerId, e);
+    }
+    for (const l of transportLabel(addr ? [{ toString: () => addr }] : [])) if (e.transports.indexOf(l) < 0) e.transports.push(l);
+    if ((c as { direct?: unknown }).direct === true) e.direct = true;
+    if (isDirectWebrtcConnAddr(addr)) e.directWebrtc = true;
+    const lim = (c as { limits?: { bytes?: unknown; seconds?: unknown } | null }).limits;
+    if (lim != null) {
+      e.limited = true;
+      const sec = typeof lim.seconds === 'number' && Number.isFinite(lim.seconds) && lim.seconds >= 0 ? lim.seconds : null;
+      if (sec !== null) e.limitSecondsLeft = e.limitSecondsLeft === null ? sec : Math.min(e.limitSecondsLeft, sec);
+      let byt: number | null = null;
+      if (typeof lim.bytes === 'bigint') byt = lim.bytes >= 0n ? Number(lim.bytes) : null;
+      else if (typeof lim.bytes === 'number' && Number.isFinite(lim.bytes) && lim.bytes >= 0) byt = lim.bytes;
+      if (byt !== null) e.limitBytesLeft = e.limitBytesLeft === null ? byt : Math.min(e.limitBytesLeft, byt);
+    }
+  }
+  return [...byPeer.values()];
+}
+
 export interface NetStatus {
   /** 'online' only once actually connected to a bootstrap/relay peer. */
   state: 'connecting' | 'online' | 'offline' | 'error';
@@ -401,6 +469,15 @@ export interface NetStatus {
    *  literals that predate the diag keep compiling. Honest zeros
    *  until the underlying signals land (see src/lib/joinDiag.ts). */
   joinDiag?: JoinDiag;
+  /** 120s-limit diagnosis (#29953790): per-player-peer conn
+   *  evidence — direct vs relayed, live relay-limit countdown
+   *  (`limitSecondsLeft`, the Circuit Relay v2 120s cutoff reading
+   *  down in real time), direct-WebRTC proof. Additive/diagnostic
+   *  only; no gate reads it. Refreshed in refreshPeers (≤4 Hz with
+   *  the diag tick rides the last snapshot between ticks).
+   *  Optional so Lane-1 status literals keep compiling; undefined
+   *  reads as no-evidence. */
+  connEvidence?: PeerConnEvidence[];
 }
 
 const emptyIpfsStats = (): IpfsSeedStats => ({
@@ -441,6 +518,12 @@ export interface NetClient {
    *  prune is deferred in that case (see `deferPruneWhileConnected`
    *  in remoteWorld.ts). */
   connectedPlayerPeerIds(): string[];
+  /** 120s-relay-limit diagnosis (#29953790): per-player-peer conn
+   *  evidence (direct vs limited-relayed + live limit countdown +
+   *  direct-WebRTC proof) from CURRENT connections. Same union
+   *  scope as connectedPlayerPeerIds (self/bootstrappers excluded).
+   *  Never throws; empty before node up / after stop. */
+  connEvidence(): PeerConnEvidence[];
 }
 
 export interface NetClientOptions {
@@ -2710,6 +2793,21 @@ export function createNetClient(
     // most ~4 Hz (shouldEmitDiagTick, 250 ms); between ticks the last
     // snapshot rides along unchanged via the status spread.
     const nowMs = Date.now();
+    // 120s diagnostic (#29953790): refresh per-player conn evidence
+    // on the SAME ≤4 Hz diag tick (the limits.seconds countdown is
+    // read live by the summarizer); between ticks the last snapshot
+    // rides unchanged. Player scope = directPlayers minus self —
+    // note this is the DISPLAY union (roster ∪ conns ∪ mesh), and
+    // roster-only peers simply have no conn rows (honest absence).
+    let connEvidencePatch: Partial<NetStatus> = {};
+    if (shouldEmitDiagTick(lastDiagEmitMs, nowMs)) {
+      const selfId2 = canonicalPeerId(node.peerId.toString());
+      connEvidencePatch = {
+        connEvidence: summarizeConnEvidence(conns as never).filter(
+          (e) => e.peerId !== selfId2 && !bootstrapPeerIds.has(e.peerId),
+        ),
+      };
+    }
     let joinDiagPatch: Partial<NetStatus> = {};
     if (shouldEmitDiagTick(lastDiagEmitMs, nowMs)) {
       lastDiagEmitMs = nowMs;
@@ -2748,6 +2846,7 @@ export function createNetClient(
     }
     emit({
       ...joinDiagPatch,
+      ...connEvidencePatch,
       peers: seen.size,
       relayPeers,
       playerPeers,
@@ -3033,6 +3132,17 @@ export function createNetClient(
   try {
     if (typeof window !== 'undefined') {
       (window as unknown as { __tank2tankMeasurePeerRtts?: typeof probePeerRtts }).__tank2tankMeasurePeerRtts = probePeerRtts;
+    }
+  } catch { /* probe only */ }
+  // 120s diagnostic probe (#29953790): on-demand per-peer conn
+  // evidence (direct vs limited-relayed + limit countdown) for the
+  // cross-host probe / QA holds. Forwards to client.connEvidence;
+  // registered at construction, cleared in stop() (identity-checked
+  // like its RTT sibling so a remount never deletes a newer probe).
+  const probeConnEvidence = (): PeerConnEvidence[] => client.connEvidence();
+  try {
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __tank2tankConnEvidence?: typeof probeConnEvidence }).__tank2tankConnEvidence = probeConnEvidence;
     }
   } catch { /* probe only */ }
 
@@ -3584,8 +3694,9 @@ export function createNetClient(
       stopped = true;
       try {
         if (typeof window !== 'undefined') {
-          const w = window as unknown as { __tank2tankMeasurePeerRtts?: unknown; __tank2tankPeerRtts?: unknown; __tank2tankNetStatus?: unknown };
+          const w = window as unknown as { __tank2tankMeasurePeerRtts?: unknown; __tank2tankPeerRtts?: unknown; __tank2tankNetStatus?: unknown; __tank2tankConnEvidence?: unknown };
           if (w.__tank2tankMeasurePeerRtts === probePeerRtts) delete w.__tank2tankMeasurePeerRtts;
+          if (w.__tank2tankConnEvidence === probeConnEvidence) delete w.__tank2tankConnEvidence;
           delete w.__tank2tankPeerRtts;
           delete w.__tank2tankNetStatus;
         }
@@ -3748,6 +3859,23 @@ export function createNetClient(
           }
         }
         return [...out];
+      } catch {
+        return [];
+      }
+    },
+
+    connEvidence() {
+      // 120s diagnostic (#29953790): current-conns snapshot through
+      // the pure summarizer, filtered to player peers (self +
+      // bootstrappers excluded — same scope as
+      // connectedPlayerPeerIds). `limits.seconds` is a LIVE getter
+      // upstream, so every call re-reads the countdown. Never throws.
+      try {
+        if (!node || stopped) return [];
+        const selfId = canonicalPeerId(node.peerId.toString());
+        return summarizeConnEvidence(node.getConnections() as never).filter(
+          (e) => e.peerId !== selfId && !bootstrapPeerIds.has(e.peerId),
+        );
       } catch {
         return [];
       }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, fetchBlockDag, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, mountHeliaWithDeadline, HELIA_MOUNT_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, fetchBlockDag, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -1698,5 +1698,52 @@ describe('RegExp lookbehind fallback (#29953722)', () => {
     expect(seed).toContain('const fs = useBlockDagWalk ? null : unixfs(h as never);');
     expect(seed).toContain("await import('@ipld/dag-pb')");
     expect(seed).toContain('if (useBlockDagWalk)'); // fallback branch present
+  });
+});
+
+// #29953724: Helia mount deadline + retry. startIpfsSeed is a chain
+// of unbounded awaits (dynamic imports, withBitswap().start()); the
+// caller swallowed any failure silently and never retried, so one
+// transient hang/rejection stranded Helia forever (pill idle, zero
+// errors). mountHeliaWithDeadline races each attempt, stops a
+// late-landing duplicate, and retries until success/exhaustion.
+describe('Helia mount deadline + retry (#29953724)', () => {
+  it('resolves the handle on first success without retrying', async () => {
+    const mount = vi.fn(async () => ({ stop: async () => undefined, id: 1 }));
+    await expect(mountHeliaWithDeadline(mount, { retryDelayMs: 0, deadlineMs: 1000 })).resolves.toMatchObject({ id: 1 });
+    expect(mount).toHaveBeenCalledTimes(1);
+  });
+  it('retries a rejecting mount and resolves the later success', async () => {
+    const mount = vi.fn()
+      .mockRejectedValueOnce(new Error('chunk load failed'))
+      .mockResolvedValueOnce({ stop: async () => undefined, id: 2 });
+    await expect(mountHeliaWithDeadline(mount, { retryDelayMs: 0, deadlineMs: 1000 })).resolves.toMatchObject({ id: 2 });
+    expect(mount).toHaveBeenCalledTimes(2);
+  });
+  it('hung mount times out, late handle is stopped, exhaustion resolves null (never throws)', async () => {
+    let lateRes!: (v: { stop: () => Promise<void>; id: number }) => void;
+    const stoppedLate: string[] = [];
+    const mount = vi.fn(() => new Promise<{ stop: () => Promise<void>; id: number }>((res) => { lateRes = res; }));
+    const result = await mountHeliaWithDeadline(mount, { maxAttempts: 1, retryDelayMs: 0, deadlineMs: 30 });
+    expect(result).toBeNull();
+    lateRes({ id: 99, stop: async () => { stoppedLate.push('stopped'); } });
+    // flush the late-stop microtask chain
+    await new Promise((r) => setTimeout(r, 10));
+    expect(stoppedLate).toEqual(['stopped']);
+  });
+  it('stopped before first attempt resolves null without mounting', async () => {
+    const mount = vi.fn(async () => ({ stop: async () => undefined }));
+    await expect(mountHeliaWithDeadline(mount, { isStopped: () => true })).resolves.toBeNull();
+    expect(mount).not.toHaveBeenCalled();
+  });
+  it('source guards pin deadline + retry wiring at the netClient choke point', async () => {
+    const { readFileSync } = await import('node:fs');
+    const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
+    const net = readFileSync(new URL('./netClient.ts', import.meta.url), 'utf8');
+    expect(HELIA_MOUNT_DEADLINE_MS).toBe(60_000);
+    expect(seed).toContain('helia mount timed out after');
+    expect(net).toContain('mountHeliaWithDeadline(() => startIpfsSeed(liveNode, ipfsStats)');
+    expect(net).not.toContain('void startIpfsSeed(node, ipfsStats)');
+    expect(net).not.toContain('void startIpfsSeed(liveNode, ipfsStats)');
   });
 });

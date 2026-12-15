@@ -1793,6 +1793,81 @@ export async function withStoreOpenDeadline<T>(
   }
 }
 
+/** #29953724: Helia mount deadline + retry wrapper. The IDB open deadline (#29953720) closed the store leg, but `startIpfsSeed`
+ *  itself remains a chain of unbounded awaits (dynamic imports,
+ *  `withBitswap(...).start()`) whose caller swallowed any failure
+ *  with `.catch(() => undefined)` and NEVER retried — one transient
+ *  chunk-load / broker-start hang = no Bitswap handler, no seeding
+ *  walk, pill stuck at `IPFS idle` while gameplay ran fine over
+ *  `:8453` WSS (the same silent half-dead class as #29953720, one
+ *  layer up). Now: each attempt races `HELIA_MOUNT_DEADLINE_MS`;
+ *  a timeout stops the late-landing handle's Helia (never the BYO
+ *  libp2p node — upstream `helia.stop()` never stops our node,
+ *  see startIpfsSeed) so a late mount cannot leak a second
+ *  Bitswap handler onto the node, then retries with the same
+ *  stopped-check discipline as seedWithRetries. Fire-and-forget
+ *  friendly: resolves with the handle on success, resolves null on
+ *  exhaustion (never throws). */
+export const HELIA_MOUNT_DEADLINE_MS = 60_000;
+
+export interface HeliaMountRetryOptions {
+  /** Max mount attempts (default 3). */
+  maxAttempts?: number;
+  /** Pause between attempts (default 15s). */
+  retryDelayMs?: number;
+  /** Per-attempt mount deadline (default HELIA_MOUNT_DEADLINE_MS). */
+  deadlineMs?: number;
+  /** Stop retrying/mounting when true (netClient stopped flag). */
+  isStopped?: () => boolean;
+}
+
+export async function mountHeliaWithDeadline<T extends { stop(): Promise<void> } | unknown>(
+  mountOnce: () => Promise<T>,
+  opts: HeliaMountRetryOptions = {},
+): Promise<T | null> {
+  const maxAttempts = Math.max(1, Math.floor(opts.maxAttempts ?? 3));
+  const delayMs = Math.max(0, opts.retryDelayMs ?? 15_000);
+  const deadlineMs = Math.max(1, opts.deadlineMs ?? HELIA_MOUNT_DEADLINE_MS);
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (opts.isStopped?.()) return null;
+    const mountPromise = mountOnce();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const handle = await Promise.race([
+        mountPromise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(`helia mount timed out after ${deadlineMs}ms`)), deadlineMs);
+          (timer as { unref?: () => void }).unref?.();
+        }),
+      ]);
+      if (timer !== undefined) clearTimeout(timer);
+      if (opts.isStopped?.()) {
+        void Promise.resolve(handle as { stop?: () => Promise<void> })
+          .then((h) => h?.stop?.().catch(() => undefined))
+          .catch(() => undefined);
+        return null;
+      }
+      return handle;
+    } catch (err) {
+      if (timer !== undefined) clearTimeout(timer);
+      // Timed-out attempt may still land late: stop its Helia best-
+      // effort so it cannot register a second Bitswap handler, but
+      // NEVER stop early (in-time success already returned). If the
+      // attempt rejected fast, mountPromise is settled — the late
+      // handler below is a no-op re-stop only on the timeout path,
+      // gated by the same promise identity via .then pass-through.
+      void mountPromise
+        .then((h) => (h as { stop?: () => Promise<void> } | null)?.stop?.().catch(() => undefined))
+        .catch(() => undefined);
+      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      console.warn(`[ipfsSeed] helia mount attempt ${attempt}/${maxAttempts} failed (${msg.slice(0, 200)}) — ${attempt < maxAttempts ? 'retrying' : 'giving up (gameplay continues WSS-only)'}`);
+      if (attempt >= maxAttempts || opts.isStopped?.()) return null;
+      await new Promise((res) => setTimeout(res, delayMs));
+    }
+  }
+  return null;
+}
+
 /**
  * Create Helia (+ Bitswap + HTTP gateway broker) sharing an EXISTING,
  * already-started libp2p node — BUG-15 fix (QA @3d68165 suspect #1).

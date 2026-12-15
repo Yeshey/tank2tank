@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -1068,6 +1068,34 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       for (const n of names) proto[n] = origP[n];
       ctor.fromHex = origC.fromHex; ctor.fromBase64 = origC.fromBase64;
     }
+  });
+
+  // #29953709: Float16Array (ES2025, Chrome 135+/Safari 26+) —
+  // deliberate NO-FAKE classification. Bundle audit: 0 constructions
+  // (sole token = our typeof-guarded typedArrayProtos name string;
+  // three.js Float16BufferAttribute rides Uint16Array). A Uint16/
+  // Float64-subclass fake would be silently wrong (TA indices are
+  // non-redefinable own data props — `a[0]` returns raw bits;
+  // Proxy breaks ArrayBuffer.isView) — verified this run, so the
+  // choke point installs NOTHING and the predicate merely reports
+  // presence. Native in Node 24 (true); deleting the global must
+  // read false AND stay false after the choke point (no installer),
+  // while the TA family still works over the 11 present kinds.
+  it('float16ArrayAvailable: native-present true (Node 24), deleted-global false, choke point installs no fake (#29953709)', () => {
+    const g = globalThis as Record<string, unknown>;
+    const orig = g.Float16Array;
+    expect(typeof orig).toBe('function'); // Node 24 ships it — honest native leg
+    expect(float16ArrayAvailable()).toBe(true);
+    g.Float16Array = undefined;
+    try {
+      expect(float16ArrayAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(float16ArrayAvailable()).toBe(false); // NO fake installed at the choke point
+      const u8 = new Uint8Array([3, 1, 2]);
+      const rev = (Uint8Array.prototype as unknown as { toReversed: (this: Uint8Array) => Uint8Array }).toReversed;
+      expect([...rev.call(u8)]).toEqual([2, 1, 3]); // family unaffected by the absence
+    } finally { g.Float16Array = orig; }
+    expect(float16ArrayAvailable()).toBe(true);
   });
 
   // #29953702: Promise.any ×4 + AggregateError ×10 (Safari 14 gap) +

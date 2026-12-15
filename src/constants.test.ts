@@ -132,6 +132,10 @@ import {
   WHEEL_HUB_COLOR,
   WHEEL_HUB_RADIUS,
   WHEEL_HUB_THICKNESS,
+  WHEEL_BOLT_COLOR,
+  WHEEL_BOLT_RADIUS,
+  WHEEL_BOLT_THICKNESS,
+  WHEEL_BOLT_OFFSET,
   WHEEL_RADIUS,
   WHEEL_THICKNESS,
   WHEEL_X_OFFSET,
@@ -2234,11 +2238,11 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(TREAD_EDGE_RADIUS).toBe(0.16);
     expect(TREAD_SMOOTHNESS).toBe(3);
     expect(WHEEL_SEGMENTS).toBe(16);
-    expect(WHEEL_METALNESS).toBe(0.3);
-    expect(WHEEL_ROUGHNESS).toBe(0.6);
+    expect(WHEEL_METALNESS).toBe(0); // matte pale discs (#29953689: 0.3 washed to mid-grey)
+    expect(WHEEL_ROUGHNESS).toBe(0.85);
     expect(WHEEL_HUB_SEGMENTS).toBe(12);
-    expect(WHEEL_HUB_METALNESS).toBe(0.3);
-    expect(WHEEL_HUB_ROUGHNESS).toBe(0.6);
+    expect(WHEEL_HUB_METALNESS).toBe(0);
+    expect(WHEEL_HUB_ROUGHNESS).toBe(0.85);
     expect(TURRET_EDGE_RADIUS).toBe(0.24);
     expect(TURRET_SMOOTHNESS).toBe(4);
     expect(TURRET_METALNESS).toBe(0); // matte toy paint (#29953680)
@@ -2378,7 +2382,7 @@ describe('tank physics/placement single-source (#29953644 Lane 1)', () => {
   it('literals are byte-identical to the former private values', () => {
     expect(BARREL_EMBED_DEPTH).toBe(0.1);
     expect(BARREL_Z_OFFSET).toBeCloseTo(-(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH), 12);
-    expect(WHEEL_HUB_PROTRUSION).toBe(0.04);
+    expect(WHEEL_HUB_PROTRUSION).toBe(0.06); // #29953689 (was 0.04)
     expect(WHEEL_HUB_THICKNESS).toBe(WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION);
     expect(TREAD_CENTER_INSET).toBe(0.04);
     expect(TURRET_WIDTH_FACTOR).toBe(1.95);
@@ -2621,7 +2625,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(WHEEL_RADIUS).toBe(0.205); // separated discs (#29953686; was 0.215 overlapping)
     expect(WHEEL_RADIUS * 2).toBeLessThan(TREAD_HEIGHT); // disc < pod height
     expect(WHEEL_SPIN_PER_SPEED).toBeCloseTo(1 / WHEEL_RADIUS, 12); // spin derives
-    expect(WHEEL_HUB_RADIUS).toBeCloseTo(WHEEL_RADIUS * 0.45, 12);
+    expect(WHEEL_HUB_RADIUS).toBeCloseTo(WHEEL_RADIUS * 0.38, 12); // #29953689 (was 0.45)
   });
   it('road wheels are SEPARATED discs + pale muzzle rim frames the bore (#29953686, QA @e216088 P3)', () => {
     // QA: "5 road wheels/side + hollow muzzle still not discernible at
@@ -2642,6 +2646,37 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(lum(MUZZLE_RIM_COLOR) - lum(MUZZLE_BORE_COLOR)).toBeGreaterThan(0.4); // hole framed
     const tm2 = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
     for (const n of ['MUZZLE_RIM_COLOR', 'MUZZLE_RIM_RADIUS_FACTOR', 'MUZZLE_RIM_THICKNESS', 'MUZZLE_RIM_SEGMENTS']) expect(tm2, `TankModel must consume ${n}`).toContain(n);
+  });
+  it('road wheels resolve at overview zoom: proud matte discs + orbiting bolt dot (#29953689, QA @e7a5561 P3)', () => {
+    // QA @e7a5561 P3: "5 road wheels/side still do not resolve at spawn
+    // zoom (pods read as solid dark blocks)" — even after the #29953686
+    // pitch/gap split. Side-by-side vs arena-view.jpg the discs were
+    // flush-set into the pod face AND metalness 0.3 washed the pale
+    // #e8ecf0 to mid-grey under the studio rig; disc+hub are also
+    // rotationally symmetric, so the ground-speed spin (rotation.x in
+    // Tank/RemoteTanks) was invisible on a moving tank.
+    expect(WHEEL_THICKNESS).toBe(0.23); // #29953689 (was 0.17 flush-set)
+    // Outer disc face vs pod outer face (both centred at
+    // WHEEL_X_OFFSET+TREAD_THICKNESS inset on the same centreline):
+    // disc face = TREAD_THICKNESS/2 + WHEEL_THICKNESS/2 from centre,
+    // pod face = TREAD_THICKNESS/2 — the disc must stand proud of the
+    // pod face or it is occluded/set into the charcoal slab.
+    const discFaceFromCentre = TREAD_THICKNESS / 2 + WHEEL_THICKNESS / 2;
+    const podFaceFromCentre = TREAD_THICKNESS / 2; // tread centre = wheel centre
+    expect(discFaceFromCentre).toBeGreaterThan(podFaceFromCentre);
+    expect(discFaceFromCentre - podFaceFromCentre).toBeGreaterThanOrEqual(0.1);
+    expect(WHEEL_METALNESS).toBe(0); // matte paint keeps the pale read
+    expect(WHEEL_ROUGHNESS).toBeGreaterThanOrEqual(0.8);
+    // Bolt dot: inside the rim, outside the hub cap, on the disc face —
+    // orbits under spin so wheel rotation is visible while driving.
+    expect(WHEEL_BOLT_OFFSET).toBeGreaterThan(WHEEL_HUB_RADIUS + WHEEL_BOLT_RADIUS);
+    expect(WHEEL_BOLT_OFFSET + WHEEL_BOLT_RADIUS).toBeLessThan(WHEEL_RADIUS);
+    expect(WHEEL_BOLT_THICKNESS).toBeGreaterThan(0);
+    const lum = (hex: string): number => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
+    expect(lum(WHEEL_COLOR) - lum(WHEEL_BOLT_COLOR)).toBeGreaterThan(0.4); // dark dot on pale disc
+    const tm3 = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    for (const n of ['WHEEL_BOLT_COLOR', 'WHEEL_BOLT_RADIUS', 'WHEEL_BOLT_THICKNESS', 'WHEEL_BOLT_OFFSET']) expect(tm3, `TankModel must consume ${n}`).toContain(n);
+    expect(tm3).toContain('geos.bolt'); // dot mesh present in the spin group
   });
   it('fine diamond grid: 12 minor tiles per 6u maze cell', () => {
     expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(12);
@@ -3237,19 +3272,24 @@ describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => 
     // inside-the-pod claim that was false: the pale wheel deliberately
     // sits PROUD of the charcoal pod (WHEEL_X_OFFSET + full TREAD_THICKNESS
     // vs pod centre) so it reads at overview zoom): wheel outer face pokes
-    // 0.075u past the pod face, hub cap 0.095u. Their shadow contribution
-    // is therefore a thin proud rim on the pod's existing shadow — the
-    // reference contact shadow is carried by hull+pods+turret+barrel ---
+    // 0.075u past the pod face, hub cap 0.095u under the old 0.17 disc.
+    // #29953689 Lane 1: disc 0.17->0.23 + hub protrusion 0.04->0.06 moves
+    // the pokes to 0.115u / 0.145u — still a thin proud rim on the pod's
+    // existing contact shadow (hull+pods+turret+barrel carry the
+    // reference silhouette), now enough for the pale disc + bolt dot to
+    // resolve at spawn zoom (QA @e7a5561 P3).
     // while each tank still spent 20 casters on it per shadow-map render.
     expect(WHEEL_ZS.length).toBe(5);
     const wheelCentre = WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET;
     const podOuterFace = BODY_WIDTH / 2 + TREAD_THICKNESS - TREAD_CENTER_INSET;
     const wheelPoke = wheelCentre + WHEEL_THICKNESS / 2 - podOuterFace;
     const hubPoke = wheelCentre + WHEEL_HUB_THICKNESS / 2 - podOuterFace;
-    expect(wheelPoke).toBeGreaterThan(0); // sits proud by design (see above)
-    expect(wheelPoke).toBeLessThan(0.1);
+    expect(wheelPoke).toBeCloseTo(0.115, 9); // #29953689 measured (was 0.075 @0.17 disc)
+    expect(wheelPoke).toBeGreaterThan(0.1); // disc face resolves past the pod face at zoom
+    expect(wheelPoke).toBeLessThan(0.2);
     expect(hubPoke).toBeGreaterThan(wheelPoke);
-    expect(hubPoke).toBeLessThan(0.12);
+    expect(hubPoke).toBeCloseTo(0.145, 9); // #29953689 measured (was 0.095)
+    expect(hubPoke).toBeLessThan(0.2);
     // and vertically the wheel disc is inside the pod slab's span
     expect(WHEEL_RADIUS).toBeLessThan(TREAD_HEIGHT / 2 + 0.02);
   });

@@ -12,6 +12,7 @@ import {
   TANK_HULL_COLOR,
   TREAD_LENGTH, TREAD_HEIGHT, TREAD_THICKNESS,
   TREAD_COLOR, WHEEL_COLOR, WHEEL_HUB_COLOR, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS,
+  WHEEL_BOLT_COLOR, WHEEL_BOLT_RADIUS, WHEEL_BOLT_THICKNESS, WHEEL_BOLT_SEGMENTS, WHEEL_BOLT_OFFSET,
   HULL_METALNESS, HULL_ROUGHNESS, HULL_ENVMAP_INTENSITY, TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_EDGE_RADIUS, TREAD_SMOOTHNESS,
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, TURRET_ENVMAP_INTENSITY,
@@ -54,6 +55,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       dome: pooledSphereGeometry(TURRET_RADIUS * TURRET_DOME_FACTOR, TURRET_SMOOTHNESS * 6, TURRET_SMOOTHNESS * 3, Math.PI * TURRET_DOME_THETA_FACTOR),
       wheel: pooledCylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_SEGMENTS),
       hub: pooledCylinderGeometry(WHEEL_HUB_RADIUS, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS),
+      bolt: pooledCylinderGeometry(WHEEL_BOLT_RADIUS, WHEEL_BOLT_RADIUS, WHEEL_BOLT_THICKNESS, WHEEL_BOLT_SEGMENTS),
       barrel: pooledCylinderGeometry(BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH, BARREL_SEGMENTS),
       bore: pooledCylinderGeometry(BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS),
       // Pale muzzle rim lip (#29953686): short wider ring at the tip so
@@ -66,6 +68,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       turret: pooledStandardMaterial({ color, metalness: TURRET_METALNESS, roughness: TURRET_ROUGHNESS, envMapIntensity: TURRET_ENVMAP_INTENSITY }),
       wheel: pooledStandardMaterial({ color: WHEEL_COLOR, metalness: WHEEL_METALNESS, roughness: WHEEL_ROUGHNESS }),
       hub: pooledStandardMaterial({ color: WHEEL_HUB_COLOR, metalness: WHEEL_HUB_METALNESS, roughness: WHEEL_HUB_ROUGHNESS }),
+      bolt: pooledBasicMaterial({ color: WHEEL_BOLT_COLOR }),
       barrel: pooledStandardMaterial({ color: BARREL_COLOR, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
       bore: pooledBasicMaterial({ color: MUZZLE_BORE_COLOR }),
       rim: pooledStandardMaterial({ color: MUZZLE_RIM_COLOR, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
@@ -96,6 +99,15 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
                   into the sun shadow map every frame. */}
               <mesh geometry={geos.wheel} material={mats.wheel} castShadow={WHEEL_OR_HUB_CASTS_SHADOW} />
               <mesh geometry={geos.hub} material={mats.hub} castShadow={WHEEL_OR_HUB_CASTS_SHADOW} />
+              {/* Bolt dot (#29953689): off-centre dark dot on the disc face,
+                  inside the outer spin group so ground-speed rotation orbits
+                  it — disc+hub alone are rotationally symmetric (spin was
+                  invisible). This mesh sits in the inner rotation.z=90deg
+                  frame: local (x,y) -> outer (-y,x), cylinder axis -> X
+                  (the axle). So local x = radial offset (orbits under the
+                  outer rotation.x spin) and local y = -side*faceX puts the
+                  dot on the outward disc face, embedded 0.005u. */}
+              <mesh geometry={geos.bolt} material={mats.bolt} position={[WHEEL_BOLT_OFFSET, -side * (WHEEL_THICKNESS / 2 + WHEEL_BOLT_THICKNESS / 2 - 0.005), 0]} />
              </group>
             </group>
           ))}

@@ -104,7 +104,18 @@ export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBE
  *  height — rim stays inside the pod face). WHEEL_Y_OFFSET /
  *  WHEEL_HUB_RADIUS / WHEEL_SPIN_PER_SPEED all derive from this. */
 export const WHEEL_RADIUS = 0.205; // pale discs with a charcoal gap between rims (#29953686; was 0.215 overlapping at pitch 0.41)
-export const WHEEL_THICKNESS = 0.17; // How wide the wheel is
+// #29953689 Lane 1 (QA @e7a5561 P3 residual + side-by-side vs arena-view.jpg):
+// the discs merged into the charcoal pod even after the pitch split —
+// thickness 0.17 centred on TREAD_CENTER_INSET put the outer face FLUSH
+// with the pod face (0.17/2=0.085 proud of tread centre vs pod half 0.20-
+// inset… face inset 0.115u from the pod face), hub only 0.04 proud, and
+// metalness 0.3 made the pale disc read mid-grey under the studio rig.
+// 0.23 thickness + 0.06 hub protrusion puts the disc face ~flush-proud of
+// the pod face while the rim stays inside the pod silhouette (radius
+// unchanged); matte (metalness 0) keeps the pale read at overview zoom.
+// Geometry is pooled by full params, so the thicker disc is one new
+// process-lifetime entry per param set, zero per-frame allocation.
+export const WHEEL_THICKNESS = 0.23; // proud of the pod face so the pale disc reads at overview zoom (#29953689; was 0.17)
 // 5 road wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
 // (the old unused spacing export was deleted — the array is the
 // geometry source TankModel consumes, #29953622 Lane 1).
@@ -138,9 +149,25 @@ export const WHEEL_OR_HUB_CASTS_SHADOW = false;
 export const TREAD_COLOR = '#2b2f36';
 export const WHEEL_COLOR = '#e8ecf0';
 export const WHEEL_HUB_COLOR = '#3a4048';
-export const WHEEL_HUB_RADIUS = WHEEL_RADIUS * 0.45;
-export const WHEEL_HUB_PROTRUSION = 0.04; // hub cap stands this proud of the wheel disc face
+export const WHEEL_HUB_RADIUS = WHEEL_RADIUS * 0.38; // smaller cap: more pale rim ring shows between hub and rim (#29953689; was 0.45)
+export const WHEEL_HUB_PROTRUSION = 0.06; // hub cap stands this proud of the wheel disc face (#29953689; was 0.04)
 export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION;
+// One dark bolt dot on each pale disc face, off-centre inside the hub
+// ring: the disc+hub cylinders are rotationally symmetric, so ground-
+// speed spin (Tank/RemoteTanks write rotation.x every frame) was
+// literally invisible on a moving tank. The dot sits in the SAME spin
+// group (TankModel), offset along local Y (the group's rotation axis
+// frame) so spin orbits it; it also breaks the per-wheel merge at a
+// glance — five dotted pale discs vs one dark pod slab. Basic material
+// (unlit dark) so the dot reads at any sun angle; pooled like the bore.
+export const WHEEL_BOLT_COLOR = '#2b2f36'; // = TREAD_COLOR family (dark dot on pale disc)
+export const WHEEL_BOLT_RADIUS = 0.035;
+export const WHEEL_BOLT_THICKNESS = 0.02;
+export const WHEEL_BOLT_SEGMENTS = 10;
+/** Radial offset of the bolt dot from the wheel centre (world units):
+ *  outside the hub cap (0.38r) but inside the rim (r) — pinned by unit
+ *  test so the dot can never hide under the hub or fall off the disc. */
+export const WHEEL_BOLT_OFFSET = WHEEL_RADIUS * 0.68;
 // PLAYER_COLORS[0] is the hull colour GameScene actually paints for
 // the local player (TankModel default TANK_HULL_COLOR only covers the
 // no-prop path) — the two must stay identical inside the family.
@@ -329,11 +356,11 @@ export const TREAD_ROUGHNESS = 0.9;
 export const TREAD_EDGE_RADIUS = 0.16;
 export const TREAD_SMOOTHNESS = 3;
 export const WHEEL_SEGMENTS = 16;
-export const WHEEL_METALNESS = 0.3;
-export const WHEEL_ROUGHNESS = 0.6;
+export const WHEEL_METALNESS = 0; // matte pale disc (#29953689: 0.3 read mid-grey, discs vanished)
+export const WHEEL_ROUGHNESS = 0.85; // matte toy finish matching tread paint
 export const WHEEL_HUB_SEGMENTS = 12;
-export const WHEEL_HUB_METALNESS = 0.3;
-export const WHEEL_HUB_ROUGHNESS = 0.6;
+export const WHEEL_HUB_METALNESS = 0; // matte hub cap (#29953689, same wash-out as the disc)
+export const WHEEL_HUB_ROUGHNESS = 0.85;
 export const TURRET_EDGE_RADIUS = 0.24;
 export const TURRET_SMOOTHNESS = 4;
 export const TURRET_METALNESS = 0; // matte toy paint (#29953680)

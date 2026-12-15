@@ -1849,6 +1849,20 @@ export async function withHeliaStopDeadline(
  *  exhaustion (never throws). */
 export const HELIA_MOUNT_DEADLINE_MS = 60_000;
 
+/** #29953737: per-leg bound for startIpfsSeed's three dynamic-import
+ *  legs (Helia modules, IDB stores, memory stores). The outer mount
+ *  race (#29953724, 60s) bounds the WHOLE attempt, but a hung import
+ *  leg consumed that entire budget with zero fallback: a stalled
+ *  `blockstore-idb` chunk fetch never reached the in-memory fallback
+ *  (#29953720), so Bitswap died for the session instead of degrading
+ *  to seed-for-session. 15s = the seed-leg budget (#29953730): a
+ *  healthy chunk lands in ms on any connection that can load the
+ *  game at all; expiry falls through to the next leg (memory stores)
+ *  or the outer retry, never to a stranded attempt. `.start()` is
+ *  deliberately NOT wrapped here — a late-landing handle must reach
+ *  the outer mount watcher, which stops it (#29953724). */
+export const HELIA_IMPORT_DEADLINE_MS = 15_000;
+
 export interface HeliaMountRetryOptions {
   /** Max mount attempts (default 3). */
   maxAttempts?: number;
@@ -1947,21 +1961,21 @@ export async function startIpfsSeed(
   node: Libp2p,
   stats: IpfsSeedStats,
 ): Promise<IpfsSeedHandle> {
-  const [{ createHeliaLight }, { libp2pRouting }, { withBitswap }, { withHTTP }] = await Promise.all([
+  const [{ createHeliaLight }, { libp2pRouting }, { withBitswap }, { withHTTP }] = await withSeedLegDeadline(() => Promise.all([
     import('helia/light'),
     import('@helia/libp2p/light'),
     import('@helia/bitswap'),
     import('@helia/http'),
-  ]);
+  ]), HELIA_IMPORT_DEADLINE_MS);
 
   let blockstore: object;
   let datastore: object;
   try {
     if (!indexedDbAvailable()) throw new Error('indexedDB unavailable on this engine');
-    const [{ IDBBlockstore }, { IDBDatastore }] = await Promise.all([
+    const [{ IDBBlockstore }, { IDBDatastore }] = await withSeedLegDeadline(() => Promise.all([
       import('blockstore-idb'),
       import('datastore-idb'),
-    ]);
+    ]), HELIA_IMPORT_DEADLINE_MS);
     blockstore = new IDBBlockstore('tank2tank-blocks');
     datastore = new IDBDatastore('tank2tank-datastore');
     const openPromise = Promise.all([
@@ -1986,10 +2000,10 @@ export async function startIpfsSeed(
     }
   } catch (storeErr) {
     console.warn('[ipfsSeed] persistent stores unavailable/slow — in-memory stores (session-only seeding):', storeErr);
-    const [{ MemoryBlockstore }, { MemoryDatastore }] = await Promise.all([
+    const [{ MemoryBlockstore }, { MemoryDatastore }] = await withSeedLegDeadline(() => Promise.all([
       import('blockstore-core'),
       import('datastore-core'),
-    ]);
+    ]), HELIA_IMPORT_DEADLINE_MS);
     blockstore = new MemoryBlockstore();
     datastore = new MemoryDatastore();
   }

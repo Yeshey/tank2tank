@@ -143,6 +143,10 @@ export interface StressReport {
       openConnsMean: number;
       subsGameMean: number;
       subsShardMean: number;
+      /** #29953783 (attempt #8, additive): mean distinct peers parked by
+       *  the beacon-gated pre-barrier deferral per peer (0 on pubsub /
+       *  pre-#29953783 reports). */
+      preBarrierDeferredMean?: number;
     };
   };
 }

@@ -600,9 +600,18 @@ export function GameScene({ playerName }: GameSceneProps) {
         // measurement window left the ring centred on a stale pose, so
         // the live dist(A,B) fell outside [5,14] on either side.
         for (const { tank: rt, pose } of remoteWorld.poses()) {
-          others.push({ x: pose.x, z: pose.z });
+          // Anchor on the NEWEST received snapshot, not the sampled
+          // render pose: SnapshotBuffer.sample() renders ~120ms in the
+          // past and extrapolates up to 1s along heading past the newest
+          // snapshot, so a just-teleported/still-settling anchor reads
+          // up to ~1u away from its live position and the placed ring
+          // centre drifts outside the [5,14] band vs the anchor's live
+          // pose (residual BUG-QA-799-4 @6498862: dist>14 in batch).
+          // The spawn verdict must describe where the anchor IS now.
+          const anchorPose = rt.buffer.latest ?? pose;
+          others.push({ x: anchorPose.x, z: anchorPose.z });
           const r = rttById.get(canonicalPeerId(rt.peerId));
-          if (r) candidates.push({ peerId: rt.peerId, rttMs: r.rttMs, direct: r.direct, x: pose.x, z: pose.z });
+          if (r) candidates.push({ peerId: rt.peerId, rttMs: r.rttMs, direct: r.direct, x: anchorPose.x, z: anchorPose.z });
         }
         const res = spawnNearClosestPeer({ candidates, selfPeerId: localPeerIdRef.current, others });
         spawnNearResultRef.current = res;

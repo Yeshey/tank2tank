@@ -3649,17 +3649,18 @@ describe('BUG-QA82D-1 respawn stability + juice margin (#29953724 Lane 1)', () =
 describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake class)', () => {
   const wallsAt = (x: number, z: number) => getChunksAround(x, z, 1).flatMap(([cx, cz]) => getChunkWalls(cx, cz));
 
-  // #29953730 open-plaza geometry re-derived: with CELL=12/CC5/braid 0.85/bnd4
-  // the old yaw-0 nose run is 57.9u (was 60.9u under #29953729) and the east
-  // avenue is clear for 45.9u; measured live off the generator. The chosen
-  // heading is still Infinity east-ish (avenue + open plaza beat every ray).
-  it('spawn: old yaw-0 reset heading is wall-blocked ~57.9u, east avenue ~45.9u, chosen heading ≥2x the old nose run', () => {
+  // #29953731 open-plaza geometry re-derived: with CELL=6/CC8/braid 0.85/bnd3
+  // + WALL_EMIT_RATE 0.34 the old yaw-0 nose run is 21.9u (was 57.9u under
+  // #29953730 CELL12) and the east avenue is clear for 45.9u; measured live
+  // off the generator. The chosen heading is still Infinity east-ish
+  // (avenue + open plaza beat every ray).
+  it('spawn: old yaw-0 reset heading is wall-blocked ~21.9u, east avenue ~45.9u, chosen heading ≥2x the old nose run', () => {
     const at = { x: SPAWN_POSITION[0], z: SPAWN_POSITION[2] };
     const ws = wallsAt(at.x, at.z);
     const north = headingBlockedDistance(0, ws, at);
     const east = headingBlockedDistance(Math.PI / 2, ws, at);
-    expect(north).toBeGreaterThan(40);
-    expect(north).toBeLessThan(80);
+    expect(north).toBeGreaterThan(15);
+    expect(north).toBeLessThan(30);
     expect(east).toBeGreaterThan(20);
     const chosen = spawnClearHeading(at, ws);
     expect(chosen.blockedDistance).toBeGreaterThanOrEqual(2 * north);

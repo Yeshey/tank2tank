@@ -11,10 +11,10 @@ export const USE_ASPECT_RATIO_FOR_PAN = true; // NEW: Set to false to ignore asp
 export const PHYSICS_GROUND_SIDE_LENGTH = 10000; // e.g., 10km
 export const RAYCAST_PLANE_SIDE_LENGTH = 10000; // e.g., 10km, can be same or larger than physics
 
-// Floor grid (InfiniteGridHelper sizes): maze CELLs are 12u wide
-// (#29953727: 6->9, #29953730: 9->12 open-plaza geometry, src/lib/maze.ts), so the REAL
-// cell edges must be the major lines (size2 = 12u) and the minor grid
-// subdivides each cell into 4 tiles (size1 = 3u — keeping the ref
+// Floor grid (InfiniteGridHelper sizes): maze CELLs are 6u wide
+// (#29953731: 12->6 small-cell + WALL_EMIT_RATE scatter, src/lib/maze.ts; was 9->12), so the REAL
+// cell edges must be the major lines (size2 = 6u) and the minor grid
+// subdivides each cell into 4 tiles (size1 = 1.5u — keeping the ref
 // diamond read at the shipped 720p overview; was 1.5u inside 6u cells). DISCRIMINATOR (#29953710, fresh ref-pose.png @HEAD vs
 // arena-view.jpg floor crops): the reference NEVER had a micro-grid —
 // its only lines are ~1.7u diamonds at tank-scale (~3.5 tiles per 6u
@@ -32,8 +32,8 @@ export const RAYCAST_PLANE_SIDE_LENGTH = 10000; // e.g., 10km, can be same or la
 // as literals here (not an import of CELL) so constants stays
 // dependency-free; the unit test pins the 4-tiles-per-cell
 // relationship against maze.CELL.
-export const GRID_MINOR_SIZE = 3; // 4 per 12u cell (#29953730 CELL 9->12; was 2.25u per 9u cell — ref diamond tiles preserved)
-export const GRID_MAJOR_SIZE = 12; // world units between major lines (= one maze cell; was 9u, #29953730)
+export const GRID_MINOR_SIZE = 1.5; // 4 per 6u cell (#29953731 CELL 12->6; was 3u per 12u cell — ref diamond tiles preserved in world units)
+export const GRID_MAJOR_SIZE = 6; // world units between major lines (= one maze cell; was 12u, #29953731)
 export const GRID_COLOR = 0xb9c0c6; // #29953697 neutral-warm step (see SCENE_CLEAR_COLOR census): lum 0.749 (gap 0.198 vs ref fill 0.947, still >0.18 pinned) at B-R 13 vs #a7b4c2 lum 0.699 B-R 27
 export const GRID_FADE_DISTANCE = 140; // shader fade-to-transparent range
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, WORLD_SEED, cellCenter, getChunkWalls, getChunksAround, isOpenBetween,
+  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, WALL_EMIT_RATE, WORLD_SEED, cellCenter, getChunkWalls, getChunksAround, isOpenBetween,
 } from './maze';
 
 describe('deterministic maze', () => {
@@ -66,35 +66,34 @@ describe('deterministic maze', () => {
   });
   // #29953727 (human directive 2026-12-15: walls too close together — open
   // the arena like arena-view.jpg): CELL 6->9, braid 0.22->0.60, boundary
-  // openings >=2->>=3. Geometry measured offline (geo-deduped walls):
-  // 3x3-chunk wall LENGTH 3588u -> 1540u (-57%), spawn-view (R18) segment
-  // count 34 -> 4 vs the reference's ~6 isolated slabs; generic R18
-  // windows carry only ~42-70u of wall (4-5 short runs) vs ~130u+ dense maze.
-  // #29953729 follow-up (walls STILL too close after #29953727): braid
-  // 0.60->0.85 + boundary >=3->>=5 at CELL 9. Live geo-deduped geometry:
-  // 3x3-chunk wall length 1540u -> 517u (-66% vs #29953727), spawn R27
-  // (shipped camera window) 11 runs/45 segs -> 3 runs/12 segs intersecting (3 isolated
-  // slabs, none centred in the 10u spawn disc), generic R27 windows
-  // 5-10 runs/15-33 segs vs 9-16 runs/36-66 segs before.
-  // #29953730 follow-up (same human directive, still too close at spawn):
-  // the judged frame is the SPAWN view — at CELL 9 its nearest slabs sat
-  // one cell edge (~9u) from centre and read as a ring hugging the tank
-  // even at 3 runs/12 segs. Geometry fix only (presentation unchanged):
-  // CELL 9->12 + CHUNK_CELLS 6->5 (60u chunks) at braid 0.85 / boundary
-  // >=4. Authoritative JS variant sweep first (live generator, R27
-  // intersecting counts at 8 poses): braid 1.0 deletes every wall and
-  // bnd>=6/.92 at CELL 9 overshoot to 0-run voids at some poses — both
-  // discarded; CELL 12 gives spawn R27 = 2 runs/8 segs/27u (nearest slab
-  // CENTRES 30u+ out, none centred in R27), generic R27 = 1-6 runs /
-  // 4-24 segs / 13-80u, no void pose, no hedge pose. Spanning-tree
-  // connectivity + symmetric >=4 boundary openings + spawn plaza/avenue
-  // overrides preserved (braid/boundary only ADD openings). Floor grid
-  // follows CELL in constants.ts (major 12, minor 3).
-  it('open-plaza geometry (#29953730): 12u cells, 85% braid, >=4 boundary openings, sparse wall length', () => {
-    expect(CELL).toBe(12);
+  // openings >=2->>=3. #29953729 follow-up: braid 0.60->0.85 + boundary
+  // >=3->>=5 at CELL 9. #29953730 follow-up: CELL 9->12 + CC 6->5 (60u
+  // chunks) at braid 0.85 / boundary >=4.
+  // #29953731 follow-up (walls STILL too close / wrong shape after
+  // #29953730): CELL12 overshoots the other way — spawn frame EMPTY
+  // (0 runs intersecting the shipped camera window) while surviving walls
+  // are 13.4-27u bars, not the reference's ~6 short isolated slabs.
+  // Offline sweep of the live generator (camera-footprint intersection,
+  // 11 poses incl. spawn): CELL12/15/18 hit 0-run voids at half the
+  // poses; braid 1.0/bnd=CC empty the world; per-RUN emission keeps the
+  // bar shape. Winner: CELL 12->6, CHUNK_CELLS 5->8 (48u chunks), braid
+  // 0.85 + boundary >=3 kept, plus WALL_EMIT_RATE 0.34 per-edge emission
+  // (deterministic hash of seed/orientation/line/from — both peers and
+  // both chunks sharing an edge agree; suppression only removes walls,
+  // so spanning-tree connectivity is preserved and improved). Live
+  // geometry: shipped-camera window intersects 2-7 runs / 4-18 segments
+  // / 15-62u at 11 poses, spawn (0,0) = 6 runs / 12 segs / 44u of SHORT
+  // (7.4u) isolated slabs, nearest centre 12.4u (none in the 10u disc),
+  // no void pose, no hedge pose. Floor grid follows CELL (major 6,
+  // minor 1.5 = CELL/4, constants.ts).
+  it('open-plaza geometry (#29953731): 6u cells, 85% braid, >=3 boundary openings, 0.34 per-edge emission, short isolated slabs', () => {
+    expect(CELL).toBe(6);
+    expect(CHUNK_CELLS).toBe(8); // 48u chunks (was 5x12u=60u)
     expect(BRAID_REMOVAL_RATE).toBe(0.85);
-    expect(BOUNDARY_OPENINGS_MIN).toBe(4);
+    expect(BOUNDARY_OPENINGS_MIN).toBe(3);
     expect(BOUNDARY_OPENINGS_MIN).toBeGreaterThanOrEqual(2); // connectivity margin kept
+    expect(WALL_EMIT_RATE).toBeGreaterThan(0);
+    expect(WALL_EMIT_RATE).toBeLessThan(0.5); // the scatter dial — >=0.5 creeps back to hedge (sweep)
     // geo-deduped wall length over the streamed 3x3 chunks around origin
     const seen = new Map<string, { len: number; x: number; z: number }>();
     for (const [cx, cz] of getChunksAround(0, 0, 1))
@@ -110,32 +109,43 @@ describe('deterministic maze', () => {
         });
       }
     const totalLen = [...seen.values()].reduce((a, w) => a + w.len, 0);
-    // Measured live off the generator: 560u over 3x3 60u chunks (was 517u
-    // over 54u chunks at CELL 9 — similar absolute length, ~25% lower
-    // density per u2, and every run now centres >=12u apart instead of
-    // 9u; the old CELL6 maze was 3588u). Kept in a band: sparse, but
+    // Measured live off the generator: ~466u over 3x3 48u chunks (was 560u
+    // over 60u chunks at CELL 12 — similar absolute length, but now SHORT
+    // 7.4-13.4u slabs scattered per-edge instead of 13.4-27u merged bars;
+    // the old dense CELL6 maze was 3588u). Kept in a band: sparse, but
     // chunks still stream real walls (never an empty void world).
     expect(totalLen).toBeGreaterThan(300);
-    expect(totalLen).toBeLessThan(900);
-    // spawn view (R18 around origin) is empty: no wall centres at all,
-    // and none within the 10u spawn disc (the #29953729 geometry still
-    // centred a run at ~9-13u — the "ring hugging the tank" read).
-    const near = [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 18);
-    expect(near.length).toBeLessThanOrEqual(2);
-    for (const p of near) expect(Math.hypot(p.x, p.z)).toBeGreaterThan(10);
-    // shipped-camera window (R27 centre-in): the reference band of
-    // isolated slabs — at most 2 runs centred here (measured live: 0
-    // centred, 2 intersecting the rim), none centred in the 10u disc.
+    expect(totalLen).toBeLessThan(700);
+    // No long bars in the streamed window: the human complaint shape
+    // was 13-27u merged walls. Per-edge emission keeps runs short —
+    // measured live over these 3x3 chunks: 20x 7.4u (one cell), 3x 13.4u
+    // (two), 1x 19.4u (three, the rare tail). Pin the tail, not a fantasy.
+    for (const p of seen.values()) expect(p.len).toBeLessThanOrEqual(21);
+    // spawn disc (R10) stays wall-free (plaza override), nearest slab
+    // centre is 12.4u out (measured live) — no ring hugging the tank.
+    const near18 = [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 18);
+    expect(near18.length).toBeLessThanOrEqual(6);
+    for (const p of seen.values()) {
+      if (Math.hypot(p.x, p.z) < 18) expect(Math.hypot(p.x, p.z)).toBeGreaterThan(10);
+    }
+    // shipped-camera window (R27 centre-in): ~6 short isolated slabs —
+    // measured live 7 runs / 14 segs centred at spawn, none centred in
+    // the 10u disc, every run a single 7.4u slab (not a bar).
     const segCount = (run: number) => Math.max(1, Math.round((run + 0.25) / 3.25));
     const runs27 = [...seen.values()]
       .filter((p) => Math.hypot(p.x, p.z) < 27)
       .map((p) => p.len);
     const segs27 = runs27.reduce((s, len) => s + segCount(len), 0);
-    expect(runs27.length).toBeLessThanOrEqual(6);
+    expect(runs27.length).toBeGreaterThanOrEqual(3);
+    expect(runs27.length).toBeLessThanOrEqual(10);
     expect(segs27).toBeLessThanOrEqual(21);
     for (const p of [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 27)) {
       expect(Math.hypot(p.x, p.z)).toBeGreaterThan(10);
     }
-
+    // Emission is deterministic and agreed across chunks: re-reading the
+    // same chunk is bit-identical (two peers), and a different seed
+    // scatters differently (the hash actually consumes the seed).
+    expect(getChunkWalls(0, 0)).toEqual(getChunkWalls(0, 0));
+    expect(getChunkWalls(0, 0, 42)).not.toEqual(getChunkWalls(0, 0, WORLD_SEED));
   });
 });

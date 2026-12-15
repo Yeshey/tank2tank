@@ -280,31 +280,52 @@ export function installStringReplaceAllShim(): boolean {
         return str.replace(pattern, replacement as never);
       }
       const pat = String(pattern);
-      if (pat === '') {
-        const rep = typeof replacement === 'function' ? undefined : String(replacement).replace(/\$\$/g, '$');
-        if (rep === undefined) {
-          // Function replacement receives (match, offset, string) per spec.
-          const fn = replacement as (m: string, o: number, s: string) => string;
-          let out = '';
-          for (let i = 0; i <= str.length; i++) out += fn('', i, str) + (str[i] ?? '');
-          return out;
+      // #29953705: spec GetSubstitution for a STRING pattern (no
+      // capture groups): `$$`->`$`, `$&`->the matched substring,
+      // `$`` ->str[0..matchStart], `$'` ->str[matchEnd..]; `$n`/`$<`
+      // stay literal (no groups). The first cut only collapsed
+      // `$$`, so `$&`/`$``/`$'` replacements came out verbatim
+      // (native-equivalence matrix in ipfsSeed.test.ts now pins all
+      // four). Applied per occurrence below (never via split/join,
+      // which cannot know each match's offset).
+      const substitute = (template: string, matchStart: number): string => {
+        let out = '';
+        for (let i = 0; i < template.length; i += 1) {
+          const ch = template[i];
+          if (ch !== '$' || i + 1 >= template.length) { out += ch; continue; }
+          const next = template[i + 1];
+          if (next === '$') { out += '$'; i += 1; }
+          else if (next === '&') { out += pat; i += 1; }
+          else if (next === '`') { out += str.slice(0, matchStart); i += 1; }
+          else if (next === "'") { out += str.slice(matchStart + pat.length); i += 1; }
+          else { out += ch; }
         }
-        return rep + str.split('').join(rep) + rep;
-      }
+        return out;
+      };
       if (typeof replacement === 'function') {
         const fn = replacement as (m: string, o: number, s: string) => string;
         let out = '';
         let i = 0;
         for (;;) {
-          const at = str.indexOf(pat, i);
-          if (at < 0) { out += str.slice(i); break; }
+          const at = pat === '' ? i : str.indexOf(pat, i); // empty pattern: match at every offset 0..length
+          if (at < 0 || at > str.length) { out += str.slice(i); break; }
           out += str.slice(i, at) + fn(pat, at, str);
           i = at + pat.length;
+          if (pat === '') { if (at >= str.length) break; out += str[at]; i = at + 1; }
         }
         return out;
       }
-      const rep = String(replacement).replace(/\$\$/g, '$');
-      return str.split(pat).join(rep);
+      const rep = String(replacement);
+      if (pat === '') return substitute(rep, 0) + str.split('').map((_, k) => str[k] + substitute(rep, k + 1)).join('');
+      let out = '';
+      let i = 0;
+      for (;;) {
+        const at = str.indexOf(pat, i);
+        if (at < 0) { out += str.slice(i); break; }
+        out += str.slice(i, at) + substitute(rep, at);
+        i = at + pat.length;
+      }
+      return out;
     };
     Object.defineProperty(String.prototype, 'replaceAll', { value: shim, configurable: true, writable: true });
     return stringReplaceAllAvailable();
@@ -410,9 +431,23 @@ export function installAbortSignalAnyShim(): boolean {
   if (abortSignalAnyAvailable()) return true;
   try {
     const shim = (signals: Iterable<AbortSignal>): AbortSignal => {
+      if (signals == null || typeof signals[Symbol.iterator] !== 'function') {
+        throw new TypeError('AbortSignal.any: argument is not iterable');
+      }
       const controller = new AbortController();
       const list: AbortSignal[] = [];
-      try { for (const s of signals ?? []) { if (s) list.push(s); } } catch { /* non-iterable input reads as no inputs */ }
+      // #29953705: native `AbortSignal.any` throws TypeError on a
+      // non-AbortSignal member (verified Node 24: `[null]` / `[1]`
+      // / null arg all TypeError). The old shim silently SKIPPED
+      // non-signal members, so a buggy caller got a live merged
+      // signal where native would have thrown synchronously —
+      // validate like the spec instead of masking caller bugs.
+      let idx = 0;
+      for (const s of signals) {
+        if (!(s instanceof AbortSignal)) throw new TypeError(`AbortSignal.any: signals[${idx}] is not of type AbortSignal.`);
+        list.push(s);
+        idx += 1;
+      }
       const onAbort = (): void => {
         if (controller.signal.aborted) return;
         const aborted = list.find((s) => s.aborted);

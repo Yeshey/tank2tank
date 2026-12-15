@@ -20,7 +20,7 @@
 
 import { createLibp2p } from 'libp2p';
 import { FaultTolerance } from '@libp2p/interface';
-import { abortSignalAnyAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, installAbortSignalTimeoutShim, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedWithRetries, startIpfsSeed, timeoutSignal, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, installAbortSignalTimeoutShim, kickBitswapPeers, lastSeededCids, pageCidFromLocation, promiseWithResolversAvailable, seedWithRetries, startIpfsSeed, timeoutSignal, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
 import type { Libp2p, Libp2pInit } from 'libp2p';
 import { webSockets } from '@libp2p/websockets';
 import { webRTC, webRTCDirect } from '@libp2p/webrtc';
@@ -250,7 +250,7 @@ let dynamicBootstrapCache: Promise<string[]> | null = null;
 // (defined there, re-exported here): Safari <16 has no AbortSignal.timeout
 // static — the discovery fetch, the bootstrap/upgrade dials and the
 // Bitswap walk all degrade to AbortController+timer via ONE builder.
-export { abortSignalAnyAvailable, abortSignalTimeoutAvailable, installAbortSignalTimeoutShim, timeoutSignal };
+export { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, installAbortSignalTimeoutShim, promiseWithResolversAvailable, timeoutSignal };
 
 export async function fetchDynamicBootstrap(timeoutMs = 2500): Promise<string[]> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return [];

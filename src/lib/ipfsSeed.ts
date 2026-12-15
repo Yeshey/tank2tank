@@ -47,6 +47,66 @@ export function abortSignalTimeoutAvailable(): boolean {
   return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
 }
 
+/** `AbortSignal.prototype.throwIfAborted` is absent on Safari <17.4
+ *  (shipped Chrome 116 / Firefox 124 / Safari 17.4 — same era as `.any`).
+ *  The shipped bundle calls it 135× (verified in dist: peer-store,
+ *  connection-manager dial paths, gossipsub sig verify, DCUtR) — on an
+ *  older WebKit every such call throws `signal.throwIfAborted is not a
+ *  function` inside async dial/verify paths and dies the same silent
+ *  never-online death `.timeout` (#29953693) fixed. Same shape: install
+ *  the missing prototype method (throw `this.reason` when aborted,
+ *  no-op otherwise) at the one pre-createLibp2p choke point. Pure-ish
+ *  (reads/extends globals only); no-op where native. */
+export function abortSignalThrowIfAbortedAvailable(): boolean {
+  return typeof AbortSignal !== 'undefined'
+    && typeof (AbortSignal.prototype as { throwIfAborted?: unknown }).throwIfAborted === 'function';
+}
+
+export function installAbortSignalThrowIfAbortedShim(): boolean {
+  if (typeof AbortSignal === 'undefined') return false;
+  if (abortSignalThrowIfAbortedAvailable()) return true;
+  try {
+    const shim = function throwIfAborted(this: AbortSignal): void {
+      if (this.aborted) throw this.reason;
+    };
+    Object.defineProperty(AbortSignal.prototype, 'throwIfAborted', { value: shim, configurable: true, writable: true });
+    return abortSignalThrowIfAbortedAvailable();
+  } catch {
+    return false;
+  }
+}
+
+/** `Promise.withResolvers` is absent before Safari 17.4 (shipped
+ *  Chrome 119 / Firefox 121 / Safari 17.4). The shipped bundle calls it
+ *  18× (verified in dist: circuit-relay reservation listener waiters,
+ *  DCUtR handshake, gossipsub) — a missing static throws synchronously
+ *  in those async setup paths (`Promise.withResolvers is not a
+ *  function`) and the relay reservation / upgrade waiter never
+ *  settles: same silent class as `.timeout`. Same shape: install a
+ *  closure-capturing equivalent `{promise, resolve, reject}` at the one
+ *  pre-createLibp2p choke point. No-op where native. */
+export function promiseWithResolversAvailable(): boolean {
+  return typeof Promise !== 'undefined'
+    && typeof (Promise as { withResolvers?: unknown }).withResolvers === 'function';
+}
+
+export function installPromiseWithResolversShim(): boolean {
+  if (typeof Promise === 'undefined') return false;
+  if (promiseWithResolversAvailable()) return true;
+  try {
+    const shim = <T,>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<T>) => void; reject: (reason?: unknown) => void } => {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+    Object.defineProperty(Promise, 'withResolvers', { value: shim, configurable: true, writable: true });
+    return promiseWithResolversAvailable();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * #29953693 (Safari-chain completion): on a no-static browser our own
  * sites ride `timeoutSignal`, but UPSTREAM libp2p calls
@@ -117,6 +177,11 @@ export function installAbortSignalTimeoutShim(): boolean {
   // Safari in the silent never-online class. Each half is feature-
   // detected independently (a browser may have one without the other).
   installAbortSignalAnyShim();
+  // #29953697: same choke point now also covers the two 17.4-era statics
+  // the bundle already calls natively (throwIfAborted ×135, withResolvers
+  // ×18 in dist) — absent on Safari <17.4, same silent-async death.
+  installAbortSignalThrowIfAbortedShim();
+  installPromiseWithResolversShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

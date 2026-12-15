@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalTimeoutShim, installBitswapServedCounter, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installBitswapServedCounter, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, pageCidFromLocation, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -615,5 +615,87 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(abortSignalAnyAvailable()).toBe(true);
       expect(typeof sigAny.any).toBe('function');
     } finally { sigAny.any = origAny; }
+  });
+
+  // #29953697: the 17.4-era pair the BUNDLE already calls natively
+  // (throwIfAborted ×135, Promise.withResolvers ×18 in dist — circuit-
+  // relay reservation waiters, DCUtR, peer-store, gossipsub verify).
+  // Both absent on Safari <17.4 → same silent never-online class.
+  it('installAbortSignalThrowIfAbortedShim: throws reason when aborted, no-op otherwise; idempotent; no-op when native', async () => {
+    const proto = AbortSignal.prototype as unknown as { throwIfAborted?: unknown };
+    const orig = proto.throwIfAborted;
+    // Native present → true, untouched (identity).
+    expect(installAbortSignalThrowIfAbortedShim()).toBe(true);
+    expect(proto.throwIfAborted).toBe(orig);
+    // Absent → installs; live signal no-ops, aborted throws its reason.
+    proto.throwIfAborted = undefined;
+    try {
+      expect(abortSignalThrowIfAbortedAvailable()).toBe(false);
+      expect(installAbortSignalThrowIfAbortedShim()).toBe(true);
+      expect(abortSignalThrowIfAbortedAvailable()).toBe(true);
+      const live = new AbortController();
+      expect(() => live.signal.throwIfAborted()).not.toThrow();
+      const dead = new AbortController();
+      const reason = new Error('dial aborted');
+      dead.abort(reason);
+      let caught: unknown;
+      try { dead.signal.throwIfAborted(); } catch (e) { caught = e; }
+      expect(caught).toBe(reason);
+      // AbortSignal.timeout(0) does NOT fire synchronously in Node —
+      // pin after a tick instead (reason must surface verbatim).
+      const t = AbortSignal.timeout(0);
+      expect(() => t.throwIfAborted()).not.toThrow();
+      await new Promise((r) => setTimeout(r, 10));
+      let caught2: unknown;
+      try { t.throwIfAborted(); } catch (e) { caught2 = e; }
+      expect(String((caught2 as { name?: string })?.name ?? '')).toBe('TimeoutError');
+      // Idempotent: second install keeps the same function.
+      const installed = proto.throwIfAborted;
+      expect(installAbortSignalThrowIfAbortedShim()).toBe(true);
+      expect(proto.throwIfAborted).toBe(installed);
+    } finally { proto.throwIfAborted = orig; }
+  });
+
+  it('installPromiseWithResolversShim: resolves/rejects the returned promise; idempotent; no-op when native', async () => {
+    const holder = Promise as unknown as { withResolvers?: unknown };
+    const orig = holder.withResolvers;
+    expect(installPromiseWithResolversShim()).toBe(true);
+    expect(holder.withResolvers).toBe(orig);
+    holder.withResolvers = undefined;
+    try {
+      expect(promiseWithResolversAvailable()).toBe(false);
+      expect(installPromiseWithResolversShim()).toBe(true);
+      expect(promiseWithResolversAvailable()).toBe(true);
+      type WR<T> = { promise: Promise<T>; resolve: (v: T) => void; reject: (r?: unknown) => void };
+      const wr = (Promise as unknown as { withResolvers: <T>() => WR<T> }).withResolvers;
+      const a = wr<number>();
+      a.resolve(42);
+      await expect(a.promise).resolves.toBe(42);
+      const b = wr<number>();
+      const boom = new Error('reservation failed');
+      b.reject(boom);
+      await expect(b.promise).rejects.toBe(boom);
+      const installed = holder.withResolvers;
+      expect(installPromiseWithResolversShim()).toBe(true);
+      expect(holder.withResolvers).toBe(installed);
+    } finally { holder.withResolvers = orig; }
+  });
+
+  it('installAbortSignalTimeoutShim also installs throwIfAborted + withResolvers (one choke point, #29953697)', () => {
+    const proto = AbortSignal.prototype as unknown as { throwIfAborted?: unknown };
+    const holder = Promise as unknown as { withResolvers?: unknown };
+    const origThrow = proto.throwIfAborted;
+    const origWR = holder.withResolvers;
+    proto.throwIfAborted = undefined;
+    holder.withResolvers = undefined;
+    try {
+      expect(abortSignalThrowIfAbortedAvailable()).toBe(false);
+      expect(promiseWithResolversAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(abortSignalThrowIfAbortedAvailable()).toBe(true);
+      expect(promiseWithResolversAvailable()).toBe(true);
+      expect(typeof proto.throwIfAborted).toBe('function');
+      expect(typeof holder.withResolvers).toBe('function');
+    } finally { proto.throwIfAborted = origThrow; holder.withResolvers = origWR; }
   });
 });

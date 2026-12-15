@@ -1142,6 +1142,15 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     expect(canAttemptUpgradeDialable([wtRes])).toBe(false);
     expect(canAttemptUpgradeDialable([wssRes])).toBe(true);
   });
+  it('source guard: bootstrap/upgrade dials use shared timeoutSignal — no unguarded AbortSignal.timeout (#29953692)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('{ signal: timeoutSignal(BOOTSTRAP_DIAL_TIMEOUT_MS) }');
+    expect(src).toContain('{ signal: timeoutSignal(75_000) }');
+    // The raw static may only appear inside the feature-detect (native
+    // fast-path) — never at a dial site, where Safari <16 throws sync.
+    const dialSites = src.slice(src.indexOf('const dialBootstrap'), src.indexOf('const tryUpgradeToWebRTC'));
+    expect(dialSites).not.toContain('AbortSignal.timeout(');
+  });
   it('source guard: tryUpgradeToWebRTC gates on the dialable reservation predicate (#29953690)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src).toContain('if (!canAttemptUpgradeDialable(node.getMultiaddrs().map((ma) => ma.toString()), browserCaps))');

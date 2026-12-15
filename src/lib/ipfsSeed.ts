@@ -31,6 +31,32 @@ export interface IpfsSeedStats {
   bytesServed: number;
 }
 
+/** `AbortSignal.timeout` is absent on Safari <16 (15.4–15.x have
+ *  `fetch` + `AbortController` but no static helper; shipped Safari 16 /
+ *  Chrome 103 / Firefox 100). Calling it unguarded throws synchronously
+ *  (`AbortSignal.timeout is not a function`) — in the Bitswap walk that
+ *  landed in the per-node `catch`, so ls/cat never ran and `seeded` stayed
+ *  false forever on exactly the WebKit-class browsers the
+ *  UnsupportedListenAddressesError fix targets; in the dial paths it
+ *  killed every bootstrap/upgrade dial before it started. One shared
+ *  feature-detected builder: native static when present, else an
+ *  `AbortController` aborted by a plain timer with identical semantics.
+ *  `netClient.ts` imports this too (it imports ipfsSeed, not the reverse) —
+ *  the feature-detect lives in exactly one place. Pure global read. */
+export function abortSignalTimeoutAvailable(): boolean {
+  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+}
+
+export function timeoutSignal(timeoutMs: number): AbortSignal {
+  if (abortSignalTimeoutAvailable()) return AbortSignal.timeout(timeoutMs);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Node timers have unref() (browser returns a number): a fallback timer
+  // must never keep a process/test alive after the signal is consumed.
+  (timer as { unref?: () => void }).unref?.();
+  return controller.signal;
+}
+
 export interface IpfsSeedHandle {
   helia: unknown;
   node: Libp2p;
@@ -528,7 +554,7 @@ export async function seedCurrentPage(
       let lsYielded = false;
       let lsFailed = false;
       try {
-        for await (const entry of fs.ls(cid, { signal: AbortSignal.timeout(PER_NODE_TIMEOUT_MS) })) {
+        for await (const entry of fs.ls(cid, { signal: timeoutSignal(PER_NODE_TIMEOUT_MS) })) {
           lsYielded = true;
           if (entry.cid.toString() !== cid.toString()) children.push(entry.cid);
         }
@@ -543,7 +569,7 @@ export async function seedCurrentPage(
         wake();
       } else if (lsYielded || lsFailed) {
         try {
-          for await (const chunk of fs.cat(cid, { signal: AbortSignal.timeout(PER_NODE_TIMEOUT_MS) })) { void chunk; }
+          for await (const chunk of fs.cat(cid, { signal: timeoutSignal(PER_NODE_TIMEOUT_MS) })) { void chunk; }
           markLanded(cid);
         } catch { /* node did not land (odd node / fetch failed): never counted, never announced */ }
       }

@@ -139,7 +139,7 @@ import {
   WHEEL_BOLT_THICKNESS,
   WHEEL_BOLT_OFFSET,
   WHEEL_RADIUS,
-  WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS_FACTOR, WHEEL_CORNER_SPIN_PER_SPEED, TRACK_BAND_WIDTH, TRACK_PANEL_RADIUS, wheelSpinPerSpeedForIndex, wheelRadiusForIndex, WHEEL_CORNER_HUB_RADIUS,
+  WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS_FACTOR, WHEEL_CORNER_SPIN_PER_SPEED, TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_PANEL_RADIUS, wheelSpinPerSpeedForIndex, wheelRadiusForIndex, WHEEL_CORNER_HUB_RADIUS,
   WHEEL_THICKNESS,
   WHEEL_X_OFFSET,
   TREAD_HEIGHT,
@@ -2018,9 +2018,9 @@ describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
     }
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
-    expect(WHEEL_ZS).toEqual([-1.02, -0.51, 0, 0.51, 1.02]); // #29953691: 0.51u big-disc pitch family on the 2.6u pod
+    expect(WHEEL_ZS).toEqual([-1.12, -0.56, 0, 0.56, 1.12]); // #29953736: 0.56u pitch — middles separated (gap 0.16u), corner clear 0.24u
     const pitch = WHEEL_ZS[1] - WHEEL_ZS[0];
-    expect(pitch).toBeCloseTo(0.51);
+    expect(pitch).toBeCloseTo(0.56);
     expect(WHEEL_ZS[4] - WHEEL_ZS[3]).toBeCloseTo(pitch);
   });
   it('deleted dead exports stay deleted (no resurrection)', () => {
@@ -2817,7 +2817,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // #e8ecf0 to mid-grey under the studio rig; disc+hub are also
     // rotationally symmetric, so the ground-speed spin (rotation.x in
     // Tank/RemoteTanks) was invisible on a moving tank.
-    expect(WHEEL_THICKNESS).toBe(0.26); // #29953691 (was 0.23; poke 0.13u)
+    expect(WHEEL_THICKNESS).toBe(0.52); // #29953736: disc face 0.02u proud of the LOOP band face (0.48) — at 0.26 the face sat 0.11u behind the band and the discs read as decals sunk in a flush charcoal slab; hub adds +0.06 further. Poke vs pod face measured below (band face = pod face here).
     // Outer disc face vs pod outer face (both centred at
     // WHEEL_X_OFFSET+TREAD_THICKNESS inset on the same centreline):
     // disc face = TREAD_THICKNESS/2 + WHEEL_THICKNESS/2 from centre,
@@ -3413,9 +3413,9 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(rw).not.toContain('pooledRoundedBoxGeometry');
     expect(rw).not.toContain('WALL_SMOOTHNESS');
     expect(rw).toContain("__tank2tankWallInstances");
-    // wheels ride the 0.51u pitch family (5/side over the tread run)
-    expect(WHEEL_PITCH).toBe(0.51);
-    expect(WHEEL_ZS).toEqual([-2 * 0.51, -0.51, 0, 0.51, 2 * 0.51]);
+    // wheels ride the pitch family (5/side over the tread run)
+    expect(WHEEL_PITCH).toBe(0.56); // #29953736 middle-gap 0.11->0.16u; corner clear of middles 0.24u
+    expect(WHEEL_ZS).toEqual([-2 * 0.56, -0.56, 0, 0.56, 2 * 0.56]);
     // turret dome cupola constants + TankModel wiring (reference silhouette)
     expect(TURRET_DOME_FACTOR).toBeGreaterThan(1);
     expect(TURRET_DOME_SQUASH).toBeLessThan(1);
@@ -3561,16 +3561,18 @@ describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => 
     // resolve at spawn zoom (QA @e7a5561 P3).
     // while each tank still spent 20 casters on it per shadow-map render.
     expect(WHEEL_ZS.length).toBe(5);
-    const wheelCentre = WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET;
-    const podOuterFace = BODY_WIDTH / 2 + TREAD_THICKNESS - TREAD_CENTER_INSET;
-    const wheelPoke = wheelCentre + WHEEL_THICKNESS / 2 - podOuterFace;
-    const hubPoke = wheelCentre + WHEEL_HUB_THICKNESS / 2 - podOuterFace;
-    expect(wheelPoke).toBeCloseTo(0.13, 9); // #29953691 measured (was 0.115 @0.23 disc)
-    expect(wheelPoke).toBeGreaterThan(0.1); // disc face resolves past the pod face at zoom
-    expect(wheelPoke).toBeLessThan(0.2);
+    // #29953736 loop geometry: wheel centreline == band centreline (TankModel x = BODY_WIDTH/2 + TRACK_BAND_THICKNESS/2 - inset). The binding face is the BAND face (centre + TRACK_BAND_THICKNESS/2): at WHEEL_THICKNESS 0.26 the disc face sat 0.11u BEHIND it (decals in a flush slab, corner wheels unreadable); 0.52 puts the disc face 0.02u proud and the hub +0.06 further — marginal protrusion still holds for the shadow-caster claim (wheels remain occluded by the band casters from the sun).
+    const wheelCentre = WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET;
+    const bandFace = wheelCentre + TRACK_BAND_THICKNESS / 2;
+    const wheelPoke = wheelCentre + WHEEL_THICKNESS / 2 - bandFace;
+    const hubPoke = wheelCentre + WHEEL_HUB_THICKNESS / 2 - bandFace;
+    expect(WHEEL_THICKNESS / 2).toBeGreaterThan(TRACK_BAND_THICKNESS / 2); // disc face proud of BAND face (the #29953736 regression pin)
+    expect(wheelPoke).toBeCloseTo(0.02, 9); // face-proud by exactly (0.52-0.48)/2
+    expect(wheelPoke).toBeGreaterThan(0);
+    expect(wheelPoke).toBeLessThan(0.05); // still marginal — occluded by band casters (shadow claim intact)
     expect(hubPoke).toBeGreaterThan(wheelPoke);
-    expect(hubPoke).toBeCloseTo(0.16, 9); // #29953691 measured (was 0.145)
-    expect(hubPoke).toBeLessThan(0.2);
+    expect(hubPoke).toBeCloseTo(wheelPoke + WHEEL_HUB_PROTRUSION / 2, 9); // hub thickness = disc + protrusion, centred: face gains half the extra
+    expect(hubPoke).toBeLessThan(0.1);
     // and vertically the wheel disc is inside the pod slab's span
     expect(WHEEL_RADIUS).toBeLessThan(TREAD_HEIGHT / 2 + 0.02);
   });

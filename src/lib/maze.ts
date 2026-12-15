@@ -179,7 +179,7 @@ export const CELL = 6; // world units per maze cell (#29953731: 12->6 — small 
 export const CHUNK_CELLS = 8; // cells per chunk/block (chunk = 48 units; was 5x12u=60u, #29953731)
 export const WALL_HEIGHT = 2.2;
 export const WALL_THICKNESS = 1.4;
-export const SPAWN_CLEAR_RADIUS = 20; // #29953735: kept 20 (24 voided the reference's near slabs; sweep below)
+export const SPAWN_CLEAR_RADIUS = 12; // #29953736: 20->12 — at the pulled-back (26,22,26) camera the R20 field left the TRUE spawn frame empty (pose-verified spawn shot: 0 slabs in frame, nearest centre 23.4u); R12 keeps a clear foreground disc while the gap16 field's nearer slabs re-enter the frame (~6 isolated slabs like the reference). Thinning (WALL_MIN_GAP 16) unchanged — spacing guarantee untouched.
 /** Braid: fraction of remaining internal walls knocked out after the spanning
  *  tree (#29953727: 0.22->0.60; #29953729: 0.60->0.85; #29953731: stays 0.85 —
  *  the scatter now comes from CELL 6 + WALL_EMIT_RATE, see header). */

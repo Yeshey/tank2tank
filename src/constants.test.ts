@@ -180,7 +180,7 @@ import {
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, TURRET_ENVMAP_INTENSITY, BODY_HEIGHT, BODY_EDGE_RADIUS, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
-  springStep, springStepInto, springKick, springKickInto, hullAccelFromVelocity, hullAccelInto, springTargets, springTargetsInto, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE,
+  springStep, springStepInto, springKick, springKickInto, hullAccelFromVelocity, hullAccelInto, springTargets, springTargetsInto, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, WHEEL_TRACK_HALF_WIDTH, wheelTrackSpeeds, wheelTrackAngleStep, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
   MUZZLE_RIM_COLOR, MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS,
   STATE_PUBLISH_INTERVAL_MS,
@@ -2949,6 +2949,51 @@ describe('cosmetic spring juice (#29953660 Lane 1 — giggly feel, visual only)'
     // State-publish interval reuses the module temps (no mp2/md2 minting).
     expect(gs).not.toContain('const mp2');
     expect(gs).toContain('tank.getMuzzleWorld(_mp, _md)');
+  });
+
+  it('differential track spin: signed forward + pivot counter-rotation, never-fed poison reads 0 (#29953712)', () => {
+    // Half-track derives from the wheel-centre line the model renders
+    // (TankModel: side*(WHEEL_X_OFFSET + TREAD_THICKNESS - INSET)).
+    expect(WHEEL_TRACK_HALF_WIDTH).toBeCloseTo(WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET, 12);
+    expect(WHEEL_TRACK_HALF_WIDTH).toBeGreaterThan(BODY_WIDTH / 2);
+    const out = { left: 0, right: 0 };
+    // Straight forward: both tracks equal.
+    expect(wheelTrackSpeeds(out, 5, 0)).toEqual({ left: 5, right: 5 });
+    // Reverse: NEGATIVE both sides (the old unsigned speed spun fwd).
+    expect(wheelTrackSpeeds(out, -5, 0)).toEqual({ left: -5, right: -5 });
+    // Pivot in place (φ increasing = heading turns screen-right at φ=0,
+    // right track faster): equal-magnitude OPPOSITE signs.
+    const p = wheelTrackSpeeds(out, 0, 1);
+    expect(p.left).toBeCloseTo(-WHEEL_TRACK_HALF_WIDTH, 12);
+    expect(p.right).toBeCloseTo(WHEEL_TRACK_HALF_WIDTH, 12);
+    expect(p.left).toBe(-p.right);
+    // Counter-turn mirrors; drive+turn adds on the outside track.
+    expect(wheelTrackSpeeds(out, 0, -1).right).toBeCloseTo(-WHEEL_TRACK_HALF_WIDTH, 12);
+    const arc = wheelTrackSpeeds(out, 4, 2);
+    expect(arc.right - arc.left).toBeCloseTo(2 * 2 * WHEEL_TRACK_HALF_WIDTH, 12);
+    expect((arc.left + arc.right) / 2).toBe(4);
+    // Invalid inputs never poison the spin groups.
+    expect(wheelTrackSpeeds(out, Number.NaN, Number.POSITIVE_INFINITY)).toEqual({ left: 0, right: 0 });
+    expect(wheelTrackSpeeds(out, 3, 3, -1)).toEqual({ left: 3, right: 3 }); // bad half-track -> straight
+    expect(wheelTrackAngleStep(1.5, Number.NaN, 0.016)).toBe(1.5);
+    expect(wheelTrackAngleStep(1.5, 5, Number.NaN)).toBe(1.5);
+    expect(wheelTrackAngleStep(1.5, 5, -0.1)).toBe(1.5);
+    expect(wheelTrackAngleStep(Number.NaN, 0, 0.016)).toBe(0);
+    // Angle integrates speed/radius exactly (sign preserved).
+    expect(wheelTrackAngleStep(0, -2.3, 0.5)).toBeCloseTo(-2.3 * 0.5 * WHEEL_SPIN_PER_SPEED, 12);
+  });
+
+  it('Tank/RemoteTanks consume differential track spin, no unsigned-speed spin left (#29953712)', () => {
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    const rem = readFileSync(resolve(process.cwd(), 'src/components/game/RemoteTanks.tsx'), 'utf8');
+    for (const [name, src] of [['Tank', tank], ['RemoteTanks', rem]] as const) {
+      expect(src, `${name} must consume wheelTrackSpeeds`).toContain('wheelTrackSpeeds');
+      expect(src, `${name} must consume wheelTrackAngleStep`).toContain('wheelTrackAngleStep');
+      expect(src, `${name} must not keep the unsigned-speed spin`).not.toContain('WHEEL_SPIN_PER_SPEED');
+    }
+    // Per-side application: first half of wheelRefs = left track.
+    expect(tank).toContain('wheelAngleLeft');
+    expect(rem).toContain('wheelAngleRight');
   });
 
   it('juice never writes the Rapier body (visual-only proof)', () => {

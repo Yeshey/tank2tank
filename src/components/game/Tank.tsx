@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
 import { useTurretAiming } from '../../hooks/useTurretAiming';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, type SpringState } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, type SpringState } from '../../constants';
 
 export interface TankRef {
   rigidBody: RapierRigidBody | null;
@@ -22,8 +22,8 @@ export interface TankRef {
    *  spring (fire), 'impact' kicks the hull squash spring (being hit).
    *  Visual only — physics/wire untouched. */
   kickVisual: (kind: 'recoil' | 'impact') => void;
-  /** Live cosmetic state for the E2E juice proof (idle-vs-accel pair). */
-  getJuice: () => { pitch: number; roll: number; bob: number; recoil: number; squash: number; wheelAngle: number };
+  /** Live cosmetic state for the E2E juice proof (idle-vs-accel pair). wheelAngle is the legacy mean of the two track angles (positive under forward drive); wheelAngleLeft/Right are the differential track angles (#29953712) the reverse/pivot proof reads. */
+  getJuice: () => { pitch: number; roll: number; bob: number; recoil: number; squash: number; wheelAngle: number; wheelAngleLeft: number; wheelAngleRight: number };
 }
 
 interface TankProps {
@@ -68,10 +68,10 @@ export const Tank = forwardRef<TankRef, TankProps>(
       bob: { x: 0, v: 0 } as SpringState,
       recoil: { x: 0, v: 0 } as SpringState,
       squash: { x: 0, v: 0 } as SpringState,
-      prevVx: 0, prevVz: 0, wheelAngle: 0, seeded: false,
+      prevVx: 0, prevVz: 0, wheelAngle: 0, wheelAngleLeft: 0, wheelAngleRight: 0, prevYaw: null as number | null, seeded: false,
       // Reused scratch for the in-place juice step (#29953676) — seeded
       // once with the ref, never re-minted per frame.
-      acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 },
+      acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, trk: { left: 0, right: 0 },
     });
     const controlsEnabled = !dummy && !dead;
     const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled);
@@ -121,7 +121,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
       },
       getJuice: () => {
         const j = juiceRef.current;
-        return { pitch: j.pitch.x, roll: j.roll.x, bob: j.bob.x, recoil: j.recoil.x, squash: j.squash.x, wheelAngle: j.wheelAngle };
+        return { pitch: j.pitch.x, roll: j.roll.x, bob: j.bob.x, recoil: j.recoil.x, squash: j.squash.x, wheelAngle: j.wheelAngle, wheelAngleLeft: j.wheelAngleLeft, wheelAngleRight: j.wheelAngleRight };
       },
     }));
 
@@ -182,17 +182,25 @@ export const Tank = forwardRef<TankRef, TankProps>(
       const j = juiceRef.current;
       const vel = rb.linvel();
       const dt = Math.min(Math.max(delta, 0), 0.05);
-      if (!j.seeded) { j.prevVx = vel.x; j.prevVz = vel.z; j.seeded = true; }
-      let fwdAcc = 0; let latAcc = 0; let speed = 0;
+      // Yaw from the physics quaternion (juice-free): forward (sinφ,cosφ).
+      _q.copy(rb.rotation());
+      _v.set(0, 0, -1).applyQuaternion(_q);
+      const yawNow = Math.atan2(_v.x, _v.z);
+      if (!j.seeded) { j.prevVx = vel.x; j.prevVz = vel.z; j.prevYaw = yawNow; j.seeded = true; }
+      let fwdAcc = 0; let latAcc = 0; let speed = 0; let fwdSpeed = 0; let yawRate = 0;
       if (!dead && dt > 0) {
-        _q.copy(rb.rotation());
-        _v.set(0, 0, -1).applyQuaternion(_q);
-        const yaw = Math.atan2(_v.x, _v.z);
-        hullAccelInto(j.acc, j.prevVx, j.prevVz, vel.x, vel.z, yaw, dt);
+        hullAccelInto(j.acc, j.prevVx, j.prevVz, vel.x, vel.z, yawNow, dt);
         fwdAcc = j.acc.fwdAcc; latAcc = j.acc.latAcc;
         speed = Math.hypot(vel.x, vel.z);
+        fwdSpeed = vel.x * Math.sin(yawNow) + vel.z * Math.cos(yawNow);
+        // Wrap-aware yaw rate (#29953712): a parked tank at the ±π seam
+        // must not read as a 2π/s pivot. Shortest-arc delta / dt.
+        let dYaw = yawNow - (j.prevYaw ?? yawNow);
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        yawRate = dYaw / dt;
       }
-      j.prevVx = vel.x; j.prevVz = vel.z;
+      j.prevVx = vel.x; j.prevVz = vel.z; j.prevYaw = yawNow;
       springTargetsInto(j.tgt, fwdAcc, latAcc, speed);
       // In-place steps (#29953676): the allocating springStep minted a
       // fresh {x,v} per spring per tank per frame (5×60Hz×tanks).
@@ -201,11 +209,24 @@ export const Tank = forwardRef<TankRef, TankProps>(
       springStepInto(j.bob, j.bob, j.tgt.bob, dt);
       springStepInto(j.recoil, j.recoil, 0, dt, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
       springStepInto(j.squash, j.squash, 0, dt, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA);
-      j.wheelAngle += speed * WHEEL_SPIN_PER_SPEED * dt;
+      // Differential track spin (#29953712): signed forward speed ±
+      // yaw-rate×half-track per side (reverse = negative, pivot =
+      // opposite signs) instead of unsigned scalar speed on both.
+      wheelTrackSpeeds(j.trk, fwdSpeed, yawRate, WHEEL_TRACK_HALF_WIDTH);
+      j.wheelAngleLeft = wheelTrackAngleStep(j.wheelAngleLeft, j.trk.left, dt);
+      j.wheelAngleRight = wheelTrackAngleStep(j.wheelAngleRight, j.trk.right, dt);
+      j.wheelAngle = (j.wheelAngleLeft + j.wheelAngleRight) / 2;
       const jg = juiceGroupRef.current;
       if (jg) { jg.rotation.set(j.pitch.x, 0, j.roll.x); jg.position.set(0, j.bob.x, 0); }
       if (barrelRef.current) barrelRef.current.rotation.set(j.recoil.x, 0, 0);
-      for (const w of wheelRefs.current) if (w) w.rotation.x = -j.wheelAngle;
+      for (let wi = 0; wi < wheelRefs.current.length; wi++) {
+        const w = wheelRefs.current[wi];
+        if (!w) continue;
+        // TankModel index: side*WHEEL_ZS.length + wheel — first half is
+        // side −1 (left when facing forward), second half side +1.
+        const ang = wi < WHEEL_ZS.length ? j.wheelAngleLeft : j.wheelAngleRight;
+        w.rotation.x = -ang;
+      }
       const g = visualGroupRef.current;
       if (g) {
         const scale = aliveChangedAtRef.current === null ? (dead ? 0 : 1) : destroyedScaleAt(aliveChangedAtRef.current, nowSeconds(), !dead);

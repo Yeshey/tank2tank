@@ -233,7 +233,7 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   // constants.test.ts pin the spring math; this proves the wiring.
   {
     const readJuice = () => page.evaluate(() => {
-      const w = window as unknown as { __tank2tankJuice?: () => { pitch: number; roll: number; bob: number; recoil: number; squash: number; wheelAngle: number } | null };
+      const w = window as unknown as { __tank2tankJuice?: () => { pitch: number; roll: number; bob: number; recoil: number; squash: number; wheelAngle: number; wheelAngleLeft: number; wheelAngleRight: number } | null };
       return w.__tank2tankJuice?.() ?? null;
     });
     await expect.poll(async () => (await readJuice()) !== null, { timeout: 30_000, message: '__tank2tankJuice surface never appeared' }).toBe(true);
@@ -311,6 +311,44 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     const driven = await readJuice();
     expect(driven, 'juice missing under drive').not.toBeNull();
     expect(driven!.wheelAngle, `wheels never spun under drive (wheelAngle=${driven!.wheelAngle.toFixed(2)})`).toBeGreaterThan(1);
+    expect(driven!.wheelAngleLeft, `left track never spun under drive (wheelAngleLeft=${driven!.wheelAngleLeft.toFixed(2)})`).toBeGreaterThan(0.5);
+    expect(driven!.wheelAngleRight, `right track never spun under drive (wheelAngleRight=${driven!.wheelAngleRight.toFixed(2)})`).toBeGreaterThan(0.5);
+    // Differential track spin (#29953712, TOP MISSION C tail): the old
+    // unsigned-speed spin ran both tracks forward even in reverse and
+    // in a pivot. Reverse must drive BOTH track angles NEGATIVE; a
+    // pivot (A alone) must counter-rotate them (opposite signs).
+    await page.waitForTimeout(1200); // brake toward rest so reverse reads signed
+    const beforeRev = await readJuice();
+    expect(beforeRev, 'juice missing before reverse phase').not.toBeNull();
+    await page.keyboard.down('s');
+    let revMinLeft = Infinity;
+    let revMinRight = Infinity;
+    await expect.poll(async () => {
+      const j = await readJuice();
+      if (!j || !beforeRev) return 0;
+      revMinLeft = Math.min(revMinLeft, j.wheelAngleLeft);
+      revMinRight = Math.min(revMinRight, j.wheelAngleRight);
+      return Math.max(beforeRev.wheelAngleLeft - revMinLeft, beforeRev.wheelAngleRight - revMinRight);
+    }, { timeout: 8_000, message: 'track angles never went negative under reverse S drive (unsigned spin?)' }).toBeGreaterThan(1);
+    await page.keyboard.up('s');
+    expect(revMinLeft, `left track never reversed (min=${revMinLeft.toFixed(2)} from ${beforeRev!.wheelAngleLeft.toFixed(2)})`).toBeLessThan(beforeRev!.wheelAngleLeft - 1);
+    expect(revMinRight, `right track never reversed (min=${revMinRight.toFixed(2)} from ${beforeRev!.wheelAngleRight.toFixed(2)})`).toBeLessThan(beforeRev!.wheelAngleRight - 1);
+    await page.waitForTimeout(1200); // settle reverse crawl before the pivot
+    const beforePivot = await readJuice();
+    expect(beforePivot, 'juice missing before pivot phase').not.toBeNull();
+    await page.keyboard.down('a');
+    let pivotOk = false;
+    await expect.poll(async () => {
+      const j = await readJuice();
+      if (!j || !beforePivot) return 0;
+      const dL = j.wheelAngleLeft - beforePivot.wheelAngleLeft;
+      const dR = j.wheelAngleRight - beforePivot.wheelAngleRight;
+      // Pivot: tracks counter-rotate — opposite signs, both substantial.
+      pivotOk = dL * dR < 0 && Math.min(Math.abs(dL), Math.abs(dR)) > 0.8;
+      return pivotOk ? 1 : 0;
+    }, { timeout: 8_000, message: 'tracks never counter-rotated during in-place pivot (differential spin missing?)' }).toBeGreaterThan(0);
+    await page.keyboard.up('a');
+    expect(pivotOk, 'pivot never counter-rotated the tracks').toBe(true);
     // Settle: after release the springs must come back near rest (the
     // overshoot is transient — a stuck pitch would read as a tilt bug).
     await page.waitForTimeout(2500);

@@ -6,7 +6,7 @@ import {
 } from '../../helpers/pooledGeometry';
 import {
   BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_EDGE_RADIUS, BODY_SMOOTHNESS,
-  TURRET_RADIUS, TURRET_HEIGHT, BARREL_RADIUS, BARREL_LENGTH, BARREL_COLOR, MUZZLE_BORE_COLOR,
+  TURRET_RADIUS, TURRET_HEIGHT, BARREL_RADIUS, BARREL_LENGTH, MUZZLE_BORE_COLOR,
   TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET, BARREL_Z_OFFSET,
   WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_ZS, WHEEL_Y_OFFSET, WHEEL_X_OFFSET,
   TANK_HULL_COLOR,
@@ -18,10 +18,10 @@ import {
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, TURRET_ENVMAP_INTENSITY,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
-  MUZZLE_RIM_COLOR, MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS,
+  MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS,
   TURRET_WIDTH_FACTOR, TURRET_DEPTH_FACTOR, TREAD_CENTER_INSET, TREAD_Y_DROP, TURRET_VISUAL_SCALE_Y,
   TURRET_DOME_FACTOR, TURRET_DOME_SQUASH, TURRET_DOME_Y_OFFSET, TURRET_DOME_THETA_FACTOR,
-  TURRET_HATCH_RADIUS, TURRET_HATCH_THICKNESS, TURRET_HATCH_SEGMENTS, TURRET_HATCH_COLOR,
+  TURRET_HATCH_RADIUS, TURRET_HATCH_THICKNESS, TURRET_HATCH_SEGMENTS,
   TURRET_HATCH_X_OFFSET, TURRET_HATCH_Z_OFFSET, TURRET_HATCH_Y_OFFSET,
   MANTLET_RADIUS, MANTLET_LENGTH, MANTLET_Z_OFFSET, MANTLET_SEGMENTS,
   WHEEL_OR_HUB_CASTS_SHADOW,
@@ -77,10 +77,14 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       wheel: pooledStandardMaterial({ color: WHEEL_COLOR, metalness: WHEEL_METALNESS, roughness: WHEEL_ROUGHNESS }),
       hub: pooledStandardMaterial({ color: WHEEL_HUB_COLOR, metalness: WHEEL_HUB_METALNESS, roughness: WHEEL_HUB_ROUGHNESS }),
       bolt: pooledBasicMaterial({ color: WHEEL_BOLT_COLOR }),
-      barrel: pooledStandardMaterial({ color: BARREL_COLOR, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
+      // Barrel painted hull-blue like the reference cannon shaft
+      // (median (46,98,166), #29953701) — charcoal barrel paint retired.
+      barrel: pooledStandardMaterial({ color, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
       bore: pooledBasicMaterial({ color: MUZZLE_BORE_COLOR }),
-      rim: pooledStandardMaterial({ color: MUZZLE_RIM_COLOR, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
-      hatch: pooledStandardMaterial({ color: TURRET_HATCH_COLOR, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
+      // Rim lip + roof hatch likewise hull-painted (#29953701 ref census);
+      // the pale-steel rim / charcoal hatch paints retired.
+      rim: pooledStandardMaterial({ color, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
+      hatch: pooledStandardMaterial({ color, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
     }), [color]);
     return (
     <group ref={ref} {...props}>

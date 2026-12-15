@@ -1,73 +1,83 @@
 // Deterministic infinite procedural maze — pure, dependency-free, unit-tested.
 // World = grid of cells (CELL units). World is partitioned into blocks of
 // CHUNK_CELLS x CHUNK_CELLS cells; each block holds a perfect maze (recursive
-// backtracker, seeded per block) with ~85% extra walls removed (braid), so
-// the result reads as isolated short slabs scattered in a big open plaza
+// backtracker, seeded per block) with ~85% extra walls removed (braid) and,
+// on top of that, a deterministic per-edge EMIT filter (see below) so the
+// result reads as isolated short slabs scattered in a big open plaza
 // (human directive 2026-12-15: walls too close together / dense hedge maze
 // — open it up like docs/reference/arena-view.jpg), not a tight hedge maze.
-// Geometry (#29953727): CELL 6->9 and CHUNK_CELLS 8->6 (chunk 48u->54u) with
-// braid 0.22->0.60 and >=3 boundary openings (was >=2). The spanning-tree
+// Geometry history: CELL 6->9->12 (#29953727/#29953729/#29953730) with braid
+// 0.22->0.60->0.85 and boundary openings >=2->3->5->4. The spanning-tree
 // guarantee is untouched (every internal edge removal only ADDS openings):
 // within a block every cell stays connected and every block connects to all
 // 4 neighbours => the whole infinite world is connected. Walls are emitted
 // as merged runs (one box per collinear run); presentation segments them
 // into <=3u blocks in constants.ts. This changes the world layout for
 // everyone identically (deterministic per shared seed) — intended.
-// Block boundaries always have >=4 openings, computed from the shared
+// Block boundaries always have >=3 openings, computed from the shared
 // boundary id so both neighbours agree.
-// #29953729 (human directive 2026-12-15 ~14:3x CET, WALLS STILL TOO CLOSE
-// after #29953727): spawn/generic views still read as a hedge ring — the
-// 0.60 braid + >=3 boundary openings left most CELL edges walled, and at
-// CELL=9 runs centre only ~9-18u apart (9-16 presentation segments crowd
-// the R27 spawn frame). Offline geo-deduped sim (R27 ≈ shipped 45° camera
-// window, runs intersecting): braid .60/bnd3 = 11 runs/45 segs/150u at
-// spawn and 9-16 runs/36-66 segs generic — a maze. braid .85/bnd4 halves
-// it (4 runs/15 segs spawn) but generic windows still reach 10 runs/39
-// segs; braid .85/bnd5 lands in the reference band everywhere sampled:
-// spawn R27 = 3 runs/12 segs/40u in 3 isolated slabs, generic R27 =
-// 2-10 runs (12-113u, median ~60u), min distinct-slab surface gap
-// >=7.6u (3.7 tank lengths) at every sampled pose. CELL stayed 9 then
-// (12u cells overshoot: generic windows hit 0-1 runs — an empty void, not
-// the reference ~6 slabs in frame); chunk stayed 54u. Presentation
-// unchanged (0.9u segmented slabs; colliders keep full runs).
-// #29953730 (human directive follow-up, same day: the shipped spawn view
-// STILL read as slabs "too close together" — the 40u of wall centre-in
-// ~9u of spawn, plus merged runs arriving at 9u centres, reads as a ring
-// hugging the tank even at the geo-deduped counts above): the error in
-// #29953727/#29953729 was measuring against generic poses only — the
-// spawn frame is THE judged frame, and its nearest slabs sat one CELL
-// edge away. Fix geometry, not presentation: CELL 9->12 + CHUNK_CELLS
-// 6->5 (chunk 54u->60u) at braid 0.85 / boundary >=4. Authoritative JS
-// variant sweep (live generator, geo-deduped, R27 intersecting-run counts
-// at 8 poses incl. spawn): braid .85/bnd6 and .92/* at CELL 9 overshoot
-// to 0-run voids at some poses (bnd6 at CC=6 opens every boundary edge
-// in 1-of-6 cells, braid 1.0 deletes everything) — discarded. CELL 12
-// tiles whole cells into single presentation runs; 3x3-chunk wall length
-// is ~560u (was 517u) but spread over 60u chunks (3x3 area 32400u2 vs
-// 26244u2 — wall density per u2 down ~25-45% and, crucially, every
-// remaining run centres >=12u apart instead of 9u), spawn R27 = 2 runs /
-// 8 segs / 27u (2 isolated slabs, none in the 10u disc), generic R27 =
-// 1-6 runs / 4-24 segs / 13-80u — no void pose, no hedge pose, at every
-// sampled pose. Spanning-tree connectivity, >=4 symmetric boundary
-// openings and the spawn plaza/avenue overrides are preserved verbatim
-// (braid/boundary only ADD openings; the avenue box below is CELL-scaled
-// so the p2p/combat lanes stay clear). Floor grid follows CELL
-// (constants.ts: GRID_MAJOR 12, GRID_MINOR 3 = CELL/4) so majors still
-// sit on cell edges.
+//
+// #29953731 (human directive follow-up ~14:5x CET, WALLS STILL TOO CLOSE
+// after #29953730): the shipped CELL12/CC5/braid.85/bnd4 spawn view still
+// read wrong in BOTH directions — the frame is empty (0 runs intersecting
+// the shipped camera window at spawn) while the few surviving walls are
+// full 12u-cell bars (13.4-27u merged runs) whose ends crowd the rim — a
+// void ringed by long bars, not the reference's ~6 SHORT isolated slabs
+// with >=3 tank-lengths of open floor between them. Offline sweep of the
+// live generator (camera-footprint intersection, HH~19.4u/GV~21.1u at the
+// shipped (19,16,19) FOV38 overview, 11 poses incl. spawn (0,0)):
+// CELL12 variants overshoot to 0-2-run voids at half the poses (bnd4 at
+// CC5 leaves ONE boundary wall per side); CELL15/18 are worse (0-run
+// poses everywhere). The spacing dial that actually produces the
+// reference read is a SMALL cell + an emission filter: CELL 12->6,
+// CHUNK_CELLS 5->8 (48u chunks), braid 0.85 and boundary >=3 kept, plus
+// WALL_EMIT_RATE 0.34 — each remaining wall EDGE (keyed by its world
+// line/from, hashed from the shared seed) is emitted with probability
+// 0.34, independently per edge. Suppressing an edge only ever REMOVES a
+// wall, so tank-motion connectivity is MORE open than the spanning tree
+// (isOpenBetween still reports the tree/braid openness; a suppressed
+// edge is additionally drivable — colliders/radar/shells all derive
+// from the emitted boxes, so every peer sees the same world).
+// Suppressing per EDGE (not per merged run) keeps slabs short (<=2 cells
+// = 13.4u, typically one 7.4u cell) and randomly scattered: at 11 poses
+// the shipped-camera window intersects 2-7 runs / 4-18 presentation
+// segments / 15-62u of wall, spawn (0,0) = 6 runs / 12 segs / 44u in ~6
+// isolated 7.4u slabs, nearest slab centre 12.4u from spawn (none centred
+// in the 10u spawn disc), and NO pose is a void while NO pose is a hedge
+// either. 3x3-chunk (48u) geo-deduped wall length ~466u over 20736u2
+// (was 560u over 32400u2) — the same total length as short scattered
+// slabs instead of 12u bars. Determinism: the emit hash is a pure
+// function of (seed, orientation, line, from) in world coordinates —
+// both peers, and both chunks sharing a boundary edge, compute the
+// identical keep/drop bit with no shared state.
+// REJECTED in the sweep (measured, not guessed): braid 1.0 / bnd=CC
+// (empty world), CELL>=15 anything (voids), per-RUN emission at CELL12
+// (keeps 13-27u bars — the complaint shape), braid .92 at CELL6 (a 0-run
+// pose), emit>=0.5 (7-9 runs/pose creeping back to hedge).
+// Floor grid follows CELL (constants.ts: GRID_MAJOR 6 = CELL,
+// GRID_MINOR 1.5 = CELL/4) so majors still sit on cell edges and the
+// reference diamond read is unchanged in world units.
 export const WORLD_SEED = 1337;
-export const CELL = 12; // world units per maze cell (#29953727: 6->9; #29953730: 9->12 — slab centres a full tank-plaza apart, see header)
-export const CHUNK_CELLS = 5; // cells per chunk/block (chunk = 60 units; was 6x9u=54u, #29953730)
+export const CELL = 6; // world units per maze cell (#29953731: 12->6 — small cells + WALL_EMIT_RATE scatter short isolated slabs; was 9->12 in #29953730, voids+bars)
+export const CHUNK_CELLS = 8; // cells per chunk/block (chunk = 48 units; was 5x12u=60u, #29953731)
 export const WALL_HEIGHT = 2.2;
 export const WALL_THICKNESS = 1.4;
 export const SPAWN_CLEAR_RADIUS = 10;
 /** Braid: fraction of remaining internal walls knocked out after the spanning
- *  tree (#29953727: 0.22->0.60; #29953729: 0.60->0.85; #29953730: stays 0.85 —
- *  the spacing now comes from CELL 12, see header). */
+ *  tree (#29953727: 0.22->0.60; #29953729: 0.60->0.85; #29953731: stays 0.85 —
+ *  the scatter now comes from CELL 6 + WALL_EMIT_RATE, see header). */
 export const BRAID_REMOVAL_RATE = 0.85;
-/** Minimum openings on every block boundary (was 2, then 3, then 5): shared, both
- *  neighbours agree; the connectivity guarantee needs only >=1, we keep >=4
- *  (#29953730: >=5 at CC=5 empties whole boundaries — the reference band is >=4). */
-export const BOUNDARY_OPENINGS_MIN = 4;
+/** Per-edge emission probability (#29953731): a wall edge that survives the
+ *  spanning tree + braid is actually drawn/collided only when its
+ *  deterministic hash falls under this rate. Lower = sparser slabs. The
+ *  hash is over (seed, orientation, world line, world from) so both peers
+ *  and both chunks sharing the edge agree bit-for-bit with zero state. */
+export const WALL_EMIT_RATE = 0.34;
+/** Minimum openings on every block boundary (was 2, then 3, then 5, then 4):
+ *  shared, both neighbours agree; the connectivity guarantee needs only >=1,
+ *  we keep >=3 (#29953731: back to >=3 — at CC=8 that still leaves 5
+ *  boundary edges per side as slab candidates). */
+export const BOUNDARY_OPENINGS_MIN = 3;
 
 export interface WallBox {
   id: string;
@@ -110,7 +120,7 @@ export const chunkOfWorld = (x: number, z: number): [number, number] => [
 ];
 
 /** Spawn plaza + east training avenue: always open, point = wall-edge midpoint.
- *  Avenue box is CELL-scaled (#29953727): with CELL=12 the z band (-1, 12+1) is
+ *  Avenue box is CELL-scaled (#29953727): with CELL=6 the z band (-1, 6+1) is
  *  exactly cell row 0's span; x runs to ~4 cells east (46u) so the p2p/
  *  combat-loop lanes (dummy at (18,3), drive to (8,3)) stay wall-free. */
 export function isSpawnClear(x: number, z: number): boolean {
@@ -217,13 +227,35 @@ export function isOpenBetween(
   return boundaryOpenings(boundary, abx, seed, 202).includes(((ax % CHUNK_CELLS) + CHUNK_CELLS) % CHUNK_CELLS);
 }
 
-/** All wall boxes (merged collinear runs) for one chunk. Deterministic. */
+/** Per-edge emit hash (#29953731): pure function of (seed, orientation,
+ *  world line, world from) — the same row of cells seen from either
+ *  neighbouring chunk hashes identically, so both peers emit/dedupe the
+ *  same slabs. Line/from are exact multiples of CELL/2 (integers at
+ *  CELL=6), scaled x2 so the hash inputs stay integral. */
+function wallEdgeEmitted(seed: number, horizontal: boolean, line: number, from: number): boolean {
+  if (WALL_EMIT_RATE >= 1) return true;
+  if (!(WALL_EMIT_RATE > 0)) return false;
+  const r = mulberry32(hash32(seed, Math.round(line * 2), Math.round(from * 2), horizontal ? 77 : 78))();
+  return r < WALL_EMIT_RATE;
+}
+
+/** All wall boxes (merged collinear runs) for one chunk. Deterministic.
+ *  Only edges passing wallEdgeEmitted are collected (#29953731) — a
+ *  suppressed edge has no box, so no collider/radar/shell sees it on any
+ *  peer; tank motion between its cells is open (matches isOpenBetween
+ *  plus the extra removals, connectivity only improves). */
 export function getChunkWalls(chunkX: number, chunkZ: number, seed = WORLD_SEED): WallBox[] {
   type Seg = { line: number; from: number; to: number }; // world coords along the run
   const horiz: Seg[] = [];
   const vert: Seg[] = [];
   const x0 = chunkX * CHUNK_CELLS;
   const z0 = chunkZ * CHUNK_CELLS;
+  const pushH = (line: number, from: number, to: number) => {
+    if (wallEdgeEmitted(seed, true, line, from)) horiz.push({ line, from, to });
+  };
+  const pushV = (line: number, from: number, to: number) => {
+    if (wallEdgeEmitted(seed, false, line, from)) vert.push({ line, from, to });
+  };
   for (let lz = 0; lz < CHUNK_CELLS; lz++)
     for (let lx = 0; lx < CHUNK_CELLS; lx++) {
       const cx = x0 + lx;
@@ -231,13 +263,13 @@ export function getChunkWalls(chunkX: number, chunkZ: number, seed = WORLD_SEED)
       const [ccx, ccz] = cellCenter(cx, cz);
       // North edge (toward cz-1) and West edge (toward cx-1); plus far E/S edges.
       if (!isOpenBetween(cx, cz, cx, cz - 1, seed))
-        horiz.push({ line: ccz - CELL / 2, from: ccx - CELL / 2, to: ccx + CELL / 2 });
+        pushH(ccz - CELL / 2, ccx - CELL / 2, ccx + CELL / 2);
       if (!isOpenBetween(cx, cz, cx - 1, cz, seed))
-        vert.push({ line: ccx - CELL / 2, from: ccz - CELL / 2, to: ccz + CELL / 2 });
+        pushV(ccx - CELL / 2, ccz - CELL / 2, ccz + CELL / 2);
       if (lx === CHUNK_CELLS - 1 && !isOpenBetween(cx, cz, cx + 1, cz, seed))
-        vert.push({ line: ccx + CELL / 2, from: ccz - CELL / 2, to: ccz + CELL / 2 });
+        pushV(ccx + CELL / 2, ccz - CELL / 2, ccz + CELL / 2);
       if (lz === CHUNK_CELLS - 1 && !isOpenBetween(cx, cz, cx, cz + 1, seed))
-        horiz.push({ line: ccz + CELL / 2, from: ccx - CELL / 2, to: ccx + CELL / 2 });
+        pushH(ccz + CELL / 2, ccx - CELL / 2, ccx + CELL / 2);
     }
   const walls: WallBox[] = [];
   const emit = (segs: Seg[], horizontal: boolean) => {

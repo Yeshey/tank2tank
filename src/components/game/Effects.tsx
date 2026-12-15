@@ -3,11 +3,16 @@ import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import {
   BURST_DEFAULT_COLOR,
+  BURST_TANK_COLOR,
+  BURST_WALL_COLOR,
+  burstAlphaStep,
   burstVisual,
   treadOpacity,
   treadPairPositions,
   treadStripQuaternion,
   treadAlphaStep,
+  IMPACT_BURST_LIFE_SECONDS,
+  IMPACT_BURST_MAX,
   TREAD_MARK_COLOR,
   TREAD_MARK_LENGTH,
   TREAD_MARK_OPACITY,
@@ -152,7 +157,7 @@ export function TreadTrail({ strips }: { strips: readonly TreadStripRecord[] }) 
   const mat = useMemo(() => {
     const m = pooledBasicMaterial({ color: TREAD_MARK_COLOR, transparent: true, depthWrite: false, side: THREE.DoubleSide });
     m.onBeforeCompile = (shader) => {
-      shader.vertexShader = 'attribute float aFade;\n' + shader.vertexShader.replace(
+      shader.vertexShader = 'attribute float aFade;\nvarying float vFade;\n' + shader.vertexShader.replace(
         '#include <begin_vertex>',
         '#include <begin_vertex>\n\tvFade = aFade;',
       );
@@ -214,5 +219,161 @@ export function TreadTrail({ strips }: { strips: readonly TreadStripRecord[] }) 
       castShadow={false}
       receiveShadow={false}
     />
+  );
+}
+
+/** One impact burst record (plain numbers; ref-owned pool in Shells —
+ *  #29953679 Lane 1, TOP MISSION B tail). The old `Burst.at: Vector3`
+ *  forced a `_hit.clone()` + a React `setBursts` per hit AND per expiry
+ *  prune, and each live burst mounted TWO meshes with TWO own
+ *  materials + TWO useFrame drivers while shells flew. Colour is the
+ *  wall-amber / tank-red class string already resolved by the caller. */
+export interface BurstRecord {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  color: string;
+  bornAt: number;
+}
+
+const _burstM = new THREE.Matrix4();
+const _burstQ = new THREE.Quaternion();
+const _burstP = new THREE.Vector3();
+const _burstS = new THREE.Vector3();
+const _ringQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+
+function burstFadeMaterial(color: string): THREE.MeshBasicMaterial {
+  const m = pooledBasicMaterial({ color, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = 'attribute float aFade;\nvarying float vFade;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n\tvFade = aFade;',
+    );
+    shader.fragmentShader = 'varying float vFade;\n' + shader.fragmentShader.replace(
+      'void main() {',
+      'void main() {\n\tdiffuseColor.a *= vFade;',
+    );
+  };
+  return m;
+}
+
+/** Pooled instanced impact bursts (#29953679): up to IMPACT_BURST_MAX
+ *  bursts as per-colour-class InstancedMeshes (flash spheres + flat
+ *  rings) — 2 draw calls per class (wall-amber / tank-red), one shared
+ *  fade material per class — replacing up to 16 React `ImpactBurst`
+ *  components (2 own materials + 2 useFrames each) with zero setState
+ *  per hit or expiry (the pool is ref-owned in Shells). Per-instance
+ *  alpha rides an `aFade` instanced attribute from the SAME pure
+ *  `burstVisual` curve (via `burstAlphaStep`, scaled by each layer's
+ *  base opacity); instance scales come from the same curve, so
+ *  sphere-shrinks/ring-expands reads identically — and a burst lands
+ *  ONLY in its colour-class mesh (class = its resolved colour string;
+ *  unknown classes fall back to the tank-red mesh, matching the old
+ *  BURST_DEFAULT_COLOR default only in that a defaulted burst was
+ *  never produced by the live Shells path). Matrices are rewritten
+ *  every frame for the ≤16 live bursts (transforms are frame-time
+ *  data here, unlike the static tread strips) with module temps only
+ *  — zero allocations on the 60Hz path. `bursts` is the ref-owned pool
+ *  list (already pruned/capped by `pruneBursts` at the caller).
+ *  The retained single-pair `ImpactBurst` above stays for source
+ *  guards; the live field never mounts it. Colliders/physics/wire
+ *  untouched. */
+export function ImpactBurstPool({ burstsRef }: { burstsRef: { current: readonly BurstRecord[] } }) {
+  const meshRefs = useRef(new Map<string, THREE.InstancedMesh>());
+  const count = IMPACT_BURST_MAX;
+  const sphereGeo = useMemo(() => {
+    const g = pooledSphereGeometry(IMPACT_SPHERE_RADIUS, IMPACT_SPHERE_WIDTH_SEGMENTS, IMPACT_SPHERE_HEIGHT_SEGMENTS).clone();
+    g.setAttribute('aFade', new THREE.InstancedBufferAttribute(new Float32Array(count), 1));
+    return g;
+  }, [count]);
+  const ringGeo = useMemo(() => {
+    const g = pooledRingGeometry(IMPACT_RING_INNER_RADIUS, IMPACT_RING_OUTER_RADIUS, IMPACT_RING_SEGMENTS).clone();
+    g.setAttribute('aFade', new THREE.InstancedBufferAttribute(new Float32Array(count), 1));
+    return g;
+  }, [count]);
+  // One shared fade material per (layer, colour class): sphere/ring
+  // layers carry different base opacities, so they never share.
+  const sphereMats = useMemo(
+    () => new Map([BURST_TANK_COLOR, BURST_WALL_COLOR].map((c) => [c, burstFadeMaterial(c)])),
+    [],
+  );
+  const ringMats = useMemo(
+    () => new Map([BURST_TANK_COLOR, BURST_WALL_COLOR].map((c) => [c, burstFadeMaterial(c)])),
+    [],
+  );
+  useFrame(({ clock }) => {
+    const perClass = new Map<string, number>();
+    let total = 0;
+    for (const b of burstsRef.current) {
+      const cls = b.color === BURST_WALL_COLOR ? BURST_WALL_COLOR : BURST_TANK_COLOR;
+      const i = perClass.get(cls) ?? 0;
+      if (i >= count) continue;
+      perClass.set(cls, i + 1);
+      total++;
+      const age = clock.elapsedTime - b.bornAt;
+      const v = burstVisual(age, undefined, _burstOut);
+      _burstP.set(b.x, b.y, b.z);
+      const sm = meshRefs.current.get(`s:${cls}`);
+      if (sm) {
+        _burstS.setScalar(Math.max(IMPACT_SPHERE_MIN_SCALE, v.sphereScale));
+        _burstM.compose(_burstP, _burstQ, _burstS);
+        sm.setMatrixAt(i, _burstM);
+        const arr = (sphereGeo.getAttribute('aFade') as THREE.InstancedBufferAttribute | undefined)?.array as Float32Array | undefined;
+        if (arr) burstAlphaStep(arr, i, age, IMPACT_SPHERE_BASE_OPACITY, IMPACT_BURST_LIFE_SECONDS);
+      }
+      const rm = meshRefs.current.get(`r:${cls}`);
+      if (rm) {
+        _burstS.setScalar(v.ringScale);
+        _burstM.compose(_burstP, _ringQ, _burstS);
+        rm.setMatrixAt(i, _burstM);
+        const arr = (ringGeo.getAttribute('aFade') as THREE.InstancedBufferAttribute | undefined)?.array as Float32Array | undefined;
+        if (arr) burstAlphaStep(arr, i, age, IMPACT_RING_BASE_OPACITY, IMPACT_BURST_LIFE_SECONDS);
+      }
+    }
+    for (const [key, mesh] of meshRefs.current) {
+      const cls = key.slice(2);
+      mesh.count = perClass.get(cls) ?? 0;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+    (sphereGeo.getAttribute('aFade') as THREE.InstancedBufferAttribute).needsUpdate = true;
+    (ringGeo.getAttribute('aFade') as THREE.InstancedBufferAttribute).needsUpdate = true;
+    // Diagnostic surface for the smoke E2E (same class as the tread/wall
+    // surfaces): live burst count must track the pool, never exceed MAX.
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __tank2tankBurstInstances?: number }).__tank2tankBurstInstances = total;
+    }
+  });
+  return (
+    <>
+      {[...sphereMats.entries()].map(([color, mat]) => (
+        <instancedMesh
+          key={`s:${color}`}
+          ref={(mesh: THREE.InstancedMesh | null) => {
+            if (mesh) meshRefs.current.set(`s:${color}`, mesh);
+            else meshRefs.current.delete(`s:${color}`);
+          }}
+          args={[sphereGeo, mat, count]}
+          frustumCulled={false}
+          renderOrder={2}
+          castShadow={false}
+          receiveShadow={false}
+        />
+      ))}
+      {[...ringMats.entries()].map(([color, mat]) => (
+        <instancedMesh
+          key={`r:${color}`}
+          ref={(mesh: THREE.InstancedMesh | null) => {
+            if (mesh) meshRefs.current.set(`r:${color}`, mesh);
+            else meshRefs.current.delete(`r:${color}`);
+          }}
+          args={[ringGeo, mat, count]}
+          frustumCulled={false}
+          renderOrder={2}
+          castShadow={false}
+          receiveShadow={false}
+        />
+      ))}
+    </>
   );
 }

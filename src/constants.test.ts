@@ -196,6 +196,7 @@ import {
   treadPairPositions,
   treadStripQuaternion,
   treadAlphaStep,
+  burstAlphaStep,
   shouldDropTread,
   MINIMAP_CANVAS_SCALE,
   MINIMAP_SIZE_PX,
@@ -2903,7 +2904,9 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(fx).not.toContain('new THREE.RingGeometry');
     expect(fx).not.toContain('new THREE.PlaneGeometry');
     expect(fx).not.toMatch(/sphereGeo\.dispose|ringGeo\.dispose|geo\.dispose/);
-    // materials stay per-instance (each fades on its own clock) and still disposed
+    // retained single-pair ImpactBurst/TreadMark materials stay per-instance
+    // (each fades on its own clock) and still disposed; the live pools
+    // (#29953678/#29953679) serve fade materials from the pool instead.
     expect(fx).toContain('new THREE.MeshBasicMaterial');
     expect(fx).toMatch(/sphereMat\.dispose\(\)/);
     expect(fx).toMatch(/mat\.dispose\(\)/);
@@ -3021,7 +3024,10 @@ describe('identity prune — zero throwaway copies on the 60Hz path (#29953666 L
     expect(gs).toContain('if (live !== treadsRef.current) setTreads(live)');
     expect(gs).not.toContain('liveFeed.length !== feedRef.current.length');
     expect(gs).not.toContain('live.length !== treadsRef.current.length');
-    expect(sh).toContain('if (live !== burstsRef.current) setBursts(live)');
+    // #29953679: bursts left React state entirely (ref-owned pool) —
+    // the identity prune now mutates the ref in place, zero setState.
+    expect(sh).toContain('if (live !== burstsRef.current) burstsRef.current = live');
+    expect(sh).not.toContain('setBursts');
     expect(sh).not.toContain('live.length !== burstsRef.current.length');
   });
 });
@@ -3289,10 +3295,67 @@ describe('instanced tread trail + zero-alloc FX twins (#29953678 Lane 1 — TOP 
     expect(fx).toContain('treadAlphaStep(arr, n,');
     expect(fx).toContain('treadStripQuaternion(s.yaw, _treadQ)');
     expect(fx).toContain('burstVisual(clock.elapsedTime - bornAt, undefined, _burstOut)');
+    // #29953679: BOTH retained single-pair drivers declare vFade in the
+    // vertex prefix (the pool shader references it; THREE does not
+    // invent varyings) — pinned so the declaration regress cannot return.
+    expect(fx).toContain("attribute float aFade;\\nvarying float vFade;");
     // the retained single-mark component still exists for guards, but
     // the trail path never mints a per-mark material/useFrame
     const trailBody = fx.slice(fx.indexOf('export function TreadTrail'));
     expect(trailBody).not.toContain('new THREE.MeshBasicMaterial');
     expect(trailBody).not.toContain('useMemo(() => treadStripQuaternion');
+  });
+});
+
+describe('instanced burst pool + zero-alloc FX twin (#29953679 Lane 1 — TOP MISSION B tail)', () => {
+  it('burstAlphaStep writes base×curve in-place; bad index/base are safe', () => {
+    const arr = new Float32Array(4);
+    const got = burstAlphaStep(arr, 2, 0, IMPACT_SPHERE_BASE_OPACITY);
+    expect(got).toBe(arr);
+    expect(arr[2]).toBeCloseTo(IMPACT_SPHERE_BASE_OPACITY); // age 0 -> opacity 1
+    burstAlphaStep(arr, 1, IMPACT_BURST_LIFE_SECONDS / 2, IMPACT_RING_BASE_OPACITY);
+    expect(arr[1]).toBeCloseTo(IMPACT_RING_BASE_OPACITY * burstVisual(IMPACT_BURST_LIFE_SECONDS / 2).opacity);
+    // expired + poisoned ages read 0 through the shared curve
+    burstAlphaStep(arr, 0, IMPACT_BURST_LIFE_SECONDS, 1);
+    expect(arr[0]).toBe(0);
+    burstAlphaStep(arr, 0, Infinity, 1);
+    expect(arr[0]).toBe(0);
+    // bad indices are no-ops; bad base reads invisible, never NaN
+    burstAlphaStep(arr, Number.NaN, 0, 1);
+    burstAlphaStep(arr, -1, 0, 1);
+    burstAlphaStep(arr, 1.5, 0, 1);
+    expect(arr[3]).toBe(0);
+    const poisoned = new Float32Array(1).fill(7);
+    burstAlphaStep(poisoned, 0, 0, Number.NaN);
+    expect(poisoned[0]).toBe(0);
+    burstAlphaStep(poisoned, 0, 0, Infinity);
+    expect(poisoned[0]).toBe(0);
+    // no-out convenience path mints a fresh 1-slot view (cold path only)
+    const single = burstAlphaStep(undefined, 0, 0, IMPACT_SPHERE_BASE_OPACITY);
+    expect(single).toHaveLength(1);
+    expect(single[0]).toBeCloseTo(IMPACT_SPHERE_BASE_OPACITY);
+  });
+
+  it('wiring: Shells owns a ref pool (no React burst state/clone); Effects instances bursts per colour class', () => {
+    const sh = readFileSync(resolve(process.cwd(), 'src/components/game/Shells.tsx'), 'utf8');
+    expect(sh).not.toContain('useState');
+    expect(sh).not.toContain('_hit.clone()');
+    expect(sh).not.toContain('<ImpactBurst key=');
+    expect(sh).toContain('<ImpactBurstPool burstsRef={burstsRef} />');
+    expect(sh).toContain('burstsRef.current.push(rec)');
+    expect(sh).toContain('IMPACT_BURST_MAX');
+    expect(sh).toContain('at: { x:');
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('at?: { x: number; y: number; z: number }');
+    expect(gs).not.toContain('at?: THREE.Vector3');
+    const fx = readFileSync(resolve(process.cwd(), 'src/components/game/Effects.tsx'), 'utf8');
+    const pool = fx.slice(fx.indexOf('export function ImpactBurstPool'));
+    expect(pool).toContain('burstAlphaStep(arr, i, age, IMPACT_SPHERE_BASE_OPACITY');
+    expect(pool).toContain('burstAlphaStep(arr, i, age, IMPACT_RING_BASE_OPACITY');
+    expect(pool).toContain('BURST_TANK_COLOR');
+    expect(pool).toContain('BURST_WALL_COLOR');
+    expect(pool).toContain('__tank2tankBurstInstances');
+    expect(pool).not.toContain('new THREE.MeshBasicMaterial');
+    expect(pool).not.toContain('setBursts');
   });
 });

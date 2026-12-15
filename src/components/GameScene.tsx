@@ -624,7 +624,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   }, []);
 
   const handleImpact = useCallback(
-    (rec: { victim?: string; shooter?: string; at?: THREE.Vector3; shellId?: number }) => {
+    (rec: { victim?: string; shooter?: string; at?: { x: number; y: number; z: number }; shellId?: number }) => {
       if (rec.victim === localKey) {
         showNotice('💥 Hit! Hull damaged');
         tankRef.current?.kickVisual?.('impact');

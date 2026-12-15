@@ -217,14 +217,34 @@ export function parseBootstrapJson(data: unknown): string[] {
  */
 let dynamicBootstrapCache: Promise<string[]> | null = null;
 
+/** Safari 15.4–15.x / older WebKit-class browsers have `fetch` but no
+ *  `AbortSignal.timeout` (shipped Safari 16 / Chrome 103 / Firefox 100).
+ *  The difference: one missing STATIC is enough to throw synchronously
+ *  and kill ./bootstrap.json discovery for the whole session on exactly
+ *  the browsers the UnsupportedListenAddressesError fix is for.
+ *  Feature-detect the static (`AbortSignal.timeout != null`); when
+ *  absent fall back to a plain AbortController cleared on success so
+ *  the timeout semantics are unchanged. Pure global read. */
+export function abortSignalTimeoutAvailable(): boolean {
+  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+}
+
 export async function fetchDynamicBootstrap(timeoutMs = 2500): Promise<string[]> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return [];
   dynamicBootstrapCache ??= (async () => {
     try {
       const url = new URL('./bootstrap.json', window.location.href).toString();
-      const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-      if (!res.ok) return [];
-      return parseBootstrapJson(await res.json());
+      // #29953690 (Safari-chain): AbortSignal.timeout is absent on
+      // Safari <16 — feature-detect and degrade to AbortController.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const signal = abortSignalTimeoutAvailable()
+        ? AbortSignal.timeout(timeoutMs)
+        : (() => { const c = new AbortController(); timer = setTimeout(() => c.abort(), timeoutMs); return c.signal; })();
+      try {
+        const res = await fetch(url, { signal });
+        if (!res.ok) return [];
+        return parseBootstrapJson(await res.json());
+      } finally { if (timer !== undefined) clearTimeout(timer); }
     } catch { return []; }
   })();
   return dynamicBootstrapCache;
@@ -858,6 +878,40 @@ export function playerPeerIds(reported: Iterable<string>, direct: Iterable<strin
  * slot once the reservation lands. Pure (addrs passed in) +
  * unit-tested.
  */
+/** #29953690 (Safari-chain completion): is the reservation gate
+ *  satisfiable by an addr this browser can actually SIGNAL over?
+ *  `canAttemptUpgrade` asks only 'do we hold any /p2p-circuit addr'
+ *  — but a WT-underlay reservation form (`…/webtransport/…/
+ *  p2p-circuit`) advertises on a WT-less browser (bare discovery
+ *  can land reservations over underlays this browser did not dial)
+ *  while its upgrade dial targets are ALL excluded by
+ *  `isCircuitListenUnderlayDialable` (#29953673) — so tryUpgrade
+ *  would proceed past the gate, build ZERO dialable targets, and
+ *  silently no-op instead of logging the upgrade-wait bail that
+ *  classifies host-no-hop vs retry on the prod path. Gate the
+ *  reservation addr by the SAME underlay predicate as the listen /
+ *  dial / upgrade legs: ws/wss-underlay reservations (and bare
+ *  `/p2p-circuit`, which carries no underlay and reserves over a
+ *  dialable transport) satisfy the gate on every browser; WT /
+ *  webrtc-direct-underlay forms never do. Pure (addrs + caps in). */
+export function canAttemptUpgradeDialable(
+  ownAddrs: readonly string[],
+  caps: BrowserCapabilities = defaultBrowserCapabilities(),
+): boolean {
+  return ownAddrs.some((a) => a.includes('/p2p-circuit') && isCircuitListenUnderlayDialableOrBare(a, caps));
+}
+
+/** Bare `/p2p-circuit` (RelayDiscovery) carries NO underlay segment
+ *  — it is not a WT/RTCDIRECT form, so it passes the underlay gate
+ *  like a ws/wss form. Any addr whose underlay IS /webtransport/ or
+ *  /webrtc-direct/ fails unconditionally (#29953673); everything
+ *  else passes iff `isCircuitListenUnderlayDialable` admits it. */
+function isCircuitListenUnderlayDialableOrBare(addr: string, caps: BrowserCapabilities): boolean {
+  if (/\/(webtransport|webrtc-direct)(\/|$)/.test(addr)) return false;
+  if (addr === '/p2p-circuit') return true;
+  return isCircuitListenUnderlayDialable(addr, caps);
+}
+
 export function canAttemptUpgrade(ownAddrs: readonly string[]): boolean {
   return ownAddrs.some((a) => a.includes('/p2p-circuit'));
 }
@@ -1507,7 +1561,12 @@ export function createNetClient(
     // canAttemptUpgrade). Without it splitAddr re-dials the relay
     // inside the dial signal and the handshake starves. NOT stamped
     // — the retry timer / self:peer:update re-fires once reserved.
-    if (!canAttemptUpgrade(node.getMultiaddrs().map((ma) => ma.toString()))) {
+    // #29953690: gate on a DIALABLE reservation (see
+    // canAttemptUpgradeDialable) — a WT-underlay-only reservation
+    // form on a WT-less browser satisfies canAttemptUpgrade yet
+    // can produce zero signalable targets; the bail below then
+    // classifies hop instead of silently no-op'ing the batch.
+    if (!canAttemptUpgradeDialable(node.getMultiaddrs().map((ma) => ma.toString()), browserCaps)) {
       // GAP-1/BUG-31 (#29953656): log the bail once per peer per
       // cooldown so prod traces show WHY no upgrade dial fires
       // instead of an empty upgrade trace (QA BUG-31). Rate-limited

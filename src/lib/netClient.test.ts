@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -1104,6 +1104,48 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     expect(canAttemptUpgrade(['/webrtc'])).toBe(false);
     expect(canAttemptUpgrade([])).toBe(false);
   });
+  // #29953690 (Safari-chain completion): the reservation gate must
+  // be satisfiable by an addr this browser can SIGNAL over. A
+  // WT-underlay reservation form (…/webtransport/…/p2p-circuit)
+  // satisfies bare canAttemptUpgrade yet every upgrade target built
+  // from it is excluded by isCircuitListenUnderlayDialable
+  // (#29953673) — tryUpgrade would pass the gate, build zero
+  // targets, and silently no-op instead of logging the hop-classified
+  // upgrade-wait bail. WS/WSS forms + bare /p2p-circuit satisfy the
+  // dialable gate on every browser; WT/RTCDIRECT forms never do.
+  it('canAttemptUpgradeDialable: WT/RTCDIRECT-underlay reservations never satisfy the gate; ws/wss + bare do (#29953690)', () => {
+    const RELAY = '12D3KooWRelayPeerIdExample00000000000000000000000';
+    const US = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const wtRes = `/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/${RELAY}/p2p-circuit/p2p/${US}`;
+    const rtcRes = `/ip6/2603::1/udp/4001/webrtc-direct/certhash/uEiX/p2p/${RELAY}/p2p-circuit/p2p/${US}`;
+    const wssRes = `/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/${RELAY}/p2p-circuit/p2p/${US}`;
+    const wsRes = `/ip4/127.0.0.1/tcp/14001/ws/p2p/${RELAY}/p2p-circuit/p2p/${US}`;
+    const FULL = { webTransport: true, rtcPeerConnection: true };
+    const NO_WT = { webTransport: false, rtcPeerConnection: true };
+    // WT-underlay-only: bare gate passes (shape exists), dialable gate refuses — on every caps matrix
+    expect(canAttemptUpgrade([wtRes])).toBe(true);
+    expect(canAttemptUpgradeDialable([wtRes], NO_WT)).toBe(false);
+    expect(canAttemptUpgradeDialable([wtRes], FULL)).toBe(false); // #29953673: WT-underlay excluded unconditionally
+    expect(canAttemptUpgradeDialable([rtcRes], FULL)).toBe(false);
+    // ws/wss-underlay reservations satisfy it on every browser
+    expect(canAttemptUpgradeDialable([wssRes], NO_WT)).toBe(true);
+    expect(canAttemptUpgradeDialable([wssRes], FULL)).toBe(true);
+    expect(canAttemptUpgradeDialable([wsRes], NO_WT)).toBe(true);
+    // bare RelayDiscovery leg: no underlay segment — passes every caps matrix
+    expect(canAttemptUpgradeDialable(['/p2p-circuit'], NO_WT)).toBe(true);
+    expect(canAttemptUpgradeDialable(['/p2p-circuit'], { webTransport: false, rtcPeerConnection: false })).toBe(true);
+    // mixed sets: any dialable reservation satisfies; trash never does
+    expect(canAttemptUpgradeDialable([wtRes, wssRes], NO_WT)).toBe(true);
+    expect(canAttemptUpgradeDialable(['/webrtc'], FULL)).toBe(false);
+    expect(canAttemptUpgradeDialable([], FULL)).toBe(false);
+    // omitted caps (Node globals) behave like the listen builder default
+    expect(canAttemptUpgradeDialable([wtRes])).toBe(false);
+    expect(canAttemptUpgradeDialable([wssRes])).toBe(true);
+  });
+  it('source guard: tryUpgradeToWebRTC gates on the dialable reservation predicate (#29953690)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('if (!canAttemptUpgradeDialable(node.getMultiaddrs().map((ma) => ma.toString()), browserCaps))');
+  });
   // #29953683: the DCUtR trigger gate — RTC-less browsers must never
   // dial (webRTC transport unregistered since #29953682); RTC-present
   // browsers (every default browser incl. Safari-class) unchanged.
@@ -1169,6 +1211,40 @@ describe('fetchDynamicBootstrap (BUG-13: single same-origin probe, session-cache
     expect(urls).toEqual(['https://127.0.0.1:9/ipfs/bafyCID/bootstrap.json']);
   });
 
+  // #29953690 (Safari-chain): AbortSignal.timeout is absent on
+  // Safari <16 — the discovery fetch must feature-detect it and
+  // degrade to AbortController instead of throwing synchronously
+  // and losing ./bootstrap.json discovery for the whole session.
+  it('AbortSignal.timeout absent (Safari <16 surface) → fetch still probes ./bootstrap.json via AbortController fallback', async () => {
+    const WT = '/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiNEW/p2p/12D3KooW';
+    const urls: string[] = [];
+    stubWindow('https://127.0.0.1:9/ipfs/bafyCID/');
+    const origTimeout = AbortSignal.timeout;
+    // delete the static (Safari <16 has no AbortSignal.timeout)
+    (AbortSignal as unknown as { timeout?: unknown }).timeout = undefined;
+    try {
+      expect(abortSignalTimeoutAvailable()).toBe(false);
+      let sawAbortSignal = false;
+      vi.stubGlobal('fetch', vi.fn(async (u: string, init?: { signal?: AbortSignal }) => {
+        urls.push(String(u));
+        if (init?.signal && typeof init.signal === 'object' && 'aborted' in init.signal) sawAbortSignal = true;
+        return { ok: true, json: async () => ({ bootstrap: [WT] }) };
+      }));
+      expect(await fetchDynamicBootstrap()).toEqual([WT]);
+      expect(urls).toEqual(['https://127.0.0.1:9/ipfs/bafyCID/bootstrap.json']);
+      expect(sawAbortSignal).toBe(true); // fallback signal still passed (timeout semantics retained)
+    } finally {
+      (AbortSignal as unknown as { timeout?: unknown }).timeout = origTimeout;
+    }
+  });
+  it('abortSignalTimeoutAvailable reads the real global shape', () => {
+    // Node/vitest: real AbortSignal.timeout exists
+    expect(abortSignalTimeoutAvailable()).toBe(typeof AbortSignal.timeout === 'function');
+    const origTimeout = AbortSignal.timeout;
+    (AbortSignal as unknown as { timeout?: unknown }).timeout = undefined;
+    try { expect(abortSignalTimeoutAvailable()).toBe(false); } finally { (AbortSignal as unknown as { timeout?: unknown }).timeout = origTimeout; }
+    expect(abortSignalTimeoutAvailable()).toBe(true);
+  });
   it('a 404 resolves [] and is negative-cached (one probe per session, never ../)', async () => {
     const urls: string[] = [];
     stubWindow('https://127.0.0.1:9/ipfs/bafyCID/');

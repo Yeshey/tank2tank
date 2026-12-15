@@ -75,7 +75,7 @@ export const BODY_SMOOTHNESS = 4;
  *  — the wash is white specular/env light (metalness + hot ambient),
  *  so hex deepens to #0d5cb8 AND hull/turret metalness goes to 0 with
  *  roughness up (matte toy paint); the rig softens to match. */
-export const TANK_HULL_COLOR = '#084186'; // measured vs arena-view.jpg (#29953694 round: juice-idle crop median ours (96,160,228) vs ref (64,134,200) — hex ~0.82x, pin below; was #0a4fa3)
+export const TANK_HULL_COLOR = '#0a4f96'; // #29953713 Lane 1 fresh same-pose census @HEAD 1f232db (tank-box B-R>45 medians: ref (64,134,200) vs ours (60,115,196) — R,B within 4, G -19 = too navy; raise G only toward the ref read and let R gain a touch so the ALBEDO stays inside the collider-blue family (linear-ish light rig multiplies, it does not add grey). #084186 -> #0a4f96; was #084186 (#29953694: juice-idle median (96,160,228) vs ref (64,134,200) — that crop predated the env-wash cut).
 
 export const TURRET_RADIUS = 0.5;
 export const TURRET_HEIGHT = 0.55;
@@ -234,7 +234,7 @@ export const WHEEL_BOLT_OFFSET = WHEEL_RADIUS * 0.68;
 // the local player (TankModel default TANK_HULL_COLOR only covers the
 // no-prop path) — the two must stay identical inside the family.
 // #29953673 Lane 1: #1e88e5 -> #0b6fd4 (see TANK_HULL_COLOR).
-export const PLAYER_COLORS = ['#084186', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3']; // [0] = TANK_HULL_COLOR (#29953680; deepened #29953694)
+export const PLAYER_COLORS = ['#0a4f96', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3']; // [0] = TANK_HULL_COLOR (#29953680; #29953713 green-channel step toward ref (64,134,200))
 
 // --- Combat ---
 export const MAX_HP = 100;
@@ -2016,7 +2016,7 @@ export const MINIMAP_VIEW_RANGE_RADIUS = 55; // Radar range in world units
 // #c9ced6 on a white disc washed out). Wall grey now sits well below the
 // white background (pinned by unit test) so the maze reads on the radar;
 // background keeps the near-white disc look the hardcoded fill already had.
-export const MINIMAP_PLAYER_DOT_COLOR = '#084186'; // = PLAYER_COLORS[0] / TANK_HULL_COLOR family (#29953680; deepened #29953692/#29953694)
+export const MINIMAP_PLAYER_DOT_COLOR = '#0a4f96'; // = PLAYER_COLORS[0] / TANK_HULL_COLOR family (#29953713)
 export const MINIMAP_PLAYER_DOT_SIZE_PX = 10; // centre-dot diameter (radius 5, as before)
 export const MINIMAP_WALL_DOT_COLOR = '#788597'; // mid grey walls on the white radar disc
 export const MINIMAP_WALL_DOT_MIN_SIZE_PX = 3;

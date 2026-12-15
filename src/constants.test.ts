@@ -167,9 +167,9 @@ import {
   IMPACT_RING_OUTER_RADIUS, IMPACT_RING_SEGMENTS, IMPACT_SPHERE_MIN_SCALE,
   SHELL_HIT_RADIUS, SHELL_RADIUS, SHELL_SPHERE_WIDTH_SEGMENTS, SHELL_SPHERE_HEIGHT_SEGMENTS,
   SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, WALL_METALNESS, WALL_ROUGHNESS, WALL_SMOOTHNESS,
-  HULL_METALNESS, HULL_ROUGHNESS, TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_EDGE_RADIUS, TREAD_SMOOTHNESS,
+  HULL_METALNESS, HULL_ROUGHNESS, HULL_ENVMAP_INTENSITY, TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_EDGE_RADIUS, TREAD_SMOOTHNESS,
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
-  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, BODY_HEIGHT, BODY_EDGE_RADIUS, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
+  TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, TURRET_ENVMAP_INTENSITY, BODY_HEIGHT, BODY_EDGE_RADIUS, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
   springStep, springStepInto, springKick, springKickInto, hullAccelFromVelocity, hullAccelInto, springTargets, springTargetsInto, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
@@ -2224,6 +2224,8 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(WALL_SMOOTHNESS).toBe(2);
     expect(HULL_METALNESS).toBe(0); // matte toy paint (#29953680)
     expect(HULL_ROUGHNESS).toBe(0.6);
+    expect(HULL_ENVMAP_INTENSITY).toBe(0.35); // RoomEnv IBL wash guard (#29953682)
+    expect(TURRET_ENVMAP_INTENSITY).toBe(0.35);
     expect(TREAD_METALNESS).toBe(0.1);
     expect(TREAD_ROUGHNESS).toBe(0.9);
     expect(TREAD_EDGE_RADIUS).toBe(0.16);
@@ -2939,6 +2941,8 @@ describe('pooled tank/shell geometry (#29953664 Lane 1 — TOP MISSION B)', () =
     expect(pooledSphereGeometry(0.16, 14, 10)).toBe(pooledSphereGeometry(0.16, 14, 10));
     expect(pooledRoundedBoxGeometry(1, 1, 1, 2, 0.1)).toBe(pooledRoundedBoxGeometry(1, 1, 1, 2, 0.1));
     expect(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5 })).toBe(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5 }));
+    expect(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5, envMapIntensity: 0.35 })).not.toBe(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5 })); // key includes envMapIntensity (#29953682)
+    expect(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5, envMapIntensity: 0.35 }).envMapIntensity).toBe(0.35);
     expect(pooledBasicMaterial({ color: '#000' })).toBe(pooledBasicMaterial({ color: '#000' }));
     const pool = readFileSync(resolve(process.cwd(), 'src/helpers/pooledGeometry.ts'), 'utf8');
     expect(pool).not.toMatch(/\.dispose\(\)/);
@@ -2946,7 +2950,7 @@ describe('pooled tank/shell geometry (#29953664 Lane 1 — TOP MISSION B)', () =
   it('TankModel/Shells consume the pool with the same single-sourced params, no per-mesh JSX geometry', () => {
     const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
     const sh = readFileSync(resolve(process.cwd(), 'src/components/game/Shells.tsx'), 'utf8');
-    for (const n of ['pooledRoundedBoxGeometry', 'pooledCylinderGeometry', 'pooledStandardMaterial', 'pooledBasicMaterial', 'BODY_SMOOTHNESS', 'BODY_EDGE_RADIUS', 'WHEEL_SEGMENTS', 'WHEEL_HUB_SEGMENTS', 'BARREL_SEGMENTS', 'MUZZLE_BORE_SEGMENTS', 'HULL_METALNESS', 'TURRET_METALNESS']) expect(tm, `TankModel must consume ${n}`).toContain(n);
+    for (const n of ['pooledRoundedBoxGeometry', 'pooledCylinderGeometry', 'pooledStandardMaterial', 'pooledBasicMaterial', 'BODY_SMOOTHNESS', 'BODY_EDGE_RADIUS', 'WHEEL_SEGMENTS', 'WHEEL_HUB_SEGMENTS', 'BARREL_SEGMENTS', 'MUZZLE_BORE_SEGMENTS', 'HULL_METALNESS', 'TURRET_METALNESS', 'HULL_ENVMAP_INTENSITY', 'TURRET_ENVMAP_INTENSITY']) expect(tm, `TankModel must consume ${n}`).toContain(n);
     expect(tm).not.toContain('<RoundedBox');
     expect(tm).not.toContain('<cylinderGeometry');
     expect(tm).not.toContain('<meshStandardMaterial');

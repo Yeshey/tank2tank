@@ -128,7 +128,7 @@ export function pooledWallSlabGeometry(width: number, height: number, depth: num
 }
 
 export function pooledStandardMaterial(params: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial {
-  const key = `std:${params.color}|${params.metalness}|${params.roughness}|${params.emissive}|${params.emissiveIntensity}`;
+  const key = `std:${params.color}|${params.metalness}|${params.roughness}|${params.envMapIntensity}|${params.emissive}|${params.emissiveIntensity}`;
   return pooled(standardMaterialCache, key, () => new THREE.MeshStandardMaterial(params));
 }
 

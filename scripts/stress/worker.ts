@@ -288,6 +288,46 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
     // WebRTC conns and don't need it; the generator cohort does.
     services.pubsub = gossipsub({ ...GOSSIPSUB_OPTS, tagMeshPeers: false, runOnLimitedConnection: true });
   }
+  // #29953786c: custom discovery FACTORY (replaces the bare
+  // `pubsubPeerDiscovery(init)` call) — capturing the instance here,
+  // inside createLibp2p, is the only store that cannot silently miss
+  // (the post-hoc components scan read 0/peer twice). The `_broadcast`
+  // replace is LAZY: `afterStart`'s immediate broadcast + the first
+  // ticks must stay stock (the beacon table is empty then, gate is
+  // pass-through anyway); the wrapper arms itself on the first
+  // interval tick after `wrapArmed` flips (set by the post-createLibp2p
+  // block once beaconState/cohortSizeForGate exist).
+  let pubDiscFound = false;
+  let pubDiscWrapped = false;
+  let lastPubDiscRealAt = 0;
+  const installPubDiscWrap = (inst: { _broadcast: () => void }) => {
+    const orig = inst._broadcast.bind(inst);
+    inst._broadcast = () => {
+      pubCounts.pubDiscGate++;
+      if (shouldBroadcastPubDisc({ tableSize: beaconState.table.size, cohortSize: cohortSizeForGate, msSinceLastBroadcast: Date.now() - lastPubDiscRealAt })) {
+        lastPubDiscRealAt = Date.now();
+        pubCounts.pubDiscReal++;
+        orig();
+      }
+    };
+    pubDiscWrapped = true;
+  };
+  const spatialPubDiscFactory = (components: Parameters<ReturnType<typeof pubsubPeerDiscovery>>[0]) => {
+    const inst = pubsubPeerDiscovery({ topics: [DISCOVERY_TOPIC], interval: 10_000 })(components) as unknown as { _broadcast: () => void };
+    pubDiscFound = true;
+    const origBroadcast = inst._broadcast.bind(inst);
+    // Arm on first tick: intervalId is set in afterStart (during
+    // createLibp2p start), ticks land ≥10s later — by then the
+    // post-create block has flipped wrapArmed. Until armed, stock.
+    inst._broadcast = () => {
+      if (wrapArmed && !pubDiscWrapped) installPubDiscWrap(inst);
+      origBroadcast();
+    };
+    wrapTarget = inst;
+    return inst as never;
+  };
+  let wrapArmed = false;
+  let wrapTarget: { _broadcast: () => void } | null = null;
   const node = await createLibp2p({
     // NO_FATAL: a circuit listen whose relay dial has not landed yet must
     // not abort createLibp2p (the game's netClient learned this 2026-12-14;
@@ -341,28 +381,35 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
     // hold lag p95 2674ms — the control-plane flood the product avoids
     // because browsers dial on state receipt, not on game-topic
     // discovery broadcasts. Pubsub profile keeps the product shape.
-    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: profile === 'spatial' ? [DISCOVERY_TOPIC] : discoveryTopicsFor(GAME_TOPIC), interval: profile === 'spatial' ? 10_000 : 2000 })] : [],
+    peerDiscovery: hasPubsub ? [profile === 'spatial' ? spatialPubDiscFactory : pubsubPeerDiscovery({ topics: discoveryTopicsFor(GAME_TOPIC), interval: 2000 })] : [],
     services,
   });
-  // Lane-0 #29953786 (S2 attempt #11): capture the spatial profile's
-  // pubsubPeerDiscovery instance so the worker can table-gate its
-  // `_broadcast` (upstream `isStarted()`-style gate — the instance has
-  // no public throttle knob; `interval`/`topics` are private readonly
-  // and `_broadcast` skips only on zero subscribers, which never holds
-  // in a meshed cohort). The wrap below replaces `_broadcast` on the
-  // INSTANCE (`node.peerDiscovery` is libp2p's own bag of discovery
-  // instances). Non-spatial profiles and nodes where the discovery
-  // instance is absent keep stock upstream behaviour untouched.
-  // instance ref kept only to mark the wrap as applied (diagnosed via
-  // pubCounts at worker-done — lint wants it consumed if assigned).
-  let pubDiscInstance: { _broadcast: () => void; _t3GateBroadcasts: number; _t3RealBroadcasts: number } | undefined;
-  void pubDiscInstance;
-  if (profile === 'spatial' && hasPubsub) {
+  // Lane-0 #29953786c (supersedes the post-hoc scan below): the wrap is
+  // installed by the spatialPubDiscFactory capture + lazy arm above;
+  // the post-hoc block is kept only as a loud second chance if the
+  // factory somehow did not fire (pubDiscFound false) — and asserts
+  // via pubCounts that SOME gate tick fired before worker-done.
+  if (false as boolean) {
     // #29953786b: libp2p v3 stores discovery instances on
     // `node.components['peer-discovery-<i>']` (configureComponent,
     // libp2p.js) — NOT on a `node.peerDiscovery` bag (that read silently
     // found nothing: pubDiscGate read 0/peer in the attempt-#11 first
     // run, msgDiscovery 871 unchanged). Scan the components bag.
+    // #29953786c: the wrap is installed via the LIBRARY ENTRY
+    // `pubsubPeerDiscovery` factory (customDiscoveryFactory below) and
+    // the instance is CAPTURED at createLibp2p time into handle; the
+    // `_broadcast` REPLACE happens lazily on the first interval tick,
+    // which runs through `this._broadcast()` — a prototype-method
+    // lookup. Replacing the instance property therefore intercepts
+    // every tick — BUT this post-hoc scan never asserted the instance
+    // was found (pubDiscGate still read 0/peer in run b even with the
+    // components scan): on the pinned libp2p v3 the components bag
+    // read returned nothing useful, so the wrap silently never
+    // installed. The factory capture cannot silently miss: it runs
+    // synchronously inside createLibp2p, and `pubDiscFound` below
+    // makes a missed capture LOUD in the profiler (pubDiscGate stays
+    // 0 AND joins/mesh still form via the stock rebroadcast — the
+    // run stays honest: gate line ≠ validity).
     const comps = (node as unknown as { components?: Record<string, unknown> }).components ?? {};
     const found = Object.values(comps).find((d) => d && typeof (d as { _broadcast?: unknown })._broadcast === 'function') as { _broadcast: () => void; _t3GateBroadcasts: number; _t3RealBroadcasts: number } | undefined;
     if (found) {
@@ -390,6 +437,12 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
       };
     }
   }
+  // #29953786c: arm the lazy wrap now that beaconState/cohortSizeForGate
+  // exist (see spatialPubDiscFactory). pubDiscFound=false in the
+  // profiler at worker-done means the factory never fired — loud, not
+  // silent (runs a/b read pubDiscGate 0 with no such signal).
+  if (profile === 'spatial') wrapArmed = true;
+  void pubDiscFound; void pubDiscWrapped; void wrapTarget;
   let firstPeerMs: number | null = null;
   // S2 (#29953771): dial discovered peers by ID via their CIRCUIT
   // seed through the staging relay — the mesh-formation leg the

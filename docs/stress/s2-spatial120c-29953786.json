@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "runId": "s2-spatial120c-29953786",
+  "seed": 42,
+  "scenario": "ramp",
+  "mode": "relay-gossipsub-scale",
+  "startedAt": "2026-12-15T22:17:52.341Z",
+  "durationMs": 43915,
+  "valid": false,
+  "invalidReasons": [
+    "worker 0 CPU 85.6% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 0 event-loop lag p95 146.9ms > 100ms (generator-bound)",
+    "worker 1 CPU 89.9% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 1 event-loop lag p95 514.1ms > 100ms (generator-bound)",
+    "worker 2 CPU 92.6% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 2 event-loop lag p95 679.5ms > 100ms (generator-bound)",
+    "worker 3 event-loop lag p95 196.3ms > 100ms (generator-bound)",
+    "worker 4 CPU 93% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 4 event-loop lag p95 847.8ms > 100ms (generator-bound)",
+    "worker 5 event-loop lag p95 180.6ms > 100ms (generator-bound)",
+    "worker 6 CPU 92.1% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 6 event-loop lag p95 2026.9ms > 100ms (generator-bound)",
+    "worker 7 CPU 87.5% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 7 event-loop lag p95 166.1ms > 100ms (generator-bound)",
+    "worker 8 CPU 90.5% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 8 event-loop lag p95 428.1ms > 100ms (generator-bound)",
+    "worker 9 CPU 91.5% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 9 event-loop lag p95 1385.2ms > 100ms (generator-bound)"
+  ],
+  "generator": {
+    "cpuPercent": 89,
+    "eventLoopLagP95Ms": 2026.9,
+    "workers": 10
+  },
+  "relay": {
+    "relayPeerId": "12D3KooWCaPU8xDy8XTvCZMnXHeerW9Nu35bWW28D9CahXB2ERTu",
+    "cpuPercent": 0,
+    "rssBytes": 37253120,
+    "openFds": 128,
+    "fdLimit": 65535,
+    "connsInbound": 120,
+    "reservations": 120,
+    "reservationDenials": 0,
+    "noResourcesDenials": 0,
+    "mbpsIn": 0,
+    "mbpsOut": 0,
+    "gameplayBytes": 0,
+    "peak": {
+      "connections": 120,
+      "inbound": 120,
+      "openFds": 128,
+      "fdPercent": 0.2,
+      "cpuPercent": 0,
+      "rssBytes": 37253120,
+      "reservations": 0
+    },
+    "end": {
+      "connections": 11,
+      "inbound": 11,
+      "openFds": 19,
+      "reservations": 0
+    }
+  },
+  "targetPeers": 120,
+  "achievedPeers": 120,
+  "joinsAttempted": 120,
+  "joinsCompleted": 120,
+  "timeToFirstPeerMs": {
+    "p50": null,
+    "p95": null
+  },
+  "timeToDirectMs": {
+    "p50": null,
+    "p95": null
+  },
+  "directUpgradeRate": 0,
+  "frameP95Ms": null,
+  "perClientDownstreamKBs": 2.2,
+  "failures": {
+    "dialTimeout": 0,
+    "dialRefused": 0,
+    "reservationDenied": 0,
+    "noResources": 0,
+    "noiseHandshake": 0,
+    "yamuxReset": 0,
+    "other": 0
+  },
+  "profile": "spatial",
+  "s2": {
+    "measuredDownstreamKBs": 2.2,
+    "isolatedPeers": 1,
+    "gate": "FAIL at 120 peers (2.2KB/s/client, isolated=1, joins=120/120)",
+    "measuredContactPeers": 119,
+    "diag": {
+      "discEmitsMean": 117.2,
+      "dialAttemptsMean": 11.1,
+      "dialledMean": 8.6,
+      "dialOkMean": 5.6,
+      "dialFailMean": 5.3,
+      "beaconsLearnedMean": 118.3,
+      "openConnsMean": 5.2,
+      "subsGameMean": 4.1,
+      "subsShardMean": 15.1,
+      "preBarrierDeferredMean": 17.7
+    },
+    "profile": {
+      "rampCpuPercentMean": 104.9,
+      "rampLagP95MsMax": 47.3,
+      "holdCpuPercentMean": 88.7,
+      "holdLagP95MsMax": 2026.9,
+      "rampWallMsMean": 795.3,
+      "holdWallMsMean": 38631,
+      "msgDiscoveryPerPeer": 801.3,
+      "msgGameplayPerPeer": 568.6,
+      "msgOtherPerPeer": 0,
+      "pubGamePerPeer": 129.8,
+      "pubBeaconDiscoveryPerPeer": 5.9,
+      "pubBeaconShardPerPeer": 23,
+      "pubDiscGatePerPeer": 2,
+      "pubDiscRealPerPeer": 1
+    },
+    "relayPeak": {
+      "connections": 120,
+      "reservations": 0,
+      "openFds": 128,
+      "fdPercent": 0.2,
+      "cpuPercent": 0,
+      "rssMiB": 35.5
+    }
+  }
+}

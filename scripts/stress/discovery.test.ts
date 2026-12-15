@@ -1,7 +1,7 @@
 // S2 discovery-dial filter: circuit-only candidates through THIS staging
 // relay, never self, never the relay itself, never another relay's circuit.
 import { describe, expect, it } from 'vitest';
-import { dialAddrsFromDiscovery, peerHash01, peerIdOfAddr, shouldDialDiscovered } from './discovery';
+import { dialAddrsFromDiscovery, peerHash01, peerIdOfAddr, shouldDialDiscovered, neighbourDialGrantForBeacon, NEIGHBOUR_BEACON_DIAL_GRANT } from './discovery';
 
 const RELAY = '/ip4/127.0.0.1/tcp/4001/ws/p2p/12D3KooWRelay';
 const SELF = '12D3KooWSelf';
@@ -54,6 +54,20 @@ describe('dialAddrsFromDiscovery (S2 generator mesh leg)', () => {
     expect(dialAddrsFromDiscovery(PEER, [a, a, 'garbage', ''], RELAY, SELF)).toEqual([`${RELAY}/p2p-circuit`]);
     expect(dialAddrsFromDiscovery('', [a], RELAY, SELF)).toEqual([]);
     expect(dialAddrsFromDiscovery(PEER, [], RELAY, SELF)).toEqual([]);
+  });
+});
+
+describe('neighbourDialGrantForBeacon (#29953780 beacon-before-mesh)', () => {
+  it('grants a bounded fresh budget exactly on unknown->neighbour / non-neighbour->neighbour', () => {
+    expect(neighbourDialGrantForBeacon(null, true)).toBe(NEIGHBOUR_BEACON_DIAL_GRANT);
+    expect(neighbourDialGrantForBeacon(false, true)).toBe(NEIGHBOUR_BEACON_DIAL_GRANT);
+    // repeat neighbour beacons never inflate the ceiling
+    expect(neighbourDialGrantForBeacon(true, true)).toBe(0);
+    // non-neighbour readings never grant, whatever came before
+    expect(neighbourDialGrantForBeacon(null, false)).toBe(0);
+    expect(neighbourDialGrantForBeacon(true, false)).toBe(0);
+    expect(NEIGHBOUR_BEACON_DIAL_GRANT).toBeGreaterThan(0);
+    expect(NEIGHBOUR_BEACON_DIAL_GRANT).toBeLessThanOrEqual(5);
   });
 });
 

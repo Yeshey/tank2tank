@@ -1823,7 +1823,7 @@ describe('radar palette wired + walls contrast on the white disc (QA P3 @002970d
   it('player dot + border are the near-black/blue accents, wired sizes positive', () => {
     expect(MINIMAP_PLAYER_DOT_SIZE_PX).toBe(10); // radius 5, as hardcoded before
     expect(MINIMAP_WALL_DOT_MIN_SIZE_PX).toBeGreaterThanOrEqual(2);
-    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#084186'); // #29953680 measured reference blue
+    expect(MINIMAP_PLAYER_DOT_COLOR).toBe('#0a4f96'); // #29953713
     expect(MINIMAP_BACKGROUND_COLOR).toContain('255,255,255');
     for (const c of [MINIMAP_BORDER_COLOR, MINIMAP_RING_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_DEAD_BLIP_COLOR]) {
       expect(c).toMatch(/^#|^rgba?\(/);
@@ -1950,14 +1950,14 @@ describe('desktop P2P pill anchor (QA P3 @ca83ceb: bottom-centre pills crowded)'
 
 describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
   it('TANK_HULL_COLOR is the saturated-blue literal Tank/TankModel/Hud shared', () => {
-    expect(TANK_HULL_COLOR).toBe('#084186'); // #29953680 measured reference blue
+    expect(TANK_HULL_COLOR).toBe('#0a4f96'); // #29953713 census green-step toward ref (64,134,200)
     // Drift guard (same class as the bootstrap.json mirror guards): the
     // three consumers read the constant, never a private literal.
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     for (const rel of ['src/components/game/Tank.tsx', 'src/components/game/TankModel.tsx', 'src/components/ui/Hud.tsx']) {
       const src = read(rel);
       expect(src, `${rel} must consume TANK_HULL_COLOR`).toContain('TANK_HULL_COLOR');
-      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#084186'");
+      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#0a4f96'");
     }
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
@@ -2657,7 +2657,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(WALL_CORNER_RADIUS); // 0.18 flat-end cap (#29953711)
   });
   it('chunky saturated toy tank: wider/shorter hull, short thick barrel, dome turret', () => {
-    expect(TANK_HULL_COLOR).toBe('#084186'); // #29953680 measured reference blue
+    expect(TANK_HULL_COLOR).toBe('#0a4f96'); // #29953713 census green-step toward ref (64,134,200)
     expect(PLAYER_COLORS[0]).toBe(TANK_HULL_COLOR);
     expect(MINIMAP_PLAYER_DOT_COLOR).toBe(TANK_HULL_COLOR);
     expect(BODY_WIDTH).toBeGreaterThanOrEqual(1.6);
@@ -3778,13 +3778,13 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
       expect(tipZ).toBeLessThan(faceZ - 0.65); // #29953708 >0.65u past dome face, same-pose run length (was >0.45 stub #29953702)
       expect((faceZ - tipZ) / (2 * domeR)).toBeGreaterThan(0.5); expect((faceZ - tipZ) / (2 * domeR)).toBeLessThan(0.7); // #29953708 ~0.60x dome exposed (was 0.35-0.55 stub #29953702)
     }
-    expect(TANK_HULL_COLOR).toBe('#084186'); // ~0.82x #0a4fa3 toward ref median (64,134,200)
+    expect(TANK_HULL_COLOR).toBe('#0a4f96'); // #29953713: G-step toward ref median (64,134,200), ours was (60,115,196)
     const c = new THREE.Color(TANK_HULL_COLOR);
     expect(c.b).toBeGreaterThan(c.g);
     expect(c.g).toBeGreaterThan(c.r);
   });
   it('saturated blue family: hull == PLAYER_COLORS[0] == minimap dot, deep + matte', () => {
-    expect(TANK_HULL_COLOR).toBe('#084186');
+    expect(TANK_HULL_COLOR).toBe('#0a4f96'); // #29953713
     expect(PLAYER_COLORS[0]).toBe(TANK_HULL_COLOR);
     expect(MINIMAP_PLAYER_DOT_COLOR).toBe(TANK_HULL_COLOR);
     expect(HULL_METALNESS).toBe(0); // matte toy paint — metalness washed it sky-blue

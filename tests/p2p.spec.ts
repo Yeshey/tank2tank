@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
 import { hasDirectWebrtcTransport, realE2eErrors } from '../src/lib/bitswapProbe';
-import { spawnNearClosestPeer, pointInsideWall } from '../src/lib/spawnNearPeers';
+import { SPAWN_RING_RADII, SPAWN_RING_MAX_LIVE, spawnNearClosestPeer, pointInsideWall } from '../src/lib/spawnNearPeers';
 import { getChunkWalls, getChunksAround } from '../src/lib/maze';
 import { SustainedAligner, TurretStallDetector } from '../src/lib/testAim';
 import { initialJoinGate, joinGateFromStatus, joinGateView, parseJoinDeadlineMs } from '../src/lib/joinGate';
@@ -813,7 +813,11 @@ test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on 
   expect(pointInsideWall(res.x, res.z, wallsAround), 'spawn spot clear of every live maze wall').toBe(false);
   const distToAnchor = Math.hypot(res.x - poseB!.x, res.z - poseB!.z);
   expect(distToAnchor, `spawn radius ${distToAnchor} around anchor`).toBeGreaterThanOrEqual(5);
-  expect(distToAnchor).toBeLessThanOrEqual(14 + 1e-9);
+  // BUG-QA-9E8-1: derive from the SHIPPED ring, then assert the shipped
+  // ring itself satisfies the [5,14] spec (a radii edit that breaks the
+  // spec fails HERE, not silently) — no hardcoded 14 besides the spec pin.
+  expect(Math.max(...SPAWN_RING_RADII)).toBeLessThanOrEqual(SPAWN_RING_MAX_LIVE);
+  expect(distToAnchor).toBeLessThanOrEqual(Math.max(...SPAWN_RING_RADII) + 1e-9);
   // Injected far peer with better RTT + direct flips the anchor
   // (injected-RTT proof: radius is around the INJECTED peer).
   // '0…' sorts before any canonical '12D3…' id, so the injected peer
@@ -826,7 +830,7 @@ test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on 
   });
   expect(flip.anchorPeerId).toBe('0-injected-far-peer');
   expect(flip.fallback).toBe(false);
-  expect(Math.hypot(flip.x - (poseB!.x + 500), flip.z - (poseB!.z - 500))).toBeLessThanOrEqual(14 + 1e-9);
+  expect(Math.hypot(flip.x - (poseB!.x + 500), flip.z - (poseB!.z - 500))).toBeLessThanOrEqual(Math.max(...SPAWN_RING_RADII) + 1e-9);
   // PRODUCTION wiring (#29953742 Lane 1 closes QA GAP-QA-B1C-2): the
   // shipped GameScene now measures + places itself at join time. The
   // server probes below assert page A's OWN verdict (span + probe +
@@ -861,9 +865,15 @@ test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on 
   expect(probe!.fallback, `non-fallback placement (measured anchor exists): ${JSON.stringify(probe)}`).toBe(false);
   expect(poseA, 'A pose readable after placement').toBeTruthy();
   expect(Math.hypot(poseA!.x - probe!.x, poseA!.z - probe!.z), `A tank teleported to the ring spot (dx=${(poseA!.x - probe!.x).toFixed(2)} dz=${(poseA!.z - probe!.z).toFixed(2)})`).toBeLessThan(3);
-  const distAB = Math.hypot(probe!.x - poseB!.x, probe!.z - poseB!.z);
+  // Live dist vs B's FINAL pose (B may have settled/moved after its
+  // own join-leg); the production envelope is the shipped ring max and
+  // the SPEC ceiling is SPAWN_RING_MAX_LIVE=14 — assert BOTH so the
+  // spec cannot silently drift (BUG-QA-9E8-1).
+  const poseBFinal = await pageB.evaluate(() => { const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null }; return w.__tank2tankPlayerPose?.() ?? null; }).catch(() => null);
+  const distAB = Math.hypot(probe!.x - (poseBFinal?.x ?? poseB!.x), probe!.z - (poseBFinal?.z ?? poseB!.z));
   expect(distAB, `ring radius dist(A,B)=${distAB.toFixed(2)}`).toBeGreaterThanOrEqual(5);
-  expect(distAB).toBeLessThanOrEqual(14 + 1e-9);
+  expect(distAB, `live dist inside shipped ring max ${Math.max(...SPAWN_RING_RADII)}`).toBeLessThanOrEqual(Math.max(...SPAWN_RING_RADII) + 1e-9);
+  expect(distAB, `live dist inside spec ceiling ${SPAWN_RING_MAX_LIVE}`).toBeLessThanOrEqual(SPAWN_RING_MAX_LIVE + 1e-9);
   expect(pointInsideWall(probe!.x, probe!.z, wallsAround), 'produced spawn spot clear of live maze walls').toBe(false);
   const realA = realE2eErrors(errorsA);
   const realB = realE2eErrors(errorsB);

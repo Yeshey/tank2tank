@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { getChunkWalls, getChunksAround } from './maze';
 import {
-  DEFAULT_SPAWN, SPAWN_RING_RADII, pickSpawnAnchor, pointInsideWall, spawnNearClosestPeer, spawnRingCandidates,
+  DEFAULT_SPAWN, SPAWN_RING_MAX_LIVE, SPAWN_RING_RADII, clampToRingEnvelope, pickSpawnAnchor, pointInsideWall, spawnNearClosestPeer, spawnRingCandidates,
   type SpawnAnchorCandidate,
 } from './spawnNearPeers';
 
@@ -122,7 +122,52 @@ describe('spawnNearClosestPeer ring legality', () => {
   });
   it('degenerate options fall back safely (bad walls/steps/radii never throw)', () => {
     const r = spawnNearClosestPeer({ candidates: [cand(A, 20, 100, 100)], selfPeerId: SELF, others: [], walls: [], clearance: Number.NaN, minPeerDistance: -1, radii: [Number.NaN, -3, 0], steps: 0 });
-    expect(r.fallback).toBe(true); // only radius 8..14 are legal radii; injected junk yields none
+    expect(r.fallback).toBe(true); // only finite positive ring radii are legal; injected junk yields none
+  });
+});
+
+describe('ring envelope (BUG-QA-9E8-1): radii + final clamp keep live dist inside [5,14]', () => {
+  it('shipped radii stay inside the live envelope with >=3u belief-lag headroom below the 14u spec max', () => {
+    expect(SPAWN_RING_RADII.length).toBeGreaterThanOrEqual(2);
+    for (const r of SPAWN_RING_RADII) {
+      expect(Number.isFinite(r)).toBe(true);
+      expect(r).toBeGreaterThanOrEqual(5); // >= SPAWN_MIN_PEER_DISTANCE: never inside the anchor hull
+      expect(r).toBeLessThanOrEqual(SPAWN_RING_MAX_LIVE - 3 + 1e-9); // headroom for stale-snapshot centre drift
+    }
+    // radii are probed nearest-first, strictly increasing (scan order matters)
+    const sorted = [...SPAWN_RING_RADII].sort((a, b) => a - b);
+    expect([...SPAWN_RING_RADII]).toEqual(sorted);
+    expect(new Set(SPAWN_RING_RADII).size).toBe(SPAWN_RING_RADII.length);
+  });
+  it('real maze: every shipped anchor lands inside [5, maxRadius] and hence inside the [5,14] spec', () => {
+    for (const [ax, az] of [[0, 0], [6.7, -3.3], [100, 60], [-90, 140], [500, -500], [-7.99, 2.75]] as const) {
+      const walls = getChunksAround(ax, az, 1).flatMap(([cx, cz]) => getChunkWalls(cx, cz));
+      const r = spawnNearClosestPeer({ candidates: [cand(A, 15, ax, az)], selfPeerId: SELF, others: [{ x: ax, z: az }], walls });
+      expect(r.fallback, `anchor ${ax},${az}`).toBe(false);
+      const d = Math.hypot(r.x - ax, r.z - az);
+      expect(d).toBeGreaterThanOrEqual(5);
+      expect(d).toBeLessThanOrEqual(SPAWN_RING_RADII[SPAWN_RING_RADII.length - 1] + 1e-9);
+      expect(d).toBeLessThanOrEqual(SPAWN_RING_MAX_LIVE + 1e-9);
+      expect(pointInsideWall(r.x, r.z, walls)).toBe(false);
+    }
+  });
+  it('clampToRingEnvelope pulls outside points into the band, leaves inside points exact, garbage passes through', () => {
+    const a = { x: 0, z: 0 };
+    const far = clampToRingEnvelope(30, 40, a); // d=50 -> scaled to 14
+    expect(Math.hypot(far.x, far.z)).toBeCloseTo(SPAWN_RING_MAX_LIVE, 9);
+    expect(far.x).toBeCloseTo((30 / 50) * SPAWN_RING_MAX_LIVE, 9);
+    const near = clampToRingEnvelope(3, 0, a); // d=3 < 5 -> pushed to 5
+    expect(Math.hypot(near.x, near.z)).toBeCloseTo(5, 9);
+    expect(clampToRingEnvelope(7, 0, a)).toEqual({ x: 7, z: 0 }); // inside: exact identity
+    expect(clampToRingEnvelope(Number.NaN, 0, a)).toEqual({ x: Number.NaN, z: 0 });
+    expect(clampToRingEnvelope(0, 0, a)).toEqual({ x: 0, z: 0 }); // centre: unchanged (caller legality rejects)
+  });
+  it('injected oversize radius is clamped back into the envelope before return (never returned > max)', () => {
+    const r = spawnNearClosestPeer({ candidates: [cand(A, 20, 100, 100)], selfPeerId: SELF, others: [{ x: 100, z: 100 }], walls: [], radii: [20] });
+    expect(r.fallback).toBe(false);
+    const d = Math.hypot(r.x - 100, r.z - 100);
+    expect(d).toBeLessThanOrEqual(SPAWN_RING_MAX_LIVE + 1e-9);
+    expect(d).toBeGreaterThanOrEqual(5);
   });
 });
 

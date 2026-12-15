@@ -594,6 +594,11 @@ export function GameScene({ playerName }: GameSceneProps) {
         const rttById = new Map(rtts.map((r) => [canonicalPeerId(r.peerId), r]));
         const candidates: { peerId: string; rttMs: number; direct: boolean; x: number; z: number }[] = [];
         const others: { x: number; z: number }[] = [];
+        // BUG-QA-799-4 (escalated @7998275, dist 4.66<5 batch / 14.43>14
+        // solo): snapshot poses AFTER the RTT await, never before it —
+        // the anchor's own spawn-near teleport (or any drive) during the
+        // measurement window left the ring centred on a stale pose, so
+        // the live dist(A,B) fell outside [5,14] on either side.
         for (const { tank: rt, pose } of remoteWorld.poses()) {
           others.push({ x: pose.x, z: pose.z });
           const r = rttById.get(canonicalPeerId(rt.peerId));

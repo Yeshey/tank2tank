@@ -4443,6 +4443,16 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(gs).toContain('spawnNearPlacedRef.current = true');
     expect(gs).toContain('client.measurePeerRtts()');
     expect(gs).toContain('spawnNearClosestPeer({ candidates, selfPeerId: localPeerIdRef.current, others })');
+    // BUG-QA-799-4: anchor poses must be snapshotted AFTER the async
+    // RTT await (stale pose -> ring centred on the anchor's pre-teleport
+    // spot -> live dist outside [5,14]). Pin the ordering + a fresh
+    // snapshot loop between the await and the placement call.
+    const rttAwaitAt = gs.indexOf('await client.measurePeerRtts()');
+    const freshSnapAt = gs.indexOf('for (const { tank: rt, pose } of remoteWorld.poses())');
+    const placeAt = gs.indexOf('spawnNearClosestPeer({ candidates');
+    expect(rttAwaitAt).toBeGreaterThan(-1);
+    expect(freshSnapAt).toBeGreaterThan(rttAwaitAt);
+    expect(placeAt).toBeGreaterThan(freshSnapAt);
     expect(gs).toContain('spawnNearResultRef.current = res');
     expect(gs).toContain('data-testid="spawn-near-value"');
     expect(gs).toContain('__tank2tankSpawnNear');

@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "runId": "s0-churn20-001",
+  "seed": 42,
+  "scenario": "steady-churn",
+  "mode": "relay-gossipsub-scale",
+  "startedAt": "2026-12-15T16:26:55.382Z",
+  "durationMs": 63067,
+  "valid": true,
+  "invalidReasons": [],
+  "generator": {
+    "cpuPercent": 22,
+    "eventLoopLagP95Ms": 32.3,
+    "workers": 4
+  },
+  "relay": {
+    "relayPeerId": "12D3KooWB9uo6r3hFWv1WA1RmJEunNmzyc5xF3cMwRc1ywM87wXF",
+    "cpuPercent": 1,
+    "rssBytes": 125300736,
+    "openFds": 23,
+    "fdLimit": 65535,
+    "connsInbound": null,
+    "reservations": 7,
+    "reservationDenials": 0,
+    "noResourcesDenials": 0,
+    "mbpsIn": 0,
+    "mbpsOut": 0,
+    "gameplayBytes": 0
+  },
+  "targetPeers": 20,
+  "achievedPeers": 7,
+  "joinsAttempted": 20,
+  "joinsCompleted": 7,
+  "timeToFirstPeerMs": {
+    "p50": null,
+    "p95": null
+  },
+  "timeToDirectMs": {
+    "p50": null,
+    "p95": null
+  },
+  "directUpgradeRate": 0,
+  "frameP95Ms": null,
+  "perClientDownstreamKBs": 2.1,
+  "failures": {
+    "dialTimeout": 0,
+    "dialRefused": 0,
+    "reservationDenied": 0,
+    "noResources": 0,
+    "noiseHandshake": 0,
+    "yamuxReset": 0,
+    "other": 13
+  }
+}

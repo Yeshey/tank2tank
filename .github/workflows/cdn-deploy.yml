@@ -1,0 +1,30 @@
+name: CDN deploy (Cloudflare Pages)
+
+# Prepared 2026-12-15 (L0 #29953768, runbook Step 1 CDN audit). INERT until
+# the human provides the Cloudflare account + secrets — see docs/cdn.md.
+# The `if:` guard skips (green) instead of failing when credentials are
+# absent; IPFS pinning on skyloft remains the source of truth regardless.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    if: ${{ vars.CLOUDFLARE_PAGES_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run build
+      - name: Deploy dist/ to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=tank2tank

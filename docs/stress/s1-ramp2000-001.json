@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "runId": "s1-ramp2000-001",
+  "seed": 42,
+  "scenario": "ramp",
+  "mode": "relay-gossipsub-scale",
+  "startedAt": "2026-12-15T16:38:00.510Z",
+  "durationMs": 51438,
+  "valid": false,
+  "invalidReasons": [
+    "worker 0 CPU 93.2% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 1 CPU 92.4% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 2 CPU 92.4% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 3 CPU 87.7% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 4 CPU 96.3% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 5 CPU 90.5% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 6 CPU 95.5% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 7 CPU 90% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 8 CPU 90% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 9 CPU 89.6% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 10 CPU 94.7% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 11 CPU 93.9% > 85% (generator-bound, not relay-bound; shard more)"
+  ],
+  "generator": {
+    "cpuPercent": 92,
+    "eventLoopLagP95Ms": 56.3,
+    "workers": 12
+  },
+  "relay": {
+    "relayPeerId": "12D3KooWFmfVgc65bWEKpvgwUhtSY3ujFhW5QTQxQsiGLRnAkWBy",
+    "cpuPercent": 0,
+    "rssBytes": 0,
+    "openFds": 0,
+    "fdLimit": 65535,
+    "connsInbound": null,
+    "reservations": 561,
+    "reservationDenials": 0,
+    "noResourcesDenials": 0,
+    "mbpsIn": 0,
+    "mbpsOut": 0,
+    "gameplayBytes": 0
+  },
+  "targetPeers": 2000,
+  "achievedPeers": 561,
+  "joinsAttempted": 2000,
+  "joinsCompleted": 561,
+  "timeToFirstPeerMs": {
+    "p50": null,
+    "p95": null
+  },
+  "timeToDirectMs": {
+    "p50": null,
+    "p95": null
+  },
+  "directUpgradeRate": 0,
+  "frameP95Ms": null,
+  "perClientDownstreamKBs": 2.1,
+  "failures": {
+    "dialTimeout": 0,
+    "dialRefused": 0,
+    "reservationDenied": 0,
+    "noResources": 0,
+    "noiseHandshake": 0,
+    "yamuxReset": 0,
+    "other": 1443
+  }
+}

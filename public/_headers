@@ -1,0 +1,18 @@
+# Tank2Tank CDN cache policy (Cloudflare Pages `_headers` format).
+# See docs/cdn.md for the provider audit + what the human must provide.
+#
+# bootstrap.json carries the live multiaddrs/CID pointer: browsers must
+# revalidate quickly so a fresh pin is picked up within a minute, but a
+# 30-60s edge cache absorbs the 3-4TB/day static-bundle firehose.
+# Vite emits content-hashed JS/WASM/CSS under /assets/* — those bytes are
+# immutable per name, so they cache forever and revalidate never.
+
+/bootstrap.json
+  Cache-Control: public, max-age=45, must-revalidate
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/*
+  Cache-Control: public, max-age=300, must-revalidate
+  X-Content-Type-Options: nosniff

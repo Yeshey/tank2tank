@@ -1,0 +1,228 @@
+// S1 STAGING relay daemon — minimal go-libp2p EnableRelayService node.
+//
+// Contract (runbook Step 2 / directive 16:45): Circuit Relay v2 reservations
+// ONLY. No DHT, no Bitswap, NO gameplay GossipSub forwarding (this daemon
+// never subscribes to any pubsub topic). Tuned caps (go-libp2p v0.52
+// Resources): MaxReservations (env STRESS_MAX_RESERVATIONS, default 2500),
+// MaxReservationsPerIP/ASN (env-tunable, defaults high for loopback staging
+// where every generator shares 127.0.0.1 — prod must set real per-IP/ASN
+// caps), ConnectionManager watermarks, no per-connection data/duration
+// limit (Limit=nil → prod Kubo parity, no 128KiB/2min kill). The S1 gate
+// (2000 reservations, zero NO_RESOURCES, FD<50%, zero leak) is measured
+// against THIS daemon by the same S0 harness (--relay <addr>).
+//
+// Exposure: loopback WS only by default (staging on hyrulecastle); set
+// STRESS_RELAY_LISTEN=/ip4/0.0.0.0/tcp/4001/ws for a LAN/Tailscale bind.
+// NEVER deploy to prod skyloft without human approval of the diff (runbook
+// guardrail 1: staging hyrulecastle + branches only).
+//
+// Stats: emits RELAY_STATS JSON every 2s on stdout (same shape as the JS
+// S0 relay). Reservation count comes from the relay service's own store
+// via reflection-free best effort: peers holding a /p2p-circuit listen
+// addr under this host's id in the peerstore (the harness's joinsCompleted
+// is the gate number; this is diagnostic).
+package main
+
+import (
+	"context"
+	"github.com/libp2p/go-libp2p/core/host"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"os"
+	"os/signal"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/p2p/net/connmgr"
+	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
+)
+
+func envInt(name string, fallback int) int {
+	if v := os.Getenv(name); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+func fdCount() int {
+	ents, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", os.Getpid()))
+	if err != nil {
+		return -1
+	}
+	return len(ents)
+}
+
+func cpuPercent(prevTotal uint64, prevAt time.Time) (float64, uint64) {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", os.Getpid()))
+	if err != nil {
+		return 0, prevTotal
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) < 15 {
+		return 0, prevTotal
+	}
+	utime, _ := strconv.ParseUint(fields[13], 10, 64)
+	stime, _ := strconv.ParseUint(fields[14], 10, 64)
+	total := utime + stime
+	now := time.Now()
+	if prevTotal == 0 || now.Equal(prevAt) {
+		return 0, total
+	}
+	const hz = 100.0
+	pct := float64(total-prevTotal) / hz / now.Sub(prevAt).Seconds() * 100
+	return pct, total
+}
+
+func rssBytes() uint64 {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", os.Getpid()))
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "VmRSS:") {
+			f := strings.Fields(line)
+			if len(f) >= 2 {
+				kb, _ := strconv.ParseUint(f[1], 10, 64)
+				return kb * 1024
+			}
+		}
+	}
+	return 0
+}
+
+type statsPayload struct {
+	PeerID       string  `json:"peerId"`
+	Connections  int     `json:"connections"`
+	Inbound      int     `json:"inbound"`
+	OpenFds      int     `json:"openFds"`
+	CPUPercent   float64 `json:"cpuPercent"`
+	RSSBytes     uint64  `json:"rssBytes"`
+	Reservations int     `json:"reservations"`
+	GoRoutines   int     `json:"goroutines"`
+	Daemon       string  `json:"daemon"`
+}
+
+func main() {
+	listen := os.Getenv("STRESS_RELAY_LISTEN")
+	if listen == "" {
+		listen = "/ip4/127.0.0.1/tcp/0/ws"
+	}
+	maxReservations := envInt("STRESS_MAX_RESERVATIONS", 2500)
+	// Loopback staging: every generator shares 127.0.0.1 + one ASN, so the
+	// per-IP/ASN defaults (8/32) would deny the run at 8 peers. Defaults
+	// here are staging-only; a prod diff MUST set sane per-IP/ASN caps.
+	maxPerIP := envInt("STRESS_MAX_RES_PER_IP", math.MaxInt32)
+	maxPerASN := envInt("STRESS_MAX_RES_PER_ASN", math.MaxInt32)
+
+	cmgr, err := connmgr.NewConnManager(
+		200,  // lowWater: trim below this many conns
+		4000, // highWater: trim above this many conns
+		connmgr.WithGracePeriod(time.Minute),
+	)
+	if err != nil {
+		log.Fatalf("connmgr: %v", err)
+	}
+
+	h, err := libp2p.New(
+		libp2p.ListenAddrStrings(listen),
+		// DefaultTransports is a ChainOptions *value* in v0.52 (not a func) —
+		// includes WS; the listen addr below restricts us to WS loopback.
+		libp2p.DefaultTransports,
+		libp2p.ConnectionManager(cmgr),
+		libp2p.EnableRelayService(
+			relay.WithResources(relay.Resources{
+				Limit:                 nil, // no per-conn data/duration cap (Kubo parity)
+				ReservationTTL:        time.Hour,
+				MaxReservations:       maxReservations,
+				MaxCircuits:           64,
+				MaxReservationsPerIP:  maxPerIP,
+				MaxReservationsPerASN: maxPerASN,
+				MaxReservationsPerPeer: 4,
+			}),
+		),
+		libp2p.DisableMetrics(), // stats come from our RELAY_STATS emitter below
+		libp2p.UserAgent("tank2tank-s1-staging-relay/0.1"),
+	)
+	if err != nil {
+		log.Fatalf("libp2p: %v", err)
+	}
+	defer h.Close()
+
+	var wsAddr string
+	for _, a := range h.Addrs() {
+		if strings.Contains(a.String(), "/ws") && !strings.Contains(a.String(), "/wss") {
+			wsAddr = a.String()
+			break
+		}
+	}
+	fmt.Printf("RELAY_READY %s/p2p/%s\n", wsAddr, h.ID().String())
+	fmt.Printf("STAGING_RELAY go-libp2p maxReservations=%d perIP=%d perASN=%d listen=%s\n", maxReservations, maxPerIP, maxPerASN, listen)
+
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		var prevTotal uint64
+		var prevAt time.Time
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pct, total := cpuPercent(prevTotal, prevAt)
+				prevTotal, prevAt = total, time.Now()
+				conns := h.Network().Conns()
+				inbound := 0
+				for _, c := range conns {
+					if c.Stat().Direction == network.DirInbound {
+						inbound++
+					}
+				}
+				payload := statsPayload{
+					PeerID:       h.ID().String(),
+					Connections:  len(conns),
+					Inbound:      inbound,
+					OpenFds:      fdCount(),
+					CPUPercent:   float64(int(pct*10)) / 10,
+					RSSBytes:     rssBytes(),
+					Reservations: countReservationsInline(h),
+					GoRoutines:   runtime.NumGoroutine(),
+					Daemon:       "go-libp2p-s1",
+				}
+				b, _ := json.Marshal(payload)
+				fmt.Printf("RELAY_STATS %s\n", b)
+			}
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("staging relay shutting down")
+}
+
+// countReservationsInline: peers holding a /p2p-circuit listen addr under
+// this host's id (diagnostic; the harness gate reads generator joins).
+func countReservationsInline(h host.Host) int {
+	count := 0
+	self := h.ID().String()
+	for _, p := range h.Peerstore().Peers() {
+		for _, a := range h.Peerstore().Addrs(p) {
+			s := a.String()
+			if strings.Contains(s, "/p2p-circuit") && strings.Contains(s, self) {
+				count++
+				break
+			}
+		}
+	}
+	return count
+}

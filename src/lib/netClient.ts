@@ -659,6 +659,11 @@ export function isDirectUpgradeAddr(addr: string, peerIdStr: string, caps: Brows
   if (!m) return false;
   if (canonicalPeerId(m[1]) !== canon) return false;
   if (!addr.includes('/webrtc')) return false;
+  // #29953683: the whole addr presupposes a DCUtR dial this browser
+  // can only make with RTCPeerConnection (the webRTC transport is
+  // not even registered without it, #29953682) — reject EVERY form
+  // when RTC is absent, mirroring the trigger gate below.
+  if (!caps.rtcPeerConnection) return false;
   // #29953669 (Safari residual): a circuit upgrade addr whose UNDERLAY
   // this browser cannot dial can never complete a DCUtR handshake —
   // e.g. a WT-capable peer's `…/webtransport/…/p2p-circuit/webrtc/
@@ -809,6 +814,31 @@ export function playerPeerIds(reported: Iterable<string>, direct: Iterable<strin
  */
 export function canAttemptUpgrade(ownAddrs: readonly string[]): boolean {
   return ownAddrs.some((a) => a.includes('/p2p-circuit'));
+}
+
+/**
+ * #29953683 (Safari-chain completion): can THIS browser run the
+ * direct-WebRTC (DCUtR) upgrade AT ALL? Every other leg of the
+ * upgrade path is capability-gated (constructed/own/peerstore
+ * targets via isCircuitListenUnderlayDialable + isDirectUpgradeAddr,
+ * the connection gater, transport registration in
+ * browserTransports) — but the upgrade TRIGGER itself was not:
+ * on an RTC-less browser (no `RTCPeerConnection` global, no
+ * `webRTC()` transport registered since #29953682) `tryUpgrade-
+ * ToWebRTC` still built DCUtR dial targets and dialled them on
+ * every `state` (12Hz) + 5s retry tick — every dial a guaranteed
+ * failure churned into the error pill as `webrtc upgrade dial
+ * failed`, forever, while gameplay rode the WSS relay fine.
+ * Gate the trigger on the SAME cap that withholds the transport:
+ * RTC-present browsers (every default browser incl. Safari/iOS,
+ * where DCUtR is the upgrade path) are byte-identical; RTC-absent
+ * browsers simply never attempt (the relayed conn carries the
+ * game). Pure — omitted caps read the real globals (Node = absent).
+ */
+export function canDialWebRtcUpgrade(
+  caps: BrowserCapabilities = defaultBrowserCapabilities(),
+): boolean {
+  return caps.rtcPeerConnection;
 }
 
 /**
@@ -1413,6 +1443,11 @@ export function createNetClient(
   const upgradeInFlight = new Set<string>();
   const tryUpgradeToWebRTC = (rawPeerIdStr: string) => {
     if (!node || stopped || !rawPeerIdStr) return;
+    // #29953683: RTC-less browsers never attempt the DCUtR upgrade
+    // (no webRTC transport registered — see canDialWebRtcUpgrade).
+    // Checked BEFORE any cooldown/slot claim so nothing is stamped
+    // and no doomed dial can churn the error pill.
+    if (!canDialWebRtcUpgrade(browserCaps)) return;
     // QA BUG-11: canonicalise FIRST. The old code fed the raw gossipsub
     // `from` string to peerIdFromString(x, base58btc) inside the .get()
     // argument — a CID-form id threw synchronously, before .catch could

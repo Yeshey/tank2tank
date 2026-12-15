@@ -115,13 +115,13 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
 
   // Portrait camera pull-back (#29953605, gate fixed #29953737 BUG-QA-BCA-1):
   // at 390x844 the fixed landscape offset's horizontal span collapses
-  // (≈13u <2 maze cells at the widened (26,22,26) framing) — probe showed
+  // (≈13u <2 maze cells at the (23,19.5,23) framing #29953738) — probe showed
   // ±6u lateral world points landed OFF-SCREEN. The rig must pull back
   // along the same 45° ray until the live offset's horizontal span covers
   // ≥24u (CAMERA_MIN_HORIZONTAL_SPAN), and world points 10u either side of
   // the player along the camera-right ground axis must project INSIDE the
   // viewport (mouse parked at centre so pan=0). Gate tracks the shipped
-  // camera: at (26,22,26) the solver yields ≈1.76x (unit-pinned >1.5 in
+  // camera: at (23,19.5,23) the solver yields ≈1.99x (unit-pinned >1.5 in
   // constants.test.ts #29953735) — the old >2 gate was written for
   // (19,16,19) and deterministically blocked the span/projection asserts
   // below. Negative control: a scale-1 rig still fails the span asserts.

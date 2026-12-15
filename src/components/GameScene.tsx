@@ -29,7 +29,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
-  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, joinStageFor, JOIN_DEADLINE_MS, sandboxBuyUpgrade, sandboxDamageWall, sandboxGunDamage, sandboxWalls, SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_WALL_BREAK, SANDBOX_POINTS_PER_WALL_HIT, type KillFeedEntry, type SandboxEconomy,
+  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, joinStageFor, JOIN_DEADLINE_MS, sandboxBuyUpgrade, sandboxDamageWall, sandboxGunDamage, sandboxWalls, SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_TARGET_KILL, SANDBOX_POINTS_PER_WALL_BREAK, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_TARGETS, type KillFeedEntry, type SandboxEconomy,
 } from '../constants';
 
 interface GameSceneProps {
@@ -56,10 +56,26 @@ const DUMMIES: DummyDef[] = [
   { key: 'dummy-green', name: 'Range Green', color: PLAYER_COLORS[2], position: [9, TANK_GROUND_Y, -10] },
 ];
 
+// Sandbox pen targets (0a2 slice 3): parked dummies INSIDE the pen
+// while the join gate is locked, so the wait has real targets to
+// earn points on (SANDBOX_POINTS_PER_TARGET_KILL). Same DummyDef
+// shape as the range dummies; positions come from the pure
+// SANDBOX_TARGETS list in constants.ts. Rendered ONLY while the
+// sandbox is active (dissolve with the pen on ready); their fighter
+// state is force-spawned below so targets exist before the first
+// target build even though the meshes mount after the gate.
+const SANDBOX_TARGET_DEFS: DummyDef[] = SANDBOX_TARGETS.map((t) => ({
+  key: t.key,
+  name: t.name,
+  color: t.color,
+  position: [t.x, TANK_GROUND_Y, t.z],
+}));
+const SANDBOX_TARGET_KEYS: ReadonlySet<string> = new Set(SANDBOX_TARGETS.map((t) => t.key));
+
 // Keys whose shells are simulated LOCALLY on this peer (BUG-32 guard):
 // the local player + local dummies. Any other shooter id is a remote
 // peer, whose shells damage the local fighter only via the claim.
-const LOCAL_FIGHTER_KEYS: ReadonlySet<string> = new Set(['local', ...DUMMIES.map((d) => d.key)]);
+const LOCAL_FIGHTER_KEYS: ReadonlySet<string> = new Set(['local', ...DUMMIES.map((d) => d.key), ...SANDBOX_TARGET_KEYS]);
 
 const _mp = new THREE.Vector3();
 const _md = new THREE.Vector3();
@@ -91,6 +107,10 @@ export function GameScene({ playerName }: GameSceneProps) {
       [localKey]: { key: localKey, name: playerName || 'Player', color: PLAYER_COLORS[0], hp: MAX_HP, alive: true, respawnAt: null },
     };
     for (const d of DUMMIES) init[d.key] = { key: d.key, name: d.name, color: d.color, hp: MAX_HP, alive: true, respawnAt: null };
+    // Pen targets are force-spawned too (alive at full HP from mount)
+    // so the shell sweep can never hit a not-yet-rendered target;
+    // their meshes only mount while the sandbox is active.
+    for (const d of SANDBOX_TARGET_DEFS) init[d.key] = { key: d.key, name: d.name, color: d.color, hp: MAX_HP, alive: true, respawnAt: null };
     return init;
   });
   const fightersRef = useRef(fighters);
@@ -715,7 +735,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       ref.rigidBody.setBodyType(0, true);
       ref.rigidBody.setGravityScale(1, true);
       const spawn: [number, number, number] =
-        key === localKey ? SPAWN_POSITION : (DUMMIES.find((d) => d.key === key)?.position ?? SPAWN_POSITION);
+        key === localKey ? SPAWN_POSITION : (DUMMIES.find((d) => d.key === key)?.position ?? SANDBOX_TARGET_DEFS.find((d) => d.key === key)?.position ?? SPAWN_POSITION);
       ref.rigidBody.setTranslation({ x: spawn[0], y: spawn[1], z: spawn[2] }, true);
       ref.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
       ref.rigidBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -755,7 +775,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   useEffect(() => {
     const id = window.setInterval(() => {
       const blips: RadarBlip[] = [];
-      for (const d of DUMMIES) {
+      for (const d of [...DUMMIES, ...SANDBOX_TARGET_DEFS]) {
         const ref = dummyRefs.current.get(d.key);
         const g = ref?.group;
         if (!g) continue;
@@ -914,7 +934,9 @@ export function GameScene({ playerName }: GameSceneProps) {
         killsRef.current[localKey] = (killsRef.current[localKey] ?? 0) + 1;
         pushFeed(`🎯 ${playerName} destroyed ${victim?.name ?? victimKey}`);
         // Sandbox economy: a dummy kill pays points (carry into arena).
-        setSandboxEco((e) => ({ ...e, points: e.points + SANDBOX_POINTS_PER_KILL }));
+        // Pen targets pay their own (lower) warm-up rate.
+        const pts = SANDBOX_TARGET_KEYS.has(victimKey) ? SANDBOX_POINTS_PER_TARGET_KILL : SANDBOX_POINTS_PER_KILL;
+        setSandboxEco((e) => ({ ...e, points: e.points + pts }));
       }
     },
     [playerName, pushFeed, showNotice],
@@ -963,7 +985,18 @@ export function GameScene({ playerName }: GameSceneProps) {
       return sandboxWallHpRef.current[wallId] !== before;
     };
     w.__tank2tankSandboxBuy = (track) => { buySandboxUpgrade(track); return true; };
-    return () => { delete w.__tank2tankSandbox; delete w.__tank2tankSandboxHit; delete w.__tank2tankSandboxBuy; };
+    // Sandbox targets probe (slice 3): live poses + fighter state of
+    // the in-pen targets so E2E can aim at the REAL position (same
+    // class as __tank2tankDummyPos). Null entries = mesh unmounted
+    // (sandbox dissolved) — honest pre-ready evidence.
+    const w2 = w as unknown as { __tank2tankSandboxTargets?: () => { key: string; name: string; x: number; z: number; hp: number; alive: boolean }[] };
+    w2.__tank2tankSandboxTargets = () => SANDBOX_TARGET_DEFS.map((d) => {
+      const g = dummyRefs.current.get(d.key)?.group;
+      const f = fightersRef.current[d.key];
+      if (g) { g.getWorldPosition(_dp); return { key: d.key, name: d.name, x: _dp.x, z: _dp.z, hp: f?.hp ?? 0, alive: f?.alive ?? false }; }
+      return { key: d.key, name: d.name, x: d.position[0], z: d.position[2], hp: f?.hp ?? 0, alive: f?.alive ?? false };
+    });
+    return () => { delete w.__tank2tankSandbox; delete w.__tank2tankSandboxHit; delete w.__tank2tankSandboxBuy; delete w2.__tank2tankSandboxTargets; };
   }, [handleSandboxHit, buySandboxUpgrade]);
 
   const targetsRef = useRef<Target[]>([]);
@@ -1008,7 +1041,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         return r.died;
       },
     });
-    const localAndDummies = [mk(localKey), ...DUMMIES.map((d) => mk(d.key))];
+    const localAndDummies = [mk(localKey), ...DUMMIES.map((d) => mk(d.key)), ...SANDBOX_TARGET_DEFS.map((d) => mk(d.key))];
     // remote tanks are targets too (victim-authoritative hit claims)
     const remoteTargets: Target[] = remoteWorld.list().map((t) => ({
       key: t.peerId,
@@ -1196,6 +1229,26 @@ export function GameScene({ playerName }: GameSceneProps) {
             ))}
             <MazeField tankRef={tankRef} onWallsChange={setWalls} />
             <SandboxPen wallHp={sandboxWallHp} dissolved={!sandboxActive} />
+            {/* Pen targets (slice 3): mounted only while the gate is
+                locked — they dissolve with the pen on ready/offline
+                (fighters stay in state/scoreboard, meshes unmount). */}
+            {sandboxActive && SANDBOX_TARGETS.map((t) => (
+              <Tank
+                key={t.key}
+                ref={(r) => {
+                  if (r) dummyRefs.current.set(t.key, r);
+                  else dummyRefs.current.delete(t.key);
+                }}
+                name={t.name}
+                color={t.color}
+                position={[t.x, TANK_GROUND_Y, t.z]}
+                groundPlaneRef={groundPlaneRef}
+                dummy
+                dead={!fighters[t.key]?.alive}
+                fighterHp={fighters[t.key]?.hp}
+                hpBarAlways
+              />
+            ))}
             <RemoteTanks world={remoteWorld} roster={remoteRoster} />
             <Shells
               shells={shells}

@@ -287,6 +287,7 @@ import {
   JOIN_DEADLINE_MS, JOIN_DIAGNOSTICS_REFRESH_MS, JOIN_STAGE_ORDER,
   sandboxWalls, sandboxCrackLevel, sandboxGunDamage, sandboxWallHitsToBreak,
   sandboxDamageWall, sandboxBuyUpgrade, SANDBOX_PEN_HALF, SANDBOX_WALL_HP,
+  SANDBOX_TARGETS, SANDBOX_POINTS_PER_TARGET_KILL, sandboxTargetInPen,
   SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_POINTS_PER_WALL_BREAK,
   SANDBOX_DAMAGE_UPGRADE_COST, SANDBOX_HEAVY_UPGRADE_COST, SANDBOX_WALL_DAMAGE_PER_HIT,
 } from './constants';
@@ -4385,6 +4386,26 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
       .toEqual({ points: 0, damageLevel: 0, heavyLevel: 1 });
     expect(sandboxBuyUpgrade({ points: NaN, damageLevel: NaN, heavyLevel: NaN }, 'heavy'))
       .toEqual({ points: 0, damageLevel: 0, heavyLevel: 0 });
+  });
+  it('sandbox pen targets: inside the ring, off the breakout lane, wired into GameScene', () => {
+    expect(SANDBOX_TARGETS.map((t) => t.key)).toEqual(['sandbox-target-a', 'sandbox-target-b']);
+    expect(SANDBOX_POINTS_PER_TARGET_KILL).toBe(75);
+    for (const t of SANDBOX_TARGETS) {
+      expect(sandboxTargetInPen(t.x, t.z), `${t.key} must sit legally in-pen`).toBe(true);
+      expect(Math.abs(t.z)).toBeGreaterThanOrEqual(2); // breakout lane clear
+    }
+    // predicate edges: outside the ring, on spawn, on the lane, poison
+    expect(sandboxTargetInPen(SANDBOX_PEN_HALF, 5)).toBe(false);
+    expect(sandboxTargetInPen(0, 0)).toBe(false);
+    expect(sandboxTargetInPen(5, 0)).toBe(false);
+    expect(sandboxTargetInPen(NaN, 5)).toBe(false);
+    expect(sandboxTargetInPen(5, Infinity)).toBe(false);
+    expect(sandboxTargetInPen(5.5, -5.5)).toBe(true);
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('SANDBOX_TARGETS.map');
+    expect(gs).toContain('sandboxActive && SANDBOX_TARGETS');
+    expect(gs).toContain('SANDBOX_POINTS_PER_TARGET_KILL');
+    expect(gs).toContain('__tank2tankSandboxTargets');
   });
   it('GameScene wires the gate: overlay mount, holdControls, fire/publish locks, retry epoch', () => {
     const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');

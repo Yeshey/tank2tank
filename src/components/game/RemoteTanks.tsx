@@ -5,7 +5,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import type { RemoteWorld } from '../../lib/remoteWorld';
 import { angleDelta } from '../../lib/protocol';
-import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, WHEEL_SPIN_PER_SPEED, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, type SpringState } from '../../constants';
+import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, type SpringState } from '../../constants';
 import { setRemoteShadowActive } from '../../helpers/shadowActivity';
 
 export interface RemoteRosterEntry {
@@ -54,7 +54,12 @@ interface RemoteVisual {
   // Reused scratch for the in-place juice step (#29953676).
   acc: { fwdAcc: number; latAcc: number };
   tgt: { pitch: number; roll: number; bob: number };
-  wheelAngle: number;
+  /** Differential track angles (#29953712): signed forward speed ±
+   *  yaw-rate×half-track per side, mirroring Tank.tsx. */
+  wheelAngleLeft: number;
+  wheelAngleRight: number;
+  trk: { left: number; right: number };
+  prevHullYaw: number | null;
   lastRecoilAt: number | null;
 }
 
@@ -83,7 +88,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
   }, [rosterIds]);
 
   const setVisual = (peerId: string, patch: Partial<RemoteVisual>) => {
-    const cur = visuals.current.get(peerId) ?? { group: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, wheelAngle: 0, lastRecoilAt: null };
+    const cur = visuals.current.get(peerId) ?? { group: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, wheelAngleLeft: 0, wheelAngleRight: 0, trk: { left: 0, right: 0 }, prevHullYaw: null, lastRecoilAt: null };
     visuals.current.set(peerId, { ...cur, ...patch });
   };
 
@@ -159,10 +164,22 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
       v.prevVx = vx; v.prevVz = vz;
       springStepInto(v.recoilState, v.recoilState, 0, dt, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
       if (!anyActive && (Math.abs(v.pitch.x) > SHADOW_JUICE_AMP || Math.abs(v.roll.x) > SHADOW_JUICE_AMP || Math.abs(v.bob.x) > SHADOW_JUICE_AMP || Math.abs(v.recoilState.x) > SHADOW_JUICE_AMP)) anyActive = true;
-      v.wheelAngle += speed * WHEEL_SPIN_PER_SPEED * dt;
+      // Differential track spin (#29953712): signed forward speed along
+      // the interpolated hull heading ± wrap-aware yaw-rate×half-track.
+      // v.prevHullYaw seeds null (first sighting) — delta reads 0 there.
+      const fwdSpeed = vx * Math.sin(pose.hullYaw) + vz * Math.cos(pose.hullYaw);
+      const yawRate = v.prevHullYaw !== null && dt > 0 ? angleDelta(v.prevHullYaw, pose.hullYaw) / dt : 0;
+      v.prevHullYaw = pose.hullYaw;
+      wheelTrackSpeeds(v.trk, pose.alive ? fwdSpeed : 0, pose.alive ? yawRate : 0, WHEEL_TRACK_HALF_WIDTH);
+      v.wheelAngleLeft = wheelTrackAngleStep(v.wheelAngleLeft, v.trk.left, dt);
+      v.wheelAngleRight = wheelTrackAngleStep(v.wheelAngleRight, v.trk.right, dt);
       if (v.juiceGroup) { v.juiceGroup.rotation.set(v.pitch.x, 0, v.roll.x); v.juiceGroup.position.set(0, v.bob.x, 0); }
       if (v.barrel) v.barrel.rotation.set(v.recoilState.x, 0, 0);
-      for (const w of v.wheelRefs) if (w) w.rotation.x = -v.wheelAngle;
+      for (let wi = 0; wi < v.wheelRefs.length; wi++) {
+        const w = v.wheelRefs[wi];
+        if (!w) continue;
+        w.rotation.x = -(wi < WHEEL_ZS.length ? v.wheelAngleLeft : v.wheelAngleRight);
+      }
       // Stamp alive flips (first sighting seeds the state without a
       // flip), then ease the group scale to/from 0 — hidden only at 0.
       if (v.alive !== pose.alive) {

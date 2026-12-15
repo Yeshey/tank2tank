@@ -656,6 +656,49 @@ export const SPRING_ACCEL_CLAMP_UPS2 = 40;
  *  (#29953673 Lane 1). */
 export const WHEEL_SPIN_PER_SPEED = 1 / WHEEL_RADIUS;
 
+/** Differential track spin (#29953712 Lane 1, TOP MISSION C tail): both
+ *  tracks used to spin by UNSIGNED scalar speed, so reversing spun the
+ *  wheels FORWARD and a pivot turn (tracks counter-rotating — the most
+ *  tank-like motion there is) read as both sides rolling the same way.
+ *  `wheelTrackAngles` integrates the SIGNED forward speed (velocity along
+ *  the hull heading) plus the yaw-rate × half-track term per side:
+ *  straight = equal angles, reverse = negative, pivot = equal-magnitude
+ *  opposite signs. Yaw-rate sign convention is the wire/hullYaw one
+ *  (forward=(sinφ,cosφ), φ increasing turns... see the mirror test): the
+ *  helper takes the caller's signed yawRate and maps it onto the outer
+ *  spin-group rotation.x sign the TankModel bolt orbit uses. Half-track
+ *  derives from the wheel-centre line so it cannot drift from the model:
+ *  WHEEL_X_OFFSET + TREAD_THICKNESS − TREAD_CENTER_INSET. Visual only. */
+export const WHEEL_TRACK_HALF_WIDTH = WHEEL_X_OFFSET + TREAD_THICKNESS - TREAD_CENTER_INSET;
+
+/** Signed per-track ground speed (u/s) from forward speed + yaw rate:
+ *  left = fwd − yawRate·halfTrack, right = fwd + yawRate·halfTrack, in the
+ *  hullYaw convention (φ↑ turns the heading (sinφ,cosφ) toward +x/
+ *  screen-right at φ=0 — the RIGHT track runs faster, so the right term
+ *  takes the + sign). Invalid inputs read 0. Pure; unit-tested. */
+export function wheelTrackSpeeds(
+  out: { left: number; right: number },
+  forwardSpeed: number,
+  yawRate: number,
+  halfTrack: number = WHEEL_TRACK_HALF_WIDTH,
+): { left: number; right: number } {
+  const f = Number.isFinite(forwardSpeed) ? forwardSpeed : 0;
+  const y = Number.isFinite(yawRate) ? yawRate : 0;
+  const h = Number.isFinite(halfTrack) && halfTrack >= 0 ? halfTrack : 0;
+  out.left = f - y * h;
+  out.right = f + y * h;
+  return out;
+}
+
+/** One differential angle integration step (rad): angle += speed·dt /
+ *  WHEEL_RADIUS. Invalid speed/dt reads the current angle unchanged
+ *  (never NaN-poisons the spin groups). Pure; unit-tested. */
+export function wheelTrackAngleStep(angle: number, trackSpeed: number, deltaSeconds: number): number {
+  const a = Number.isFinite(angle) ? angle : 0;
+  if (!Number.isFinite(trackSpeed) || !Number.isFinite(deltaSeconds) || deltaSeconds <= 0) return a;
+  return a + trackSpeed * WHEEL_SPIN_PER_SPEED * deltaSeconds;
+}
+
 export interface SpringState { x: number; v: number }
 
 /** One semi-implicit-Euler step of an under-damped 1-DOF spring toward

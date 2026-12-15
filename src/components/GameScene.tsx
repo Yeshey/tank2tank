@@ -502,6 +502,10 @@ export function GameScene({ playerName }: GameSceneProps) {
           : { x: 0, y: 0, z: 0, w: 1 },
         true,
       );
+      // #29953715 (BUG-QAAB-1): Tank bodies are canSleep={false} now, so
+      // the mesh-sync never skips a sleeping body — wake anyway so a
+      // hypothetical sleeper still syncs the respawn transform.
+      ref.rigidBody.wakeUp();
     }
     setFighters((prev) => (prev[key] ? { ...prev, [key]: { ...prev[key], hp: MAX_HP, alive: true, respawnAt: null } } : prev));
   }, []);

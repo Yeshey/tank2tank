@@ -3884,3 +3884,23 @@ describe('E2E shader-error gate un-masked (#29953684 Lane 1, QA BUG-37 tail)', (
     expect(read('tests/fps-probe.spec.ts')).toContain("page.on('console'");
   });
 });
+
+describe('respawn heading cannot be eaten by a sleeping body (#29953715 Lane 1, BUG-QAAB-1)', () => {
+  // @react-three/rapier mesh-sync skips sleeping bodies entirely, so a
+  // tank parked during the death window kept its stale visual yaw after
+  // respawn teleport+rotation (body readback correct, render wrong) —
+  // the QA batch signature. Tanks must never sleep; respawn writes wake.
+  it('Tank RigidBody is canSleep={false} (mesh-sync never skips it)', () => {
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    expect(tank).toContain('canSleep={false}');
+  });
+  it('both respawn legs wakeUp() after their heading writes', () => {
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(tank).toContain('rb.wakeUp()');
+    expect(gs).toContain('ref.rigidBody.wakeUp()');
+    // The salvaged probe's ad-hoc window writes are gone (no debug litter
+    // in the 60Hz useFrame path).
+    expect(tank).not.toContain('__t2tUnpark');
+  });
+});

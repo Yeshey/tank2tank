@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -1506,6 +1506,35 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     expect(src).toMatch(/withNodeStartDeadline\(\(\) => createLibp2p\(\{/);
     expect(src).not.toContain('node = await createLibp2p(');
     expect(src).toContain('libp2p node start timed out after');
+  });
+
+  // #29953745 (stop-during-create leg): stop() only tore down `node`
+  // when assigned — an unmount during the 0.1–3s create resolved
+  // stop() with node===null, then the create landed, got assigned,
+  // and start() wired listeners/pubsub/retryTimer on a zombie nobody
+  // stops (ghost peer + uncleared interval per remount, #29953684
+  // class one frame earlier). The slot claim makes whoever runs
+  // first win: stop claims 'stopped' synchronously; a later create
+  // settle is surplus (bounded-stopped + thrown by the caller).
+  it('allocateNodeStartSlot + stop claims synchronously so a late create can never wire a ghost (#29953745)', async () => {
+    const slot: { current: { stop(): Promise<void> } | 'stopped' | null } = { current: null };
+    const fake = { stop: async () => undefined };
+    expect(allocateNodeStartSlot(slot, fake)).toBe(fake);
+    expect(allocateNodeStartSlot(slot, fake)).toBeNull(); // second claim loses
+    const slot2: { current: { stop(): Promise<void> } | 'stopped' | null } = { current: null };
+    expect(allocateNodeStartSlot(slot2, 'stopped')).toBe('stopped');
+    expect(allocateNodeStartSlot(slot2, fake)).toBeNull(); // create after stop loses
+    // Both create sites claim-or-discard; no bare assignment remains.
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src.match(/allocateNodeStartSlot<Libp2p \| 'stopped'>\(nodeStartSlot, /g)?.length).toBe(3); // 2 start sites + stop
+    expect(src).toContain("allocateNodeStartSlot<Libp2p | 'stopped'>(nodeStartSlot, 'stopped')");
+    expect(src).toContain('netClient start superseded (stop() ran during node creation)');
+    expect(src).not.toContain('node = await withNodeStartDeadline(');
+    // stop() claims BEFORE its first await (sync slot win): the claim
+    // sits immediately after `stopped = true;` in stop().
+    const stopAt = src.indexOf('async stop()');
+    const body = src.slice(stopAt);
+    expect(body.indexOf("allocateNodeStartSlot<Libp2p | 'stopped'>(nodeStartSlot, 'stopped')")).toBeLessThan(body.indexOf('await withHeliaStopDeadline'));
   });
 });
 

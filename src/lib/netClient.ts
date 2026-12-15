@@ -1234,6 +1234,35 @@ export async function withDeferredListenDeadline<T>(
  * finishes instead of being aborted mid-flight by the inner 6s
  * signal. Pure constant + unit-tested; config wiring in start().
  */
+/** Lane-0 #29953745 (Safari-chain teardown completion): node-start
+ *  slot claim. `createLibp2p` takes 0.1–3s under load (45s deadline
+ *  #29953729) and `stop()` only tears down `node` when the variable
+ *  is already assigned — an unmount/stop DURING that window (React
+ *  StrictMode remount, route change, flaky-mobile tab discard on
+ *  exactly the WT-less Safari surface) resolved stop() with
+ *  `node === null`, then the create landed, `node = …` assigned,
+ *  and start() proceeded to wire listeners/pubsub/retryTimer on a
+ *  node nobody will ever stop: a ghost peer advertising listens
+ *  behind every remount, its retry interval never cleared (the
+ *  timer is assigned AFTER stop already ran) — the #29953684
+ *  ghost-peer class recreating itself one frame earlier, upstream
+ *  of every bounded stop (#29953727/#29953728/#29953742/#29953743
+ *  all presuppose `node` is assigned). Fix: a single synchronously-
+ *  claimed slot. start() claims it with the created node the moment
+ *  create settles; stop() claims it with 'stopped' SYNCHRONOUSLY
+ *  (before its first await, so no create-settle microtask can
+ *  interleave). Whoever claims first wins: a create that settles
+ *  after stop claimed the slot is a surplus node — the caller
+ *  bounded-stops it via withNodeStopDeadline and throws instead
+ *  of wiring a zombie; a stop() after the claim sees `node` and
+ *  tears it down through the existing bounded path. Returns the
+ *  claimed value, or null when the slot was already taken. */
+export function allocateNodeStartSlot<T>(slot: { current: T | null }, value: T): T | null {
+  if (slot.current !== null) return null;
+  slot.current = value;
+  return value;
+}
+
 export const ADDRESS_DIAL_TIMEOUT_MS = 30_000;
 export function nextBootstrapDialTargets(list: readonly string[], inFlight: Set<string>): string[] {
   const targets: string[] = [];
@@ -2009,6 +2038,10 @@ export function createNetClient(
   let bootstrapList = usableBootstrap(rawBootstrap, pageProtocol, browserCaps);
 
   let node: Libp2p | null = null;
+  // #29953745: stop-during-create slot (see allocateNodeStartSlot) —
+  // claimed by start() with the created node, or synchronously by
+  // stop() so a late-landing create is discarded, never a ghost.
+  const nodeStartSlot: { current: Libp2p | 'stopped' | null } = { current: null };
   const ipfsHandleRef: { current: IpfsSeedHandle | null } = { current: null };
   const ipfsStats: IpfsSeedStats = emptyIpfsStats();
   let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [], topicPeers: 0, ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 };
@@ -2501,7 +2534,16 @@ export function createNetClient(
       installAbortSignalTimeoutShim();
       let dialOnlyStart = false;
       try {
-        node = await withNodeStartDeadline(() => createLibp2p(libp2pOptions));
+        const created = await withNodeStartDeadline(() => createLibp2p(libp2pOptions));
+        // #29953745: claim-or-discard — if stop() ran while create was
+        // in flight it claimed the slot synchronously, and this node
+        // must be bounded-stopped + thrown instead of wired as a ghost.
+        const claimed = allocateNodeStartSlot<Libp2p | 'stopped'>(nodeStartSlot, created);
+        if (claimed === null) {
+          void withNodeStopDeadline(() => Promise.resolve(created.stop()));
+          throw new Error('netClient start superseded (stop() ran during node creation) — created node discarded, not wired');
+        }
+        node = created;
       } catch (e) {
         if (stopped || !isUnsupportedListenError(e)) throw e;
         dialOnlyStart = true;
@@ -2510,11 +2552,20 @@ export function createNetClient(
         // dialOnlyListenAddrs — RTC-absent browsers retry with ZERO
         // listens (legal dial-only under NO_FATAL) instead of a
         // stillborn `/webrtc` listen that can never succeed there.
-        node = await withNodeStartDeadline(() => createLibp2p({
+        const retryCreated = await withNodeStartDeadline(() => createLibp2p({
           ...libp2pOptions,
           addresses: { listen: dialOnlyListenAddrs(browserCaps) },
           transportManager: { faultTolerance: FaultTolerance.NO_FATAL },
         }));
+        // #29953745: same claim-or-discard on the dial-only retry — a
+        // stop() during EITHER create wins the slot and the late node
+        // is bounded-stopped, never wired.
+        const retryClaimed = allocateNodeStartSlot<Libp2p | 'stopped'>(nodeStartSlot, retryCreated);
+        if (retryClaimed === null) {
+          void withNodeStopDeadline(() => Promise.resolve(retryCreated.stop()));
+          throw new Error('netClient start superseded (stop() ran during node creation) — created node discarded, not wired');
+        }
+        node = retryCreated;
       }
       // BUG-35 probe (#29953674): resolved listen set at node start —
       // dialOnly=yes (specific circuits dropped by the rebuild, so no
@@ -2842,6 +2893,11 @@ export function createNetClient(
 
     async stop() {
       stopped = true;
+      // #29953745: claim the start slot SYNCHRONOUSLY (before any
+      // await) so a createLibp2p still in flight cannot assign/wire
+      // `node` after this teardown ran — its settle path sees the
+      // taken slot, bounded-stops the surplus node, and throws.
+      allocateNodeStartSlot<Libp2p | 'stopped'>(nodeStartSlot, 'stopped');
       bootstrapDialInFlight.clear();
       if (retryTimer) {
         clearInterval(retryTimer);

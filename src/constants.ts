@@ -59,7 +59,7 @@ export const BODY_WIDTH = 1.62;
  *  0.05u, disc 0.46 vs pod height 0.62 = 74%) on a lengthened pod
  *  (TREAD_LENGTH 2.2->2.6, family rim 1.25 < 1.3 half-run). Visual
  *  only — collider keeps BODY_DEPTH, spin derives from radius. */
-export const WHEEL_PITCH = 0.56; // #29953736: 0.51->0.56 — middle-disc gap pitch-r*2 0.11->0.16u so the three middles separate inside the loop at overview zoom (corner discs at ±2*pitch now clear the middles by 0.24u); loop lengthens 2.56->2.76u (TREAD_LENGTH derives). Visual only.
+export const WHEEL_PITCH = 0.6; // #29953738: 0.56->0.60 — bigger corner discs/longer loop per the ref crop (corner wheels read taller). // #29953736: 0.51->0.56 — middle-disc gap pitch-r*2 0.11->0.16u so the three middles separate inside the loop at overview zoom (corner discs at ±2*pitch now clear the middles by 0.24u); loop lengthens 2.56->2.76u (TREAD_LENGTH derives). Visual only.
 export const BODY_HEIGHT = 0.68; // chunkier hull (#29953680 reference remodel; collider half-height derives)
 export const BODY_DEPTH = 2.05;
 export const BODY_EDGE_RADIUS = 0.27; // chunky toy fillet (reference hull, #29953680)
@@ -75,7 +75,7 @@ export const BODY_SMOOTHNESS = 4;
  *  — the wash is white specular/env light (metalness + hot ambient),
  *  so hex deepens to #0d5cb8 AND hull/turret metalness goes to 0 with
  *  roughness up (matte toy paint); the rig softens to match. */
-export const TANK_HULL_COLOR = '#0e62c4'; // #29953713 Lane 1 census @HEAD 1f232db: ref (64,134,200) vs ours (60,115,196) — green-step to #0a4f96. #29953737 Lane 1 QA @bca4052 residual: spawn frame still read 'navy slab, thin stick barrel' vs the reference saturated medium-blue tank — albedo raised again to the measured ref saturation (#0e62c4: R14 G98 B196; under the <1.0 studio rig this lands mid-blue, not navy) and kept single-sourced (PLAYER_COLORS[0]/MINIMAP_PLAYER_DOT_COLOR derive this literal). Was #0a4f96.
+export const TANK_HULL_COLOR = '#0e62c4'; // #29953713 Lane 1 census @HEAD 1f232db: ref (64,134,200) vs ours (60,115,196) — green-step to #0a4f96. #29953737 Lane 1 QA @bca4052 residual: spawn frame still read 'navy slab, thin stick barrel' vs the reference saturated medium-blue tank — albedo raised again to the measured ref saturation (#0e62c4: R14 G98 B196; under the <1.0 studio rig this lands mid-blue, not navy) and kept single-sourced (PLAYER_COLORS[0]/MINIMAP_PLAYER_DOT_COLOR derive this literal). Was #0a4f96. #29953738 Lane 1: albedo KEPT — the navy read is the flank (unlit side faces the camera at spawn: sun opposite) starved of fill, fixed below via HEMISPHERE/HULL_ENVMAP, not another hex step (the #29953737 hex step alone did not move the spawn frame).
 
 export const TURRET_RADIUS = 0.5;
 export const TURRET_HEIGHT = 0.55;
@@ -131,8 +131,8 @@ export const MUZZLE_RIM_SEGMENTS = 16;
  *  ours read as a long thin stick at overview zoom. Radius 0.16->0.19,
  *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
  *  muzzle world pos moves with the mesh, shell spawn math is separate. */
-export const BARREL_RADIUS = 0.23; // #29953737 QA @bca4052: barrel read as a thin stick at spawn zoom — thickened 0.19->0.23 (L/r 4.4 stub read kept via the 0.25-0.32x-dome pin band updated below; muzzle/rim/mantlet factors derive). Visual only, muzzle-world math untouched. // #29953702 Lane 1 TOP MISSION A.1 re-measure (eye-balled same-pose ref crop /tmp/ref-same.png vs juice-idle): ref cannon is a SHORT THICK stub (dia ~0.29x dome diam, exposed run ~0.45x dome diam past the face) — #29953700's r0.13/L1.15 'long thin tube' rendered as a skinny stick in the juice crop. r0.19+L0.82 (L/r 4.3) restores the stub; BARREL_Z_OFFSET derives. Visual only.
-export const BARREL_LENGTH = 1.02; // #29953708 Lane 1 same-pose run-length correction: per-row blue runs on the ref-pose pair (ref barrel runs diagonally screen-left from the dome face at y~590-600 to the tip near (918,600), ~0.8u screen-projected past the face; ours stayed a short horizontal stub behind the mantlet at y~390-400) — r0.19 shaft kept, length 0.82->1.02 (L/r 5.4) puts tip ~0.78u past the dome face = 0.60x dome diam. BARREL_Z_OFFSET derives; collider/shell-spawn untouched.
+export const BARREL_RADIUS = 0.26; // #29953738 Lane 1 QA @bca4052 BUG-QA-BCA-2 follow-up (spawn crop measured vs arena-view.jpg): ref shaft ~0.36x cupola width (~25px solid blue at 2x crop) vs ours ~7px navy stick — 0.23->0.26 (dia 0.40x dome diam) + length cut below. Visual only, muzzle-world math untouched. // #29953737 thickened 0.19->0.23. // #29953737 QA @bca4052: barrel read as a thin stick at spawn zoom — thickened 0.19->0.23 (L/r 4.4 stub read kept via the 0.25-0.32x-dome pin band updated below; muzzle/rim/mantlet factors derive). Visual only, muzzle-world math untouched. // #29953702 Lane 1 TOP MISSION A.1 re-measure (eye-balled same-pose ref crop /tmp/ref-same.png vs juice-idle): ref cannon is a SHORT THICK stub (dia ~0.29x dome diam, exposed run ~0.45x dome diam past the face) — #29953700's r0.13/L1.15 'long thin tube' rendered as a skinny stick in the juice crop. r0.19+L0.82 (L/r 4.3) restores the stub; BARREL_Z_OFFSET derives. Visual only.
+export const BARREL_LENGTH = 0.8; // #29953738: 1.02->0.80 (L/r 3.1 chunky stub; barrel tip lands ~hull-front so it never pokes past the nose) — the long thin stick was the QA 'thin stick barrel' read. BARREL_Z_OFFSET derives. Was 0.88 interim, then 1.02 (#29953708). // #29953708 Lane 1 same-pose run-length correction: per-row blue runs on the ref-pose pair (ref barrel runs diagonally screen-left from the dome face at y~590-600 to the tip near (918,600), ~0.8u screen-projected past the face; ours stayed a short horizontal stub behind the mantlet at y~390-400) — r0.19 shaft kept, length 0.82->1.02 (L/r 5.4) puts tip ~0.78u past the dome face = 0.60x dome diam. BARREL_Z_OFFSET derives; collider/shell-spawn untouched.
 export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box (rear at turret-face -TURRET_RADIUS+embed; with L=0.82 the rear stays inside the 1.1-deep slab)
 /** Barrel mantlet collar (#29953699 Lane 1, TOP MISSION A.1 measured):
  *  the ref tank's cannon exits a blue raised collar on the cupola face;
@@ -141,7 +141,7 @@ export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the tu
  *  barrel — radius > barrel so it reads as a collar ring, length spans
  *  the dome-face exit. Visual only; no shadow cast (sub-mm root detail,
  *  same policy as wheels). */
-export const MANTLET_RADIUS = 0.31; // #29953737 scaled with the thickened barrel (1.35x r0.23; was 0.26 for r0.19) // #29953702: scaled with stub barrel (1.37x r0.19); was 0.19 for the r0.13 tube, would be swallowed by it
+export const MANTLET_RADIUS = 0.34; // #29953738 scaled with the stub barrel (1.31x r0.26); was 0.31 (#29953737, 1.35x r0.23) // #29953702: scaled with stub barrel (1.37x r0.19); was 0.19 for the r0.13 tube, would be swallowed by it
 // Barrel-axis/dome-sphere intersection (#29953700): collar centre sits
 // ON the dome face where the barrel axis (y=BARREL_Y_OFFSET, x=0,
 // inner-squash frame) exits the squashed dome ellipsoid
@@ -177,7 +177,7 @@ export const WHEEL_RADIUS = 0.2; // middle road wheels inside the loop (#2995372
 // the face further proud of the charcoal pod to read at spawn zoom.
 // Geometry is pooled by full params, so the thicker disc is one new
 // process-lifetime entry per param set, zero per-frame allocation.
-export const WHEEL_THICKNESS = 0.52; // #29953736: 0.26->0.52 — disc face now stands 0.13u PROUD of the track-band face (band 0.48 thick centred on the wheel centreline: face at centre+0.24; disc face at centre+0.26). At 0.26 the disc face sat 0.11u BEHIND the band face, so the pale discs rendered as flat decals sunk in the charcoal loop and the taller corner wheels never read. Visual only (spin derives from radius, collider untouched).
+export const WHEEL_THICKNESS = 0.56; // #29953738: 0.52->0.56 — disc face 0.02->0.04u proud of the band face so pale discs read at spawn zoom (QA BUG-QA-BCA-2: wheels illegible inside the loop). // #29953736: 0.26->0.52 — disc face now stands 0.13u PROUD of the track-band face (band 0.48 thick centred on the wheel centreline: face at centre+0.24; disc face at centre+0.26). At 0.26 the disc face sat 0.11u BEHIND the band face, so the pale discs rendered as flat decals sunk in the charcoal loop and the taller corner wheels never read. Visual only (spin derives from radius, collider untouched).
 // 5 wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
 // (the old unused spacing export was deleted — the array is the
 // geometry source TankModel consumes, #29953622 Lane 1).
@@ -462,7 +462,7 @@ export const HULL_ROUGHNESS = 0.6;
  *  #29953688 measured lit-face median RGB ours (105,166,231) vs reference (63,135,205)
  *  at headline proportions — red channel ~1.7x = white env wash, not hex. 0.12 keeps a
  *  hint of studio sheen while the saturated #0d5cb8 read survives the sun. */
-export const HULL_ENVMAP_INTENSITY = 0.12;
+export const HULL_ENVMAP_INTENSITY = 0.22; // #29953738: 0.12->0.22 — restores flank fill (the camera-facing hull sides are unlit at spawn and read navy); matte hull keeps saturation, tops stay <250 verified in the spawn shot. Was 0.12 (wash guard #29953688, overcorrected for flanks).
 export const TREAD_METALNESS = 0.1;
 export const TREAD_ROUGHNESS = 0.9;
 export const TREAD_EDGE_RADIUS = 0.16;
@@ -477,7 +477,7 @@ export const TURRET_EDGE_RADIUS = 0.2; // slab radius under the dome (#29953692;
 export const TURRET_SMOOTHNESS = 4;
 export const TURRET_METALNESS = 0; // matte toy paint (#29953680)
 export const TURRET_ROUGHNESS = 0.6;
-export const TURRET_ENVMAP_INTENSITY = 0.12; // dome catches most env (#29953682/#29953688)
+export const TURRET_ENVMAP_INTENSITY = 0.22; // #29953738: 0.12->0.22 with the hull (dome flank read navy like the hull). Was 0.12.
 export const BARREL_END_RADIUS_FACTOR = 1.0; // parallel tube (#29953692; was 1.25 flared cone)
 export const BARREL_SEGMENTS = 16;
 export const BARREL_METALNESS = 0; // matte toy paint like the hull (#29953701: was 0.3 charcoal sheen — the blue cannon must read as painted metal, not dark steel)
@@ -526,7 +526,7 @@ export const TURRET_HATCH_X_OFFSET = -0.18;
 export const TURRET_HATCH_Z_OFFSET = 0.15;
 export const TURRET_HATCH_Y_OFFSET = TURRET_DOME_Y_OFFSET + TURRET_DOME_SQUASH * Math.sqrt(Math.max(0, (TURRET_RADIUS * TURRET_DOME_FACTOR) ** 2 - TURRET_HATCH_X_OFFSET ** 2 - TURRET_HATCH_Z_OFFSET ** 2)) - 0.015;
 export const TURRET_DOME_THETA_FACTOR = 0.55; // sphere thetaLength x PI — just past the equator so the rim tucks into the turret box (#29953680)
-export const TURRET_WIDTH_FACTOR = 1.9; // base slab under the wider cupola (#29953699; was 1.7 — half-width 0.475 still < domeR 0.65, slab peeks under the dome like the reference's flat base ring)
+export const TURRET_WIDTH_FACTOR = 2.0; // #29953738: 1.9->2.0 — slab half-width 0.50 wider base ring under the dome like the ref cupola base (span 1.0u < hull 1.62u, half 0.50 still < domeR 0.65). Was 1.9 (#29953699).
 /** Dome-led turret box (#29953692): the reference turret is a smooth
  *  blue cupola with a flat-ish base slab peeking below it — ours read
  *  as a rounded rectangular BOX with a small egg on top (crops). Shrink
@@ -1357,9 +1357,9 @@ export function decideTurretAim(args: {
 // albedo/geometry steps never moved it. Same distance + FOV + azimuth
 // (tank fraction/span unchanged); only the ray tilts down to the
 // reference elevation so upright slab faces and round wheels read.
-export const CAMERA_X_OFFSET = 26;
-export const CAMERA_Y_OFFSET = 22;
-export const CAMERA_Z_OFFSET = 26; // #29953735: 19/16/19 -> 26/22/26 along the same 45°/31° ray (~1.37x distance) so the gap16 plaza reads ~6 slabs in frame like the reference; tank fraction ~0.11
+export const CAMERA_X_OFFSET = 23; // #29953738: 26->23 along-ray (~0.88x distance) so the tank silhouette (loop/wheels/barrel) legibly fills more of the spawn frame (QA BUG-QA-BCA-2) while keeping the open-plaza read (~5-6 slabs). Y/Z scale with it below.
+export const CAMERA_Y_OFFSET = 19.5; // #29953738: 22->19.5 along the same 45°/31° ray (0.88x)
+export const CAMERA_Z_OFFSET = 23; // #29953738: 26->23 (see CAMERA_X_OFFSET). Was (26,22,26) #29953735 along-ray pullback; tank fraction ~0.11->~0.13 (still in the 8-10% shipped band's upper edge, maze corridors visible on all sides verified in the spawn shot)
 /** Design viewport aspect (16:9) the landscape framing was tuned at.
  *  Single source (#29953624 Lane 1): `cameraViewHalfExtents`' default
  *  argument and `sunShadowHalfExtentForAspect`'s invalid-aspect
@@ -1627,7 +1627,7 @@ export const AMBIENT_LIGHT_INTENSITY = 0.12; // flat floor only (#29953696: hemi
  *  SceneSetup wires `<hemisphereLight args={[SKY, GROUND, INTENSITY]} />`. */
 export const HEMISPHERE_SKY_COLOR = '#ffffff';
 export const HEMISPHERE_GROUND_COLOR = '#dfe6ee';
-export const HEMISPHERE_LIGHT_INTENSITY = 0.22;
+export const HEMISPHERE_LIGHT_INTENSITY = 0.3; // #29953738: 0.22->0.30 — lifts the unlit camera-facing flanks off navy toward the ref saturated-blue flank (total fill 0.42 still sun-modelled; tops verified <250 in spawn shot). Was 0.22 (#29953696).
 /** Sun shadow-map resolution. #29953719 Lane 1 (TOP MISSION B re-measure
  *  at HEAD b5b6983, hyrulecastle RTX 2060): quiet-slot fps-probe idle +
  *  driving now sit at median 16.7ms / p95 16.8ms desktop AND mobile —

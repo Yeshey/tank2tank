@@ -106,6 +106,18 @@ export function realE2eErrors(errors: readonly string[], extraFilters: readonly 
  *    polling: evidence absence is never a pass.
  *  Pure (log lines in, verdict out) + unit-pinned; the spec feeds
  *  it the trace arrays it already harvests. */
+/** GAP-1/#29953689: exact-token direct-webrtc check on a p2p-status
+ *  transports field (`webtransport,webrtc-direct,…`). A substring
+ *  `includes('webrtc')` would match the `webrtc-direct` token — a
+ *  browser<->Kubo conn, NOT a browser<->browser DCUtR upgrade —
+ *  silently passing the GAP-1 assertion on a relay-only mesh.
+ *  Tokens are comma-separated (`transportLabel` emits exact labels);
+ *  only the exact `webrtc` token counts. Pure (string in, boolean
+ *  out) + unit-pinned; both net specs consume it. */
+export function hasDirectWebrtcTransport(transportsField: string): boolean {
+  return transportsField.split(',').map((s) => s.trim()).includes('webrtc');
+}
+
 export type Gap1Verdict = 'upgraded' | 'host-no-hop' | 'keep-polling' | 'hop-yes-no-upgrade';
 export function gap1Verdict(lines: readonly string[], upgraded: boolean): Gap1Verdict {
   if (upgraded) return 'upgraded';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, normalizeKuboGateway } from './bitswapProbe';
+import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, hasDirectWebrtcTransport, normalizeKuboGateway } from './bitswapProbe';
 
 describe('bitswapAbortStalled (BUG-2 fail-fast classifier)', () => {
   it('fires only past the window with zero aborts', () => {
@@ -131,6 +131,29 @@ describe('gap1Verdict (GAP-1 host-state classifier, #29953688)', () => {
     expect(gap1Verdict(['[netClient] start listens=2 dialOnly=no'], false)).toBe('keep-polling');
     expect(gap1Verdict(['specific circuit listens deferred until relay identify: unknown'], false)).toBe('keep-polling');
     expect(gap1Verdict(['specific circuit listens deferred until relay identify: nope'], false)).toBe('keep-polling');
+  });
+  // #29953689: the GAP-1 `upgraded` input must be an exact-token
+  // check — a substring `includes('webrtc')` matches the
+  // `webrtc-direct` token (browser<->Kubo), which would pass GAP-1
+  // on a relay-only mesh that never upgraded.
+  it('hasDirectWebrtcTransport: exact `webrtc` token only — webrtc-direct never counts (#29953689)', () => {
+    expect(hasDirectWebrtcTransport('webrtc')).toBe(true);
+    expect(hasDirectWebrtcTransport('webtransport,webrtc')).toBe(true);
+    expect(hasDirectWebrtcTransport('circuit-relay, webrtc')).toBe(true); // trimmed
+    expect(hasDirectWebrtcTransport('webrtc-direct')).toBe(false);
+    expect(hasDirectWebrtcTransport('webtransport,webrtc-direct,wss')).toBe(false);
+    expect(hasDirectWebrtcTransport('webtransport,wss')).toBe(false);
+    expect(hasDirectWebrtcTransport('')).toBe(false);
+    expect(hasDirectWebrtcTransport('xwebrtc')).toBe(false);
+  });
+  it('both net specs consume the exact-token check (no substring webrtc asserts left)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    for (const spec of ['tests/prod-kubo.spec.ts', 'tests/p2p.spec.ts']) {
+      const src = readFileSync(resolve(process.cwd(), spec), 'utf8');
+      expect(src, spec).toContain('hasDirectWebrtcTransport(');
+      expect(src, spec).not.toMatch(/\.includes\('webrtc'\)/);
+    }
   });
   it('prod-kubo test 1 consumes the verdict (host-no-hop never silent)', async () => {
     const { readFileSync } = await import('node:fs');

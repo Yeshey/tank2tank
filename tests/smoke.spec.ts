@@ -729,10 +729,20 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   // precedes any failure. A genuinely wrong heading never enters the
   // band, so this cannot mask a product regression.
   const respawnErr = (yaw: number) => Math.abs(Math.atan2(Math.sin(yaw - Math.PI / 2), Math.cos(yaw - Math.PI / 2)));
-  await expect.poll(async () => {
-    const p = await readPose();
-    return p ? respawnErr(p.hullYaw) : Infinity;
-  }, { timeout: 10_000, intervals: [250, 500, 1000] }).toBeLessThan(0.6);
+  // BUG-QAE230-1 trace (#29953734): manual poll so exhaustion dumps the
+  // FULL pose (bodyYaw/renderedYaw/bodyPos) into the failure message —
+  // expect.poll's message option does not interpolate a closure.
+  {
+    const deadline = Date.now() + 10_000;
+    let last: Awaited<ReturnType<typeof readPose>> = null;
+    let settled = false;
+    while (Date.now() < deadline) {
+      last = await readPose();
+      if (last && respawnErr(last.hullYaw) < 0.6) { settled = true; break; }
+      await page.waitForTimeout(500);
+    }
+    expect(settled, `respawn heading never entered tolerance; last pose=${JSON.stringify(last)}`).toBe(true);
+  }
   const poseRespawnSettled = await readPose();
   const headingErr = Math.atan2(Math.sin(poseRespawnSettled!.hullYaw - Math.PI / 2), Math.cos(poseRespawnSettled!.hullYaw - Math.PI / 2));
   expect(

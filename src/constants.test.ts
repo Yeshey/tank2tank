@@ -1732,6 +1732,38 @@ describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
   });
 });
 
+describe('touchInputEpoch (BUG-QAE230-1: held stick must not survive death gate)', () => {
+  it('invalidate centres every stick and advances the epoch monotonically', async () => {
+    const { touchInput, touchInputEpoch: e0, invalidateTouchInputEpoch, resetTouchInput } = await import('./helpers/touchInput');
+    touchInput.drive.x = 0.8; touchInput.drive.y = -0.6; touchInput.drive.active = true;
+    touchInput.aim.x = -0.4; touchInput.firing = true; touchInput.aimTouched = true;
+    invalidateTouchInputEpoch();
+    expect(touchInput.drive).toEqual({ x: 0, y: 0, active: false });
+    expect(touchInput.aim.active).toBe(false);
+    expect(touchInput.firing).toBe(false);
+    expect(touchInput.aimTouched).toBe(false);
+    const { touchInputEpoch: e1 } = await import('./helpers/touchInput');
+    expect(e1).toBeGreaterThan(e0);
+    // Reset alone must NOT advance the epoch (blur clears sticks but
+    // the life did not change — only death/respawn invalidates).
+    resetTouchInput();
+    const { touchInputEpoch: e2 } = await import('./helpers/touchInput');
+    expect(e2).toBe(e1);
+  });
+  it('GameScene respawn claims fightersRef synchronously + invalidates touch epoch on alive flip', () => {
+    const gs = readFileSync(resolve(__dirname, 'components/GameScene.tsx'), 'utf8');
+    // Ref-first claim: the 200ms ticker must see alive=true on its
+    // NEXT read even before React commits — a setFighters-only claim
+    // re-teleported ~200ms later (heading err π/2, phantom 21.9u).
+    expect(gs).toContain('fightersRef.current = { ...fightersRef.current, [key]: claimedState }');
+    expect(gs).toContain('if (claimed?.alive) return;');
+    expect(gs).toContain('invalidateTouchInputEpoch()');
+    const tc = readFileSync(resolve(__dirname, 'hooks/useTankControls.ts'), 'utf8');
+    expect(tc).toContain('lastEpochRef.current !== touchInputEpoch');
+    expect(tc).toContain('resetTouchInput()');
+  });
+});
+
 describe('keysAreStuck (latched drive keys must not survive the alive gate)', () => {
   it('a latched key with the gate down is stuck; releasing it clears the verdict', () => {
     const keys: Record<string, boolean> = { w: true };

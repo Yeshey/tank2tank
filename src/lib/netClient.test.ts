@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -549,16 +549,17 @@ describe('isDirectUpgradeAddr (BUG-12: destination-suffix filter)', () => {
   // real (valid base58) ids — canonicalisation parses them
   const PEER = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
   const viaRelay = `/ip4/127.0.0.1/tcp/44101/ws/p2p/${RELAY_ID}/p2p-circuit/webrtc/p2p/${PEER}`;
+  const RTC_FULL = { webTransport: true, rtcPeerConnection: true };
   it('accepts the complete circuit+webrtc destination form', () => {
-    expect(isDirectUpgradeAddr(viaRelay, PEER)).toBe(true);
+    expect(isDirectUpgradeAddr(viaRelay, PEER, RTC_FULL)).toBe(true);
   });
   it('accepts a plain webrtc destination addr', () => {
-    expect(isDirectUpgradeAddr(`/webrtc/p2p/${PEER}`, PEER)).toBe(true);
+    expect(isDirectUpgradeAddr(`/webrtc/p2p/${PEER}`, PEER, RTC_FULL)).toBe(true);
   });
   it('accepts a CID-form destination suffix (canonicalised both sides)', () => {
     const cidForm = CID.createV1(0x72, peerIdFromString(PEER).toMultihash()).toString();
-    expect(isDirectUpgradeAddr(`/webrtc/p2p/${cidForm}`, PEER)).toBe(true);
-    expect(isDirectUpgradeAddr(viaRelay, cidForm)).toBe(true);
+    expect(isDirectUpgradeAddr(`/webrtc/p2p/${cidForm}`, PEER, RTC_FULL)).toBe(true);
+    expect(isDirectUpgradeAddr(viaRelay, cidForm, RTC_FULL)).toBe(true);
   });
   it('rejects the reservation advertisement (no /webrtc)', () => {
     expect(isDirectUpgradeAddr(`/ip4/127.0.0.1/tcp/44101/ws/p2p/${RELAY_ID}/p2p-circuit/p2p/${PEER}`, PEER)).toBe(false);
@@ -607,6 +608,24 @@ describe('isDirectUpgradeAddr (BUG-12: destination-suffix filter)', () => {
     expect(isDirectUpgradeAddr(rtcDirect, PEER, FULL)).toBe(false); // webrtc-direct-underlay excluded unconditionally
     expect(isDirectUpgradeAddr(`/webrtc/p2p/${PEER}`, PEER, NO_WT)).toBe(true);
     expect(isDirectUpgradeAddr(`/ip4/127.0.0.1/tcp/44101/ws/p2p/${RELAY_ID}/webrtc/p2p/${PEER}`, PEER, NO_WT)).toBe(true);
+  });
+  // #29953683 (Safari-chain completion): EVERY webrtc form presupposes
+  // an RTCPeerConnection — on an RTC-less browser the webRTC transport
+  // is not even registered (#29953682), so no form may become an
+  // upgrade dial target (the trigger gate `canDialWebRtcUpgrade`
+  // stops the dial entirely; this is the peerstore-leg twin).
+  it('RTC-less: every webrtc form rejected (no webRTC transport registered)', () => {
+    const NO_RTC = { webTransport: true, rtcPeerConnection: false };
+    const NO_BOTH = { webTransport: false, rtcPeerConnection: false };
+    expect(isDirectUpgradeAddr(`/webrtc/p2p/${PEER}`, PEER, NO_RTC)).toBe(false);
+    expect(isDirectUpgradeAddr(viaRelay, PEER, NO_RTC)).toBe(false);
+    expect(isDirectUpgradeAddr(`/webrtc/p2p/${PEER}`, PEER, NO_BOTH)).toBe(false);
+    expect(isDirectUpgradeAddr(viaRelay, PEER, NO_BOTH)).toBe(false);
+    // RTC-present (incl. Safari-class WT-less) keeps both forms exactly.
+    expect(isDirectUpgradeAddr(`/webrtc/p2p/${PEER}`, PEER, { webTransport: false, rtcPeerConnection: true })).toBe(true);
+    expect(isDirectUpgradeAddr(viaRelay, PEER, { webTransport: false, rtcPeerConnection: true })).toBe(true);
+    // Omitted caps read real globals (Node/vitest = RTC-absent).
+    expect(isDirectUpgradeAddr(`/webrtc/p2p/${PEER}`, PEER)).toBe(false);
   });
 });
 
@@ -1059,6 +1078,27 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     expect(canAttemptUpgrade(['/ip4/127.0.0.1/tcp/44101/ws/p2p/relay/p2p-circuit/p2p/us'])).toBe(true);
     expect(canAttemptUpgrade(['/webrtc'])).toBe(false);
     expect(canAttemptUpgrade([])).toBe(false);
+  });
+  // #29953683: the DCUtR trigger gate — RTC-less browsers must never
+  // dial (webRTC transport unregistered since #29953682); RTC-present
+  // browsers (every default browser incl. Safari-class) unchanged.
+  it('canDialWebRtcUpgrade: RTC present → true (any WT), RTC absent → false (#29953683)', () => {
+    expect(canDialWebRtcUpgrade({ webTransport: true, rtcPeerConnection: true })).toBe(true);
+    expect(canDialWebRtcUpgrade({ webTransport: false, rtcPeerConnection: true })).toBe(true); // Safari-class
+    expect(canDialWebRtcUpgrade({ webTransport: true, rtcPeerConnection: false })).toBe(false);
+    expect(canDialWebRtcUpgrade({ webTransport: false, rtcPeerConnection: false })).toBe(false);
+    expect(canDialWebRtcUpgrade()).toBe(false); // Node has no RTCPeerConnection global
+  });
+  it('source guard: tryUpgradeToWebRTC early-returns on RTC-less browsers before any claim (#29953683)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('if (!canDialWebRtcUpgrade(browserCaps)) return;');
+    // The gate sits at the trigger head — before the cooldown claim —
+    // so an RTC-less browser stamps nothing and dials nothing.
+    const trigger = src.indexOf('const tryUpgradeToWebRTC');
+    const gate = src.indexOf('if (!canDialWebRtcUpgrade(browserCaps)) return;', trigger);
+    const claim = src.indexOf('claimUpgradeAttempt(upgradeAttempts, peerIdStr, Date.now())', trigger);
+    expect(gate).toBeGreaterThan(trigger);
+    expect(claim).toBeGreaterThan(gate);
   });
 });
 

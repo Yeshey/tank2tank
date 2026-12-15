@@ -9,7 +9,7 @@ import { SceneSetup } from './scene/SceneSetup';
 import { MazeField } from './game/MazeField';
 import { Shells, type Shell, type Target } from './game/Shells';
 import { damageFighter, localSimShouldApplyShellHit, type FighterState } from '../lib/combat';
-import { TreadMark } from './game/Effects';
+import { TreadTrail } from './game/Effects';
 import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
@@ -23,7 +23,7 @@ import type { WallBox } from '../lib/maze';
 import {
   USE_ORTHOGRAPHIC_CAMERA, ORTHO_CAMERA_ZOOM, BASE_CAMERA_OFFSET, CAMERA_FOV, ORTHO_NEAR_CLIP, ORTHO_FAR_CLIP,
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
-  TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, TREAD_MARK_Y, SPAWN_POSITION, pruneTreads, shouldDropTread,
+  TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
   pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, type KillFeedEntry,
 } from '../constants';
@@ -34,7 +34,8 @@ interface GameSceneProps {
 
 interface Tread {
   id: number;
-  position: [number, number, number];
+  x: number;
+  z: number;
   yaw: number;
   bornAt: number;
 }
@@ -776,7 +777,7 @@ export function GameScene({ playerName }: GameSceneProps) {
             const yaw = tank.getHullYaw();
             const id = treadId.current++;
             const bornAt = state.clock.elapsedTime;
-            setTreads((t) => [...t.slice(-(TREAD_MARK_MAX - 1)), { id, position: [p.x, TREAD_MARK_Y, p.z], yaw, bornAt }]);
+            setTreads((t) => [...t.slice(-(TREAD_MARK_MAX - 1)), { id, x: p.x, z: p.z, yaw, bornAt }]);
           }
         } else if (speed <= TREAD_MARK_MIN_SPEED) {
           // Parked: reset the anchor so resuming motion drops a fresh mark
@@ -879,9 +880,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               onImpact={handleImpact}
               onKill={handleKill}
             />
-            {treads.map((t) => (
-              <TreadMark key={t.id} position={t.position} yaw={t.yaw} bornAt={t.bornAt} />
-            ))}
+            <TreadTrail strips={treads} />
             <CameraRig tankRef={tankRef} />
             <FrameDriver />
           </Suspense>

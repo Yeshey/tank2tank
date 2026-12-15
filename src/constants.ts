@@ -861,35 +861,73 @@ export function shouldDropTread(
  *  lateral (cos yaw, 0, -sin yaw), and the face points UP. Basis columns
  *  [lateral, -heading, up] are orthonormal + right-handed (lateral ×
  *  -heading = up). The old Euler [-π/2, 0, -yaw] mirrored diagonal
- *  headings (at 45° the strip ran 90° off); this is exact at every yaw. */
-export function treadStripQuaternion(yaw: number): THREE.Quaternion {
-  const m = new THREE.Matrix4().makeBasis(
-    new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)),
-    new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)),
-    new THREE.Vector3(0, 1, 0),
-  );
-  return new THREE.Quaternion().setFromRotationMatrix(m);
+ *  headings (at 45° the strip ran 90° off); this is exact at every yaw.
+ *  The `out` form is the zero-alloc twin (#29953678 Lane 1, TOP MISSION B
+ *  tail): the tread trail now writes up to 2×TREAD_MARK_MAX strip
+ *  matrices per drop tick, and the no-`out` call minted a Matrix4 +
+ *  3 Vector3 + Quaternion per strip. Decomposed: BOTH forms run the
+ *  single core below (the old body, verbatim) so they cannot drift.
+ *  A non-finite yaw reads as lateral (1,0,0)/heading (0,0,1) exactly as
+ *  the old NaN-propagating vectors did — the core applies no clamping. */
+const _treadStripM = /* @__pure__ */ new THREE.Matrix4();
+const _treadStripLat = /* @__pure__ */ new THREE.Vector3();
+const _treadStripNegFwd = /* @__pure__ */ new THREE.Vector3();
+const _treadStripUp = /* @__pure__ */ new THREE.Vector3();
+function treadStripQuaternionCore(yaw: number, out: THREE.Quaternion): THREE.Quaternion {
+  _treadStripLat.set(Math.cos(yaw), 0, -Math.sin(yaw));
+  _treadStripNegFwd.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+  _treadStripUp.set(0, 1, 0);
+  _treadStripM.makeBasis(_treadStripLat, _treadStripNegFwd, _treadStripUp);
+  return out.setFromRotationMatrix(_treadStripM);
+}
+export function treadStripQuaternion(yaw: number, out?: THREE.Quaternion): THREE.Quaternion {
+  return treadStripQuaternionCore(yaw, out ?? new THREE.Quaternion());
+}
+
+/** Per-instance tread-strip opacity under the shared alpha curve (#29953678
+ *  Lane 1): the trail used to be up to 220 React pairs, each a plane with
+ *  its own MeshBasicMaterial + useFrame (440 draw calls while driving).
+ *  Now ONE InstancedMesh (2×TREAD_MARK_MAX instances, 1 draw call) whose
+ *  per-instance alpha attribute is written from this pure step — same
+ *  `treadOpacity` curve, zero React state churn, zero per-frame alloc.
+ *  `out` is the caller's Float32Array view slice (a fresh array ONLY on
+ *  the no-`out` convenience path; the 60Hz trail driver always passes
+ *  one). A NaN write index is a no-op (reads as "no strip"), values
+ *  clamp through `treadOpacity` itself. Pure. */
+export function treadAlphaStep(
+  out: Float32Array | undefined,
+  index: number,
+  ageSeconds: number,
+  lifeSeconds: number = TREAD_MARK_LIFE_SECONDS,
+): Float32Array {
+  const arr = out ?? new Float32Array(1);
+  if (Number.isInteger(index) && index >= 0) arr[index] = treadOpacity(ageSeconds, lifeSeconds);
+  return arr;
 }
 
 /** Pose of a burst at `ageSeconds`: ring expands ease-out while the flash
- *  sphere shrinks and both fade to 0 at end-of-life. NaN/negative age ->
- *  t=0 (fresh); +Infinity age -> t=1 (expired); invalid life -> default.
- *  Unified policy: see pruneBursts. */
-export function burstVisual(
-  ageSeconds: number,
-  lifeSeconds: number = IMPACT_BURST_LIFE_SECONDS,
-): { t: number; opacity: number; ringScale: number; sphereScale: number } {
+ *  sphere shrinks and both fade to 0 at end-of-life (colour-independently:
+ *  Shells evaluates `burstVisual` per live burst per frame). NaN/negative
+ *  age -> t=0 (fresh); +Infinity age -> t=1 (expired); invalid life ->
+ *  default. Unified policy: see pruneBursts. */
+export interface BurstVisualResult { t: number; opacity: number; ringScale: number; sphereScale: number }
+function burstVisualCore(ageSeconds: number, lifeSeconds: number, out: BurstVisualResult): BurstVisualResult {
   const life = Number.isFinite(lifeSeconds) && lifeSeconds > 0 ? lifeSeconds : IMPACT_BURST_LIFE_SECONDS;
   const t = ageSeconds === Infinity ? 1 : Number.isFinite(ageSeconds) ? Math.min(1, Math.max(0, ageSeconds / life)) : 0;
   const easeOut = 1 - (1 - t) * (1 - t);
-  return {
-    t,
-    opacity: 1 - t,
-    ringScale: 0.6 + 2.2 * easeOut,
-    sphereScale: 1 - 0.85 * easeOut,
-  };
+  out.t = t;
+  out.opacity = 1 - t;
+  out.ringScale = 0.6 + 2.2 * easeOut;
+  out.sphereScale = 1 - 0.85 * easeOut;
+  return out;
 }
-
+export function burstVisual(
+  ageSeconds: number,
+  lifeSeconds: number = IMPACT_BURST_LIFE_SECONDS,
+  out?: BurstVisualResult,
+): BurstVisualResult {
+  return burstVisualCore(ageSeconds, lifeSeconds, out ?? { t: 0, opacity: 0, ringScale: 0, sphereScale: 0 });
+}
 
 // =====================================================================
 // Tank Movement Physics (Tweaked for "Fun")

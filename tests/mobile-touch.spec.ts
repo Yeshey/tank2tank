@@ -2147,3 +2147,55 @@ test.describe('mobile 844x390 aim-side floating spawn', () => {
     expect(real, real.join('\n')).toEqual([]);
   });
 });
+
+// QA @82d815a P3 pill truncation (fps-82d815a-mobile.png eyeballed): the
+// 390x844 identity pill clipped 'FPS PHONE LVL. 1 - FAS…' mid-word and
+// the centred P2P pill clipped '0 players' to '0 play'. Contract:
+// identity name renders fully (or cleanly ellipsized with full name in
+// title when the callsign is long) inside a <=38vw pill that clears the
+// centred P2P pill + scoreboard; P2P state word renders WHOLE (no P2P
+// prefix clip) with the compact count testid. DOM-text asserts, never
+// screenshots alone.
+test('mobile 390x844 HUD pills never clip mid-word (QA @82d815a P3)', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  await page.goto(`/${bootstrapQuery(relay!.addr)}`);
+  await page.getByPlaceholder('Tank Commander').fill('FPS Phone');
+  await page.getByRole('button', { name: 'Start Game' }).tap();
+  await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+  // Name fully visible (not mid-word clipped): scrollWidth must not
+  // exceed clientWidth on the name span — an ellipsis is only allowed
+  // via text-overflow at the actual box edge, which for 'FPS Phone'
+  // inside the 38vw pill must not engage at all.
+  const nameFit = await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="player-name"]');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { text: el.textContent, title: el.getAttribute('title'), scrollW: el.scrollWidth, clientW: el.clientWidth, left: r.left, right: r.right };
+  });
+  expect(nameFit, 'player-name span missing').not.toBeNull();
+  expect(nameFit!.text).toBe('FPS PHONE');
+  expect(nameFit!.title).toBe('FPS Phone');
+  expect(nameFit!.scrollW, `name clipped (scroll ${nameFit!.scrollW} > client ${nameFit!.clientW})`).toBeLessThanOrEqual(nameFit!.clientW + 1);
+  // P2P pill: state word whole + compact count; pill + name + scoreboard disjoint and in-viewport.
+  await expect(page.getByTestId('p2p-pill')).toBeVisible({ timeout: 15_000 });
+  const p2p = await page.evaluate(() => {
+    const pill = document.querySelector('[data-testid="p2p-pill"]');
+    const count = document.querySelector('[data-testid="p2p-count"]');
+    if (!pill) return null;
+    const r = pill.getBoundingClientRect();
+    return { text: pill.textContent, count: count?.textContent ?? '', countTitle: count?.getAttribute('title') ?? '', pillTitle: pill.getAttribute('title') ?? '', left: r.left, right: r.right, width: r.width };
+  });
+  expect(p2p, 'p2p pill missing').not.toBeNull();
+  expect(p2p!.text, 'P2P state clipped mid-word').not.toContain('P2P RELAY ONLY 0 play');
+  expect(p2p!.count, 'compact player count missing').toMatch(/^\d+p$/);
+  expect(p2p!.countTitle).toContain('player');
+  expect(p2p!.pillTitle).toContain('player');
+  expect(p2p!.width, `p2p pill wider than its 42vw cap (${p2p!.width.toFixed(0)}px)`).toBeLessThanOrEqual(0.42 * 390 + 2);
+  await expectNonOverlappingHud(page, 390, 844);
+  const real = realConsoleErrors(errors);
+  expect(real, real.join('\n')).toEqual([]);
+  await page.screenshot({ path: 'test-results/mobile-pill-truncation-390x844.png' });
+});

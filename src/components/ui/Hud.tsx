@@ -154,10 +154,16 @@ export function Hud({ playerName, hp, cooldownEndsAtSeconds = 0, scores, feed, n
   return (
     <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 100, fontFamily: 'system-ui, sans-serif' }}>
       {/* top-left identity pill */}
-      <div style={{ ...pill, position: 'absolute', top: 'max(14px, env(safe-area-inset-top))', left: 'max(14px, env(safe-area-inset-left))', display: 'flex', gap: 8, alignItems: 'center', ...(touchLayout ? { padding: '5px 11px', fontSize: 13 } : {}) }}>
-        <span style={{ fontSize: 16 }}>🍌</span>
-        <span style={{ fontWeight: 700, letterSpacing: 0.4 }}>{playerName.toUpperCase()}</span>
-        <span style={{ opacity: 0.6, fontSize: 12 }}>LV. 1 · FAST</span>
+      {/* Touch portrait (390px): the centred P2P pill below + scoreboard
+          right leave this pill ~150px (measured QA fps-82d815a-mobile:
+          'FPS PHONE LVL. 1 - FAS…' clipped mid-word). Cap it at 38vw
+          and let the name truncate with the full name in `title`; the
+          LVL suffix yields on touch (identity > decoration). Desktop
+          + landscape keep the shipped uncapped row. */}
+      <div style={{ ...pill, position: 'absolute', top: 'max(14px, env(safe-area-inset-top))', left: 'max(14px, env(safe-area-inset-left))', display: 'flex', gap: 8, alignItems: 'center', ...(touchLayout ? { padding: '5px 11px', fontSize: 13, maxWidth: '38vw', boxSizing: 'border-box', overflow: 'hidden' } : {}) }}>
+        <span style={{ fontSize: 16, flex: '0 0 auto' }}>🍌</span>
+        <span data-testid="player-name" title={playerName} style={{ fontWeight: 700, letterSpacing: 0.4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{playerName.toUpperCase()}</span>
+        {(!touchLayout || css.landscape) && <span style={{ opacity: 0.6, fontSize: 12, flex: '0 0 auto' }}>LV. 1 · FAST</span>}
       </div>
 
       {/* top-right scoreboard — row-capped on touch layouts: the box
@@ -239,24 +245,36 @@ export function Hud({ playerName, hp, cooldownEndsAtSeconds = 0, scores, feed, n
           only; the transport list would overflow onto the scoreboard)
           below the name/scoreboard row. */}
       {netStatus && (
-        <div style={{ ...pill, position: 'absolute', ...(touchLayout
+        <div title={touchLayout ? `${netStatus.state} · ${netStatus.playerPeers} player${netStatus.playerPeers === 1 ? '' : 's'} · ${ipfsHudSummary(netStatus).text}` : undefined} style={{ ...pill, position: 'absolute', ...(touchLayout
           ? { top: `max(${css.p2pTopPx}px, calc(env(safe-area-inset-top) + ${css.p2pTopPx - 8}px))`, left: '50%', transform: 'translateX(-50%)', maxWidth: `${TOUCH_P2P_PILL_MAX_WIDTH_VW}vw`, boxSizing: 'border-box' }
           : { top: `max(${DESKTOP_P2P_TOP_PX}px, env(safe-area-inset-top))`, left: '50%', transform: 'translateX(-50%)' }), fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }} data-testid="p2p-pill">
           <span style={{ width: 8, height: 8, borderRadius: 999, background: netStatus.state === 'online' ? STATUS_OK_COLOR : netStatus.state === 'error' ? STATUS_ERROR_COLOR : AMBER_COLOR, display: 'inline-block' }} />
-          <span style={{ fontWeight: 700 }}>
+          <span style={{ fontWeight: 700, flex: '0 0 auto' }}>
             {netStatus.state === 'online'
               ? netStatus.playerPeers > 0
-                ? 'P2P ONLINE'
-                : 'P2P RELAY ONLY'
+                ? touchLayout ? 'ONLINE' : 'P2P ONLINE'
+                : touchLayout ? 'RELAY ONLY' : 'P2P RELAY ONLY'
               : netStatus.state === 'error'
-                ? 'P2P ERROR'
+                ? touchLayout ? 'ERROR' : 'P2P ERROR'
                 : netStatus.state === 'offline'
-                  ? 'P2P OFFLINE'
-                  : 'P2P CONNECTING…'}
+                  ? touchLayout ? 'OFFLINE' : 'P2P OFFLINE'
+                  : touchLayout ? 'CONNECTING…' : 'P2P CONNECTING…'}
           </span>
-          <span style={{ opacity: 0.65 }}>
-            {netStatus.playerPeers} player{netStatus.playerPeers === 1 ? '' : 's'}{touchLayout ? '' : ` · ${netStatus.relayPeers} relay${netStatus.transports.length > 0 ? ` · ${netStatus.transports.join(' + ')}` : ''}`}
-          </span>
+          {/* Touch (QA fps-82d815a-mobile): the 42vw pill (163px at 390px)
+              clipped '0 players' to '0 play' — full wording cannot fit
+              beside the state + IPFS segments. Touch renders a compact
+              `<n>p` count (players; full 'N players' stays in the pill
+              `title` + hidden p2p-status span) so state+count+IPFS all
+              stay fully visible. Desktop keeps the full wording. */}
+          {touchLayout ? (
+            <span data-testid="p2p-count" style={{ opacity: 0.65, flex: '0 0 auto' }} title={`${netStatus.playerPeers} player${netStatus.playerPeers === 1 ? '' : 's'}`}>
+              {netStatus.playerPeers}p
+            </span>
+          ) : (
+            <span style={{ opacity: 0.65 }}>
+              {netStatus.playerPeers} player{netStatus.playerPeers === 1 ? '' : 's'}{` · ${netStatus.relayPeers} relay${netStatus.transports.length > 0 ? ` · ${netStatus.transports.join(' + ')}` : ''}`}
+            </span>
+          )}
           {/* Visible IPFS diagnostics (QA @4157c6b): seeded/CID/served/
               fetched counts previously existed only in the hidden
               p2p-status span, so BUG-2 seeding was invisible to players.

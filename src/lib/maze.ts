@@ -112,12 +112,44 @@
 // >=3 symmetric boundary openings + spawn plaza/avenue preserved by
 // construction (spacing only ever REMOVES wall edges); WALL_MIN_GAP=0
 // restores the #29953732 field bit-for-bit at WALL_EMIT_RATE 0.20.
+//
+// #29953734 (human directive 2026-12-15 ~13:55 CET, WALLS STILL TOO
+// CLOSE — fourth report, the judged artifact changed): the shipped
+// fps-probe spawn frame still read as a dense field of slabs apron-
+// to-apron while every prior sweep claimed 2-4 runs in frame. Root
+// cause found this run: those sweeps used `cameraViewHalfExtents`
+// (a ±19.1u x ±21.1u RECT at the tank's depth plane), but the real
+// 31°-elevation perspective frustum reaches ~48u beyond the tank at
+// the TOP of the frame (top ray 12° below horizontal from 16u up:
+// 16/tan(12°) ≈ 75u slant, ≈48u past the tank; bottom ray ≈13u
+// behind) — the top half of the screen shows slabs the rect metric
+// never counted. Re-swept with the TRUE frustum-ground polygon
+// (corner rays ∩ y=0, segment-vs-convex-quad, 10 poses incl. spawn):
+// baseline gap8 = spawn 6 runs/50u, generic 2-9 runs up to 73u —
+// the hedge read is real and was metric-blind. Winner: WALL_MIN_GAP
+// 8->14 (~6.8 tank lengths — the reference's slabs sit 2-4 slab-
+// lengths of OPEN FLOOR apart; 14u centreline lim 15.4 puts
+// non-touching surfaces >=14u) + SPAWN_CLEAR_RADIUS 16->20 (nearest
+// spawn slab surface 12.1u -> 25.5u, the reference's big empty
+// foreground apron): spawn = 3 runs/22u in the true footprint,
+// generic poses 2-5 runs, NO void pose, min non-touching surface
+// gap >=14.6u at every pose; 3x3 wall length ~110u (was ~196u in
+// the same metric). GAP 16/20 and braid .92/.95 add nothing over
+// gap14 (same fields at most poses, gap16+ starts voiding poses);
+// emit stays 0.34 (0.5 re-densifies the survivors). Thinning only
+// ever removes walls, and the scan radius R already derives from
+// lim, so both peers compute identical geometry with zero state;
+// spanning-tree connectivity, >=3 symmetric boundary openings and
+// the spawn-plaza/east-avenue overrides are preserved by
+// construction. Lesson (don't re-derive): openness must be judged
+// in the true perspective footprint — the rect-at-tank-depth metric
+// undercounts the visible field ~3x and flattered four rounds.
 export const WORLD_SEED = 1337;
 export const CELL = 6; // world units per maze cell (#29953731: 12->6 — small cells + WALL_EMIT_RATE scatter short isolated slabs; was 9->12 in #29953730, voids+bars)
 export const CHUNK_CELLS = 8; // cells per chunk/block (chunk = 48 units; was 5x12u=60u, #29953731)
 export const WALL_HEIGHT = 2.2;
 export const WALL_THICKNESS = 1.4;
-export const SPAWN_CLEAR_RADIUS = 16; // #29953733: 14->16 — nearest spawn slab surface 10.6u->12.1u with the spacing rule
+export const SPAWN_CLEAR_RADIUS = 20; // #29953734: 16->20 — nearest spawn slab surface 12.1u->25.5u (true-footprint sweep; the reference's empty foreground apron)
 /** Braid: fraction of remaining internal walls knocked out after the spanning
  *  tree (#29953727: 0.22->0.60; #29953729: 0.60->0.85; #29953731: stays 0.85 —
  *  the scatter now comes from CELL 6 + WALL_EMIT_RATE, see header). */
@@ -129,14 +161,15 @@ export const BRAID_REMOVAL_RATE = 0.85;
  *  and both chunks sharing the edge agree bit-for-bit with zero state. */
 export const WALL_EMIT_RATE = 0.34; // #29953733: 0.20->0.34 — candidate rate back UP; WALL_MIN_GAP thinning (below) now guarantees the spacing, so density no longer trades against voids
 /** Minimum surface gap (world units) between separate emitted wall slabs
- *  (#29953733): a candidate edge is kept only if NO strictly-lower-priority
- *  candidate lies within WALL_MIN_GAP (centreline < gap + WALL_THICKNESS).
- *  8u = ~3.9 tank lengths (BODY_DEPTH 2.05u) — the reference's >=3-4
- *  tank-lengths of open floor between slabs. Collinear same-run neighbours
- *  are exempt (one slab); corner-touching perpendicular edges form one
- *  L/T slab and are exempt by the priority rule's geometry (see header).
- *  0 disables the rule (restores the pre-#29953733 emit field). */
-export const WALL_MIN_GAP = 8;
+ *  (#29953733, raised #29953734): a candidate edge is kept only if NO
+ *  strictly-lower-priority candidate lies within WALL_MIN_GAP
+ *  (centreline < gap + WALL_THICKNESS). 14u = ~6.8 tank lengths
+ *  (BODY_DEPTH 2.05u) — the reference's wide-open plaza spacing.
+ *  Collinear same-run neighbours are exempt (one slab); corner-touching
+ *  perpendicular edges form one L/T slab and are exempt by the priority
+ *  rule's geometry (see header). 0 disables the rule (restores the
+ *  pre-#29953733 emit field). */
+export const WALL_MIN_GAP = 14; // #29953734: 8->14 — true-footprint sweep: spawn 6 runs/50u -> 3 runs/22u, generic 2-5 runs, no voids, min surface gap >=14.6u (was 9.2u)
 /** Minimum openings on every block boundary (was 2, then 3, then 5, then 4):
  *  shared, both neighbours agree; the connectivity guarantee needs only >=1,
  *  we keep >=3 (#29953731: back to >=3 — at CC=8 that still leaves 5

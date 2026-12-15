@@ -306,6 +306,31 @@ describe('usableBootstrap', () => {
   it('omitted caps default to real globals (Node: WT dropped, like circuitListenAddrs)', () => {
     expect(usableBootstrap([WT, WSS], 'https:')).toEqual([WSS]);
   });
+  // #29953686: the dynamic ./bootstrap.json path gated browser-dialability
+  // in parseBootstrapJson, but usableBootstrap (the single choke point for
+  // DEFAULT_BOOTSTRAP / ?bootstrap= / caller lists) did not — a swarm addr
+  // (raw TCP, plain QUIC, destination-less) reached dialBootstrap() verbatim.
+  it('drops swarm-only addrs on every source (raw TCP / plain QUIC / no destination) — browser transports kept', () => {
+    const TCP = '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const QUIC = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const NO_DEST = '/ip4/143.47.53.175/tcp/4002/ws';
+    const LOCAL_WS = '/ip4/127.0.0.1/tcp/14001/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    // Safari-class + https: only the :8453 WSS survives; every swarm form dies.
+    expect(usableBootstrap([TCP, QUIC, NO_DEST, WT, WSS], 'https:', NO_WT)).toEqual([WSS]);
+    // WT-present + http: browser transports (incl. loopback test relay ws) kept, swarm dropped.
+    expect(usableBootstrap([TCP, QUIC, WT, LOCAL_WS], 'http:', FULL)).toEqual([WT, LOCAL_WS]);
+    // Omitted caps (Node globals): still drops swarm addrs.
+    expect(usableBootstrap([TCP, WSS], 'https:')).toEqual([WSS]);
+  });
+  it('source guard: start() feeds bootstrapList through usableBootstrap on BOTH paths (construction + dynamic merge)', () => {
+    const src = readFileSync(new URL('./netClient.ts', import.meta.url), 'utf8');
+    // Construction path: rawBootstrap (defaults / ?bootstrap= / caller list).
+    expect(src).toContain('let bootstrapList = usableBootstrap(rawBootstrap, pageProtocol, browserCaps);');
+    // Dynamic ./bootstrap.json merge path re-filters through the same choke point.
+    expect(src).toContain('bootstrapList = usableBootstrap([...new Set([...dyn, ...bootstrapList])], pageProtocol, browserCaps);');
+    // The gate itself: browser-dialability is the first filter leg.
+    expect(src).toContain('if (!isBrowserDialableBootstrapAddr(ma)) return false;');
+  });
 });
 
 // QA BUG-19 (@23f5bdc): usableBootstrap only filtered the BOOTSTRAP list;

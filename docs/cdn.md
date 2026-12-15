@@ -28,20 +28,25 @@ mints its own version.
 ## Deploy workflow (prepared, NOT live)
 
 `.github/workflows/cdn-deploy.yml` builds `dist/` and deploys it to
-Cloudflare Pages on push to `main`. **It is inert until the human provides:**
+Cloudflare Pages on push to `main`. **Status (2026-12-15): DONE on the
+human side** — Pages project `tank2tank` is live at
+**https://tank2tank-pc5.pages.dev** (exact host, `-pc5` suffix required;
+`tank2tank.pages.dev` is a different site) and repo secrets
+`CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` are saved/verified.
+`CLOUDFLARE_PAGES_ENABLED` is deliberately unset, so the workflow stays
+guard-skipped (green) while `main` QA is PARTIAL.
 
-1. A Cloudflare account + a Pages project named `tank2tank`.
-2. Repo secrets: `CLOUDFLARE_API_TOKEN` (Pages edit scope) and
-   `CLOUDFLARE_ACCOUNT_ID`.
-
-Until those exist the workflow is skipped by its `if:` guard (no red
-builds, no partial deploys). IPFS pinning via `scripts/pin.sh` is
-unchanged and remains the source of truth either way.
+**Trigger:** ping the human once `main` returns to full QA PASS; they
+flip `CLOUDFLARE_PAGES_ENABLED=true`, the first push deploys, then verify
+edge `Cache-Control` headers (bootstrap.json short TTL, hashed assets
+immutable). Treat `-pc5` as the only canonical Pages origin in every
+CORS/allowlist/smoke check. IPFS pinning via `scripts/pin.sh` remains
+the source of truth either way.
 
 ## Rollout order
 
-1. Human creates the Pages project + secrets (above).
-2. First `main` push deploys `dist/`; verify `/bootstrap.json` headers and
-   a hashed asset's `immutable` header at the edge.
-3. Point `tank2tank` DNS (or the dashboard link) at the Pages domain;
+1. ~~Human creates the Pages project + secrets~~ DONE (see above).
+2. QA PASS on `main` → human flips `CLOUDFLARE_PAGES_ENABLED=true` →
+   first deploy; verify `/bootstrap.json` + hashed-asset headers at edge.
+3. Point `tank2tank` DNS (or the dashboard link) at `tank2tank-pc5.pages.dev`;
    IPFS gateway on skyloft stays as the fallback origin.

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, startDiagnosticsLine, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -640,17 +640,51 @@ describe('isUnsupportedListenError (#29953669 start-failure fallback predicate)'
     expect(upgradeWaitLine(false, false)).toContain('hop=unknown');
     expect(upgradeWaitLine(false, false)).toContain('upgrade waiting for relay reservation');
   });
+  it('hopEvidenceFromProtocols: empty/undefined = unknown (identify not landed), non-empty no-hop = no, hop = yes (#29953679)', () => {
+    expect(hopEvidenceFromProtocols(undefined)).toBe('unknown');
+    expect(hopEvidenceFromProtocols([])).toBe('unknown');
+    expect(hopEvidenceFromProtocols(['/libp2p/circuit/relay/0.2.0/stop'])).toBe('no');
+    expect(hopEvidenceFromProtocols(['/libp2p/circuit/relay/0.2.0/stop', RELAY_HOP_PROTOCOL])).toBe('yes');
+    expect(hopEvidenceFromProtocols([RELAY_HOP_PROTOCOL])).toBe('yes');
+  });
+  it('deferredListenLine names the evidence once per relay (#29953679)', () => {
+    expect(deferredListenLine('yes')).toContain('specific circuit listens deferred until relay identify: yes');
+    expect(deferredListenLine('no')).toContain('specific circuit listens deferred until relay identify: no');
+  });
+  it('startupListenAddrs: bare legs only at boot on every origin/caps — specifics deferred, never at startup (#29953679)', () => {
+    const RELAY_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const WSS = `/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/${RELAY_ID}`;
+    const WT_DEFAULT = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/' + RELAY_ID;
+    const FULL = { webTransport: true, rtcPeerConnection: true };
+    const NO_WT = { webTransport: false, rtcPeerConnection: true };
+    expect(startupListenAddrs(DEFAULT_BOOTSTRAP, 'https:', NO_WT)).toEqual(['/webrtc', '/p2p-circuit']);
+    expect(startupListenAddrs(DEFAULT_BOOTSTRAP, 'https:', FULL)).toEqual(['/webrtc', '/p2p-circuit']);
+    expect(startupListenAddrs([WSS, WT_DEFAULT], undefined, FULL)).toEqual(['/webrtc', '/p2p-circuit']);
+    expect(startupListenAddrs([], 'http:', NO_WT)).toEqual(['/webrtc', '/p2p-circuit']);
+    // the deferred specifics remain circuitListenAddrs (unchanged matrix)
+    expect(circuitListenAddrs([WSS], 'https:', FULL)).toEqual([`${WSS}/p2p-circuit`]);
+  });
   it('source guard: upgrade-wait bail reads relay identify protocols (hop classify, fail-open)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
-    expect(src).toContain('relayAdvertisesHop([...(peer.protocols');
+    expect(src).toContain('hopEvidenceFromProtocols([...(peer.protocols');
     expect(src).toContain('peerStore.get(parsedRelay)');
     expect(src).toContain('.catch(() => logWait(false, false))');
+  });
+  it('source guard: specific listens deferred until identify (peer:update -> transportManager.listen, once per relay)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('listen: startupListenAddrs(bootstrapList, pageProtocol, browserCaps),');
+    expect(src).toContain("node.addEventListener('peer:update'");
+    expect(src).toContain('hopEvidenceFromProtocols(protocols)');
+    expect(src).toContain('deferredListenLine(evidence)');
+    expect(src).toContain('transportManager.listen');
+    expect(src).toContain('relayHopEvidence.set(relayIdStr, evidence)');
+    expect(src).toContain('relayHopEvidence.get(relayId)');
   });
   it('source guard: BUG-35 start line fires on BOTH start paths (normal + dial-only)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src.match(/startDiagnosticsLine\(/g)?.length).toBeGreaterThanOrEqual(2); // def + 1 call site covering both paths via dialOnlyStart
     expect(src).toContain('dialOnlyStart ? ');
-    expect(src).toContain('nodeListenAddrs(bootstrapList, pageProtocol, browserCaps), dialOnlyStart');
+    expect(src).toContain('startupListenAddrs(bootstrapList, pageProtocol, browserCaps), dialOnlyStart');
   });
   it('source guard: start() retries exactly once, dial-only, on that error only', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
@@ -667,7 +701,7 @@ describe('isUnsupportedListenError (#29953669 start-failure fallback predicate)'
   // predicate tests above, so pin the wiring.
   it('source guard: node-start listens/transports and ALL upgrade legs are capability-gated (Safari nodes start dial-only-safe)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
-    expect(src).toContain('listen: nodeListenAddrs(bootstrapList, pageProtocol, browserCaps),');
+    expect(src).toContain('listen: startupListenAddrs(bootstrapList, pageProtocol, browserCaps),');
     // The builder itself must never emit a WT-underlay circuit listen
     // on a WT-less browser — pinned behaviourally by the nodeListenAddrs
     // matrix below (https × WT absent) and by Safari-class E2E.

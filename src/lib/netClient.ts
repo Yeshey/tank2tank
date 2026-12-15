@@ -963,14 +963,42 @@ export function isUnsupportedListenError(e: unknown): boolean {
  * reservation never lands) from a client-side dial-only rebuild
  * (dialOnly=yes) or a missing WSS circuit in one trace. A failed
  * reservation also POISONS the relay in circuit-relay-v2's cuckoo
- * filter for the node's life, so the FIRST/only attempt is the
- * specific listen at start — never re-emit it after dial-only.
+ * filter for the node's life (#29953679: so the specific listens are
+ * now DEFERRED until identify proves hop — this line reflects the
+ * listens actually started at boot, bare + /webrtc).
  */
 export function startDiagnosticsLine(listenAddrs: readonly string[], dialOnly: boolean): string {
   const bare = listenAddrs.filter((a) => a === '/p2p-circuit').length;
   const specific = listenAddrs.filter((a) => a !== '/p2p-circuit' && a.endsWith('/p2p-circuit')).length;
   const wss = listenAddrs.some((a) => /\/wss\//.test(a) && a.endsWith('/p2p-circuit'));
   return `[netClient] start listens=${listenAddrs.length} bareCircuit=${bare} specificCircuit=${specific} wssCircuit=${wss ? 'yes' : 'no'} dialOnly=${dialOnly ? 'yes' : 'no'} addrs=${listenAddrs.join(' ')}`;
+}
+
+/**
+ * BUG-35 (#29953679): the listens actually started at boot — bare
+ * legs only. The specific relay circuit listens are DEFERRED until
+ * identify proves the relay speaks hop (`hopEvidenceFromProtocols`
+ * == 'yes'), then late-started via `transportManager.listen` (see
+ * `start()`), so the FIRST reservation attempt can never poison the
+ * relay in circuit-relay-v2's cuckoo filter (a failed
+ * `addRelay` on `UnsupportedProtocolError`/`DialError` is permanent
+ * for the node's life when no `pendingReservations` search exists
+ * to reset the filter — our specific listener never creates one).
+ * Bare `/p2p-circuit` (upstream RelayDiscovery: reserves only on
+ * hop-capable peers via the hop topology) and `/webrtc` start at
+ * boot unconditionally; `NO_FATAL` tolerates their failure.
+ * Pure (list + protocol + caps in, startup listen set out) +
+ * unit-pinned; the deferred specifics stay `circuitListenAddrs`.
+ */
+export function startupListenAddrs(
+  bootstrapList: readonly string[],
+  protocol: string | undefined,
+  caps: BrowserCapabilities = defaultBrowserCapabilities(),
+): string[] {
+  void bootstrapList;
+  void protocol;
+  void caps;
+  return ['/webrtc', '/p2p-circuit'];
 }
 
 /**
@@ -998,6 +1026,33 @@ export function relayAdvertisesHop(protocols: readonly string[] | undefined): bo
   return protocols?.includes(RELAY_HOP_PROTOCOL) ?? false;
 }
 /**
+ * BUG-35 (#29953679): the upgrade-wait bail CLASSIFIES hop=no from
+ * identify data — but the node also ATTEMPTS specific reservations at
+ * startup, before identify has run, and a failed first attempt
+ * poisons the relay for the node's life (circuit-relay-v2
+ * reservation-store: `DialError`/`UnsupportedProtocolError` →
+ * cuckoo `relayFilter.add(peerId)`; the filter resets ONLY inside
+ * `#checkReservationCount` when a `pendingReservations>0` search
+ * exists — our specific listener never creates one). QA's standing
+ * ask (@494ec1c): gate the FIRST reservation on hop-capability
+ * evidence, so a future hop-capable Kubo is never poisoned by an
+ * early doomed attempt. Upstream shapes (installed sources):
+ * identify stores `peer.protocols = message.protocols` ONLY when
+ * `message.protocols.length > 0` (@libp2p/identify utils.js) — so an
+ * EMPTY protocol list means "identify never landed", NOT "no hop":
+ * it reads `unknown`, and the startup listen is DEFERRED (recoverable)
+ * rather than skipped forever. A NON-EMPTY list without hop is
+ * genuine negative evidence (go-libp2p hop registers only on
+ * AutoNAT Public — relay.go) ⇒ `no`. Hop present ⇒ `yes`. Pure
+ * (protocol list in, evidence out); the caller reassesses when
+ * identify lands (see the `peer:update` leg in `start()`).
+ */
+export type HopEvidence = 'yes' | 'no' | 'unknown';
+export function hopEvidenceFromProtocols(protocols: readonly string[] | undefined): HopEvidence {
+  if (!protocols || protocols.length === 0) return 'unknown';
+  return relayAdvertisesHop(protocols) ? 'yes' : 'no';
+}
+/**
  * BUG-35 (#29953675): one-line classification for the upgrade-wait
  * bail. `hop=no` ⇒ the relay cannot take reservations/DCUtR
  * signaling at all (host no-hop — prod Kubo behind Oracle VCN NAT,
@@ -1008,6 +1063,19 @@ export function relayAdvertisesHop(protocols: readonly string[] | undefined): bo
 export function upgradeWaitLine(hopKnown: boolean, hop: boolean): string {
   const cls = hop ? 'hop=yes' : hopKnown ? 'hop=no' : 'hop=unknown';
   return `[netClient] upgrade waiting for relay reservation (no /p2p-circuit listen addr yet) ${cls}`;
+}
+/**
+ * BUG-35 (#29953679): the deferred-specific-listen line — fires once
+ * when identify evidence arrives. `hop=no` ⇒ header-blocked
+ * specific circuit listens are NOT started (the relay cannot
+ * reserve; bare `/p2p-circuit` discovery stays as the safety net —
+ * it only ever reserves on hop-capable peers per upstream Relay-
+ * Discovery's hop topology). `hop=yes` ⇒ they are late-started via
+ * `transportManager.listen` (the reservation attempt now happens
+ * AFTER hop is proven, so it cannot poison the relay). Pure.
+ */
+export function deferredListenLine(evidence: HopEvidence): string {
+  return `[netClient] specific circuit listens deferred until relay identify: ${evidence}`;
 }
 
 /**
@@ -1235,6 +1303,11 @@ export function createNetClient(
   // over a WebRTC DataChannel (directive P0-3).
   const upgradeAttempts = new Map<string, number>();
   const upgradeFirstSeen = new Map<string, number>();
+  // BUG-35 (#29953679): relay hop evidence cache (canonical relay id →
+  // 'yes'|'no'), populated by the `peer:update` leg in start() and
+  // consulted by the upgrade-wait bail before any peerStore re-read.
+  // 'unknown' is never stored — it just means identify has not landed.
+  const relayHopEvidence = new Map<string, HopEvidence>();
   // BUG-12 (#29953644): peers with an upgrade dial batch currently
   // in flight (see claimUpgradeSlot) — a 135s batch must not be
   // overlapped by a fresh 8s-cooldown batch.
@@ -1267,13 +1340,26 @@ export function createNetClient(
       if (claimUpgradeAttempt(upgradeAttempts, peerIdStr, Date.now())) {
         const logWait = (hopKnown: boolean, hop: boolean) => console.info(upgradeWaitLine(hopKnown, hop));
         const relayId = [...bootstrapPeerIds][0];
-        const parsedRelay = relayId ? peerIdFromAny(relayId) : undefined;
-        if (parsedRelay) {
-          void node.peerStore.get(parsedRelay)
-            .then((peer) => logWait(true, relayAdvertisesHop([...(peer.protocols ?? [])])))
-            .catch(() => logWait(false, false));
+        // #29953679: consult the identify-evidence cache first (the
+        // peer:update leg keeps it fresh); fall back to peerStore.get
+        // only when no event has landed yet — same classification,
+        // one read instead of a re-fetch on every bail.
+        const cached = relayId ? relayHopEvidence.get(relayId) : undefined;
+        if (cached === 'yes' || cached === 'no') {
+          logWait(true, cached === 'yes');
         } else {
-          logWait(false, false);
+          const parsedRelay = relayId ? peerIdFromAny(relayId) : undefined;
+          if (parsedRelay) {
+            void node.peerStore.get(parsedRelay)
+              .then((peer) => {
+                const ev = hopEvidenceFromProtocols([...(peer.protocols ?? [])]);
+                if (relayId && ev !== 'unknown') relayHopEvidence.set(relayId, ev);
+                logWait(ev !== 'unknown', ev === 'yes');
+              })
+              .catch(() => logWait(false, false));
+          } else {
+            logWait(false, false);
+          }
         }
       }
       return;
@@ -1422,14 +1508,20 @@ export function createNetClient(
           // DHT random-walk discovery, which finds 0 relays without
           // peer routing, so no reservation ever landed on prod Kubo
           // and every direct-WebRTC upgrade bailed at the gate.
-          // Keep bare '/p2p-circuit' as a fallback for bootstrap-free
-          // (test-relay peerstore-discovery) topologies.
+          // BUG-35 (#29953679): the specifics are now DEFERRED until
+          // identify proves the relay speaks hop (see
+          // startupListenAddrs/deferredListenLine) — a startup
+          // reservation attempt on a no-hop relay poisons it in
+          // circuit-relay-v2's cuckoo filter for the node's life.
+          // Bare '/p2p-circuit' discovery stays as the safety net
+          // (upstream reserves only on hop-capable peers) and a
+          // hop=yes identify late-starts the specifics below.
           // Human mobile report 2026-12-14 (~20:15 CET): the specific
-          // listens are capability-gated (circuitListenAddrs drops
+          // listens remain capability-gated (circuitListenAddrs drops
           // relay underlays this browser cannot dial — e.g. a
           // WebTransport relay on Safari, which has no WebTransport
           // global) so a WT-less browser reserves over :8453 WSS alone.
-          listen: nodeListenAddrs(bootstrapList, pageProtocol, browserCaps),
+          listen: startupListenAddrs(bootstrapList, pageProtocol, browserCaps),
         },
         // Human mobile report 2026-12-14: never let a failed listen
         // kill the node. libp2p@3.5.6's transport-manager defaults to
@@ -1530,7 +1622,74 @@ export function createNetClient(
       // dialOnly=yes (specific circuits dropped by the rebuild, so no
       // reservation can ever land) vs specificCircuit=1/wssCircuit=yes/
       // dialOnly=no (host-side no-hop) classifies in one GAP-1 trace.
-      console.info(startDiagnosticsLine(dialOnlyStart ? ['/webrtc'] : nodeListenAddrs(bootstrapList, pageProtocol, browserCaps), dialOnlyStart));
+      // #29953679: the specific circuits are DEFERRED (see
+      // deferredListenLine) — this line reflects bare-only at boot
+      // (specificCircuit=0) until identify proves hop, then the
+      // `peer:update` leg below late-starts them.
+      console.info(startDiagnosticsLine(dialOnlyStart ? ['/webrtc'] : startupListenAddrs(bootstrapList, pageProtocol, browserCaps), dialOnlyStart));
+
+      // BUG-35 (#29953679, QA @494ec1c ask): identify-gated reservation.
+      // The specific circuit listens are NOT in the startup set — a
+      // reservation attempt before identify has run poisons a no-hop
+      // relay in circuit-relay-v2's cuckoo filter for the node's life
+      // (installed source: reservation-store `addRelay` adds on
+      // DialError/UnsupportedProtocolError; the filter resets ONLY
+      // inside `#checkReservationCount` when a pendingReservations>0
+      // search exists — the specific listener never creates one, and
+      // bare RelayDiscovery is the only reset path upstream). So:
+      // watch `peer:update` for relay peers; on hop=yes (non-empty
+      // protocols incl. hop) late-start the specifics via
+      // transportManager.listen — the FIRST reservation attempt now
+      // happens after hop is proven and cannot poison; on hop=no
+      // (non-empty protocols, no hop) log once and never start them
+      // (bare-discovery safety net stays). hop=unknown (empty list =
+      // identify not landed — upstream identify only overwrites
+      // protocols when non-empty) keeps waiting. Re-fires on every
+      // peer:update (identify re-pushes); the guard flags make it
+      // once-per-relay. Listeners are node events — node.stop()
+      // cleans them (no separate teardown needed).
+      const deferredStarted = new Set<string>();
+      const deferredLoggedNo = new Set<string>();
+      const maybeStartDeferredListens = (relayIdStr: string, protocols: readonly string[] | undefined) => {
+        if (stopped || !node || deferredStarted.has(relayIdStr) || deferredLoggedNo.has(relayIdStr)) return;
+        const evidence = hopEvidenceFromProtocols(protocols);
+        if (evidence === 'unknown') return; // identify not landed yet — keep deferring
+        relayHopEvidence.set(relayIdStr, evidence);
+        console.info(deferredListenLine(evidence));
+        if (evidence === 'no') {
+          deferredLoggedNo.add(relayIdStr);
+          return;
+        }
+        deferredStarted.add(relayIdStr);
+        // Late-start ONLY this relay's specific circuit addr(s) —
+        // transportManager.listen claims via listenFilter (the
+        // circuit transport) and, with NO_FATAL, tolerates failure
+        // without throwing into the start path. Fire-and-forget:
+        // a failed late reservation is upstream's listener error
+        // path, and refreshPeers/self:peer:update pick up the
+        // advertised addr whenever it lands.
+        const specifics = circuitListenAddrs(bootstrapList, pageProtocol, browserCaps)
+          .filter((a) => {
+            const m = /\/p2p\/([^/]+)\/p2p-circuit$/.exec(a);
+            return m != null && canonicalPeerId(m[1]) === relayIdStr;
+          });
+        if (specifics.length === 0) return;
+        const tm = (node as unknown as { components: { transportManager: { listen: (addrs: ReturnType<typeof multiaddr>[]) => Promise<void> } } }).components.transportManager;
+        void tm.listen(specifics.map((a) => multiaddr(a)))
+          .then(() => refreshPeers())
+          .catch(() => undefined);
+      };
+      node.addEventListener('peer:update', (evt) => {
+        // PeerUpdate detail is `{ peer, previous? }` (@libp2p/interface
+        // index.d.ts) — `peer.id` + `peer.protocols` (empty until
+        // identify lands; see hopEvidenceFromProtocols). The typed
+        // event's detail already has this shape; read it defensively.
+        const detail = (evt as unknown as { detail?: { peer?: { id?: { toString(): string }; protocols?: readonly string[] } } }).detail;
+        const peer = detail?.peer;
+        const pid = peer?.id ? canonicalPeerId(peer.id.toString()) : '';
+        if (!pid || !bootstrapPeerIds.has(pid)) return;
+        maybeStartDeferredListens(pid, peer?.protocols);
+      });
 
       node.addEventListener('peer:connect', () => {
         refreshPeers();

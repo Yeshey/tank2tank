@@ -488,7 +488,7 @@ describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswa
   // a broker's announce hung — every concurrent retrieval in that
   // window raced the gateway and won it (the BUG-2 serve-starvation
   // class the drop exists to prevent). Now the drop lands first.
-  it('seedCurrentPage drops the HTTP broker BEFORE awaiting a hanging announce (#29953754)', async () => {
+  it('seedCurrentPage drops the HTTP broker BEFORE awaiting a hanging announce (#29953754; #29953759: tail announce detached)', async () => {
     const root = cid(81); const file = cid(82);
     const http = { name: 'http', retrieve: vi.fn(async () => undefined) };
     let releaseAnnounce!: () => void;
@@ -507,7 +507,10 @@ describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswa
     await new Promise((r) => setTimeout(r, 150));
     const names = (helia as { blockBrokers: Array<{ name?: string }> }).blockBrokers.map((b) => b.name);
     expect(names).toEqual(['bitswap']); // drop already landed...
-    expect(settled).toBe(false); // ...while the announce still hangs (pre-fix: drop waited behind it)
+    // #29953759: the tail announce is fire-and-forget now — the walk
+    // settles even while the detached announce still hangs (pre-fix
+    // it waited out the full 15s announce race before returning).
+    expect(settled).toBe(true);
     releaseAnnounce();
     await walk;
     expect(settled).toBe(true);
@@ -518,7 +521,7 @@ describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswa
     const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
     expect(seed).toContain('if (timer !== undefined) clearTimeout(timer);');
     const dropIdx = seed.indexOf('const dropped = dropHttpBlockBrokers(h);');
-    const announceIdx = seed.indexOf('await announceToBitswapPeers(h, walked);');
+    const announceIdx = seed.indexOf('void announceToBitswapPeers(h, walked)');
     expect(dropIdx).toBeGreaterThan(-1);
     expect(announceIdx).toBeGreaterThan(dropIdx);
     // the pin-drain via withSeedLegDeadline clears its timer on settle (#29953730)
@@ -548,7 +551,7 @@ describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswa
     const names = (helia as { blockBrokers: Array<{ name?: string }> }).blockBrokers.map((b) => b.name);
     expect(names).toEqual(['bitswap']); // drop landed despite the hung pin
     expect(stats.seeded).toBe(true); // pin failure/hang never blocks seeded
-    expect(announced).toContain(file.toString()); // announce still ran after the pin deadline
+    expect(announced).toContain(file.toString()); // announce still fired after the pin deadline (detached tail leg, #29953759)
   });
 
   it('source guard: pin budget overridable + drop precedes pin drain and announce (#29953755)', async () => {
@@ -559,7 +562,7 @@ describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswa
     expect(seed.match(/const dropped = dropHttpBlockBrokers\(h\);/g)?.length).toBe(1);
     const dropIdx = seed.indexOf('const dropped = dropHttpBlockBrokers(h);');
     const pinIdx = seed.indexOf('const pinGen = h.pins.add(root);');
-    const announceIdx = seed.indexOf('await announceToBitswapPeers(h, walked);');
+    const announceIdx = seed.indexOf('void announceToBitswapPeers(h, walked)');
     expect(dropIdx).toBeGreaterThan(-1);
     expect(pinIdx).toBeGreaterThan(dropIdx);
     expect(announceIdx).toBeGreaterThan(pinIdx);

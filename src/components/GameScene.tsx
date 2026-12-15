@@ -20,6 +20,8 @@ import { touchInput, invalidateTouchInputEpoch } from '../helpers/touchInput';
 import { useTouchLayout } from '../hooks/useTouchLayout';
 import { createNetClient, type NetStatus } from '../lib/netClient';
 import { RemoteWorld } from '../lib/remoteWorld';
+import { spawnNearClosestPeer, type SpawnNearResult } from '../lib/spawnNearPeers';
+import { canonicalPeerId } from '../lib/peerId';
 import type { NetMessage } from '../lib/protocol';
 import type { WallBox } from '../lib/maze';
 import {
@@ -272,6 +274,21 @@ export function GameScene({ playerName }: GameSceneProps) {
     Object.fromEntries(sandboxWalls().map((w) => [w.id, w.hp])));
   const sandboxWallHpRef = useRef(sandboxWallHp);
   sandboxWallHpRef.current = sandboxWallHp;
+  // Spawn-near-closest (#29953763 Lane 0 helpers, wired here): at join
+  // time ONLY (never on respawn), when the gate first unlocks with a
+  // non-empty remote roster, measure REAL ping RTTs to connected
+  // peers and place the local tank on the seeded ring around the
+  // closest peer (direct-WebRTC class first). Solo/unmeasurable keeps
+  // the default (0,0) spawn. The result is LOCAL knowledge — peers
+  // learn the new spot from the next state publish (no wire change).
+  // placed = terminal success; inFlight guards the async leg; a
+  // fallback verdict records but re-arms (see effect below).
+  const spawnNearPlacedRef = useRef(false);
+  const spawnNearInFlightRef = useRef(false);
+  const spawnNearCancelledRef = useRef(false);
+  const spawnNearResultRef = useRef<SpawnNearResult | null>(null);
+  const [spawnNearInfo, setSpawnNearInfo] = useState<SpawnNearResult | null>(null);
+  const [spawnNearRetry, setSpawnNearRetry] = useState(0);
   const [joinEpoch, setJoinEpoch] = useState(0);
   const joinStartedAtRef = useRef(nowMs());
   const joinStateRef = useRef(joinStageFor({ elapsedMs: 0, sceneReady: false }));
@@ -302,6 +319,11 @@ export function GameScene({ playerName }: GameSceneProps) {
   const playOffline = useCallback(() => setOfflineChosen(true), []);
   const retryJoin = useCallback(() => {
     setOfflineChosen(false);
+    spawnNearPlacedRef.current = false;
+    spawnNearInFlightRef.current = false;
+    spawnNearCancelledRef.current = false;
+    spawnNearResultRef.current = null;
+    setSpawnNearInfo(null);
     joinStartedAtRef.current = nowMs();
     setJoinEpoch((e) => e + 1);
     setNetStatus({ state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 });
@@ -509,6 +531,86 @@ export function GameScene({ playerName }: GameSceneProps) {
       if (!joinStateRef.current.unlocked) setJoinClockTick((t) => t + 1);
     }, 250);
     return () => window.clearInterval(id);
+  }, []);
+  // Spawn-near-closest placement (helpers above): fires ONCE at join
+  // time when the gate unlocks with a live remote pose (a peer has
+  // published state — they only publish after THEIR gate readies, so
+  // a real anchor candidate exists). Solo joins never fire the
+  // measurement (fallback = default spawn, unchanged). Measurement
+  // is deadline-bounded inside measurePeerRtts (2s shared budget per
+  // peer); every failure path leaves the tank where it is — a
+  // fallback verdict is RECORDED but does not consume the one-shot
+  // (a later pose/RTT can still place), while a successful placement
+  // is terminal. Respawns never re-run this (join-time only, per
+  // Lane-0 handoff). The in-flight flag is set BEFORE the async leg
+  // starts, so roster churn mid-measurement cannot double-fire.
+  // Guards deliberately do NOT require topic-stage evidence, the
+  // Rapier body, or publish permission: a peer reachable enough to
+  // publish state to us is a valid anchor even on the relay leg
+  // before our own topic evidence lands (the sandbox-era Lesson:
+  // requiring every signal before acting wedges the action forever).
+  useEffect(() => {
+    const unlocked = effectiveGate.unlocked;
+    if (!unlocked || effectiveGate.stage === 'offline' || offlineChosen) return;
+    if (spawnNearPlacedRef.current || spawnNearInFlightRef.current) return;
+    if (!netRef.current || !localPeerIdRef.current) return;
+    const poses = remoteWorld.poses();
+    if (poses.length === 0) return;
+    spawnNearInFlightRef.current = true;
+    void (async () => {
+      try {
+        const client = netRef.current;
+        if (!client) return;
+        const rtts = await client.measurePeerRtts().catch(() => []);
+        if (spawnNearCancelledRef.current) return;
+        const rttById = new Map(rtts.map((r) => [canonicalPeerId(r.peerId), r]));
+        const candidates: { peerId: string; rttMs: number; direct: boolean; x: number; z: number }[] = [];
+        const others: { x: number; z: number }[] = [];
+        for (const { tank: rt, pose } of remoteWorld.poses()) {
+          others.push({ x: pose.x, z: pose.z });
+          const r = rttById.get(canonicalPeerId(rt.peerId));
+          if (r) candidates.push({ peerId: rt.peerId, rttMs: r.rttMs, direct: r.direct, x: pose.x, z: pose.z });
+        }
+        const res = spawnNearClosestPeer({ candidates, selfPeerId: localPeerIdRef.current, others });
+        spawnNearResultRef.current = res;
+        setSpawnNearInfo(res);
+        if (spawnNearCancelledRef.current) return;
+        if (res.fallback) return; // unmeasurable/ring-exhausted: stay, retry on next roster change
+        spawnNearPlacedRef.current = true;
+        if (!fightersRef.current[localKey]?.alive) return;
+        const live = tankRef.current;
+        const rb = live?.rigidBody;
+        if (!live || !rb) return;
+        // Same teleport discipline as respawn(): restore Dynamic+
+        // gravity first (a kinematic body would swallow the writes),
+        // then translation + zeroed velocities + clearest-run heading.
+        rb.setBodyType(0, true);
+        rb.setGravityScale(1, true);
+        rb.setTranslation({ x: res.x, y: SPAWN_POSITION[1], z: res.z }, true);
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        rb.setRotation(hullYawQuaternion(spawnClearHeading({ x: res.x, z: res.z }).yaw), true);
+        rb.wakeUp();
+        live.resyncJuice?.();
+        treadAnchor.current = null;
+      } finally {
+        spawnNearInFlightRef.current = false;
+        // If we fell back (no anchor measurable yet) and poses exist,
+        // the next roster/state change re-runs the effect; if a
+        // placement succeeded the placed flag makes it terminal.
+        if (!spawnNearPlacedRef.current && !spawnNearCancelledRef.current) setSpawnNearRetry((t) => t + 1);
+      }
+    })();
+  }, [effectiveGate.unlocked, effectiveGate.stage, offlineChosen, remoteRoster, remoteWorld, spawnNearRetry]);
+  // Unmount-only cancel for the in-flight placement leg above (a dep-
+  // change cleanup here would silently void a valid measurement).
+  useEffect(() => () => { spawnNearCancelledRef.current = true; }, []);
+  // E2E/diagnostic surface (same class as the sandbox probe): the
+  // join-time placement verdict, null until the leg completes.
+  useEffect(() => {
+    const w = window as unknown as { __tank2tankSpawnNear?: () => SpawnNearResult | null };
+    w.__tank2tankSpawnNear = () => spawnNearResultRef.current;
+    return () => { delete w.__tank2tankSpawnNear; };
   }, []);
   // start/stop the libp2p node for the lifetime of the scene
   // (joinEpoch: Retry button restarts the client; unmount cancels)
@@ -1126,6 +1228,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       <span data-testid="join-stage-value" style={{ display: 'none' }}>{effectiveGate.stage}</span>
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
       <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>
+      <span data-testid="spawn-near-value" style={{ display: 'none' }}>{spawnNearInfo ? `${spawnNearInfo.fallback ? 1 : 0}:${spawnNearInfo.anchorPeerId ?? '-'}:${spawnNearInfo.radius ?? '-'}` : 'pending'}</span>
       <span data-testid="sandbox-points-value" style={{ display: 'none' }}>{sandboxEco.points}:{sandboxEco.damageLevel}:{sandboxEco.heavyLevel}</span>
       <span data-testid="sandbox-wall-value" style={{ display: 'none' }}>{Object.values(sandboxWallHp).filter((h) => h > 0).length}</span>
       <span data-testid="p2p-status" style={{ display: 'none' }}>{netStatus.state}:{netStatus.peers}:{netStatus.transports.join(',')}:{netStatus.peerId}:{netStatus.relayPeers}:{netStatus.playerPeers}:{netStatus.topicPeers}:{netStatus.ipfsSeeded ? 1 : 0}:{netStatus.blocksServed}:{netStatus.blocksFetched}</span>

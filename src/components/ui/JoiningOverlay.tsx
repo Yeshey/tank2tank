@@ -7,7 +7,8 @@
 // JOIN_DIAGNOSTICS_REFRESH_MS (~4Hz, pure shouldRefreshJoinDiagnostics)
 // via this component's own tick — GameScene never re-renders at
 // frame rate for the panel. The sandbox pen (drive/fire while
-// waiting) is the NEXT slice; this slice gates fire/publish/input.
+// waiting) shipped in slice 2 (#29953740); this panel stays up while
+// joined state settles, with economy controls from GameScene.
 import { useEffect, useRef, useState } from 'react';
 import {
   AMBER_COLOR,

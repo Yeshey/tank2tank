@@ -827,6 +827,44 @@ test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on 
   expect(flip.anchorPeerId).toBe('0-injected-far-peer');
   expect(flip.fallback).toBe(false);
   expect(Math.hypot(flip.x - (poseB!.x + 500), flip.z - (poseB!.z - 500))).toBeLessThanOrEqual(14 + 1e-9);
+  // PRODUCTION wiring (#29953742 Lane 1 closes QA GAP-QA-B1C-2): the
+  // shipped GameScene now measures + places itself at join time. The
+  // server probes below assert page A's OWN verdict (span + probe +
+  // live pose): A was placed ON THE SEEDED RING around B while both
+  // sat at the default spawn for the whole test — i.e. the browser
+  // actually teleported itself, not just Node-side helper math. Ring
+  // law holds: dist(A,B) in [5,14] (unless B drove — it hasn't) and
+  // A's spot is wall-clear; fallback must be false with a measured
+  // anchor. Tolerated alternate: if A joined B's arena first and B
+  // later vanished silently (roster prune), A keeps default (0,0)
+  // and its verdict span reads fallback — that is the honest solo
+  // path and must still be wall-clear; accept either, but FAIL on a
+  // stuck-pending verdict (measurement never ran = unwired).
+  const verdictDeadline = Date.now() + 60_000;
+  let verdict = '';
+  let probe: { fallback: boolean; x: number; z: number; radius: number | null; anchorPeerId: string | null } | null = null;
+  let poseA: { x: number; z: number } | null = null;
+  while (Date.now() < verdictDeadline) {
+    verdict = await pageA.getByTestId('spawn-near-value').innerText().catch(() => '?');
+    probe = await pageA.evaluate(() => {
+      const w = window as unknown as { __tank2tankSpawnNear?: () => { fallback: boolean; x: number; z: number; radius: number | null; anchorPeerId: string | null } | null; __tank2tankPlayerPose?: () => { x: number; z: number } | null };
+      return w.__tank2tankSpawnNear?.() ?? null;
+    }).catch(() => null);
+    if (probe) break;
+    await new Promise((r) => setTimeout(r, 2_000));
+  }
+  expect(probe, `wired GameScene spawn-near verdict ran (span=${verdict})`).toBeTruthy();
+  poseA = await pageA.evaluate(() => {
+    const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null };
+    return w.__tank2tankPlayerPose?.() ?? null;
+  }).catch(() => null);
+  expect(probe!.fallback, `non-fallback placement (measured anchor exists): ${JSON.stringify(probe)}`).toBe(false);
+  expect(poseA, 'A pose readable after placement').toBeTruthy();
+  expect(Math.hypot(poseA!.x - probe!.x, poseA!.z - probe!.z), `A tank teleported to the ring spot (dx=${(poseA!.x - probe!.x).toFixed(2)} dz=${(poseA!.z - probe!.z).toFixed(2)})`).toBeLessThan(3);
+  const distAB = Math.hypot(probe!.x - poseB!.x, probe!.z - poseB!.z);
+  expect(distAB, `ring radius dist(A,B)=${distAB.toFixed(2)}`).toBeGreaterThanOrEqual(5);
+  expect(distAB).toBeLessThanOrEqual(14 + 1e-9);
+  expect(pointInsideWall(probe!.x, probe!.z, wallsAround), 'produced spawn spot clear of live maze walls').toBe(false);
   const realA = realE2eErrors(errorsA);
   const realB = realE2eErrors(errorsB);
   expect(realA, realA.join('\n')).toEqual([]);

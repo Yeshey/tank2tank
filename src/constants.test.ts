@@ -4278,6 +4278,19 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(gs).toContain('if (!joinStateRef.current.unlocked) return;');
     expect(gs).toContain('setJoinEpoch((e) => e + 1)');
     expect(gs).toContain('data-testid="join-stage-value"');
+    // lane-1 spawn-near wiring (#29953763 handoff): join-time ONLY,
+    // never on respawn/offline; solo (empty roster) never measures.
+    expect(gs).toContain('spawnNearInFlightRef.current = true');
+    expect(gs).toContain('spawnNearPlacedRef.current = true');
+    expect(gs).toContain('client.measurePeerRtts()');
+    expect(gs).toContain('spawnNearClosestPeer({ candidates, selfPeerId: localPeerIdRef.current, others })');
+    expect(gs).toContain('spawnNearResultRef.current = res');
+    expect(gs).toContain('data-testid="spawn-near-value"');
+    expect(gs).toContain('__tank2tankSpawnNear');
+    // offline-chosen players must NOT be measured/placed (their
+    // candidates are nobody), and retry must re-arm the leg.
+    expect(gs).toContain("stage === 'offline'");
+    expect(gs).toContain('spawnNearPlacedRef.current = false');
     const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
     expect(tank).toContain('holdControls');
     expect(tank).toContain('!dummy && !dead && !holdControls');

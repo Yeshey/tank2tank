@@ -3045,7 +3045,8 @@ export function ipfsHudSummary(input?: {
  *  diagnostics panel, instead of a tank already driving in a silently
  *  half-connected arena while the pill says CONNECTING. This slice
  *  ships the pure state machine + formatting + the overlay panel;
- *  the sandbox pen (drive/fire while waiting) is the NEXT slice.
+ *  the sandbox pen (drive/fire while waiting) shipped in slice 2
+ *  (#29953740: sealed destructible pen + breakout + carry-over).
  *  ADR (carry-over, decided now so the sandbox slice inherits it):
  *  sandbox points/upgrades CARRY INTO the real arena unchanged —
  *  one continuous survival economy, no conversion/reset — and when

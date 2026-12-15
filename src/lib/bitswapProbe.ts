@@ -114,14 +114,16 @@ export function realE2eErrors(errors: readonly string[], extraFilters: readonly 
  *  Tokens are comma-separated (`transportLabel` emits exact labels);
  *  only the exact `webrtc` token counts. Pure (string in, boolean
  *  out) + unit-pinned; both net specs consume it. */
-export function hasDirectWebrtcTransport(transportsField: string): boolean {
-  return transportsField.split(',').map((s) => s.trim()).includes('webrtc');
+export function hasDirectWebrtcTransport(transportsField: string | null | undefined): boolean {
+  // BUG-39 (#29953694): a status read before first emit hands back
+  // undefined; missing field = no direct transport proven, never a throw.
+  return (typeof transportsField === 'string' ? transportsField : '').split(',').map((s) => s.trim()).includes('webrtc');
 }
 
 export type Gap1Verdict = 'upgraded' | 'host-no-hop' | 'keep-polling' | 'hop-yes-no-upgrade';
-export function gap1Verdict(lines: readonly string[], upgraded: boolean): Gap1Verdict {
+export function gap1Verdict(lines: readonly string[] | null | undefined, upgraded: boolean): Gap1Verdict {
   if (upgraded) return 'upgraded';
-  const evidences = lines
+  const evidences = (lines ?? []).filter((l) => typeof l === 'string')
     .map((l) => /specific circuit listens deferred until relay identify: (yes|no)\b/.exec(l)?.[1])
     .filter((v): v is string => v === 'yes' || v === 'no');
   if (evidences.includes('yes')) return 'hop-yes-no-upgrade';

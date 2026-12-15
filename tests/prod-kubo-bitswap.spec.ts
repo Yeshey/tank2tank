@@ -100,7 +100,7 @@ async function waitFor(
 
 async function join(p: Page, name: string): Promise<string[]> {
   const pageErrors: string[] = [];
-  p.on('pageerror', (e) => pageErrors.push(e.message));
+  p.on('pageerror', (e) => pageErrors.push(`${e.message} :: ${(e.stack ?? '').split(String.fromCharCode(10))[1]?.trim().slice(0,200) ?? ''}`));
   await p.goto(`${GATEWAY}/ipfs/${cid}/${bootstrapQuery(relay!.addr)}`);
   await p.getByPlaceholder('Tank Commander').fill(name);
   await p.getByRole('button', { name: 'Start Game' }).click();

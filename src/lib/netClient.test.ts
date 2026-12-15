@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -1365,9 +1365,11 @@ describe('httpsOnlineTransport + transportLabel (BUG-36: HTTPS secure-transport 
     expect(isDirectWebrtcConnAddr('/ip6/x/udp/4001/quic-v1/webtransport/certhash/aa/p2p/ABC')).toBe(false);
     expect(isDirectWebrtcConnAddr('')).toBe(false);
     // the upgrade-completion readers route through the same predicate
+    // via the BUG-39 safe accessors (never an unguarded .toString() scan)
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
-    expect(src.match(/isDirectWebrtcConnAddr\(c\.remoteAddr\.toString\(\)\)/g)?.length).toBe(2);
-    expect(src).not.toMatch(/remoteAddr\.toString\(\)\.includes\('\/webrtc'\)/);
+    expect(src.match(/isDirectWebrtcConnAddr\(connAddrString\(c\)\)/g)?.length).toBe(2);
+    expect(src).not.toMatch(/remoteAddr\.toString\(\)/);
+    expect(src).not.toMatch(/remotePeer\.toString\(\)/);
   });
   it('accepts webtransport OR wss (either secure transport), rejects bare ws/circuit-relay/empty', () => {
     expect(httpsOnlineTransport('webtransport')).toBe(true);
@@ -1378,5 +1380,67 @@ describe('httpsOnlineTransport + transportLabel (BUG-36: HTTPS secure-transport 
     expect(httpsOnlineTransport('circuit-relay')).toBe(false);
     expect(httpsOnlineTransport('webrtc')).toBe(false);
     expect(httpsOnlineTransport('')).toBe(false);
+  });
+});
+
+// BUG-39 (#29953694, QA @f2e9080 P2): the sky gateway peer logged
+// `Cannot read properties of undefined (reading 'includes')` x2 during
+// join — an uncaught pageerror that breaks the zero-error contract.
+// Root cause class: join-time scans read libp2p values that settle
+// AFTER the scan (an unset conn `remoteAddr`/`remotePeer`, a
+// `status.transports` before first emit, an unsettled peerstore addr).
+// Every pure predicate below must answer false/[]/null on the exact
+// undefined/null inputs instead of throwing.
+describe('BUG-39: undefined-safe addr/transports scans (never throw on unsettled values)', () => {
+  const U = undefined as unknown as string;
+  const N = null as unknown as string;
+  it('addrString/connAddrString/connPeerIdString: unsettled -> "", settled -> string form', () => {
+    expect(addrString(U)).toBe('');
+    expect(addrString(N)).toBe('');
+    expect(addrString('/webrtc/p2p/X')).toBe('/webrtc/p2p/X');
+    expect(addrString({ toString: () => '/wss/p2p/Y' })).toBe('/wss/p2p/Y');
+    expect(connAddrString(undefined)).toBe('');
+    expect(connAddrString(null)).toBe('');
+    expect(connAddrString({})).toBe('');
+    expect(connAddrString({ remoteAddr: { toString: () => '/webrtc/p2p/Z' } })).toBe('/webrtc/p2p/Z');
+    expect(connPeerIdString({})).toBe('');
+    expect(connPeerIdString({ remotePeer: '12D3KooWABC' })).toBe('12D3KooWABC');
+  });
+  it('every pure addr predicate answers false/[]/null on undefined/null — never throws', () => {
+    expect(isDirectWebrtcConnAddr(U)).toBe(false);
+    expect(isDirectWebrtcConnAddr(N)).toBe(false);
+    expect(transportLabel(undefined as unknown as never)).toEqual([]);
+    expect(transportLabel([undefined as unknown as never])).toEqual([]);
+    expect(httpsOnlineTransport(U)).toBe(false);
+    expect(httpsOnlineTransport(N)).toBe(false);
+    expect(isDirectUpgradeAddr(U, 'peer-a')).toBe(false);
+    expect(isDirectUpgradeAddr(N, 'peer-a')).toBe(false);
+    expect(circuitUpgradeAddr(U, 'peer-a')).toBeNull();
+    expect(canAttemptUpgrade(undefined as unknown as never)).toBe(false);
+    expect(canAttemptUpgradeDialable(undefined as unknown as never)).toBe(false);
+    expect(canAttemptUpgrade([undefined as unknown as string])).toBe(false);
+    expect(isCircuitListenUnderlayDialable(U, { webTransport: true, rtcPeerConnection: true })).toBe(false);
+    expect(isInsecureWsAddr(U)).toBe(false);
+    expect(shouldDenyDial(U, 'https:')).toBe(true); // unsettled addr is never dialled
+    expect(usableBootstrap(undefined as unknown as never, 'https:')).toEqual([]);
+    // settled values still classify exactly as before
+    expect(isDirectWebrtcConnAddr('/webrtc/p2p/X')).toBe(true);
+    expect(transportLabel([{ toString: () => '/webrtc/p2p/X' }])).toEqual(['webrtc']);
+    expect(httpsOnlineTransport('wss')).toBe(true);
+  });
+  it('source guard: no unguarded .includes(/.split( receiver left in netClient.ts', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    // every `.includes(` receiver must be a guarded local: `s` (addrString-
+    // coerced), `addr`/`v` (typeof-guarded), `labels`/`out` (module-built arrays),
+    // `(ownAddrs ?? [])`, `(status.transports ?? [])`, `protocols?.`, or an
+    // explicit `addrString(...)` call — never a raw libp2p/status value.
+    for (const m of src.matchAll(/(\w+)\.includes\(/g)) {
+      expect(['s', 'v', 'labels', 'out', 'addr'].includes(m[1]) || m[0].startsWith('addrString') || m[0].startsWith('protocols'), m[0]).toBe(true);
+    }
+    expect(src).not.toMatch(/\.remoteAddr\.toString|\.remotePeer\.toString/);
+    expect(src).toContain('(status.transports ?? [])');
+    expect(src).not.toMatch(/transportsField\.split\(/);
+    expect(src).not.toMatch(/\.remoteAddr\.toString\(/);
+    expect(src).not.toMatch(/\.remotePeer\.toString\(/);
   });
 });

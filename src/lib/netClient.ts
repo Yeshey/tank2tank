@@ -38,6 +38,35 @@ import { canonicalPeerId, peerIdFromAny } from './peerId';
 
 export const GAME_TOPIC = 'tank2tank/v1';
 
+/** BUG-39 (#29953694, QA @f2e9080 P2): safe string coercion for values
+ *  libp2p may hand back unsettled during join (a connection whose
+ *  `remoteAddr`/`remotePeer` is not yet populated, a peerstore entry
+ *  with no address, a `status.transports` read before first emit).
+ *  The sky gateway peer logged `Cannot read properties of undefined
+ *  (reading 'includes')` as an uncaught pageerror x2 during join
+ *  (castle peer + every other leg: 0) — the slow SwiftShader loopback
+ *  path settling connections slower than the scans that read them.
+ *  Every `.includes(`/`.split(` receiver in this module now routes
+ *  through here (or an explicit `typeof === 'string'` guard): a
+ *  missing/non-string value reads as '' -> no label, no gate pass,
+ *  no dial target — never a throw. Pure + unit-pinned. */
+export function addrString(v: unknown): string {
+  return typeof v === 'string' ? v : v != null && typeof (v as { toString?: unknown }).toString === 'function' ? String(v) : '';
+}
+
+/** BUG-39: the string form of a connection's remote addr ('' when the
+ *  conn has not settled one yet) — the only way the join-time scans
+ *  may read `remoteAddr`. Pure + unit-pinned. */
+export function connAddrString(conn: { remoteAddr?: unknown } | null | undefined): string {
+  return conn ? addrString(conn.remoteAddr) : '';
+}
+
+/** BUG-39: the string form of a connection's remote peer id ('' when
+ *  unsettled) — canonicalises to '' which no roster gate admits. */
+export function connPeerIdString(conn: { remotePeer?: unknown } | null | undefined): string {
+  return conn ? addrString(conn.remotePeer) : '';
+}
+
 export interface NetStatus {
   /** 'online' only once actually connected to a bootstrap/relay peer. */
   state: 'connecting' | 'online' | 'offline' | 'error';
@@ -259,8 +288,8 @@ export function __resetDynamicBootstrapCacheForTests(): void {
  * attempt, so on HTTPS an insecure-ws addr can never connect and must
  * never be attempted on ANY dial path. Pure + unit-tested.
  */
-export function isInsecureWsAddr(addr: string): boolean {
-  return /\/ws(\/|$)/.test(addr);
+export function isInsecureWsAddr(addr: string | null | undefined): boolean {
+  return typeof addr === 'string' && /\/ws(\/|$)/.test(addr);
 }
 
 /**
@@ -307,7 +336,7 @@ export function usableBootstrap(
   protocol: string | undefined,
   caps: BrowserCapabilities = defaultBrowserCapabilities(),
 ): string[] {
-  return list.filter((ma) => {
+  return (list ?? []).filter((ma) => {
     if (!isBrowserDialableBootstrapAddr(ma)) return false;
     if (protocol === 'https:' && isInsecureWsAddr(ma)) return false;
     if (/\/webtransport(\/|$)/.test(ma) && !caps.webTransport) return false;
@@ -331,10 +360,11 @@ export function usableBootstrap(
  * the filtered bootstrap list never contained them. Pure + tested.
  */
 export function shouldDenyDial(
-  addr: string,
+  addr: string | null | undefined,
   protocol: string | undefined,
   caps: BrowserCapabilities = defaultBrowserCapabilities(),
 ): boolean {
+  if (typeof addr !== 'string') return true; // BUG-39: unsettled addr — never dialled
   if (protocol === 'https:' && isInsecureWsAddr(addr)) return true;
   // #29953668: a peerstore/bootstrap addr whose underlay transport
   // this browser cannot dial (no WebTransport / RTCPC global) can
@@ -629,15 +659,16 @@ export function claimFireSeq(tracker: FireSeqTracker, peerId: string, seq: numbe
  * + unit-pinned; single predicate behind `transportLabel` and the
  * upgrade-completion checks so the pill and the dial loops can
  * never disagree on what `direct` means. */
-export function isDirectWebrtcConnAddr(addr: string): boolean {
-  return /\/webrtc(\/|$)/.test(addr) && !/\/webrtc-direct(\/|$)/.test(addr) && !addr.includes('/p2p-circuit');
+export function isDirectWebrtcConnAddr(addr: string | null | undefined): boolean {
+  const s = addrString(addr);
+  return /\/webrtc(\/|$)/.test(s) && !/\/webrtc-direct(\/|$)/.test(s) && !s.includes('/p2p-circuit');
 }
 
 /** Exported for tests (BUG-36 classification pins). Behaviour unchanged. */
-export const transportLabel = (remoteAddrs: readonly { toString(): string }[]): string[] => {
+export const transportLabel = (remoteAddrs: readonly { toString(): string }[] | null | undefined): string[] => {
   const labels = new Set<string>();
-  for (const ma of remoteAddrs) {
-    const s = ma.toString();
+  for (const ma of remoteAddrs ?? []) {
+    const s = addrString(ma);
     // QA BUG-12: a RELAYED conn's addr is …/p2p-circuit/webrtc/p2p/… —
     // circuit-relay must win over webrtc or relayed conns mislabel as
     // proven-direct DataChannels.
@@ -671,8 +702,8 @@ export const transportLabel = (remoteAddrs: readonly { toString(): string }[]): 
  * Pure + unit-pinned; the prod-kubo HTTPS leg also records a wtHealth
  * trace so a host WT outage stays visible, not silently WSS-masked.
  */
-export function httpsOnlineTransport(transportsField: string): boolean {
-  const labels = transportsField.split(',').map((s) => s.trim()).filter(Boolean);
+export function httpsOnlineTransport(transportsField: string | null | undefined): boolean {
+  const labels = addrString(transportsField).split(',').map((s) => s.trim()).filter(Boolean);
   return labels.includes('webtransport') || labels.includes('wss');
 }
 
@@ -690,7 +721,8 @@ export function httpsOnlineTransport(transportsField: string): boolean {
  * without a relay PeerID no valid circuit addr exists).
  * Pure + unit-tested (BUG-12).
  */
-export function circuitUpgradeAddr(base: string, peerIdStr: string): string | null {
+export function circuitUpgradeAddr(base: string | null | undefined, peerIdStr: string): string | null {
+  if (typeof base !== 'string') return null; // BUG-39: unsettled base never builds a target
   const m = /^(.*\/p2p\/[^/]+)$/.exec(base);
   if (m) return `${m[1]}/p2p-circuit/webrtc/p2p/${peerIdStr}`;
   const any = /\/p2p\/([^/]+)/.exec(base);
@@ -714,7 +746,8 @@ export function circuitUpgradeAddr(base: string, peerIdStr: string): string | nu
  * <bootstrap>/p2p-circuit/webrtc/p2p/<peer> addrs from
  * circuitUpgradeAddr are always shape (b). Pure + unit-tested.
  */
-export function isDirectUpgradeAddr(addr: string, peerIdStr: string, caps: BrowserCapabilities = defaultBrowserCapabilities()): boolean {
+export function isDirectUpgradeAddr(addr: string | null | undefined, peerIdStr: string, caps: BrowserCapabilities = defaultBrowserCapabilities()): boolean {
+  if (typeof addr !== 'string') return false; // BUG-39: unsettled peerstore addr never dialled
   const canon = canonicalPeerId(peerIdStr);
   if (!canon) return false;
   const m = /\/p2p\/([^/]+)\s*$/.exec(addr);
@@ -891,10 +924,10 @@ export function playerPeerIds(reported: Iterable<string>, direct: Iterable<strin
  *  dialable transport) satisfy the gate on every browser; WT /
  *  webrtc-direct-underlay forms never do. Pure (addrs + caps in). */
 export function canAttemptUpgradeDialable(
-  ownAddrs: readonly string[],
+  ownAddrs: readonly string[] | null | undefined,
   caps: BrowserCapabilities = defaultBrowserCapabilities(),
 ): boolean {
-  return ownAddrs.some((a) => a.includes('/p2p-circuit') && isCircuitListenUnderlayDialableOrBare(a, caps));
+  return (ownAddrs ?? []).some((a) => addrString(a).includes('/p2p-circuit') && isCircuitListenUnderlayDialableOrBare(addrString(a), caps));
 }
 
 /** Bare `/p2p-circuit` (RelayDiscovery) carries NO underlay segment
@@ -902,14 +935,15 @@ export function canAttemptUpgradeDialable(
  *  like a ws/wss form. Any addr whose underlay IS /webtransport/ or
  *  /webrtc-direct/ fails unconditionally (#29953673); everything
  *  else passes iff `isCircuitListenUnderlayDialable` admits it. */
-function isCircuitListenUnderlayDialableOrBare(addr: string, caps: BrowserCapabilities): boolean {
+function isCircuitListenUnderlayDialableOrBare(addr: string | null | undefined, caps: BrowserCapabilities): boolean {
+  if (typeof addr !== 'string') return false;
   if (/\/(webtransport|webrtc-direct)(\/|$)/.test(addr)) return false;
   if (addr === '/p2p-circuit') return true;
   return isCircuitListenUnderlayDialable(addr, caps);
 }
 
-export function canAttemptUpgrade(ownAddrs: readonly string[]): boolean {
-  return ownAddrs.some((a) => a.includes('/p2p-circuit'));
+export function canAttemptUpgrade(ownAddrs: readonly string[] | null | undefined): boolean {
+  return (ownAddrs ?? []).some((a) => addrString(a).includes('/p2p-circuit'));
 }
 
 /**
@@ -987,7 +1021,7 @@ export function circuitListenAddrs(
   caps: { webTransport: boolean; rtcPeerConnection: boolean } = defaultBrowserCapabilities(),
 ): string[] {
   const out: string[] = [];
-  for (const ma of bootstrapList) {
+  for (const ma of bootstrapList ?? []) {
     if (!isBrowserDialableBootstrapAddr(ma)) continue;
     if (protocol === 'https:' && isInsecureWsAddr(ma)) continue;
     if (!isCircuitListenUnderlayDialable(ma, caps)) continue;
@@ -1060,7 +1094,8 @@ export function defaultBrowserCapabilities(): BrowserCapabilities {
  * unit-tested.
  */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- caps kept for call-site signature (see body)
-export function isCircuitListenUnderlayDialable(addr: string, _caps: BrowserCapabilities): boolean {
+export function isCircuitListenUnderlayDialable(addr: string | null | undefined, _caps: BrowserCapabilities): boolean {
+  if (typeof addr !== 'string') return false; // BUG-39: unsettled addr is never a dialable underlay
   // #29953673: capability ≠ dialability. Live probe (#29953673,
   // scripts/listen-probe.mjs on hyrulecastle) proved `@libp2p/
   // webtransport@6.0.50`'s browser `dialFilter` claims ZERO addrs
@@ -1434,8 +1469,8 @@ export function createNetClient(
     const directPlayers = canonSet(reportedPlayers);
     const seen = new Set<string>();
     for (const c of conns) {
-      for (const l of transportLabel([c.remoteAddr])) transports.add(l);
-      const rid = canonicalPeerId(c.remotePeer.toString());
+      for (const l of transportLabel([c.remoteAddr])) transports.add(l); // BUG-39: transportLabel tolerates an unsettled (undefined) remoteAddr
+      const rid = canonicalPeerId(connPeerIdString(c));
       if (seen.has(rid)) continue;
       seen.add(rid);
       if (bootstrapPeerIds.has(rid)) relayPeers += 1;
@@ -1551,7 +1586,7 @@ export function createNetClient(
     const peerIdStr = canonicalPeerId(rawPeerIdStr);
     if (bootstrapPeerIds.has(peerIdStr) || peerIdStr === canonicalPeerId(node.peerId.toString())) return;
     const conns = node.getConnections();
-    const direct = conns.some((c) => canonicalPeerId(c.remotePeer.toString()) === peerIdStr && isDirectWebrtcConnAddr(c.remoteAddr.toString()));
+    const direct = conns.some((c) => canonicalPeerId(connPeerIdString(c)) === peerIdStr && isDirectWebrtcConnAddr(connAddrString(c)));
     if (direct) { upgradeAttempts.delete(peerIdStr); upgradeInFlight.delete(peerIdStr); return; }
     // BUG-12: require our own circuit reservation first (see
     // canAttemptUpgrade). Without it splitAddr re-dials the relay
@@ -1648,7 +1683,7 @@ export function createNetClient(
       if (isCircuitListenUnderlayDialable(ma, browserCaps)) pushAddr(circuitUpgradeAddr(ma, peerIdStr));
     }
     for (const ma of node.getMultiaddrs()) {
-      const s = ma.toString();
+      const s = addrString(ma);
       // #29953670 (own-reservation twin of #29953669): our advertised
       // circuit addr derives from whichever relay reservation landed —
       // gate it by the same underlay predicate so a WT-underlay
@@ -1675,7 +1710,7 @@ export function createNetClient(
       try {
         for (const a of addrs) {
           if (stopped || !node) return;
-          const nowDirect = node.getConnections().some((c) => canonicalPeerId(c.remotePeer.toString()) === peerIdStr && isDirectWebrtcConnAddr(c.remoteAddr.toString()));
+          const nowDirect = node.getConnections().some((c) => canonicalPeerId(connPeerIdString(c)) === peerIdStr && isDirectWebrtcConnAddr(connAddrString(c)));
           if (nowDirect) { upgradeAttempts.delete(peerIdStr); upgradeInFlight.delete(peerIdStr); return; }
           console.info('[netClient] upgrade dial ->', a.slice(0, 160));
           try {
@@ -1706,7 +1741,7 @@ export function createNetClient(
       : Promise.resolve(undefined))
       .then((peer) => {
         for (const a of peer?.addresses ?? []) {
-          const s = a.multiaddr.toString();
+          const s = addrString(a?.multiaddr);
           // BUG-12: only complete destination addrs (see
           // isDirectUpgradeAddr) — the peer's reservation
           // advertisement (`…/p2p-circuit/p2p/<peer>`, `…/p2p-circuit/webrtc`)
@@ -1997,7 +2032,7 @@ export function createNetClient(
         // Our relay reservation may have just landed (/webrtc addr now
         // advertised) — retry pending direct upgrades immediately
         // instead of waiting out the cooldown/timer (research P0-3).
-        if (node!.getMultiaddrs().some((ma) => ma.toString().includes('/webrtc'))) {
+        if (node!.getMultiaddrs().some((ma) => addrString(ma).includes('/webrtc'))) {
           for (const id of reportedPlayers) tryUpgradeToWebRTC(id);
         }
       });
@@ -2037,7 +2072,7 @@ export function createNetClient(
         if (status.playerPeers === 0) refreshPeers();
         // Keep retrying direct-WebRTC upgrades until one lands (the
         // cooldown in tryUpgradeToWebRTC prevents dial spam).
-        if (!status.transports.includes('webrtc')) {
+        if (!(status.transports ?? []).includes('webrtc')) {
           for (const id of reportedPlayers) tryUpgradeToWebRTC(id);
         }
       }, 5_000);

@@ -164,3 +164,19 @@ describe('gap1Verdict (GAP-1 host-state classifier, #29953688)', () => {
     expect(prod).toContain('[GAP-1] host-no-hop');
   });
 });
+
+// BUG-39 (#29953694): missing transports field / missing log lines
+// (status read before first emit) must read as "no direct transport
+// proven" / keep-polling — never a throw.
+describe('BUG-39: hasDirectWebrtcTransport/gap1Verdict tolerate undefined', () => {
+  it('hasDirectWebrtcTransport(undefined/null) is false, settled values unchanged', () => {
+    expect(hasDirectWebrtcTransport(undefined as unknown as string)).toBe(false);
+    expect(hasDirectWebrtcTransport(null as unknown as string)).toBe(false);
+    expect(hasDirectWebrtcTransport('webrtc')).toBe(true);
+  });
+  it('gap1Verdict(undefined) keeps polling; settled evidence still classifies', () => {
+    expect(gap1Verdict(undefined as unknown as string[], false)).toBe('keep-polling');
+    expect(gap1Verdict(undefined as unknown as string[], true)).toBe('upgraded');
+    expect(gap1Verdict([undefined as unknown as string, 'x specific circuit listens deferred until relay identify: no', 'y specific circuit listens deferred until relay identify: no'], false)).toBe('host-no-hop');
+  });
+});

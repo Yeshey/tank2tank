@@ -1691,21 +1691,21 @@ describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () 
 });
 
 describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
-  it('major lines sit on maze cell edges; 16 minor tiles per cell', () => {
+  it('major lines sit on maze cell edges; 4 minor tiles per cell', () => {
     // QA P3 @0c27431: the old (2u, 12u) pairing put majors every TWO
     // cells and the fine grid was near-invisible at gameplay zoom.
-    // QA P3 @002970d (screenshot vs arena-view.jpg): even 4 tiles/cell
-    // (1.5u) read coarser than the reference's dense fine tiles — the
-    // whole frame showed only a handful of crossing lines. 8 tiles.
-    // #29953705 Lane 1 same-pose floor crops (tank-normalised ref-pose
-    // vs arena-view.jpg): 8/cell still read ~2-3x coarser than the
-    // reference's fine diamonds (ref ~0.13-0.17u at tank-width scale),
-    // hence 16/cell = 0.375u; fwidth AA in getGrid keeps sub-pixel
-    // lines stable (fps-probe screenshot verifies, no sparkle gate).
+    // #29953705 over-corrected to 16/cell (0.375u) on a cross-frame
+    // scale premise. #29953710 Lane 1 re-measure (fresh ref-pose @HEAD
+    // vs arena-view.jpg floor crops, tank-normalised): the reference
+    // NEVER had a micro-grid — its only lines are ~1.7u diamonds
+    // (~3.5 tiles per 6u cell, ~2.5px lines @2000px), while 0.375u
+    // rendered as a sub-pixel aliasing veil (~4.5x ref line density,
+    // grey-hazy floor vs ref near-white (239,240,245)). Hence 4/cell
+    // = 1.5u: ~28px tiles at 720p overview, fully-resolved lines.
     expect(GRID_MAJOR_SIZE).toBe(CELL);
-    expect(GRID_MINOR_SIZE).toBeCloseTo(CELL / 16); // 0.375u (#29953705)
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(16);
-    expect(GRID_MINOR_SIZE).toBeLessThan(CELL / 4); // finer than the 1.5u QA nit
+    expect(GRID_MINOR_SIZE).toBeCloseTo(CELL / 4); // 1.5u (#29953710)
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(4);
+    expect(GRID_MINOR_SIZE).toBeGreaterThan(CELL / 8); // not the retired 0.375u micro-mesh
   });
   it('InfiniteGridHelper carries the configured sizes/colour/fade', () => {
     const helper = new InfiniteGridHelper(GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE);
@@ -2751,8 +2751,8 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     for (const n of ['WHEEL_BOLT_COLOR', 'WHEEL_BOLT_RADIUS', 'WHEEL_BOLT_THICKNESS', 'WHEEL_BOLT_OFFSET']) expect(tm3, `TankModel must consume ${n}`).toContain(n);
     expect(tm3).toContain('geos.bolt'); // dot mesh present in the spin group
   });
-  it('fine diamond grid: 16 minor tiles per 6u maze cell (#29953705)', () => {
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(16);
+  it('diamond tiles: 4 minor tiles per 6u maze cell (#29953710 re-measure)', () => {
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(4);
     // Line colour measured vs reference (arena-view.jpg floor crop): fill lum ~0.947,
     // line pixels ~0.67. Previous #c9d1db (lum 0.816) blended to gap 0.16 vs ref 0.24
     // and read near-white at overview; #a7b4c2 (lum ~0.70) restores the ref gap.

@@ -598,6 +598,13 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect((merged2 as { reason?: unknown }).reason).toBe(reason);
       // Empty input list \u2192 a signal that never aborts (native semantics).
       expect(anyFn([]).aborted).toBe(false);
+      // #29953705: native `AbortSignal.any` validates members — a
+      // null/non-signal member or a null argument throws TypeError
+      // synchronously (Node 24 verified). The old shim silently
+      // skipped such members and returned a live signal.
+      expect(() => anyFn([null] as never)).toThrow(TypeError);
+      expect(() => anyFn([1] as never)).toThrow(TypeError);
+      expect(() => anyFn(null as never)).toThrow(TypeError);
       // Idempotent: second install keeps the same function.
       const installedAny = sigAny.any;
       expect(installAbortSignalAnyShim()).toBe(true);
@@ -1051,6 +1058,26 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       // non-global RegExp throws TypeError (spec)
       expect(() => ('aaa' as unknown as { replaceAll: (r: RegExp, r2: string) => string }).replaceAll(/a/, 'b')).toThrow(TypeError);
       expect(('aaa' as unknown as { replaceAll: (r: RegExp, r2: string) => string }).replaceAll(/a/g, 'b')).toBe('bbb');
+      // #29953705: full GetSubstitution for string patterns — `$&`
+      // (match), `$`` ` (prefix), `$'` (suffix) are native semantics
+      // the first cut (only `$$`) got wrong verbatim; `$n`/`$<` stay
+      // literal (no capture groups for a string pattern).
+      expect(ra('hello', 'l', '$&')).toBe('hello'); // $& = the match itself
+      expect(ra('abc', 'a', '$&')).toBe('abc');
+      expect(ra('abc', 'b', '$`')).toBe('aac');
+      expect(ra('abc', 'b', "$'")).toBe('acc');
+      expect(ra('abc', 'a', '$$$&')).toBe('$abc');
+      expect(ra('abc', 'a', '$1')).toBe('$1bc');
+      expect(ra('abc', 'a', '$<n>')).toBe('$<n>bc');
+      expect(ra('abc', '', '$&')).toBe('abc'); // empty match = '' at every offset
+      expect(ra('xaxbx', 'x', '<$&>')).toBe('<x>a<x>b<x>');
+      // function replacement with the EMPTY pattern: offset walks
+      // 0..length and the code unit between matches is kept.
+      const seenEmpty: unknown[][] = [];
+      const outEmpty = ('ab' as unknown as { replaceAll: (a: string, f: (m: string, o: number, s: string) => string) => string })
+        .replaceAll('', (m, o, s) => { seenEmpty.push([m, o, s]); return '-'; });
+      expect(outEmpty).toBe('-a-b-');
+      expect(seenEmpty).toEqual([['', 0, 'ab'], ['', 1, 'ab'], ['', 2, 'ab']]);
       const installed = proto.replaceAll;
       expect(installStringReplaceAllShim()).toBe(true);
       expect(proto.replaceAll).toBe(installed);

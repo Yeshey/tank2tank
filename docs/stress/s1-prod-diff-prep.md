@@ -68,23 +68,42 @@ behind Caddy TLS for WSS — 4102 deliberately has NO OCI ingress rule**.
   reuse the module, new vhost). Spec:
 
   ```nix
+  # LOCKED DECISION (human, 2026-12-15 ~23:35 CET): Let's Encrypt
+  # `shortlived` IP-address certs — GA, 6-day certs, $0, no domain/DNS
+  # dependency at all. Caddy binds :443 (WSS) + :80 (HTTP-01 challenge).
   services.caddy = {
     enable = true;
-    virtualHosts."relay.tank2tank.example" = {   # ← human picks a free DNS name
+    globalConfig = ''
+      acme_dns 1.1.1.1   # (only if a DNS-01 name is ever added; HTTP-01 is default here)
+    '';
+    virtualHosts."143.47.53.175" = {
       extraConfig = ''
+        tls {
+          issuer acme {
+            profile shortlived
+            disable_tlsalpn_challenge
+          }
+        }
         reverse_proxy 127.0.0.1:4102
-      '';  # Caddy auto-ACME (Let's Encrypt) for the DNS name
+      '';
     };
-    # — or, with NO DNS name: Let's Encrypt `shortlived` IP-address cert
-    # profile for 143.47.53.175 (6-day certs, port 80/443 challenge),
-    # vhost keyed by the bare IP. Zero third-party domain dependency.
+    # IPv6: add a second vhost keyed by 2603:c027:8700:c37e:0:531d:cd87:4b3f
+    # with the same issuer block (disable_tlsalpn_challenge avoids Caddy's
+    # IPv6 TLS-ALPN quirk; HTTP-01 on :80 issues cleanly on both families).
   };
   ```
 
-  Either variant: Caddy terminates TLS on 443, proxies WS upgrades to the
-  daemon's loopback :4102. Decision needed from human: **DNS name vs
-  shortlived IP cert** (DNS name is simpler ops; IP cert needs no domain
-  but rotates every ~6 days — Caddy renews automatically either way).
+  Caddy terminates TLS on 443, proxies WS upgrades to the daemon's
+  loopback :4102; certs rotate automatically (~6 days). **Client check
+  (verified in installed sources 2026-12-15):** upstream
+  `@libp2p/websockets` dial/listen filter admits
+  `/ip4/<IP>/tcp/443/tls/ws` and `/ip6/<IP>/tcp/443/tls/ws` natively
+  (`WebSocketsSecure` matcher includes the `/tls/ws` branch over
+  `_IP_OR_DOMAIN|TCP|…`; no DNS requirement), and tank2tank's
+  `isBrowserDialableBootstrapAddr` admits both IP forms (only
+  `/ip4/…/webtransport/` is dropped). Lane 0 to add a unit pin for both
+  IP forms. A DNS-name variant remains possible later but is NOT the
+  prod default.
 
 ### 3. Identity: persistent PeerID under StateDirectory
 

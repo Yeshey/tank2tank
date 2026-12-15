@@ -1929,7 +1929,14 @@ export const WALL_COLOR = '#a2a8ab'; // #29953710 census step: HEAD fps frame fl
  *  0.9->0.72u (51% of the 1.4u collider, 0.34u inset/side) — at the
  *  45° overview the 0.9u face (top+side projected) still read as a
  *  fat bar vs the reference's narrow upright slabs; 0.72 keeps the
- *  bullnose clamp (radius 0.36 = half-face, ends pillowed). PRESENTATION ONLY:
+ *  bullnose clamp (radius 0.36 = half-face, ends pillowed). #29953720
+ *  Lane 1 (TOP MISSION A re-measure, side-by-side fps-13125a3 vs
+ *  arena-view.jpg): QA still flags the slabs cream/chunkier than the
+ *  reference's slim grey uprights — at the shipped 45° overview the
+ *  0.72u face (top + flank projected) still reads ~2x the reference
+ *  slab face against the 1.62u hull. 0.72->0.60u (43% of the 1.4u
+ *  collider, 0.40u inset/side, 10% of the 6u cell) — still well inside
+ *  the collider face, centreline + run length exact. PRESENTATION ONLY:
  *  colliders (MazeField RigidBody/CuboidCollider from the full
  *  generator box), shells and the radar all keep the 1.4u box
  *  (maze.ts is Lane-0 owned; radar reads WallBox directly), and the
@@ -1939,7 +1946,7 @@ export const WALL_COLOR = '#a2a8ab'; // #29953710 census step: HEAD fps frame fl
  *  A degenerate/zero thin axis stays degenerate (falls back to the
  *  sharp-box path in wallPresentationSize), never grows a wall.
  *  Single-sourced here like WALL_COLOR so the look is unit-pinnable. */
-export const WALL_PRESENTATION_THICKNESS = 0.72;
+export const WALL_PRESENTATION_THICKNESS = 0.6; // #29953720: 0.72->0.6 (43% of collider; see doc above)
 
 /** Footprint corner radius of maze walls (world units). Same-pose
  *  discriminator crop (#29953711 Lane 1, ref wall ends in the top band +
@@ -1955,8 +1962,11 @@ export const WALL_PRESENTATION_THICKNESS = 0.72;
  *  where the 1.4u collider footprint rendered and ends were compared
  *  at thumbnail scale. Applies to the XZ footprint corners only (the
  *  top stays flat — see WALL_BEVEL_SIZE). Presentation only: colliders
- *  and radar keep the full generator box. */
-export const WALL_CORNER_RADIUS = 0.18;
+ *  and radar keep the full generator box. #29953720: 0.18->0.09 (15% of
+ *  the new 0.60u face) paired with the halved bevel below — the ref end
+ *  faces are near-square cut blocks, and at 0.18 the arc still read as
+ *  a pillowed capsule end in the fps-13125a3 side-by-side. */
+export const WALL_CORNER_RADIUS = 0.09;
 
 /** PRESENTATION height of rendered maze walls (world units). QA P3
  *  @002970d (screenshot vs docs/reference/arena-view.jpg): the walls
@@ -2007,9 +2017,16 @@ export const WALL_CAP_CURVE_SEGMENTS = 6;
  *  generator footprint (`wallPresentationSize`) and presentation height:
  *  the flat top face sits at y=WALL_PRESENTATION_HEIGHT inset by
  *  WALL_BEVEL_SIZE from the silhouette, exactly like the reference's flat
- *  top inside a softened rim. Colliders untouched (full generator box). */
-export const WALL_BEVEL_SIZE = 0.12;
-export const WALL_BEVEL_SEGMENTS = 3;
+ *  top inside a softened rim. Colliders untouched (full generator box).
+ *  #29953720: 0.12->0.06u with ONE bevel segment — the 3-segment 0.12
+ *  rim ate 33% of the 0.72u face width on each side, so the flat top
+ *  read as a narrow strip between two rolled edges (the cream-bar
+ *  read in QA's side-by-side). A single-segment 0.06 chamfer leaves a
+ *  wide flat top + one bright rim line, like the reference slabs.
+ *  WALL_BEVEL_SEGMENTS is now actually threaded through
+ *  pooledWallSlabGeometry (was a dead pin — the pool hardcoded 3). */
+export const WALL_BEVEL_SIZE = 0.06;
+export const WALL_BEVEL_SEGMENTS = 1;
 
 /** Rendered size for a generator wall `size` [sx, sy, sz]: height
  *  replaced by WALL_PRESENTATION_HEIGHT and the THIN axis (the smaller

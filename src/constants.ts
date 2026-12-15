@@ -1953,8 +1953,15 @@ export const WALL_COLOR = '#a2a8ab'; // #29953710 census step: HEAD fps frame fl
  *  still stops 0.25u before the visible face, never pokes through it.
  *  A degenerate/zero thin axis stays degenerate (falls back to the
  *  sharp-box path in wallPresentationSize), never grows a wall.
- *  Single-sourced here like WALL_COLOR so the look is unit-pinnable. */
-export const WALL_PRESENTATION_THICKNESS = 0.6; // #29953720: 0.72->0.6 (43% of collider; see doc above)
+ *  Single-sourced here like WALL_COLOR so the look is unit-pinnable.
+ *  #29953725 Lane 1 (TOP MISSION A, crops vs arena-view.jpg): step
+ *  back 0.6->0.9u paired with WALL_PRESENTATION_SEGMENT_LENGTH — the
+ *  0.6u endless run read as a tall thin SLAT whose end face
+ *  (~0.36xheight, a vertical slit) dominated the read, while the
+ *  reference foreground slab is a near-square-faced BLOCK (thickness
+ *  ~0.8xheight, visible flat end). 0.9u is still 64% of the 1.4u
+ *  collider (0.25u inset/side), so nothing pokes through the face. */
+export const WALL_PRESENTATION_THICKNESS = 0.9; // #29953725: 0.6->0.9 + segmented blocks (see WALL_PRESENTATION_SEGMENT_LENGTH)
 
 /** Footprint corner radius of maze walls (world units). Same-pose
  *  discriminator crop (#29953711 Lane 1, ref wall ends in the top band +
@@ -1973,8 +1980,11 @@ export const WALL_PRESENTATION_THICKNESS = 0.6; // #29953720: 0.72->0.6 (43% of 
  *  and radar keep the full generator box. #29953720: 0.18->0.09 (15% of
  *  the new 0.60u face) paired with the halved bevel below — the ref end
  *  faces are near-square cut blocks, and at 0.18 the arc still read as
- *  a pillowed capsule end in the fps-13125a3 side-by-side. */
-export const WALL_CORNER_RADIUS = 0.09;
+ *  a pillowed capsule end in the fps-13125a3 side-by-side.
+ *  #29953725: 0.09->0.18 (20% of the restored 0.9u face) — the 0.09
+ *  cap on the 0.6u slat made ends read as sharp cut sticks; at 0.18
+ *  the block ends pillow gently like the reference cut blocks. */
+export const WALL_CORNER_RADIUS = 0.18; // #29953725: back to #29953711 0.18 (20% of 0.9u face) paired with 0.9 thickness
 
 /** PRESENTATION height of rendered maze walls (world units). QA P3
  *  @002970d (screenshot vs docs/reference/arena-view.jpg): the walls
@@ -1998,6 +2008,39 @@ export const WALL_CORNER_RADIUS = 0.09;
  *  rendered slab is slimmer than its collider, centred on the same
  *  centreline. Heights here are unchanged at 1.65u ≈ 1.5× tank.) */
 export const WALL_PRESENTATION_HEIGHT = 1.65;
+
+/** Presentation segment length (#29953725 Lane 1, TOP MISSION A): the
+ *  reference maze reads as SHORT BLOCKS (~2.4x their face thickness,
+ *  near-square end faces, shadow seams between blocks) — see the
+ *  foreground right slab in arena-view.jpg — never as one endless
+ *  bar. The generator merges runs across cells, so a single rendered
+ *  wall could read as a 12u+ bar. `wallPresentationSegmentLengths`
+ *  splits the LONG axis into <=3u blocks with a 0.25u gap (reads as a
+ *  shadow seam, never a passable corridor: colliders keep the full
+ *  generator run, so a tank still stops at the invisible seam — the
+ *  visual gap is far narrower than a tank). PRESENTATION ONLY:
+ *  MazeField colliders, shells and radar keep the full box; segment
+ *  order/total span is preserved exactly (segments tile the run).
+ *  Segment count is rounded so blocks stay near-equal instead of one
+ *  full block + a stub. Pure — unit-pinned. */
+export const WALL_PRESENTATION_SEGMENT_LENGTH = 3;
+export const WALL_PRESENTATION_SEGMENT_GAP = 0.25;
+
+/** Long-axis block breaks for a rendered wall run of length `run`:
+ *  segment lengths (sum + gaps = run), each <=
+ *  WALL_PRESENTATION_SEGMENT_LENGTH, near-equal. Degenerate runs
+ *  (non-finite/<=0) keep one segment at the presentation thickness
+ *  (same fallback class as wallPresentationSize). */
+export function wallPresentationSegmentLengths(run: number): number[] {
+  if (!Number.isFinite(run) || run <= 0) return [WALL_PRESENTATION_THICKNESS];
+  const maxLen = WALL_PRESENTATION_SEGMENT_LENGTH;
+  const gap = WALL_PRESENTATION_SEGMENT_GAP;
+  const n = Math.max(1, Math.round((run + gap) / (maxLen + gap)));
+  if (n === 1) return [run];
+  const seg = (run - (n - 1) * gap) / n;
+  if (!(seg > 0)) return [run];
+  return Array.from({ length: n }, () => seg);
+}
 
 /** Flat-top upright wall slab caps (#29953670 Lane 1, reference remodel):
  *  reference maze walls are slim upright slabs with a FLAT top face and

@@ -4,7 +4,8 @@ import type { WallBox } from '../../lib/maze';
 import { pooledWallSlabGeometry, pooledStandardMaterial } from '../../helpers/pooledGeometry';
 import {
   WALL_COLOR, WALL_METALNESS, WALL_ROUGHNESS, WALL_ENVMAP_INTENSITY, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS,
-  wallCornerRadius, wallPresentationSize, wallGeometryBucketKey,
+  WALL_PRESENTATION_SEGMENT_GAP,
+  wallCornerRadius, wallPresentationSize, wallPresentationSegmentLengths, wallGeometryBucketKey,
 } from '../../constants';
 
 interface RoundedWallProps {
@@ -24,12 +25,27 @@ interface RoundedWallProps {
 export function RoundedWall({ position, size }: RoundedWallProps) {
   const presentationSize = wallPresentationSize(size);
   const radius = wallCornerRadius(presentationSize);
-  // Pooled, process-lifetime (#29953665) — never disposed.
-  const geometry = pooledWallSlabGeometry(presentationSize[0], presentationSize[1], presentationSize[2], radius, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS);
+  // Segmented blocks (#29953725): long runs render as <=3u blocks with
+  // shadow-seam gaps (presentation only; the full-run collider stays in
+  // MazeField, so seams never open a corridor). Short walls render as
+  // the single block they always were. Geometries pooled/process-lifetime.
+  const horizontal = presentationSize[0] >= presentationSize[2];
+  const runLen = horizontal ? presentationSize[0] : presentationSize[2];
+  const segs = wallPresentationSegmentLengths(runLen);
+  const geometries = segs.map((len) => pooledWallSlabGeometry(horizontal ? len : presentationSize[0], presentationSize[1], horizontal ? presentationSize[2] : len, radius, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS));
+  let cursor = -runLen / 2;
   return (
-    <mesh geometry={geometry} position={[position[0], 0, position[2]]} castShadow receiveShadow>
-      <meshStandardMaterial color={WALL_COLOR} metalness={WALL_METALNESS} roughness={WALL_ROUGHNESS} envMapIntensity={WALL_ENVMAP_INTENSITY} />
-    </mesh>
+    <>
+      {segs.map((len, i) => {
+        const off = cursor + len / 2;
+        cursor += len + WALL_PRESENTATION_SEGMENT_GAP;
+        return (
+          <mesh key={i} geometry={geometries[i]} position={horizontal ? [position[0] + off, 0, position[2]] : [position[0], 0, position[2] + off]} castShadow receiveShadow>
+            <meshStandardMaterial color={WALL_COLOR} metalness={WALL_METALNESS} roughness={WALL_ROUGHNESS} envMapIntensity={WALL_ENVMAP_INTENSITY} />
+          </mesh>
+        );
+      })}
+    </>
   );
 }
 
@@ -56,10 +72,31 @@ export function WallInstances({ walls }: { walls: WallBox[] }) {
     for (const w of walls) {
       const p = wallPresentationSize(w.size);
       const radius = wallCornerRadius(p);
-      const key = wallGeometryBucketKey(w.size);
-      const b = byKey.get(key);
-      if (b) b.positions.push([w.position[0], 0, w.position[2]]);
-      else byKey.set(key, { size: p, radius, positions: [[w.position[0], 0, w.position[2]]] });
+      // Segmented blocks (#29953725 Lane 1, TOP MISSION A): split the long
+      // axis into <=3u blocks (0.25u shadow seams) so endless merged runs
+      // read as the reference's short slabs, never as one endless bar.
+      // Presentation only — colliders/radar keep the full generator box,
+      // so a seam never opens a corridor (0.25u << tank width).
+      const horizontal = p[0] >= p[2];
+      const runLen = horizontal ? p[0] : p[2];
+      const segs = wallPresentationSegmentLengths(runLen);
+      let cursor = -runLen / 2;
+      for (const len of segs) {
+        const off = cursor + len / 2;
+        cursor += len + WALL_PRESENTATION_SEGMENT_GAP;
+        const segSize: [number, number, number] = horizontal ? [len, p[1], p[2]] : [p[0], p[1], len];
+        const segRadius = wallCornerRadius(segSize);
+        // Bucket key derives from the SEGMENT size (not the full run), so
+        // equal-length blocks from different runs share one pool entry.
+        const key = wallGeometryBucketKey(segSize);
+        const pos: [number, number, number] = horizontal
+          ? [w.position[0] + off, 0, w.position[2]]
+          : [w.position[0], 0, w.position[2] + off];
+        const b = byKey.get(key);
+        if (b) b.positions.push(pos);
+        else byKey.set(key, { size: segSize, radius: segRadius, positions: [pos] });
+      }
+      void radius;
     }
     return [...byKey.entries()].map(([key, b]) => ({ key, ...b }));
   }, [walls]);

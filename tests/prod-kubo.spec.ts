@@ -390,6 +390,57 @@ test('Safari-class browser (no WebTransport global) comes online via :8453 WSS a
   await ctx.close().catch(() => undefined);
 });
 
+// #29953682 — RTC-less + WT-less twin of the Safari-class spec
+// above: BOTH globals deleted before any page script runs (the
+// strictest capability surface — no WebTransport AND no
+// RTCPeerConnection, e.g. a browser with WebRTC disabled). The
+// primary boot listen set must drop the stillborn bare `/webrtc`
+// leg (`startupListenAddrs` RTC gate), `webRTC()`/`webRTCDirect()`
+// must not register, and the node must still come `online` via
+// `:8453` WSS alone with ZERO UnsupportedListenAddresses errors.
+// The boot diagnostics line pins the resolved set: RTC-less ⇒
+// `listens=1 bareCircuit=1` (bare `/p2p-circuit` only), dialOnly=no.
+test('RTC-less + WT-less browser comes online via :8453 WSS alone (no stillborn /webrtc listen)', async ({ browser }) => {
+  test.setTimeout(180_000);
+  const WT = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const WSS = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const bootstrap = [WT, WSS].map(encodeURIComponent).join(',');
+  const ctx = await browser.newContext();
+  await ctx.addInitScript(() => {
+    // No WebTransport AND no RTCPeerConnection (WebRTC disabled /
+    // stripped surface): delete both before any page script runs.
+    for (const key of ['WebTransport', 'RTCPeerConnection'] as const) {
+      try { delete (window as unknown as Record<string, unknown>)[key]; } catch { /* fall through */ }
+      try { Object.defineProperty(window, key, { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    }
+  });
+  const page = await ctx.newPage();
+  const errs: string[] = [];
+  const startLines: string[] = [];
+  page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); });
+  await page.goto(`/?bootstrap=${bootstrap}`);
+  // Sanity: both capability deletions landed before app code.
+  expect(await page.evaluate(() => typeof (globalThis as { WebTransport?: unknown }).WebTransport)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection)).toBe('undefined');
+  await page.getByPlaceholder('Tank Commander').fill('RtcLessAlpha');
+  await page.getByRole('button', { name: 'Start Game' }).click();
+  await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => {
+    const t = await page.getByTestId('p2p-status').innerText();
+    return /^online:/.test(t) && t.includes('wss');
+  }, { timeout: 90_000, message: 'RTC-less peer never came online via :8453 WSS' }).toBe(true);
+  // Pin the resolved PRIMARY listen set: RTC-less ⇒ the bare
+  // `/webrtc` leg is gone (`listens=1 bareCircuit=1
+  // specificCircuit=0 dialOnly=no`), never a stillborn listen that
+  // could re-create the UnsupportedListenAddressesError class.
+  expect(startLines.some((l) => l.includes('listens=1') && l.includes('bareCircuit=1') && l.includes('specificCircuit=0') && l.includes('dialOnly=no')), startLines.join('\n')).toBe(true);
+  expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
+  const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon|RTCPeerConnection is not defined|RTCPeerConnection/i.test(e));
+  expect(real, real.join('\n')).toEqual([]);
+  await ctx.close().catch(() => undefined);
+});
+
 // HTTPS-origin twin of the Safari-class spec above (#29953671): real
 // Safari users load the game from the canonical HTTPS gateway
 // (:8452 / IPFS gateway), where THREE extra legs run that the http

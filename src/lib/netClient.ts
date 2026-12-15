@@ -892,7 +892,23 @@ export function nodeListenAddrs(
   protocol: string | undefined,
   caps: BrowserCapabilities = defaultBrowserCapabilities(),
 ): string[] {
-  return ['/webrtc', '/p2p-circuit', ...circuitListenAddrs(bootstrapList, protocol, caps)];
+  // #29953682: the bare `/webrtc` leg is RTC-gated HERE too — a
+  // listen the @libp2p/webrtc listener can never succeed on
+  // (no RTCPeerConnection global) must never be emitted on the
+  // PRIMARY path either (`dialOnlyListenAddrs` gated only the
+  // UnsupportedListenAddressesError RETRY; `startupListenAddrs`
+  // below applies the same gate to the boot set).
+  return [...bareListenAddrs(caps), ...circuitListenAddrs(bootstrapList, protocol, caps)];
+}
+
+/** Bare legs that can succeed in THIS browser: `/webrtc` needs
+ *  `RTCPeerConnection`; `/p2p-circuit` (RelayDiscovery over the
+ *  registered ws/wss + circuit transports) is unconditional.
+ *  Single source for the bare-leg gate shared by
+ *  `nodeListenAddrs` / `startupListenAddrs` / `dialOnlyListenAddrs`.
+ *  Pure (caps in, addrs out) + unit-pinned. */
+function bareListenAddrs(caps: BrowserCapabilities): string[] {
+  return caps.rtcPeerConnection ? ['/webrtc', '/p2p-circuit'] : ['/p2p-circuit'];
 }
 
 /** Capability flags for transports that are browser-optional. Pure
@@ -1005,8 +1021,16 @@ export function startupListenAddrs(
 ): string[] {
   void bootstrapList;
   void protocol;
-  void caps;
-  return ['/webrtc', '/p2p-circuit'];
+  // #29953682: RTC-gate the bare `/webrtc` leg on the PRIMARY boot
+  // path too (previously only the dial-only RETRY was gated —
+  // `dialOnlyListenAddrs`). An RTC-less browser must never be
+  // handed a stillborn `/webrtc` listen: it can never succeed, and
+  // under a future FATAL tolerance (or a second stillborn leg) it
+  // re-creates the exact UnsupportedListenAddressesError class the
+  // Safari fix eliminated. RTC-present browsers (every default
+  // browser incl. Safari/iOS) keep `/webrtc` + `/p2p-circuit`
+  // exactly as before. Bare `/p2p-circuit` is unconditional.
+  return bareListenAddrs(caps);
 }
 
 /**
@@ -1029,6 +1053,12 @@ export function startupListenAddrs(
 export function dialOnlyListenAddrs(
   caps: BrowserCapabilities = defaultBrowserCapabilities(),
 ): string[] {
+  // #29953682: the retry keeps ONLY the bare DCUtR signaling leg
+  // when RTC is present (no `/p2p-circuit` discovery — the retry
+  // exists to drop every failing listen, and `/p2p-circuit` was
+  // among the suspects); RTC-absent → `[]`. Unchanged semantics,
+  // now expressed via the shared capability predicate so the
+  // primary/retry gates can never drift apart.
   return caps.rtcPeerConnection ? ['/webrtc'] : [];
 }
 
@@ -1148,9 +1178,10 @@ export function deferredLateStartLine(addrs: readonly string[]): string {
  * WebRTC-Direct register-on-capability too: its browser build's
  * `createListener` throws `UnimplementedError` and `listenFilter`
  * is [] by design, so it can only ever DIAL — which needs
- * `RTCPeerConnection`. `webSockets`/`webRTC` (private-to-private,
- * the DCUtR upgrade leg) and `circuitRelayTransport` are
- * unconditional: gameplay depends on them in every browser.
+ * `RTCPeerConnection`; DCUtR `webRTC()` is gated the same way
+ * (#29953682 — it can only fail without the global).
+ * `webSockets` and `circuitRelayTransport` are unconditional:
+ * gameplay depends on them in every browser.
  * Pure (caps in, factory list out) + unit-tested; the caller
  * passes the factories so tests need no libp2p browser imports.
  */
@@ -1158,8 +1189,17 @@ export function browserTransports<T>(
   factories: { webSockets: () => T; webRTC: () => T; webRTCDirect: () => T; webTransport: () => T; circuitRelay: () => T },
   caps: BrowserCapabilities,
 ): T[] {
-  const out: T[] = [factories.webSockets(), factories.webRTC(), factories.circuitRelay()];
-  if (caps.rtcPeerConnection) out.push(factories.webRTCDirect());
+  // #29953682: `webRTC()` (DCUtR private-to-private) is RTC-gated
+  // too — @libp2p/webrtc registers unconditionally and its
+  // listener/dialer can only fail without `RTCPeerConnection`
+  // (constructor is lazy — safe to call — but every listen/dial
+  // through it is a guaranteed failure that can poison the listen
+  // set). RTC-less browsers register ws/wss + circuit-relay only
+  // (plus WT iff the global exists) and come online dial-only
+  // over bootstrap WSS/WT. RTC-present browsers are unchanged.
+  const out: T[] = [factories.webSockets()];
+  if (caps.rtcPeerConnection) out.push(factories.webRTC(), factories.webRTCDirect());
+  out.push(factories.circuitRelay());
   if (caps.webTransport) out.push(factories.webTransport());
   return out;
 }

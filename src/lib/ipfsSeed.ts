@@ -2272,9 +2272,15 @@ export async function withSeedLegDeadline<T>(
   ms: number = SEED_LEG_DEADLINE_MS,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // #29953736: same race as the original, plus attach a noop catch to the
+  // work promise so a late rejection after the deadline cannot surface as an
+  // unhandled rejection. Work starts via Promise.resolve().then(work) below;
+  // the race arm is the only settlement observed once the deadline wins.
+  const workP = Promise.resolve().then(work);
+  workP.catch(() => undefined);
   try {
     return await Promise.race([
-      Promise.resolve().then(work),
+      workP,
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
           const e = new Error(`seed leg timed out after ${ms}ms`);
@@ -2412,7 +2418,16 @@ export async function seedCurrentPage(
           getParsed: async (_helia, c) => {
             const bytes = concatBytes(await drainBlock(c as InstanceType<typeof CID>));
             if ((c as InstanceType<typeof CID>).code !== 0x70) return null;
-            const { decode } = await import('@ipld/dag-pb');
+            // #29953736: the lookbehind-less (Safari <16.4) fallback was the
+            // last dynamic import outside #29953730's seed-leg deadline — a
+            // hung dag-pb chunk fetch stranded this walkNode (and its
+            // concurrency slot) forever, so the drain never reached the
+            // hard-deadline exit and seedWithRetries never retried. Bound
+            // it with the same race (reject → fetchBlockDag null this node).
+            const { decode } = await withSeedLegDeadline(
+              () => import('@ipld/dag-pb'),
+              opts.importDeadlineMs ?? SEED_LEG_DEADLINE_MS,
+            );
             return decode(bytes);
           },
           childCidsOf: (parsed) => {

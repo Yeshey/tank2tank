@@ -317,6 +317,29 @@ describe('seedCurrentPage (BUG-2)', () => {
     expect(seed).toContain('await withSeedLegDeadline(() => pinDrain, 20_000);');
     expect(seed).not.toContain("new Promise<never>((_, rej) => setTimeout(() => rej(new Error('pin timeout')), 20_000))");
   });
+  // #29953736 (Safari<16.4 fallback residual): the pure-blockstore walk's
+  // dag-pb decode import was the last dynamic import outside the seed-leg
+  // deadline — a hung chunk stranded that walkNode (and its concurrency
+  // slot), so the drain never reached the hard-deadline exit. Now bounded
+  // by the same race + budget; source guard pins the wrapped form and the
+  // never-unhandled late rejection on the race.
+  it('source guard: dag-pb lazy decode import races withSeedLegDeadline; late rejections never unhandled (#29953736)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
+    expect(seed).toContain("await withSeedLegDeadline(\n              () => import('@ipld/dag-pb'),");
+    expect(seed).toContain('opts.importDeadlineMs ?? SEED_LEG_DEADLINE_MS');
+    // wrapped fetchBlockDag getParsed deadline rejection surfaces as null:
+    const failed = await fetchBlockDag(null, { toString: () => 'bafyDagPbHung' }, {
+      getParsed: async () => withSeedLegDeadline(() => new Promise<unknown>(() => undefined), 40),
+      childCidsOf: () => [],
+    }, new AbortController().signal);
+    expect(failed).toBeNull();
+    // late rejection after the deadline must not become unhandled: vitest
+    // surfaces unhandled rejections as failures; drive one with a flush.
+    await expect(withSeedLegDeadline(() => new Promise<unknown>((_res, rej) => setTimeout(() => rej(new Error('late boom')), 60)), 30))
+      .rejects.toMatchObject({ name: 'SeedDeadlineTimeoutError' });
+    await new Promise((r) => setTimeout(r, 120));
+  });
   it('seedCurrentPage still walks when the entry imports settle (deadline is a pure race, #29953730)', async () => {
     const root = cid(79); const file = cid(80);
     const { helia, announced } = fakeHelia({
@@ -1770,7 +1793,7 @@ describe('RegExp lookbehind fallback (#29953722)', () => {
     const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
     expect(seed).toContain('const useBlockDagWalk = !regExpLookbehindAvailable();');
     expect(seed).toContain('const fs = useBlockDagWalk ? null : unixfs(h as never);');
-    expect(seed).toContain("await import('@ipld/dag-pb')");
+    expect(seed).toContain("import('@ipld/dag-pb')"); // #29953736: now seed-leg-deadline-wrapped (see guard above)
     expect(seed).toContain('if (useBlockDagWalk)'); // fallback branch present
   });
 });

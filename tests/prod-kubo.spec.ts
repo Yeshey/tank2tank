@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { gap1VerdictPaired, hasDirectWebrtcTransport, prodMeshNames, prodRunName, realE2eErrors, rosterContainsNames } from '../src/lib/bitswapProbe';
+import { gap1VerdictPaired, hasDirectWebrtcTransport, nonFleetExternalRequests, prodMeshNames, prodRunName, realE2eErrors, rosterContainsNames } from '../src/lib/bitswapProbe';
 
 // BUG-QA686-2 (#29953714): parallel QA/builder slots announce into
 // the SHARED skyloft Kubo pubsub forwarder, so each slot's roster
@@ -151,7 +151,16 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
   await pageA.mouse.move(1000, 380); await pageA.mouse.down(); await pageA.waitForTimeout(150);
   await pageA.mouse.up();
 
-  const external = [...new Set(ext)].filter((u) => !u.includes('skyloft.tailb6874b'));
+  // BUG-QA94-1 (#29953753): the fleet slice (#29953750) means a
+  // DEFAULT-boot join legitimately DoH-resolves the four Amino
+  // /dnsaddr/ TXT records — js-libp2p's default dnsaddrResolver
+  // issues them to its upstream DoH chain (cloudflare-dns.com /
+  // dns.google / dns.dnsbycomodo.net). QA @94eb238 decision (a):
+  // allowlist ONLY those fleet-shaped TXT lookups
+  // (`nonFleetExternalRequests`, pure + unit-pinned in
+  // bitswapProbe.ts) — every other external URL still fails the
+  // gate. The skyloft filter below is pre-existing.
+  const external = nonFleetExternalRequests([...new Set(ext)]).filter((u) => !u.includes('skyloft.tailb6874b'));
   const real = realE2eErrors(errs, [/Failed to load resource.*404/i, /net::ERR_FAILED/i, /WebSocket/i]); // #29953685: named noise only, no /WebGL/ blanket
   expect(external, `external requests: ${external.join(', ')}`).toEqual([]);
   expect(real, real.join('\n')).toEqual([]);

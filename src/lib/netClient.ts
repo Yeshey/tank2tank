@@ -1634,6 +1634,42 @@ export function deferredSpecificListenAddrs(
 }
 
 /**
+ * Lane-0 #29953733: one CAPABILITY-GATED factory invocation that
+ * can never throw into `createLibp2p`. The caps gate (`browserTransports`)
+ * checks global PRESENCE (`globalThis.WebTransport != null`), but
+ * presence ≠ constructibility: an exotic/stripped engine can expose
+ * a `WebTransport`/`RTCPeerConnection` global whose constructor
+ * throws (`ReferenceError`/`TypeError` on first `new`, missing
+ * internal slot) — and a throwing transport factory inside
+ * `createLibp2p`'s transports array aborts node creation BEFORE
+ * `NO_FATAL` (which only tolerates LISTEN failures) can apply: the
+ * exact node-never-starts shape the TOP Safari chain eliminated
+ * for the listen set, one layer up on the registration path
+ * (#29953629's NodeStartTimeoutError message already anticipates
+ * this class). So each gated factory runs through `safeTransportFactory`:
+ * construct → keep; throw → warn once (named) + drop THAT transport
+ * (the node still carries gameplay over ws/wss + circuit-relay).
+ * Returns `undefined` on throw so callers filter it out; `webSockets`/
+ * `circuitRelayTransport` are unconditional legs and are NOT routed
+ * through here (their failure is a real boot failure, surfaced as
+ * before — see `browserTransports`). Pure-ish (factory + caps + label
+ * are arguments, warn is injectable) + unit-tested incl. the
+ * throwing-factory case; default warn = `[netClient]` console.info.
+ */
+export function safeTransportFactory<T>(
+  factory: () => T,
+  label: string,
+  warn: (line: string) => void = (line) => console.info(line),
+): T | undefined {
+  try {
+    return factory();
+  } catch (e) {
+    warn(`[netClient] ${label} transport unavailable in this browser (capability present but construction failed; continuing without it): ${e instanceof Error ? e.message.slice(0, 180) : String(e).slice(0, 180)}`);
+    return undefined;
+  }
+}
+
+/**
  * Transports to register for THIS browser (human mobile report
  * 2026-12-14: Safari has no `WebTransport` global). `@libp2p/
  * webtransport`'s `dialFilter` already returns [] without the
@@ -1647,7 +1683,10 @@ export function deferredSpecificListenAddrs(
  * `RTCPeerConnection`; DCUtR `webRTC()` is gated the same way
  * (#29953682 — it can only fail without the global).
  * `webSockets` and `circuitRelayTransport` are unconditional:
- * gameplay depends on them in every browser.
+ * gameplay depends on them in every browser. Each gated factory
+ * additionally runs through `safeTransportFactory` (#29953733):
+ * a present-but-throwing constructor drops only that transport
+ * (warned, named) instead of aborting `createLibp2p`.
  * Pure (caps in, factory list out) + unit-tested; the caller
  * passes the factories so tests need no libp2p browser imports.
  */
@@ -1663,10 +1702,21 @@ export function browserTransports<T>(
   // set). RTC-less browsers register ws/wss + circuit-relay only
   // (plus WT iff the global exists) and come online dial-only
   // over bootstrap WSS/WT. RTC-present browsers are unchanged.
+  // #29953733: gated factories go through safeTransportFactory —
+  // caps prove the global EXISTS, not that constructing the
+  // transport succeeds; a throw drops only that leg.
   const out: T[] = [factories.webSockets()];
-  if (caps.rtcPeerConnection) out.push(factories.webRTC(), factories.webRTCDirect());
+  if (caps.rtcPeerConnection) {
+    const webrtc = safeTransportFactory(factories.webRTC, 'webrtc');
+    if (webrtc !== undefined) out.push(webrtc);
+    const direct = safeTransportFactory(factories.webRTCDirect, 'webrtc-direct');
+    if (direct !== undefined) out.push(direct);
+  }
   out.push(factories.circuitRelay());
-  if (caps.webTransport) out.push(factories.webTransport());
+  if (caps.webTransport) {
+    const wt = safeTransportFactory(factories.webTransport, 'webtransport');
+    if (wt !== undefined) out.push(wt);
+  }
   return out;
 }
 

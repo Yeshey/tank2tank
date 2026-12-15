@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -1114,6 +1114,56 @@ describe('browserTransports (capability-gated registration)', () => {
   });
   it('#29953682: RTC absent × WT present → direct/webrtc withheld, WT kept', () => {
     expect(browserTransports(factories, { webTransport: true, rtcPeerConnection: false })).toEqual(['ws', 'circuit', 'wt']);
+  });
+  // #29953733: caps prove the global EXISTS, not that constructing
+  // the transport succeeds — a present-but-throwing constructor
+  // (exotic/stripped engine) must drop ONLY that transport (named
+  // warn), never abort createLibp2p. webSockets/circuitRelay stay
+  // unconditional (their throw still surfaces as a real boot error).
+  it('#29953733: throwing gated factories drop only their leg (warn named); unconditional legs still throw', () => {
+    const lines: string[] = [];
+    const warn = (l: string) => lines.push(l);
+    // safeTransportFactory in isolation: success passes through,
+    // throw resolves undefined with a named warn.
+    expect(safeTransportFactory(() => 'wt' as const, 'webtransport', warn)).toBe('wt');
+    expect(safeTransportFactory(() => { throw new TypeError('WebTransport is not a constructor'); }, 'webtransport', warn)).toBeUndefined();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('[netClient] webtransport transport unavailable');
+    expect(lines[0]).toContain('WebTransport is not a constructor');
+    // browserTransports composition: WT factory throws → ws/webrtc/
+    // direct/circuit only (NO_FATAL still covers the listen set).
+    const wtThrows = { ...factories, webTransport: () => { throw new Error('no WT slot'); } };
+    expect(browserTransports(wtThrows, { webTransport: true, rtcPeerConnection: true })).toEqual(['ws', 'webrtc', 'direct', 'circuit']);
+    // RTC pair throws → ws/circuit (+wt iff present).
+    const rtcThrows = { ...factories, webRTC: () => { throw new Error('no RTC'); }, webRTCDirect: () => { throw new Error('no RTC'); } };
+    expect(browserTransports(rtcThrows, { webTransport: true, rtcPeerConnection: true })).toEqual(['ws', 'circuit', 'wt']);
+    expect(browserTransports(rtcThrows, { webTransport: false, rtcPeerConnection: true })).toEqual(['ws', 'circuit']);
+    // Unconditional legs are NOT swallowed: a ws factory throw
+    // propagates (real boot failure, unchanged behaviour).
+    const wsThrows = { ...factories, webSockets: () => { throw new Error('ws boom'); } };
+    expect(() => browserTransports(wsThrows, { webTransport: true, rtcPeerConnection: true })).toThrow('ws boom');
+    const circuitThrows = { ...factories, circuitRelay: () => { throw new Error('circuit boom'); } };
+    expect(() => browserTransports(circuitThrows, { webTransport: true, rtcPeerConnection: true })).toThrow('circuit boom');
+    // Wiring: start() registers transports through browserTransports
+    // (the single safeTransportFactory consumer) — no raw gated
+    // factory reaches createLibp2p unguarded.
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('const wt = safeTransportFactory(factories.webTransport');
+    expect(src).toContain('const webrtc = safeTransportFactory(factories.webRTC');
+    expect(src).toContain('const direct = safeTransportFactory(factories.webRTCDirect');
+  });
+  // #29953733: the COMPOSED Safari boot set through the real
+  // DEFAULT_BOOTSTRAP — the exact user shape the TOP bug describes:
+  // WT-first defaults on a WT-less https browser must yield
+  // usable=[WSS], startup listens=[/webrtc,/p2p-circuit] (RTC
+  // present) and the deferred specific=[WSS/p2p-circuit] alone.
+  it('#29953733: composed Safari boot set through real DEFAULT_BOOTSTRAP (WT-less × https ⇒ :8453-only)', () => {
+    const NO_WT = { webTransport: false, rtcPeerConnection: true };
+    const usable = usableBootstrap(DEFAULT_BOOTSTRAP, 'https:', NO_WT);
+    expect(usable).toEqual([DEFAULT_BOOTSTRAP[1]]);
+    expect(startupListenAddrs(usable, 'https:', NO_WT)).toEqual(['/webrtc', '/p2p-circuit']);
+    expect(deferredSpecificListenAddrs(circuitListenAddrs(usable, 'https:', NO_WT), '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ', NO_WT)).toEqual([`${DEFAULT_BOOTSTRAP[1]}/p2p-circuit`]);
+    expect(dialOnlyListenAddrs(NO_WT)).toEqual(['/webrtc']);
   });
 });
 

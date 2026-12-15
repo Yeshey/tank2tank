@@ -2646,6 +2646,15 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
   it('fine diamond grid: 12 minor tiles per 6u maze cell', () => {
     expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(12);
   });
+  it('grid shader gives minor lines FULL weight (QA @e216088 P3 coarse graph-paper)', () => {
+    // The old fragment dimmed minors to 0.5x (mix(0.5*a, a, g2)), so only
+    // the 6u majors read at overview zoom — coarse graph paper, reference
+    // diamond tiles invisible. Uniform max(g1,g2) weight now; pin against
+    // reintroducing the dimming (negative control: old shader fails).
+    const gh = readFileSync(resolve(process.cwd(), 'src/helpers/InfiniteGridHelper.ts'), 'utf8');
+    expect(gh).toContain('max(g1, g2)');
+    expect(gh).not.toContain('mix(0.5 * gl_FragColor.a');
+  });
   it('GameScene consumes CANVAS_DPR (no private [1,2] restatement)', () => {
     const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
     expect(gs).toContain('CANVAS_DPR');

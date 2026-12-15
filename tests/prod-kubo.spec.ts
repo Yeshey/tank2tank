@@ -748,6 +748,21 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
     try { Object.defineProperty(String.prototype, 'at', { value: undefined, configurable: true }); } catch { /* already undefined */ }
     try { delete (Uint8Array.prototype as unknown as Record<string, unknown>).at; } catch { /* fall through */ }
     try { Object.defineProperty(Uint8Array.prototype, 'at', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    // #29953702: Promise.any + AggregateError (Safari 14 gap, bundle
+    // ×4/×10 unconditional) and BroadcastChannel (15.4 gap, peer-store
+    // lock constructs unguarded ×2) — the strictest surface now also
+    // deletes these; all three must be shimmed at the choke point.
+    try { delete (Promise as unknown as Record<string, unknown>).any; } catch { /* fall through */ }
+    try { Object.defineProperty(Promise, 'any', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    // NOTE: AggregateError is deliberately NOT deleted — the bundle
+    // does `class X extends AggregateError` at MODULE LOAD (vendor-
+    // libp2p DNS errors), so a <14 engine dies before any start()-
+    // time shim can run. Safari 14+ (the floor for Promise.any too)
+    // has it natively; the product shim's AggregateError half is
+    // belt for engines with Promise.any missing but AggregateError
+    // present. Asserted present below instead of deleted.
+    try { delete (globalThis as unknown as Record<string, unknown>).BroadcastChannel; } catch { /* fall through */ }
+    try { Object.defineProperty(globalThis, 'BroadcastChannel', { value: undefined, configurable: true }); } catch { /* already undefined */ }
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
@@ -769,6 +784,9 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (Array.prototype as unknown as { at?: unknown }).at)).toBe('undefined');
   expect(await page.evaluate(() => typeof (String.prototype as unknown as { at?: unknown }).at)).toBe('undefined');
   expect(await page.evaluate(() => typeof (Uint8Array.prototype as unknown as { at?: unknown }).at)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (Promise as unknown as { any?: unknown }).any)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (globalThis as { AggregateError?: unknown }).AggregateError)).toBe('function'); // Safari 14+ floor: bundle extends it at load
+  expect(await page.evaluate(() => typeof (globalThis as { BroadcastChannel?: unknown }).BroadcastChannel)).toBe('undefined');
   await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -778,7 +796,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   }, { timeout: 90_000, message: `Safari<16-surface peer never came online via :8453 WSS\nSTART: ${startLines.join(' | ')}\nERRS: ${errs.join(' | ').slice(0, 1500)}` }).toBe(true);
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|Object\.hasOwn is not a function|\.at is not a function/i.test(e)), errs.join('\n')).toEqual([]);
+  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined/i.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs);
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);

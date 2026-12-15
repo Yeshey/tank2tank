@@ -2097,6 +2097,10 @@ export async function startIpfsSeed(
  *  on the second gateway peer. Re-firing on each `peer:connect`
  *  (wired in netClient via `announceToBitswapPeers`) closes that.
  *  Time-boxed + never throws: a hung broker must not stall connects.
+ *  Lane-0 #29953754: the timeout timer is CLEARED on settle (the
+ *  #29953730 pin-drain lesson — an uncleared 15s timer fired into an
+ *  already-settled race on every peer:connect re-announce and kept
+ *  test/node processes alive past their real work).
  */
 export async function announceToBitswapPeers(
   helia: unknown,
@@ -2110,13 +2114,21 @@ export async function announceToBitswapPeers(
     };
     const brokers = h.blockBrokers ?? [];
     if (cids.length === 0 || (brokers.length === 0 && !h.blocks?.announce)) return;
-    await Promise.race([
-      Promise.all(cids.flatMap((cid) => [
-        ...brokers.map((b) => b.announce?.(cid)?.catch(() => undefined)),
-        h.blocks?.announce?.(cid)?.catch(() => undefined),
-      ])),
-      new Promise((res) => setTimeout(res, timeoutMs)),
-    ]).catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all(cids.flatMap((cid) => [
+          ...brokers.map((b) => b.announce?.(cid)?.catch(() => undefined)),
+          h.blocks?.announce?.(cid)?.catch(() => undefined),
+        ])),
+        new Promise((res) => {
+          timer = setTimeout(res, timeoutMs);
+          (timer as { unref?: () => void }).unref?.();
+        }),
+      ]).catch(() => undefined);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   } catch { /* announce is best-effort */ }
 }
 
@@ -2638,7 +2650,6 @@ export async function seedCurrentPage(
     // peers; peers connecting later are covered by per-connect
     // re-announce of lastSeededCids() (netClient) — which mid-walk
     // now contains every block landed so far.
-    if (walked.length > 0) await announceToBitswapPeers(h, walked);
     // BUG-2 root cause #7: after the walk, stop racing the gateway
     // against the mesh — post-walk fetches must adopt blocks from
     // Bitswap peers (see dropHttpBlockBrokers). Only when the walk
@@ -2648,10 +2659,21 @@ export async function seedCurrentPage(
     // a deadline-cut partial walk (walkIncomplete) still needs the
     // gateway for the unlanded remainder, and dropping it early
     // would strand those blocks for the whole session (no re-add).
+    // Lane-0 #29953754: drop BEFORE the announce. The drop is a
+    // synchronous splice (ms); the announce is raced at 15s. Awaiting
+    // the announce first meant a broker whose announce ignores that
+    // race's resolution window (wedged Bitswap notify on WT-less
+    // Safari) delayed the gateway drop by the full announce budget —
+    // every concurrent retrieval in that window raced the same-origin
+    // gateway and won it, starving the BUG-2 Bitswap-serve path the
+    // drop exists to force. Announce is notify-to-current-peers only
+    // (already-connected peers also get it via per-connect re-announce),
+    // so racing it after the splice loses nothing.
     if (walked.length > 0 && !stats.walkIncomplete) {
       const dropped = dropHttpBlockBrokers(h);
       if (dropped > 0) console.info('[ipfsSeed] dropped HTTP block broker(s) post-walk:', dropped);
     }
+    if (walked.length > 0) await announceToBitswapPeers(h, walked);
   } catch (e) {
     // Seeding is best-effort (dev origin/offline): log at info level so
     // the diagnostics stay visible WITHOUT tripping the zero-console-

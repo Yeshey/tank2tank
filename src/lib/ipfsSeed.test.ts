@@ -480,6 +480,49 @@ describe('dropHttpBlockBrokers (BUG-2 root cause #7: gateway race starves Bitswa
     expect(names2).toContain('http');
   });
 
+  // Lane-0 #29953754: post-walk order. The HTTP-broker drop is a
+  // synchronous splice; the announce is raced at 15s. Awaiting the
+  // announce FIRST delayed the drop by the full announce budget when
+  // a broker's announce hung — every concurrent retrieval in that
+  // window raced the gateway and won it (the BUG-2 serve-starvation
+  // class the drop exists to prevent). Now the drop lands first.
+  it('seedCurrentPage drops the HTTP broker BEFORE awaiting a hanging announce (#29953754)', async () => {
+    const root = cid(81); const file = cid(82);
+    const http = { name: 'http', retrieve: vi.fn(async () => undefined) };
+    let releaseAnnounce!: () => void;
+    const hangAnnounce = new Promise<void>((res) => { releaseAnnounce = res; });
+    const { helia } = fakeHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: file }]]]),
+      catCids: new Set([file.toString()]),
+    });
+    (helia as { blockBrokers: unknown[] }).blockBrokers.push(http);
+    // Bitswap announce hangs until released (wedged notify leg).
+    ((helia as { blockBrokers: Array<{ announce?: unknown }> }).blockBrokers[0]).announce = () => hangAnnounce;
+    let settled = false;
+    const walk = seedCurrentPage(helia, freshStats(), root.toString())
+      .then(() => { settled = true; });
+    // Give the walk room to finish its fetches and reach the tail.
+    await new Promise((r) => setTimeout(r, 150));
+    const names = (helia as { blockBrokers: Array<{ name?: string }> }).blockBrokers.map((b) => b.name);
+    expect(names).toEqual(['bitswap']); // drop already landed...
+    expect(settled).toBe(false); // ...while the announce still hangs (pre-fix: drop waited behind it)
+    releaseAnnounce();
+    await walk;
+    expect(settled).toBe(true);
+  });
+
+  it('source guard: announce timeout timer cleared on settle + drop precedes announce (#29953754)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
+    expect(seed).toContain('if (timer !== undefined) clearTimeout(timer);');
+    const dropIdx = seed.indexOf('const dropped = dropHttpBlockBrokers(h);');
+    const announceIdx = seed.indexOf('await announceToBitswapPeers(h, walked);');
+    expect(dropIdx).toBeGreaterThan(-1);
+    expect(announceIdx).toBeGreaterThan(dropIdx);
+    // the pin-drain + announce timers are the only remaining bare setTimeout races without a finally-clear in this file's announce/pin legs
+    expect(seed).toContain('await withSeedLegDeadline(() => pinDrain, 20_000);');
+  });
+
   it('seedCurrentPage KEEPS the HTTP broker on a deadline-cut partial walk (QA @b425b33 nit)', async () => {
     // Root lands (walked>0, seeded=true) but the deadline cuts the
     // walk short with files unvisited. The old gate (walked>0)

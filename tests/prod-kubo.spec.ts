@@ -741,6 +741,13 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
     try { Object.defineProperty(Object, 'hasOwn', { value: undefined, configurable: true }); } catch { /* already undefined */ }
     try { delete (Array.prototype as unknown as Record<string, unknown>).at; } catch { /* fall through */ }
     try { Object.defineProperty(Array.prototype, 'at', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    // #29953701: String#at + TypedArray#at share the Safari-15.4 gap;
+    // the bundle's `.at(` receivers include a STRING (noble alphabet
+    // picker), which the Array-only shim never covered.
+    try { delete (String.prototype as unknown as Record<string, unknown>).at; } catch { /* fall through */ }
+    try { Object.defineProperty(String.prototype, 'at', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    try { delete (Uint8Array.prototype as unknown as Record<string, unknown>).at; } catch { /* fall through */ }
+    try { Object.defineProperty(Uint8Array.prototype, 'at', { value: undefined, configurable: true }); } catch { /* already undefined */ }
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
@@ -760,6 +767,8 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (Array.prototype as unknown as { with?: unknown }).with)).toBe('undefined');
   expect(await page.evaluate(() => typeof (Object as unknown as { hasOwn?: unknown }).hasOwn)).toBe('undefined');
   expect(await page.evaluate(() => typeof (Array.prototype as unknown as { at?: unknown }).at)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (String.prototype as unknown as { at?: unknown }).at)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (Uint8Array.prototype as unknown as { at?: unknown }).at)).toBe('undefined');
   await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });

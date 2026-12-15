@@ -362,22 +362,44 @@ export function installObjectHasOwnShim(): boolean {
 }
 
 export function arrayAtAvailable(): boolean {
+  // #29953701 (built-bundle receiver audit): `.at(` shipped ×9 but the
+  // receivers are NOT all Arrays — multiaddr/event-emitter are arrays,
+  // the noble random-string picker (`alphabet.at(Math.floor(
+  // Math.random()*alphabet.length))`) is a STRING, and TypedArrays
+  // share the Array#at spec (Safari 15.4 for all three prototypes).
+  // The old shim covered Array.prototype only, so a STRING `.at(` call
+  // on Safari <15.4 still threw `x.at is not a function` in exactly the
+  // same silent class. Available = all three prototypes carry it
+  // (each installed independently below; browsers may differ).
   return typeof Array !== 'undefined'
-    && typeof (Array.prototype as { at?: unknown }).at === 'function';
+    && typeof (Array.prototype as { at?: unknown }).at === 'function'
+    && typeof String !== 'undefined'
+    && typeof (String.prototype as { at?: unknown }).at === 'function'
+    && typeof Uint8Array !== 'undefined'
+    && typeof (Uint8Array.prototype as { at?: unknown }).at === 'function';
 }
 
 export function installArrayAtShim(): boolean {
   if (typeof Array === 'undefined') return false;
   if (arrayAtAvailable()) return true;
   try {
-    Object.defineProperty(Array.prototype, 'at', {
-      value: function at<T>(this: readonly T[], index: number): T | undefined {
-        const len = this.length;
-        const relative = Math.trunc(index) || 0;
-        const actual = relative >= 0 ? relative : len + relative;
-        return actual >= 0 && actual < len ? this[actual] : undefined;
-      }, configurable: true, writable: true,
-    });
+    // One generic body for Array/String/TypedArray receivers: all three
+    // are length-indexed own-index reads under the shared Array#at spec
+    // (integer index, negative from end, trunc, NaN→0, undefined OOB).
+    const atImpl = function at<T>(this: { length: number } & Record<number, T>, index: number): T | undefined {
+      const len = this.length;
+      const relative = Math.trunc(index) || 0;
+      const actual = relative >= 0 ? relative : len + relative;
+      return actual >= 0 && actual < len ? this[actual] : undefined;
+    } as never;
+    const defineAt = (proto: object): void => {
+      if (typeof (proto as { at?: unknown }).at !== 'function') {
+        Object.defineProperty(proto, 'at', { value: atImpl, configurable: true, writable: true });
+      }
+    };
+    defineAt(Array.prototype);
+    if (typeof String !== 'undefined') defineAt(String.prototype);
+    if (typeof Uint8Array !== 'undefined') defineAt(Uint8Array.prototype);
     return arrayAtAvailable();
   } catch {
     return false;

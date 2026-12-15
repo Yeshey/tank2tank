@@ -1937,6 +1937,22 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     expect(src).not.toContain('identify: identify(),');
     expect(src).not.toContain('pubsubPeerDiscoveryFactory');
     expect(src).toContain("pubsub?.subscribe?.(topic)");
-    expect(src).toContain("pubsub.addEventListener?.('message'");
+    // #29953740: the POST-start wiring must optional-chain the
+    // service read itself — a gossipsub leg dropped by
+    // safeLibp2pStack makes node.services.pubsub undefined, and the
+    // old bare `pubsub.addEventListener?.(...)` (only the METHOD was
+    // optional-chained) threw synchronously inside start() AFTER
+    // createLibp2p succeeded, recreating the node-never-starts
+    // shape on exactly the exotic-engine surface #29953739 saves.
+    // Every pubsub deref is now pubsub?.… and no bare read remains.
+    expect(src).toContain("pubsub?.addEventListener?.('message'");
+    expect(src).not.toContain("pubsub.addEventListener?.('message'");
+    expect(src).not.toContain('pubsub.getSubscribers?.');
+    expect(src).not.toContain('pubsub.getMeshPeers?.');
+    expect(src).not.toContain('pubsub.unsubscribe(topic)');
+    expect(src).toContain('pubsub?.unsubscribe?.(topic)');
+    expect(src).toContain('pubsub?.getSubscribers?.(topic)');
+    expect(src).toContain('pubsub?.getMeshPeers?.(topic)');
+    expect(src).toContain('pubsub?.publish?.(topic');
   });
 });

@@ -2032,14 +2032,14 @@ export function createNetClient(
       const pubsub = node.services.pubsub as unknown as {
         getSubscribers?: (t: string) => Array<{ toString(): string }>;
         getMeshPeers?: (t: string) => string[];
-      };
+      } | undefined;
       // getSubscribers() is the *known subscriber* set (includes Kubo
       // itself, which only forwards); getMeshPeers() is the actual
       // gossipsub mesh — the peers this node exchanges messages with.
       // QA BUG-8 count = (direct ∪ mesh ∪ subscribers) − relays − self.
       const cand = canonSet([
-        ...(pubsub.getSubscribers?.(topic) ?? []).map((s) => s.toString()),
-        ...(pubsub.getMeshPeers?.(topic) ?? []).map((s) => String(s)),
+        ...(pubsub?.getSubscribers?.(topic) ?? []).map((s) => s.toString()),
+        ...(pubsub?.getMeshPeers?.(topic) ?? []).map((s) => String(s)),
       ]);
       const selfId = canonicalPeerId(node.peerId.toString());
       for (const sid of cand) {
@@ -2663,6 +2663,17 @@ export function createNetClient(
         }
       }, 5_000);
 
+      // #29953740 (TOP Safari residual, post-start wiring): when the
+      // gossipsub factory was dropped by safeLibp2pStack (#29953739),
+      // `node.services.pubsub` is undefined — the bare addEventListener
+      // deref below then threw TypeError
+      // synchronously inside start() AFTER the node+Helia mount path
+      // began, stranding GameScene's catch to report a hard start
+      // failure for exactly the exotic-engine surface the factory
+      // guard exists to save. Optional-chain the service read itself
+      // so a dropped pubsub leg yields a dial-only node (bootstrap
+      // dial still runs above) with zero subscribers — gameplay
+      // continues solo, the pill says relay-only/offline honestly.
       const pubsub = node.services.pubsub as unknown as {
         subscribe: (t: string) => void;
         unsubscribe: (t: string) => void;
@@ -2673,16 +2684,16 @@ export function createNetClient(
           type: 'message' | 'subscription-change' | 'gossipsub:graft' | 'gossipsub:prune',
           cb: (evt: { detail: { data?: Uint8Array; from?: { toString(): string }; topic?: string; peerId?: unknown } }) => void,
         ) => void;
-      };
+      } | undefined;
       // v17 gossipsub dispatches 'subscription-change' (peerId +
       // subscriptions[] — no `topic` field) plus 'gossipsub:graft'/
       // 'gossipsub:prune' (peerId+topic) — refresh on any of them;
       // mesh/subscriber sets change without peer:connect (BUG-8).
       const onTopicChange = () => onPubsubSubscribe();
-      pubsub.addEventListener?.('subscription-change', onTopicChange);
-      pubsub.addEventListener?.('gossipsub:graft', onTopicChange);
-      pubsub.addEventListener?.('gossipsub:prune', onTopicChange);
-      pubsub.addEventListener?.('message', (evt) => {
+      pubsub?.addEventListener?.('subscription-change', onTopicChange);
+      pubsub?.addEventListener?.('gossipsub:graft', onTopicChange);
+      pubsub?.addEventListener?.('gossipsub:prune', onTopicChange);
+      pubsub?.addEventListener?.('message', (evt) => {
         if (!evt.detail.data) return;
         const msg = decodeMessage(evt.detail.data);
         if (!msg) return;
@@ -2779,8 +2790,8 @@ export function createNetClient(
       emit({ state: 'offline' });
       if (node) {
         try {
-          const pubsub = node.services.pubsub as unknown as { unsubscribe: (t: string) => void };
-          pubsub.unsubscribe(topic);
+          const pubsub = node.services.pubsub as unknown as { unsubscribe: (t: string) => void } | undefined;
+          pubsub?.unsubscribe?.(topic);
         } catch {
           /* already stopped */
         }
@@ -2830,7 +2841,7 @@ export function createNetClient(
       if (!node) return;
       const pubsub = node.services.pubsub as unknown as {
         publish: (t: string, d: Uint8Array) => Promise<unknown> | void;
-      };
+      } | undefined;
       void (async () => {
         try {
           await pubsub?.publish?.(topic, encodeMessage(msg));

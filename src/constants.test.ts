@@ -4216,6 +4216,32 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(shortPeerId(null)).toBe('');
     expect(shortPeerId('   ')).toBe('');
   });
+  it('rich Lane-0 joinDiag lines win; malformed falls back flat; diag never gates (#29953743)', () => {
+    const rich = {
+      peerId: '12D3KooWAliceExamplePeerId123456789',
+      bootstraps: [{ peerId: '12D3KooWKuboPeerId', label: 'skyloft', kind: 'skyloft' as const, state: 'connected' as const, addr: '/dns4/skyloft' }],
+      reservation: { reserved: true, hop: 'yes' as const },
+      topicPeers: 3, playerPeers: 2, directWebrtcPeers: 1, relayPeers: 1,
+      transports: ['webrtc', 'wss'],
+      ipfs: { cid: 'bafybeicbm4t', seeded: true, blocksSeeded: 55, walkIncomplete: false, blocksFetched: 10, bytesFetched: 2048, blocksServed: 4, bytesServed: 1024, fetchedBySource: { blocksGateway: 6, bytesGateway: 1200, blocksBitswap: 4, bytesBitswap: 848 } },
+    };
+    const d = joinDiagnostics({ peerId: rich.peerId, joinDiag: rich });
+    expect(d.joinDiagLines).not.toBeNull();
+    const text = d.lines.join('\n');
+    expect(text).toContain('bootstrap skyloft (skyloft): connected');
+    expect(text).toContain('hop yes');
+    expect(text).toContain('gateway 6 (1.2 KB)');
+    expect(text).toContain('bitswap 4 (848 B)');
+    // malformed snapshots fail closed to the flat fallback lines
+    for (const bad of [{ bootstraps: 'nope' }, { bootstraps: [] }, null, undefined, 42]) {
+      const f = joinDiagnostics({ peerId: 'x', joinDiag: bad as never });
+      expect(f.joinDiagLines).toBeNull();
+      expect(f.lines.join(' ')).toContain('Peer ');
+    }
+    // display-only: a rich/scary diag snapshot alone never unlocks or blocks the gate
+    expect(joinStageFor({ elapsedMs: 10, sceneReady: true, status: { joinDiag: rich } }).unlocked).toBe(false);
+    expect(joinStageFor({ elapsedMs: 10, sceneReady: true, status: { ...base, joinDiag: undefined } }).stage).toBe('ready');
+  });
   it('diagnostics refresh is capped at ~4Hz except on stage change', () => {
     expect(JOIN_DIAGNOSTICS_REFRESH_MS).toBe(250);
     expect(shouldRefreshJoinDiagnostics(1000, 1100, false)).toBe(false);

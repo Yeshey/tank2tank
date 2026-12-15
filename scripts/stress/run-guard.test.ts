@@ -1,0 +1,53 @@
+// Lane-0 #29953777 (S2 1000-gate): harness RAM guard + preflight cap.
+//
+// The #29953776 gate attempts aborted on a ">=4GB free" floor that sampled
+// os.freemem() = MemFree. On Linux hosts that use their page cache MemFree
+// reads <4GB permanently (hyrulecastle at rest: MemFree 0.95GB vs
+// MemAvailable 13.5GB) — the guard measured cache, not pressure, and
+// aborted healthy runs. The runbook intent is MemAvailable semantics.
+// These pins drive the SAME pure parser + preflight arithmetic run.ts
+// uses (imported, not copied) so guard and tests cannot drift.
+import { describe, it, expect } from 'vitest';
+import { parseMemAvailableKb, peersPerWorker, MAX_PEERS_PER_WORKER } from './run';
+
+describe('S2 RAM guard: MemAvailable semantics (#29953777)', () => {
+  it('parses MemAvailable from realistic /proc/meminfo (cache-rich host)', () => {
+    const meminfo = [
+      'MemTotal:       16384000 kB',
+      'MemFree:          954876 kB', // <1GB — the value that aborted #29953776
+      'MemAvailable:   13573524 kB', // >13GB — cache is reclaimable, host is fine
+      'Buffers:          123456 kB',
+      'Cached:          6000000 kB',
+    ].join('\n');
+    expect(parseMemAvailableKb(meminfo)).toBe(13573524 * 1024);
+  });
+  it('missing/garbage MemAvailable -> null (caller falls back to freemem)', () => {
+    expect(parseMemAvailableKb('MemFree: 100 kB\n')).toBeNull();
+    expect(parseMemAvailableKb('')).toBeNull();
+    expect(parseMemAvailableKb('MemAvailable: notanumber kB')).toBeNull();
+  });
+  it('a cache-rich-but-healthy host passes the 4GB floor on MemAvailable', () => {
+    // The exact #29953776 failure shape: MemFree < 4GB, MemAvailable > 4GB.
+    const meminfo = 'MemFree: 400000 kB\nMemAvailable: 11000000 kB\n';
+    const avail = parseMemAvailableKb(meminfo) ?? 0;
+    expect(avail).toBeGreaterThanOrEqual(4 * 1024 * 1024 * 1024);
+  });
+});
+
+describe('S2 preflight: per-worker generator cap (#29953777)', () => {
+  it('peersPerWorker rounding matches the harness sharding', () => {
+    expect(peersPerWorker(1000, 10)).toBe(100);
+    expect(peersPerWorker(1000, 20)).toBe(50);
+    expect(peersPerWorker(300, 10)).toBe(30);
+    expect(peersPerWorker(2, 4)).toBe(1);
+    expect(peersPerWorker(0, 4)).toBe(1);
+    expect(peersPerWorker(NaN, 0)).toBeGreaterThanOrEqual(1);
+  });
+  it('1000-client gate shape: 20 workers OK, 8 workers refused with named fix', () => {
+    // run.ts preflight: profile!=reserve && ppw > MAX ⇒ throw naming
+    // the worker count to raise to. Pin the arithmetic the message uses.
+    expect(peersPerWorker(1000, 20)).toBeLessThanOrEqual(MAX_PEERS_PER_WORKER);
+    expect(peersPerWorker(1000, 8)).toBeGreaterThan(MAX_PEERS_PER_WORKER);
+    expect(Math.ceil(1000 / MAX_PEERS_PER_WORKER)).toBe(10);
+  });
+});

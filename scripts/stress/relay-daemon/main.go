@@ -227,7 +227,12 @@ func main() {
 				Limit:                 nil, // no per-conn data/duration cap (Kubo parity)
 				ReservationTTL:        time.Hour,
 				MaxReservations:       maxReservations,
-				MaxCircuits:           64,
+				// #29953777: MaxCircuits is PER-PEER concurrent circuits (upstream
+				// default 16). The #29953769 literal set 64 — with the worker's
+				// old dial-everyone policy that let one peer hold 64 relay hops;
+				// bounded discovery dials keep legit use well under 16. Env-
+				// tunable for the prod diff; default back to upstream 16.
+				MaxCircuits:           envInt("STRESS_MAX_CIRCUITS", 16),
 				MaxReservationsPerIP:  maxPerIP,
 				MaxReservationsPerASN: maxPerASN,
 				MaxReservationsPerPeer: 4,

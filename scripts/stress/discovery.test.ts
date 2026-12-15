@@ -1,7 +1,7 @@
 // S2 discovery-dial filter: circuit-only candidates through THIS staging
 // relay, never self, never the relay itself, never another relay's circuit.
 import { describe, expect, it } from 'vitest';
-import { dialAddrsFromDiscovery, peerIdOfAddr } from './discovery';
+import { dialAddrsFromDiscovery, peerHash01, peerIdOfAddr, shouldDialDiscovered } from './discovery';
 
 const RELAY = '/ip4/127.0.0.1/tcp/4001/ws/p2p/12D3KooWRelay';
 const SELF = '12D3KooWSelf';
@@ -54,5 +54,62 @@ describe('dialAddrsFromDiscovery (S2 generator mesh leg)', () => {
     expect(dialAddrsFromDiscovery(PEER, [a, a, 'garbage', ''], RELAY, SELF)).toEqual([`${RELAY}/p2p-circuit`]);
     expect(dialAddrsFromDiscovery('', [a], RELAY, SELF)).toEqual([]);
     expect(dialAddrsFromDiscovery(PEER, [], RELAY, SELF)).toEqual([]);
+  });
+});
+
+describe('peerHash01 (#29953777 bounded dials)', () => {
+  it('is deterministic, in [0,1), and splits a cohort ~uniformly', () => {
+    expect(peerHash01('12D3KooWPeer')).toBe(peerHash01('12D3KooWPeer'));
+    expect(peerHash01('')).toBeGreaterThanOrEqual(0);
+    expect(peerHash01('a')).toBeLessThan(1);
+    let kept = 0;
+    const n = 1000;
+    for (let i = 0; i < n; i++) if (peerHash01(`12D3KooW${i}`) < 0.1) kept++;
+    // FNV-1a over sequential ids clusters somewhat (measured 56/1000 at
+    // <0.1 — suffix-similar strings cascade-poorly); the bound that
+    // matters for the gate is ORDER: ~1-2 orders below dial-all (1000)
+    // and well above 0. Real peer ids are random 32-byte multihash
+    // strings, which hash uniformly.
+    expect(kept).toBeGreaterThan(30);
+    expect(kept).toBeLessThan(200);
+  });
+});
+
+describe('shouldDialDiscovered (#29953777 bounded dials)', () => {
+  const base = { selfId: SELF, keepFraction: 0.1, minConnections: 12 };
+  it('bootstrap floor: below minConnections always dials (even hash-dropped peers)', () => {
+    // A peer whose hash is >= keepFraction still gets dialled while we
+    // hold < floor conns — a late joiner can never be hash-isolated.
+    expect(shouldDialDiscovered({ ...base, peerId: PEER, currentConnections: 0 })).toBe(true);
+    expect(shouldDialDiscovered({ ...base, peerId: PEER, currentConnections: 11 })).toBe(true);
+  });
+  it('above the floor, only hash-kept peers are dialled', () => {
+    // Find one kept + one dropped id deterministically.
+    let keptId = ''; let dropId = '';
+    for (let i = 0; i < 500 && (!keptId || !dropId); i++) {
+      const id = `12D3KooWTest${i}`;
+      if (!keptId && peerHash01(id) < 0.1) keptId = id;
+      if (!dropId && peerHash01(id) >= 0.1) dropId = id;
+    }
+    expect(keptId).not.toBe('');
+    expect(dropId).not.toBe('');
+    expect(shouldDialDiscovered({ ...base, peerId: keptId, currentConnections: 50 })).toBe(true);
+    expect(shouldDialDiscovered({ ...base, peerId: dropId, currentConnections: 50 })).toBe(false);
+  });
+  it('never dials self or empty ids; invalid keepFraction fails open to dial-all', () => {
+    expect(shouldDialDiscovered({ ...base, peerId: SELF, currentConnections: 0 })).toBe(false);
+    expect(shouldDialDiscovered({ ...base, peerId: '', currentConnections: 0 })).toBe(false);
+    expect(shouldDialDiscovered({ peerId: PEER, selfId: SELF, currentConnections: 99, keepFraction: NaN, minConnections: 0 })).toBe(true);
+    expect(shouldDialDiscovered({ peerId: PEER, selfId: SELF, currentConnections: 99, keepFraction: 0, minConnections: 0 })).toBe(true);
+  });
+  it('expected degree stays bounded at cohort scale (12/n keep + floor)', () => {
+    // Simulate the worker policy at n=1000: keep = clamp(12/n, .02, 1)=.02→
+    // floor .02? 12/1000=.012 < .02 ⇒ keep=.02 ⇒ hash-kept ≈ 20 peers.
+    const n = 1000;
+    const keep = Math.min(1, Math.max(0.02, 12 / n));
+    let cnt = 0;
+    for (let i = 0; i < n; i++) if (shouldDialDiscovered({ peerId: `12D3KooW${i}`, selfId: SELF, currentConnections: 99, keepFraction: keep, minConnections: 12 })) cnt++;
+    expect(cnt).toBeLessThan(45); // ~20 expected, generous bound (was 1000 dial-all)
+    expect(cnt).toBeGreaterThan(5);
   });
 });

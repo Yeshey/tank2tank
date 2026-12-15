@@ -19,7 +19,7 @@
 // 4GB; refuses any non-staging address (allowlist assert).
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { freemem } from 'node:os';
+import { freemem, readFileSync as readOsFileSync } from 'node:os';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { assertStagingOnly } from './allowlist';
@@ -35,6 +35,42 @@ import {
 
 const HARD_TIMEOUT_MS = 8 * 60 * 1000; // runbook: <=8min per scenario
 const MIN_FREE_RAM_BYTES = 4 * 1024 * 1024 * 1024;
+
+/**
+ * Lane-0 #29953777 (S2 1000-gate): available RAM = MemAvailable on Linux
+ * (falling back to os.freemem() elsewhere). The old guard sampled
+ * os.freemem() = MemFree, which on every Linux host that actually uses
+ * its page cache reads <4GB permanently (hyrulecastle: MemFree 0.95GB vs
+ * MemAvailable 13.5GB at rest) — both #29953776 gate attempts aborted on
+ * a floor that was never about memory pressure; the cache would have
+ * been reclaimed on demand. The runbook's intent (≥4GB free so the host
+ * never OOMs) is MemAvailable semantics. Pure parser + reader, exported
+ * via report-grade helpers below for unit pins.
+ */
+export function parseMemAvailableKb(meminfo: string): number | null {
+  const m = /^MemAvailable:\s+(\d+)\s*kB/m.exec(meminfo);
+  if (!m) return null;
+  const kb = Number(m[1]);
+  return Number.isFinite(kb) && kb >= 0 ? kb * 1024 : null;
+}
+export function availableRamBytes(): number {
+  try {
+    const parsed = parseMemAvailableKb(readOsFileSync('/proc/meminfo', 'utf8'));
+    if (parsed !== null) return parsed;
+  } catch { /* non-Linux / unreadable — fall through */ }
+  return freemem();
+}
+// Preflight capacity floor for the GENERATOR itself (not the host guard):
+// a run that would start above this many peers/process is invalid by
+// construction (workers saturate before the relay is measured — the
+// s2-spatial300 lesson at 30/proc with the old unbounded dials). With
+// bounded dials (#29953777) the ceiling rises, but 100/proc remains the
+// honest cap until a leaner worker exists; above it the harness refuses
+// with the named fix (more workers / two-host split) instead of burning
+// an 8-minute run to rediscover it.
+export const MAX_PEERS_PER_WORKER = 100;
+export const peersPerWorker = (target: number, workers: number): number =>
+  Math.max(1, Math.ceil((Number.isFinite(target) && target > 0 ? target : 1) / (Number.isFinite(workers) && workers > 0 ? workers : 1)));
 
 function arg(name: string, fallback: string): string {
   // Accept both `--name value` and `--name=value` (shell-quoted runs in the
@@ -90,10 +126,11 @@ const hardTimer = setTimeout(() => {
   cleanupAndExit(124);
 }, HARD_TIMEOUT_MS);
 
-// RAM guard: abort rather than OOM hyrulecastle.
+// RAM guard: abort rather than OOM hyrulecastle. Samples MemAvailable
+// (#29953777), NOT MemFree — see availableRamBytes above.
 const ramTimer = setInterval(() => {
-  if (freemem() < MIN_FREE_RAM_BYTES) {
-    console.error(`S0: free RAM below 4GB floor (${freemem()} bytes) — aborting scenario`);
+  if (availableRamBytes() < MIN_FREE_RAM_BYTES) {
+    console.error(`S0: available RAM below 4GB floor (${availableRamBytes()} bytes) — aborting scenario`);
     cleanupAndExit(137);
   }
 }, 5000);
@@ -205,7 +242,20 @@ async function main() {
     console.log('[s0] discovery forwarder ready (discovery-topic ONLY)');
   }
 
-  const perWorker = Math.max(1, Math.ceil(targetPeers / workers));
+  const perWorker = peersPerWorker(targetPeers, workers);
+  // #29953777 preflight: refuse generator-invalid shapes up front with
+  // the named fix, instead of an 8-minute run that measures the
+  // generator. Reserve profile is exempt (lean: no gossipsub, proven
+  // 2000-reservation shape at high per-worker counts — S1).
+  if (profile !== 'reserve' && perWorker > MAX_PEERS_PER_WORKER) {
+    throw new Error(
+      `preflight: ${targetPeers} peers / ${workers} workers = ${perWorker}/worker exceeds the ${MAX_PEERS_PER_WORKER}/worker generator-validity cap ` +
+      `(workers saturate before the relay is measured). Raise --workers to >=${Math.ceil(targetPeers / MAX_PEERS_PER_WORKER)} or split across hosts.`,
+    );
+  }
+  if (availableRamBytes() < MIN_FREE_RAM_BYTES) {
+    throw new Error(`preflight: available RAM ${availableRamBytes()} bytes below the 4GB floor — refusing to start (runbook guardrail).`);
+  }
   // S2 (#29953770): per-peer measured counters (heard senders + bytes).
   const peerStats: { heardPeers: number; bytesReceived: number; holdMs: number; expectedNeighbours: number }[] = [];
   const failures = emptyFailures();
@@ -371,7 +421,7 @@ async function main() {
       connsInbound: peak ? (peak.inbound ?? null) : null,
       // Gate number = generator-side completed reservations (joins); the
       // relay-side count rides along in peak/end for cross-check.
-      reservations: relayStats.length ? joinsCompleted : joinsCompleted,
+      reservations: joinsCompleted,
       reservationDenials: failures.reservationDenied + failures.noResources,
       noResourcesDenials: failures.noResources,
       mbpsIn: 0,

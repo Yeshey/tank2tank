@@ -34,7 +34,7 @@ import { FaultTolerance } from '@libp2p/interface';
 // The spatial helpers are pure (no browser deps) — importing them here
 // keeps generator sharding and product sharding bit-identical.
 import { GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, discoveryTopicsFor, DISCOVERY_TOPIC } from '../../src/lib/netClient';
-import { dialAddrsFromDiscovery } from './discovery';
+import { dialAddrsFromDiscovery, shouldDialDiscovered } from './discovery';
 
 interface WorkerCfg {
   relayAddr: string;
@@ -178,7 +178,18 @@ async function runPeer(index: number, rand: () => number) {
     // #29953772: broadcast on the PRODUCT discovery channel set
     // (global discovery topic + game topic) — the global leg is what
     // survives a relay that does not subscribe to tank2tank/v1.
-    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: discoveryTopicsFor('tank2tank/v1'), interval: 2000 } as Parameters<typeof pubsubPeerDiscovery>[0])] : [],
+    // Lane-0 #29953777 (S2 1000-gate): discovery interval per mode.
+    // pubsub profile keeps the product 2s rebroadcast (the gate measures
+    // the product shape). SPATIAL profile: discovery is the GLOBAL
+    // control plane whose ONLY job in the generator is mesh formation —
+    // with bounded dials (shouldDialDiscovered below) a slower 10s
+    // rebroadcast cuts discovery flood traffic ~5x at 1000 peers (each
+    // peer's ~300B broadcast to every mesh neighbour every 2s would
+    // otherwise dominate worker CPU before gameplay even starts).
+    // Join latency cost: mesh forms within ~1-2 intervals of the LAST
+    // peer joining; serial starts (600ms apart) mean early peers hear
+    // later joiners on their next tick — measured in the gate run.
+    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: discoveryTopicsFor('tank2tank/v1'), interval: profile === 'spatial' ? 10000 : 2000 } as Parameters<typeof pubsubPeerDiscovery>[0])] : [],
     services,
   });
   let firstPeerMs: number | null = null;
@@ -206,9 +217,55 @@ async function runPeer(index: number, rand: () => number) {
   // conn must not poison either). Browsers self-heal via gossipsub
   // PRUNE/backoff + upgrade dials; the generator mirrors that intent.
   const MAX_DISCOVERY_DIALS = 5;
+  // Lane-0 #29953777 (S2 1000-gate): BOUNDED discovery dials. The old
+  // handler dialled EVERY discovered peer ⇒ O(n²) circuit conns through
+  // the relay (300 peers ≈ 90k dials; relay 73% CPU, 31% in noise
+  // handshakes, workers saturated). Gossipsub mesh needs bounded degree
+  // (product D=6/Dhi=12): dial a deterministic hash-kept subset
+  // (peerHash01 < keepFraction) plus a bootstrap floor (always dial
+  // until `minConnections` peer conns exist). keepFraction scales ~1/n
+  // so expected degree stays ~constant (~12) at any cohort size:
+  //   keep = clamp(12 / max(peerCount,1), 0.02, 1)
+  // At n=60 keep=0.2 (degree ≈ 12 + floor 12); at n=1000 keep=0.02
+  // (floor 0.02 ⇒ expected ≈ 20 hash-kept + bootstrap floor 12 ⇒ ~30
+  // conns/peer worst case — above Dhi=12, gossipsub PRUNEs the excess,
+  // which is correct: prune beats isolation). Hash is over the PEER ID
+  // only (stable across runs/machines for a given id; peer ids are
+  // random per run so the subset varies run-to-run — the SEED records
+  // the run, ids are in the report via peer-up lines). See discovery.ts.
+  const cohortSize = Math.max(1, cfg.totalPeers ?? cfg.peerCount);
+  const DISCOVERY_KEEP_FRACTION = Math.min(1, Math.max(0.02, 12 / cohortSize));
+  const DISCOVERY_MIN_CONNECTIONS = 12;
+  // Track CONCURRENT dials so a burst of discovers doesn't open 100s of
+  // simultaneous circuit handshakes from one node (the WORKER-process
+  // analogue of the relay's stream-storm — keeps one peer's dial queue
+  // from being the generator bottleneck).
+  const MAX_CONCURRENT_DISCOVERY_DIALS = 8;
+  let concurrentDiscoveryDials = 0;
   const dialAttempts = new Map<string, number>();
   const dialledIds = new Set<string>();
   const diallingIds = new Set<string>();
+  // Deferred candidates that lost the concurrent-dial race: retried on
+  // each completed dial (bounded: dropped when the peer connects, the
+  // attempt cap is hit, or the node stops). Prevents the O(n²) burst
+  // from silently discarding the peers a late joiner most needs.
+  const deferredDiscovered = new Set<string>();
+  const peerConnectionCount = (): number => {
+    try {
+      let n = 0;
+      for (const c of node.getConnections()) {
+        if (c.stat?.status === 'OPEN' && c.remotePeer.toString() !== node.peerId.toString()) n++;
+      }
+      return n;
+    } catch { return 0; }
+  };
+  const shouldDialNow = (discId: string): boolean => shouldDialDiscovered({
+    peerId: discId,
+    selfId: node.peerId.toString(),
+    currentConnections: peerConnectionCount(),
+    keepFraction: DISCOVERY_KEEP_FRACTION,
+    minConnections: DISCOVERY_MIN_CONNECTIONS,
+  });
   // #29953774 (go-relay 2-peer probe): pubsubPeerDiscovery can emit a
   // peer ONCE, before that peer's circuit reservation landed, with
   // multiaddrs=[] — and never re-emit. The old handler returned on
@@ -221,11 +278,31 @@ async function runPeer(index: number, rand: () => number) {
   // cohort shares exactly one staging relay by construction — with
   // bounded retries (same counter as real dial attempts). Browsers
   // don't need this (they dial on state receipt + upgrade paths).
+  const drainDeferredDiscovery = () => {
+    if (concurrentDiscoveryDials >= MAX_CONCURRENT_DISCOVERY_DIALS) return;
+    for (const discId of [...deferredDiscovered]) {
+      if (concurrentDiscoveryDials >= MAX_CONCURRENT_DISCOVERY_DIALS) break;
+      if (dialledIds.has(discId) || diallingIds.has(discId)) { deferredDiscovered.delete(discId); continue; }
+      if ((dialAttempts.get(discId) ?? 0) >= MAX_DISCOVERY_DIALS) { deferredDiscovered.delete(discId); continue; }
+      if (!shouldDialNow(discId)) { deferredDiscovered.delete(discId); continue; }
+      deferredDiscovered.delete(discId);
+      const stored = (node.peerStore.get(peerIdFromString(discId))?.multiaddrs ?? []).map((m) => m.toString());
+      const fromStore = dialAddrsFromDiscovery(discId, stored, cfg.relayAddr, node.peerId.toString());
+      tryDialDiscovered(discId, fromStore.length > 0 ? fromStore : [`${cfg.relayAddr}/p2p-circuit`]);
+    }
+  };
   const tryDialDiscovered = (discId: string, seedAddrs: string[]) => {
     if (dialledIds.has(discId) || diallingIds.has(discId)) return;
     if ((dialAttempts.get(discId) ?? 0) >= MAX_DISCOVERY_DIALS) return;
+    // #29953777: bounded concurrency — defer (don't drop) candidates
+    // that arrive while this node already has 8 dials in flight.
+    if (concurrentDiscoveryDials >= MAX_CONCURRENT_DISCOVERY_DIALS) {
+      deferredDiscovered.add(discId);
+      return;
+    }
     diallingIds.add(discId);
     dialAttempts.set(discId, (dialAttempts.get(discId) ?? 0) + 1);
+    concurrentDiscoveryDials++;
     void (async () => {
       const targetId = peerIdFromString(discId);
       await node.peerStore.merge(targetId, { multiaddrs: seedAddrs.map((s) => multiaddr(s)) }).catch(() => undefined);
@@ -237,12 +314,21 @@ async function runPeer(index: number, rand: () => number) {
       else scheduleDiscoveredRetry(discId);
     })()
       .catch(() => { scheduleDiscoveredRetry(discId); })
-      .finally(() => { diallingIds.delete(discId); });
+      .finally(() => {
+        diallingIds.delete(discId);
+        concurrentDiscoveryDials = Math.max(0, concurrentDiscoveryDials - 1);
+        drainDeferredDiscovery();
+      });
   };
   const scheduleDiscoveredRetry = (discId: string) => {
     if (dialledIds.has(discId) || (dialAttempts.get(discId) ?? 0) >= MAX_DISCOVERY_DIALS) return;
     setTimeout(() => {
       if (dialledIds.has(discId)) return;
+      // #29953777: retries obey the same bounded-dial policy — a peer
+      // that was hash-dropped at first sight stays dropped (its slot
+      // is taken by peers we DID dial; gossipsub PX/prune brings it
+      // back via the mesh if actually needed).
+      if (!shouldDialNow(discId)) return;
       const stored = (node.peerStore.get(peerIdFromString(discId))?.multiaddrs ?? []).map((m) => m.toString());
       const fromStore = dialAddrsFromDiscovery(discId, stored, cfg.relayAddr, node.peerId.toString());
       tryDialDiscovered(discId, fromStore.length > 0 ? fromStore : [`${cfg.relayAddr}/p2p-circuit`]);
@@ -253,6 +339,11 @@ async function runPeer(index: number, rand: () => number) {
     const discId = info?.id?.toString();
     if (!discId || dialledIds.has(discId) || diallingIds.has(discId)) return;
     if ((dialAttempts.get(discId) ?? 0) >= MAX_DISCOVERY_DIALS) return;
+    // #29953777: bounded dials — most discovers are NOT dialled (hash
+    // + connection-floor policy, discovery.ts). A dropped peer may be
+    // re-evaluated on a later broadcast if our conn count falls below
+    // the floor (peers leave) — the 2s/10s rebroadcast is the retry.
+    if (!shouldDialNow(discId)) return;
     const addrs = dialAddrsFromDiscovery(discId, (info?.multiaddrs ?? []).map((m) => m.toString()), cfg.relayAddr, node.peerId.toString());
     if (addrs.length === 0) {
       // 0-addr emit: don't burn the attempt on a doomed dial; re-read

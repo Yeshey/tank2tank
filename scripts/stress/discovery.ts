@@ -15,6 +15,70 @@
 // machine/process and would just burn dial timeouts), never self, never
 // the relay's own circuit addr (that dial lands on the relay itself).
 
+/**
+ * Lane-0 #29953777 (S2 1000-gate scaling): deterministic hash of a peer id
+ * to [0,1) — FNV-1a over the string bytes. The worker's discovery-dial
+ * scheduler uses it to pick a bounded, STABLE subset of discovered peers
+ * to dial (see `shouldDialDiscovered`): same peer + same seed ⇒ same
+ * decision on every machine, so a run is diffable/reproducible.
+ */
+export function peerHash01(peerId: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < peerId.length; i++) {
+    h ^= peerId.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h / 4294967296;
+}
+
+/**
+ * Lane-0 #29953777: should this worker dial a newly discovered peer?
+ *
+ * THE BUG this fixes (s2-spatial300, #29953776): the worker dialled EVERY
+ * discovered peer. On the GLOBAL discovery topic every peer eventually
+ * hears every other peer, so the cohort built O(n²) circuit connections
+ * (300 peers ⇒ ~90k dials, most of them pure waste — gossipsub only needs
+ * a bounded mesh degree, D=6/Dhi=12 in the product config). The relay
+ * then carried ~90k hop handshakes and ran at 71-73% CPU with 31% of its
+ * time in noise handshakes, and workers saturated dialling peers their
+ * gossipsub mesh would PRUNE anyway. The 1000-client gate was
+ * unreachable: n² hop negotiation, not the relay's reservation capacity.
+ *
+ * The fix mirrors what gossipsub itself does: keep total connections
+ * bounded near Dout+D (~8-12). A peer is dialled when EITHER:
+ *  - its deterministic hash ranks it in the `keepFraction` of THIS
+ *    worker's view (stable subset ⇒ every pair that both rank each other
+ *    dials once, no coordination needed), OR
+ *  - we currently hold FEWER than `minConnections` peer conns (bootstrap:
+ *    a fresh peer with 0 conns always dials candidates until it has a
+ *    floor to graft onto — without this the hash cut could leave a late
+ *    joiner with nobody to talk to).
+ * The hash leg uses the peer's OWN hash (not pair-hashed): if A keeps B
+ * (hash(B) < k) then B keeps A iff hash(A) < k — asymmetric is fine,
+ * gossipsub grafts need only one side to dial. Redundant dials to an
+ * already-connected peer are still filtered downstream (dialledIds).
+ *
+ * Pure + exported for unit pins. `keepFraction` ∈ (0,1]; invalid ⇒ 1
+ * (dial-all legacy behaviour, only used by tests that pin the old path
+ * explicitly). `currentConnections` invalid/negative ⇒ treated as 0
+ * (bootstrap dial — fail-open toward meshing, never toward isolation).
+ */
+export function shouldDialDiscovered(args: {
+  peerId: string;
+  selfId: string;
+  currentConnections: number;
+  keepFraction: number;
+  minConnections: number;
+}): boolean {
+  const { peerId, selfId } = args;
+  if (!peerId || peerId === selfId) return false;
+  const keep = Number.isFinite(args.keepFraction) && args.keepFraction > 0 ? Math.min(1, args.keepFraction) : 1;
+  const conns = Number.isFinite(args.currentConnections) && args.currentConnections > 0 ? args.currentConnections : 0;
+  const min = Number.isFinite(args.minConnections) && args.minConnections > 0 ? args.minConnections : 0;
+  if (conns < min) return true;
+  return peerHash01(peerId) < keep;
+}
+
 /** Extract the /p2p/<id> tail peer id from a multiaddr string, or ''. */
 export function peerIdOfAddr(addr: string): string {
   const parts = addr.split('/p2p/');

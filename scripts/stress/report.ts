@@ -55,7 +55,7 @@ export interface RelayMetrics {
 /** Generator profile: `pubsub` = full mode (a) incl. 12Hz publish;
  *  `reserve` = reservation-only (gossipsub skipped — isolates the S1
  *  reservation gate from pubsub fan-out, which S2 owns). */
-export type GeneratorProfile = 'pubsub' | 'reserve';
+export type GeneratorProfile = 'pubsub' | 'reserve' | 'spatial';
 
 export interface FailureCounts {
   dialTimeout: number;

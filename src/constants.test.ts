@@ -195,6 +195,7 @@ import {
   treadOpacity,
   treadPairPositions,
   treadStripQuaternion,
+  treadAlphaStep,
   shouldDropTread,
   MINIMAP_CANVAS_SCALE,
   MINIMAP_SIZE_PX,
@@ -2413,9 +2414,12 @@ describe('tank physics/placement single-source (#29953644 Lane 1)', () => {
     expect(tm).not.toMatch(/- 0\.04\)/);
     expect(tm).not.toMatch(/WHEEL_Y_OFFSET - 0\.02/);
     const gs = read('src/components/GameScene.tsx');
-    for (const n of ['SPAWN_POSITION', 'TREAD_MARK_Y']) {
-      expect(gs, `GameScene must consume ${n}`).toContain(n);
-    }
+    expect(gs, 'GameScene must consume SPAWN_POSITION').toContain('SPAWN_POSITION');
+    // #29953678: the tread Y seat moved GameScene → Effects.TreadTrail
+    // (records carry x/z only; Effects seats at TREAD_MARK_Y). Pin the
+    // new owner instead of the retired GameScene consumption.
+    const fx2 = read('src/components/game/Effects.tsx');
+    expect(fx2, 'Effects must seat tread strips at TREAD_MARK_Y').toContain('TREAD_MARK_Y');
     expect(gs).not.toMatch(/\[18, 0\.5, 3\]/);
     expect(gs).not.toMatch(/\[9, 0\.5, -10\]/);
     expect(gs).not.toMatch(/\[0, 0\.5, 0\]/);
@@ -3229,5 +3233,65 @@ describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake cla
     expect(body).toContain('key === localKey');
     expect(body).toContain('spawnClearHeading({ x: spawn[0], z: spawn[2] })');
     expect(body).toContain('hullYawQuaternion(');
+  });
+});
+
+describe('instanced tread trail + zero-alloc FX twins (#29953678 Lane 1 — TOP MISSION B tail)', () => {
+  it('burstVisualInto (out-form) is value-identical to the allocating form', () => {
+    for (const age of [0, 0.1, IMPACT_BURST_LIFE_SECONDS / 2, IMPACT_BURST_LIFE_SECONDS, 99, -1, Number.NaN, Infinity, -Infinity]) {
+      const out: { t: number; opacity: number; ringScale: number; sphereScale: number } = { t: -9, opacity: -9, ringScale: -9, sphereScale: -9 };
+      const got = burstVisual(age, undefined, out);
+      expect(got).toBe(out);
+      expect(out).toEqual(burstVisual(age));
+    }
+    // invalid life falls back identically in both forms
+    const out2 = { t: 0, opacity: 0, ringScale: 0, sphereScale: 0 };
+    expect(burstVisual(99, Number.NaN, out2)).toEqual(burstVisual(99, Number.NaN));
+  });
+
+  it('treadStripQuaternion out-form is identity-returning and value-identical', () => {
+    const out = new THREE.Quaternion();
+    for (const yaw of [0, Math.PI / 4, Math.PI / 2, Math.PI, 2.4, -1.1, Number.NaN]) {
+      const got = treadStripQuaternion(yaw, out);
+      expect(got).toBe(out);
+      const fresh = treadStripQuaternion(yaw);
+      expect([out.x, out.y, out.z, out.w]).toEqual([fresh.x, fresh.y, fresh.z, fresh.w]);
+    }
+  });
+
+  it('treadAlphaStep writes the shared curve in-place; bad index is a no-op', () => {
+    const arr = new Float32Array(4);
+    const got = treadAlphaStep(arr, 2, 0);
+    expect(got).toBe(arr);
+    expect(arr[2]).toBeCloseTo(TREAD_MARK_OPACITY);
+    treadAlphaStep(arr, 1, TREAD_MARK_LIFE_SECONDS * 0.8);
+    expect(arr[1]).toBeCloseTo(treadOpacity(TREAD_MARK_LIFE_SECONDS * 0.8));
+    treadAlphaStep(arr, Number.NaN, 0);
+    treadAlphaStep(arr, -3, 0);
+    treadAlphaStep(arr, 1.5, 0);
+    expect(arr[0]).toBe(0);
+    // no-out convenience path allocates a fresh 1-slot view
+    const single = treadAlphaStep(undefined, 0, 0);
+    expect(single).toHaveLength(1);
+    expect(single[0]).toBeCloseTo(TREAD_MARK_OPACITY);
+  });
+
+  it('wiring: GameScene drives ONE TreadTrail (no per-pair TreadMark render); Effects instances the trail', () => {
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('<TreadTrail strips={treads} />');
+    expect(gs).not.toContain('<TreadMark key={t.id}');
+    expect(gs).toContain('x: p.x, z: p.z');
+    expect(gs).not.toContain('position: [p.x, TREAD_MARK_Y, p.z]');
+    const fx = readFileSync(resolve(process.cwd(), 'src/components/game/Effects.tsx'), 'utf8');
+    expect(fx).toContain('export function TreadTrail');
+    expect(fx).toContain('TREAD_MARK_MAX * 2');
+    expect(fx).toContain('treadAlphaStep(arr, n,');
+    expect(fx).toContain('treadStripQuaternion(s.yaw, _treadQ)');
+    expect(fx).toContain('burstVisual(clock.elapsedTime - bornAt, undefined, _burstOut)');
+    // the retained single-mark component still exists for guards, but
+    // the trail path never mints a per-mark material/useFrame
+    const trailBody = fx.slice(fx.indexOf('export function TreadTrail'));
+    expect(trailBody).not.toContain('new THREE.MeshBasicMaterial');
+    expect(trailBody).not.toContain('useMemo(() => treadStripQuaternion');
   });
 });

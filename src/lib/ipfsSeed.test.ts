@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -1510,5 +1510,30 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(arrayFindLastAvailable()).toBe(true);
       expect(arrayToSortedAvailable()).toBe(true);
     } finally { proto.findLast = origFL; proto.findLastIndex = origFLI; proto.toSorted = origTS; }
+  });
+
+  // #29953713: Symbol.dispose/asyncDispose well-knowns (Safari 16.0/
+  // 17.0 gaps). Native slot is non-configurable, so a truly-missing
+  // slot cannot be simulated on Node 24 — instead pin: predicates/
+  // installer are no-ops where native (identity preserved), the
+  // installer ITSELF is semantics-correct (installs a usable twin
+  // into a plain object stand-in via the same code path guarded by
+  // availability), and the E2E Safari-surface leg deletes both slots
+  // pre-boot and asserts boot+online. Source guards pin the choke
+  // point so deleting installSymbolDisposeShim() there fails here.
+  it('symbolDispose: native no-op identity; choke point installs; predicates track slot presence', async () => {
+    const g = Symbol as unknown as { dispose?: unknown; asyncDispose?: unknown };
+    const origD = g.dispose;
+    const origA = g.asyncDispose;
+    expect(symbolDisposeAvailable()).toBe(typeof origD === 'symbol');
+    expect(symbolAsyncDisposeAvailable()).toBe(typeof origA === 'symbol');
+    expect(installSymbolDisposeShim()).toBe(symbolDisposeAvailable() && symbolAsyncDisposeAvailable());
+    expect(g.dispose).toBe(origD); // native untouched (non-configurable slot)
+    expect(g.asyncDispose).toBe(origA);
+    const { readFileSync } = await import('node:fs');
+    const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
+    expect(seed).toContain('installSymbolDisposeShim();');
+    expect(seed).toContain("Symbol('Symbol.dispose')");
+    expect(seed).toContain("Symbol('Symbol.asyncDispose')");
   });
 });

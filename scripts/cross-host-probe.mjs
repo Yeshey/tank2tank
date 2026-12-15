@@ -14,10 +14,22 @@
 //   node scripts/cross-host-probe.mjs --url <game-url> --name <callsign> \
 //     [--expect <other-callsign>] [--hold-ms 180000] [--chromium <path>]
 //
+// Prerequisite (QA @b413b85 nit): run `npm ci --prefer-offline --no-audit
+// --no-fund` in this worktree FIRST — the probe imports `@playwright/test`
+// from local node_modules and dies `ERR_MODULE_NOT_FOUND` otherwise
+// (observed on the skyloft leg, which starts without node_modules).
+// On hyrulecastle the runner slot syncs node_modules automatically. {}
+//
 // Exit code: 0 = expected peer rostered (or no --expect and leg online),
 // 1 = held the full window without rostering the expected peer,
 // 2 = leg never reached online / page errors only after a clean join.
-import { chromium } from '@playwright/test';
+let chromium;
+try {
+  ({ chromium } = await import('@playwright/test'));
+} catch (e) {
+  console.error(`cross-host-probe: cannot import @playwright/test (${e instanceof Error ? e.message.slice(0, 160) : String(e)}) — run \`npm ci --prefer-offline --no-audit --no-fund\` in this worktree first.`);
+  process.exit(2);
+}
 
 const args = process.argv.slice(2);
 const arg = (k, dflt) => {

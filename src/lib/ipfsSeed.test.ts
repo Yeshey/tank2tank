@@ -1853,6 +1853,13 @@ describe('Helia mount deadline + retry (#29953724)', () => {
     // must reach mountHeliaWithDeadline's stop-late path instead.
     expect(seed).not.toContain('withSeedLegDeadline(() => withBitswap');
     expect(seed).toContain(').start();');
+    // #29953750 (public-fleet directive): delegated routing wired
+    // AFTER the same-origin gateway path — the IPFS Foundation
+    // someguy endpoint, skyloft-gateway first, fleet second. Upstream
+    // @helia/http's own default is exactly this URL (installed-source
+    // verified); the empty-list form must never return.
+    expect(seed).toContain("delegatedRouters: ['https://delegated-ipfs.dev'],");
+    expect(seed).not.toContain('delegatedRouters: [],');
     // hung import leg bounds at the small budget (behavioural twin):
     await expect(withSeedLegDeadline(() => new Promise<unknown>(() => undefined), 40))
       .rejects.toMatchObject({ name: 'SeedDeadlineTimeoutError' });

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -296,7 +296,11 @@ describe('usableBootstrap', () => {
   // flicker while :8453 WSS carries the node online).
   it('Safari-class (no WebTransport): WT bootstrap dropped on https AND http; :8453 WSS alone remains', () => {
     expect(usableBootstrap([WT, WSS], 'https:', NO_WT)).toEqual([WSS]);
-    expect(usableBootstrap(DEFAULT_BOOTSTRAP, 'https:', NO_WT)).toEqual([DEFAULT_BOOTSTRAP[1]]);
+    // #29953750: publics (entries 3-6) survive EVERY caps set — the
+    // dnsaddrResolver TXT walk resolves them per-dial and the gater
+    // filters the RESOLVED addrs; dropping the dnsaddr form for a
+    // WT-less page would delete its wss leg.
+    expect(usableBootstrap(DEFAULT_BOOTSTRAP, 'https:', NO_WT)).toEqual([DEFAULT_BOOTSTRAP[1], ...DEFAULT_BOOTSTRAP.slice(3)]);
     expect(usableBootstrap([WT, WS], 'http:', NO_WT)).toEqual([WS]);
     expect(usableBootstrap([WT, WSS], 'https:', FULL)).toEqual([WT, WSS]); // WT present: unchanged
   });
@@ -531,9 +535,10 @@ describe('docs/deploy/bootstrap.json (BUG-21: third source, no drift)', () => {
   it('parses through the same path the client uses', () => {
     expect(parseBootstrapJson(shipped)).toEqual(DEFAULT_BOOTSTRAP);
   });
-  it('kuboPeerId matches the peer id in every bootstrap addr', () => {
+  it('kuboPeerId matches the peer id in every SKYLOFT bootstrap addr (publics are dnsaddr fleet forms, #29953750)', () => {
     expect(shipped.kuboPeerId).toBeTruthy();
-    for (const ma of DEFAULT_BOOTSTRAP) expect(ma.endsWith(`/p2p/${shipped.kuboPeerId}`)).toBe(true);
+    for (const ma of DEFAULT_BOOTSTRAP.filter((a) => !isPublicBootstrapAddr(a))) expect(ma.endsWith(`/p2p/${shipped.kuboPeerId}`)).toBe(true);
+    for (const ma of DEFAULT_BOOTSTRAP.filter((a) => isPublicBootstrapAddr(a))) expect(ma).toMatch(/^\/dnsaddr\/[^/]+\.bootstrap\.libp2p\.io\/p2p\/[^/]+$/);
   });
 });
 
@@ -1173,6 +1178,78 @@ describe('circuitListenAddrs (GAP-1/BUG-31: specific relay reservations)', () =>
   });
 });
 
+
+// #29953750 (human directive 2026-12-15 ~14:25 CET — tap the public
+// fleet, skyloft-first): the four /dnsaddr/ Amino bootstrappers ride
+// AFTER skyloft in all three mirrored sources as discovery fallbacks.
+// Admission + every capability leg + the reservation bans are pinned
+// here; live re-resolution evidence is in MEMORY.md.
+describe('public Amino fleet fallbacks (#29953750)', () => {
+  const SG1 = '/dnsaddr/sg1.bootstrap.libp2p.io/p2p/QmcZf59bWwK5XFi76CZX8cbJ4BhTzzA3gU1ZjYZcYW3dwt';
+  const SV15 = '/dnsaddr/sv15.bootstrap.libp2p.io/p2p/QmNnooDu7bfjPFoTZYxMNLWUQJyrVwtbZg5gBMjTezGAJN';
+  const AM6 = '/dnsaddr/am6.bootstrap.libp2p.io/p2p/QmbLHAnMoJPWSCR5Zhtx6BHJX9KiKNN6tpvbUcqanj75Nb';
+  const NY5 = '/dnsaddr/ny5.bootstrap.libp2p.io/p2p/QmQCU2EcMqAqQPR2i9bChDtGNJchTbq5TbXJJ16u19uLTa';
+  const PUBLICS = [SG1, SV15, AM6, NY5];
+  const FULL = { webTransport: true, rtcPeerConnection: true };
+  const NO_BOTH = { webTransport: false, rtcPeerConnection: false };
+  it('DEFAULT_BOOTSTRAP: skyloft first (WT/WSS/ws), the four dnsaddr publics after — exact live-resolved set', () => {
+    expect(DEFAULT_BOOTSTRAP.slice(3)).toEqual(PUBLICS);
+    expect(DEFAULT_BOOTSTRAP.slice(0, 3).some((a) => isPublicBootstrapAddr(a))).toBe(false);
+    for (const a of PUBLICS) expect(a).toMatch(/^\/dnsaddr\/[a-z0-9]+\.bootstrap\.libp2p\.io\/p2p\/(Qm|12D3KooW)[^/]+$/);
+  });
+  it('isPublicBootstrapAddr: dnsaddr forms only, non-strings never', () => {
+    for (const a of PUBLICS) expect(isPublicBootstrapAddr(a)).toBe(true);
+    expect(isPublicBootstrapAddr(DEFAULT_BOOTSTRAP[1])).toBe(false);
+    expect(isPublicBootstrapAddr('/dns4/x.bootstrap.libp2p.io/tcp/4001/p2p/QmX')).toBe(false);
+    expect(isPublicBootstrapAddr(undefined)).toBe(false);
+    expect(isPublicBootstrapAddr(42)).toBe(false);
+  });
+  it('admission: isBrowserDialableBootstrapAddr admits the exact fleet shape, rejects bare/destination-less dnsaddr', () => {
+    for (const a of PUBLICS) expect(isBrowserDialableBootstrapAddr(a)).toBe(true);
+    expect(isBrowserDialableBootstrapAddr('/dnsaddr/bootstrap.libp2p.io')).toBe(false); // no destination peer
+    expect(isBrowserDialableBootstrapAddr('/dnsaddr/sg1.bootstrap.libp2p.io')).toBe(false);
+    expect(isBrowserDialableBootstrapAddr('/dnsaddr/sg1.bootstrap.libp2p.io/p2p/')).toBe(false);
+    expect(isBrowserDialableBootstrapAddr('/dnsaddr/sg1.bootstrap.libp2p.io/tcp/4001/p2p/QmX')).toBe(false); // not the exact published shape
+  });
+  it('usableBootstrap: publics survive EVERY origin × caps set (resolved addrs are filtered downstream by the gater)', () => {
+    for (const proto of ['https:', 'http:', undefined]) {
+      for (const caps of [FULL, NO_BOTH]) {
+        expect(usableBootstrap(PUBLICS, proto, caps)).toEqual(PUBLICS);
+      }
+    }
+    // omitted caps (real globals) too:
+    expect(usableBootstrap(PUBLICS, 'https:')).toEqual(PUBLICS);
+    // mixed lists keep skyloft-first order with publics trailing:
+    const mixed = usableBootstrap([SG1, DEFAULT_BOOTSTRAP[1], NY5], 'https:', NO_BOTH);
+    expect(mixed).toEqual([SG1, DEFAULT_BOOTSTRAP[1], NY5]);
+  });
+  it('shouldDenyDial: /dnsaddr/ never denied (resolver replaces it with concrete addrs before any dial)', () => {
+    for (const a of PUBLICS) {
+      expect(shouldDenyDial(a, 'https:', NO_BOTH)).toBe(false);
+      expect(shouldDenyDial(a, 'https:', FULL)).toBe(false);
+    }
+  });
+  it('RESERVATION BAN: circuitListenAddrs/nodeListenAddrs NEVER emit a /dnsaddr/ listen (publics are not our relays)', () => {
+    expect(circuitListenAddrs(PUBLICS, 'https:', FULL)).toEqual([]);
+    expect(circuitListenAddrs(DEFAULT_BOOTSTRAP, 'https:', FULL)).toEqual([`${DEFAULT_BOOTSTRAP[1]}/p2p-circuit`]);
+    const listens = nodeListenAddrs(DEFAULT_BOOTSTRAP, 'https:', FULL);
+    expect(listens.some((a) => a.includes('/dnsaddr/'))).toBe(false);
+    expect(listens).toEqual(['/webrtc', '/p2p-circuit', `${DEFAULT_BOOTSTRAP[1]}/p2p-circuit`]);
+  });
+  it('parseBootstrapJson round-trips the shipped lists (publics in, bare dnsaddr out)', () => {
+    expect(parseBootstrapJson({ bootstrap: DEFAULT_BOOTSTRAP })).toEqual(DEFAULT_BOOTSTRAP);
+    expect(parseBootstrapJson({ bootstrap: ['/dnsaddr/bootstrap.libp2p.io', SG1] })).toEqual([SG1]);
+  });
+  it('source guards: publics excluded at BOTH reservation call sites (listen builder + upgrade target-1)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('./netClient.ts', import.meta.url), 'utf8');
+    // circuitListenAddrs skips publics before any listen is built:
+    expect(src).toContain('if (isPublicBootstrapAddr(ma)) continue;');
+    // upgrade target-1 (constructed relay addr) skips publics:
+    expect(src).toContain('if (isPublicBootstrapAddr(ma)) continue;\n      if (isCircuitListenUnderlayDialable(ma, browserCaps)) pushAddr(circuitUpgradeAddr(ma, peerIdStr));');
+  });
+});
+
 describe('nodeListenAddrs (the full createLibp2p listen set, #29953671)', () => {
   const RELAY_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
   const WSS = `/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/${RELAY_ID}`;
@@ -1311,7 +1388,10 @@ describe('browserTransports (capability-gated registration)', () => {
   it('#29953733: composed Safari boot set through real DEFAULT_BOOTSTRAP (WT-less × https ⇒ :8453-only)', () => {
     const NO_WT = { webTransport: false, rtcPeerConnection: true };
     const usable = usableBootstrap(DEFAULT_BOOTSTRAP, 'https:', NO_WT);
-    expect(usable).toEqual([DEFAULT_BOOTSTRAP[1]]);
+    // #29953750: usable now ALSO carries the 4 dnsaddr publics
+    // (discovery fallbacks, every caps set) — but the RESERVATION
+    // set below is unchanged: publics never become circuit listens.
+    expect(usable).toEqual([DEFAULT_BOOTSTRAP[1], ...DEFAULT_BOOTSTRAP.slice(3)]);
     expect(startupListenAddrs(usable, 'https:', NO_WT)).toEqual(['/webrtc', '/p2p-circuit']);
     expect(deferredSpecificListenAddrs(circuitListenAddrs(usable, 'https:', NO_WT), '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ', NO_WT)).toEqual([`${DEFAULT_BOOTSTRAP[1]}/p2p-circuit`]);
     expect(dialOnlyListenAddrs(NO_WT)).toEqual(['/webrtc']);

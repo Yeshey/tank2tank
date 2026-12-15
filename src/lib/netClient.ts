@@ -260,7 +260,42 @@ export const DEFAULT_BOOTSTRAP: string[] = [
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  // HUMAN DIRECTIVE 2026-12-15 ~14:25 CET (tap the public fleet,
+  // skyloft-first): Amino bootstrappers AFTER skyloft as discovery
+  // fallbacks — re-resolved live 2026-12-15 from `_dnsaddr.bootstrap.
+  // libp2p.io` TXT (dig TXT, then each <h>.bootstrap.libp2p.io TXT:
+  // sg1/sv15/am6/ny5 — the four current entries, verbatim) and
+  // live-proved from skyloft Kubo (all four `swarm/connect` success;
+  // peerstore addrs are TCP/QUIC/WT/WSS e.g. sg1 `/dns4/sing-1.
+  // bootstrap.ipni.io/tcp/4443/wss`). The `/dnsaddr/<host>/p2p/<id>`
+  // form is the upstream-published shape: js-libp2p's DEFAULT
+  // connection-manager `dnsaddrResolver` (connection-manager/index.js:
+  // `resolvers ?? { dnsaddr: dnsaddrResolver }`) DoH-resolves each
+  // host's TXT per dial and dials the concrete wss/wt addrs — so the
+  // list self-refreshes when the fleet rotates hosts, no re-pin.
+  // Discovery ONLY: `circuitListenAddrs` excludes `/dnsaddr/`
+  // (never a relay reservation against publics — etiquette + they
+  // are not our relays) and the upgrade target-1 leg gates on the
+  // same predicate. Their peer ids enter `bootstrapPeerIds` only
+  // via CONCRETE dialled addrs (collectBootstrapIds matches the
+  // trailing `/p2p/<id>` of the dnsaddr form too — that is correct
+  // roster hygiene: a connected bootstrapper is never a "player";
+  // but no reservation is ever attempted against it, see above).
+  '/dnsaddr/sg1.bootstrap.libp2p.io/p2p/QmcZf59bWwK5XFi76CZX8cbJ4BhTzzA3gU1ZjYZcYW3dwt',
+  '/dnsaddr/sv15.bootstrap.libp2p.io/p2p/QmNnooDu7bfjPFoTZYxMNLWUQJyrVwtbZg5gBMjTezGAJN',
+  '/dnsaddr/am6.bootstrap.libp2p.io/p2p/QmbLHAnMoJPWSCR5Zhtx6BHJX9KiKNN6tpvbUcqanj75Nb',
+  '/dnsaddr/ny5.bootstrap.libp2p.io/p2p/QmQCU2EcMqAqQPR2i9bChDtGNJchTbq5TbXJJ16u19uLTa',
 ];
+
+/** Public Amino bootstrappers (entries 4-7 of DEFAULT_BOOTSTRAP) —
+ *  the `/dnsaddr/<host>/p2p/<id>` fleet forms. Pure predicate (`/dnsaddr/`
+ *  anywhere in the addr) shared by the relay-reservation gates:
+ *  publics are discovery fallbacks ONLY (directive 2026-12-15 ~14:25
+ *  CET) — never a circuit listen/reservation, never an upgrade
+ *  signalling target. Exported for tests. */
+export function isPublicBootstrapAddr(v: unknown): boolean {
+  return typeof v === 'string' && v.includes('/dnsaddr/');
+}
 
 /** Public STUN servers for direct browser<->browser WebRTC (directive P0-3). */
 export const RTC_ICE_SERVERS: RTCIceServer[] = [
@@ -297,6 +332,18 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   // mirrors the ipv6-only WT filter from the never-landed f7c930f,
   // which fixed it once in a branch that never merged.)
   if (v.startsWith('/ip4/') && v.includes('/webtransport/')) return false;
+  // #29953750 (public-fleet directive): the `/dnsaddr/<host>/p2p/<id>`
+  // Amino forms are admitted here TOO — not as concrete dialled addrs
+  // (libp2p's default dnsaddrResolver replaces each with its TXT-
+  // resolved concrete wss/wt addrs before dialing; a raw `/dnsaddr/`
+  // addr reaching a transport would match none) but because every
+  // bootstrap source funnels through this gate and dropping them
+  // would silently delete the fleet fallbacks the directive added.
+  // They pass ONLY in the exact upstream shape (dnsaddr host +
+  // exactly one trailing /p2p/<bootstrap peer id>); the bare
+  // /dnsaddr/<host> form (no destination peer) fails the
+  // trailing-/p2p/ check below like every destination-less addr.
+  if (/^\/dnsaddr\/[^/]+\/p2p\/[^/]+$/.test(v)) return true;
   if (!/\/(webtransport|webrtc-direct|wss|ws)(\/|$)/.test(v)) return false;
   return /\/p2p\/[^/]+/.test(v);
 }
@@ -520,6 +567,16 @@ export function usableBootstrap(
 ): string[] {
   return (list ?? []).filter((ma) => {
     if (!isBrowserDialableBootstrapAddr(ma)) return false;
+    // #29953750 (public-fleet directive): `/dnsaddr/` publics pass
+    // EVERY origin/capability filter below it — their concrete
+    // resolution (dnsaddrResolver TXT walk) is capability-filtered
+    // downstream by the transports that actually dial the resolved
+    // wss/wt addrs (the DialQueue gater denies a WT-resolved addr
+    // on a WT-less browser via shouldDenyDial). Dropping the
+    // dnsaddr form here only because the *page* lacks WT would
+    // delete the wss leg the TXT walk still offers. Skyloft's own
+    // concrete addrs keep their existing per-capability filters.
+    if (isPublicBootstrapAddr(ma)) return true;
     if (protocol === 'https:' && isInsecureWsAddr(ma)) return false;
     if (/\/webtransport(\/|$)/.test(ma) && !caps.webTransport) return false;
     if (/\/webrtc-direct(\/|$)/.test(ma) && !caps.rtcPeerConnection) return false;
@@ -547,6 +604,16 @@ export function shouldDenyDial(
   caps: BrowserCapabilities = defaultBrowserCapabilities(),
 ): boolean {
   if (typeof addr !== 'string') return true; // BUG-39: unsettled addr — never dialled
+  // #29953750 (public-fleet directive): `/dnsaddr/` addrs are never
+  // dialled RAW (libp2p's dnsaddrResolver replaces them with concrete
+  // addrs first — connection-manager/resolvers/dnsaddr.js) — the
+  // gater runs on the RESOLVED form downstream, so a `/dnsaddr/`
+  // string reaching HERE is either pre-resolution (allowed: the
+  // resolver leg is the only thing that can use it) or a transport-
+  // manager leak (matches no transport, harmless deny-by-no-match).
+  // Never deny it: denying would strand the public-fleet fallback
+  // behind a gate that runs before resolution on some dial paths.
+  if (isPublicBootstrapAddr(addr)) return false;
   if (protocol === 'https:' && isInsecureWsAddr(addr)) return true;
   // #29953668: a peerstore/bootstrap addr whose underlay transport
   // this browser cannot dial (no WebTransport / RTCPC global) can
@@ -1547,6 +1614,13 @@ export function circuitListenAddrs(
 ): string[] {
   const out: string[] = [];
   for (const ma of bootstrapList ?? []) {
+    // #29953750 (public-fleet directive): publics are discovery-only
+    // — NEVER a circuit listen/reservation against a public
+    // bootstrapper (etiquette + they are not our relays; skyloft
+    // `:8453` WSS stays the sole specific reservation). Checked
+    // FIRST, before the underlay predicate (a dnsaddr form has no
+    // ws/wss underlay to test anyway).
+    if (isPublicBootstrapAddr(ma)) continue;
     if (!isBrowserDialableBootstrapAddr(ma)) continue;
     if (protocol === 'https:' && isInsecureWsAddr(ma)) continue;
     if (!isCircuitListenUnderlayDialable(ma, caps)) continue;
@@ -2394,6 +2468,11 @@ export function createNetClient(
     const seenAddr = new Set<string>();
     const pushAddr = (a: string | null) => { if (a && !seenAddr.has(a)) { seenAddr.add(a); addrs.push(a); } };
     for (const ma of bootstrapList) {
+      // #29953750 (public-fleet directive): publics are never upgrade
+      // signalling targets either — target-1 is a reservation-via-
+      // relay dial; over a public bootstrapper that is a reservation
+      // by another name. Own-reservation + peerstore legs unchanged.
+      if (isPublicBootstrapAddr(ma)) continue;
       if (isCircuitListenUnderlayDialable(ma, browserCaps)) pushAddr(circuitUpgradeAddr(ma, peerIdStr));
     }
     for (const ma of node.getMultiaddrs()) {

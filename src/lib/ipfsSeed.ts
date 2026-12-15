@@ -2021,9 +2021,33 @@ export async function startIpfsSeed(
   // multiaddr provider, which the filter then drops. Passing
   // allowInsecure+allowLocal through withHTTP's init (forwarded to
   // trustlessGatewayBlockBroker) admits ONLY that same-origin gateway
-  // — no other gateway URLs are configured (delegatedRouters empty),
-  // so no third party gains trust. On public https gateways these
-  // flags are no-ops (https+public already passes the filter).
+  // as a BLOCK source — no third party gains block trust. On public
+  // https gateways these flags are no-ops (https+public passes).
+  // #29953750 (public-fleet directive 2026-12-15 ~14:25 CET):
+  // `delegatedRouters` is NO LONGER empty — `https://delegated-ipfs.dev`
+  // (IPFS Foundation someguy-backed routing/v1) is wired AFTER the
+  // same-origin gateway path as a fallback Helia router, so a browser
+  // can ask the public network "who provides CID X?" instead of only
+  // knowing skyloft + connected peers. Upstream facts (verified in
+  // installed @helia/http@4.1.1 sources + npm): its DEFAULT
+  // delegatedRouters IS `['https://delegated-ipfs.dev']`, implemented
+  // via `@helia/delegated-routing-client` →
+  // `@helia/delegated-routing-v1-http-api-client` (the client lib the
+  // directive named as `@helia/delegated-routing-v1-http-api` — that
+  // exact name 404s on npm; the maintained chain above IS the
+  // upstream implementation, already a transitive dep of @helia/http,
+  // so no new direct dependency). The client is internally
+  // deadline-gated (default 30s AbortSignal per request, client.js
+  // `defaultValues.timeout`) and `withHTTP` only REGISTERS routers —
+  // a dead/slow delegated endpoint degrades through the fallback
+  // router chain, never strands boot or seeding (NO_FATAL-style).
+  // Order note: `withHTTP` appends delegated routers AFTER our
+  // `libp2pRouting(node)` router (routers consulted in registration
+  // order) and the same-origin recursive gateway stays the fallback
+  // router — skyloft-gateway first, fleet second, exactly the
+  // directive's ordering. Live-probed 2026-12-15: delegated query
+  // returns providers for a known public CID; our game CID 404s at
+  // cid.contact (nobody announced it yet — see MEMORY).
   const heliaLight = createHeliaLight({
     blockstore: counted,
     datastore: datastore as never,
@@ -2043,7 +2067,7 @@ export async function startIpfsSeed(
   const helia = await withBitswap(
     withHTTP(heliaLight as never, {
       recursiveGateways: gatewayOrigin ? [gatewayOrigin] : [],
-      delegatedRouters: [],
+      delegatedRouters: ['https://delegated-ipfs.dev'],
       allowInsecure: true,
       allowLocal: true,
     }),

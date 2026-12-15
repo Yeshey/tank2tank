@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
+import { realConsoleErrors } from './e2e-errors';
 
 // Combat-loop E2E (QA @4157c6b residual "destroyed-tank ease not
 // E2E-exercised"): the smoke spec only proves a shell EXISTS after
@@ -313,6 +314,6 @@ test('hit -> kill -> respawn against the training dummy, zero page errors', asyn
   await expect(dummyRow, 'dummy never respawned at full HP').toHaveAttribute('data-alive', '1', { timeout: 15_000 });
   await expect(dummyRow).toHaveAttribute('data-hp', '100', { timeout: 15_000 });
 
-  const real = errors.filter((e) => !/WebGL|GT-|GPU|TypeError:.*import|favicon/i.test(e));
+  const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
 });

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -945,6 +945,41 @@ describe('nextBootstrapDialTargets (BUG-26: single-flight bootstrap dials)', () 
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src).toContain('await withBootstrapDialDeadline(() => node!.dial(');
     expect(src).toContain('bootstrap dial hard deadline exceeded after');
+  });
+
+  // #29953734 (upgrade-dial leg): the same slot-latch class
+  // #29953731 closed for bootstrap, deliberately deferred there
+  // ("wrapping would abandon a live handshake"). Re-examined:
+  // the batch `finally` is the only `upgradeInFlight` release and
+  // the per-leg 75s signal was its only bound — a signal-ignoring
+  // leg latched the slot forever and claimUpgradeSlot refused
+  // every later trigger, killing direct-WebRTC upgrade for that
+  // peer with zero errors. The fix races each leg at 90s (75s
+  // signal + 15s grace) so slow-but-alive handshakes are never
+  // abandoned early; expiry surfaces through the existing
+  // `webrtc upgrade dial failed` catch and the batch moves on.
+  // Deliberately NOT the bootstrap helper (its 60s default sits
+  // inside this leg's healthy 75s budget).
+  it('withUpgradeDialDeadline: fast settle passes, reject propagates, hung leg bounds (#29953734)', async () => {
+    await expect(withUpgradeDialDeadline(async () => 'conn', 1000)).resolves.toBe('conn');
+    const err = new Error('Remote sent GoAway');
+    await expect(withUpgradeDialDeadline(async () => { throw err; }, 1000)).rejects.toBe(err);
+    const t0 = Date.now();
+    await expect(withUpgradeDialDeadline(() => new Promise(() => undefined), 40))
+      .rejects.toMatchObject({ name: 'UpgradeDialHardTimeoutError' });
+    expect(Date.now() - t0).toBeLessThan(2000); // bounded, not stranded
+    // Healthy-budget ordering: the hard race must sit beyond the
+    // leg's own 75s signal (never abandon a live handshake the
+    // receiver may still complete) and beyond the bootstrap dial
+    // budget (why this is not withBootstrapDialDeadline's 60s).
+    expect(UPGRADE_DIAL_HARD_DEADLINE_MS).toBeGreaterThan(75_000);
+    expect(UPGRADE_DIAL_HARD_DEADLINE_MS).toBeGreaterThan(BOOTSTRAP_HARD_DEADLINE_MS);
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('await withUpgradeDialDeadline(() => node!.dial(');
+    expect(src).toContain('webrtc upgrade dial hard deadline exceeded after');
+    // The single-flight release stays the batch finally — the wrap
+    // must not come with a parallel/unconditional slot delete.
+    expect(src).toContain('upgradeInFlight.delete(peerIdStr);');
   });
 
   // QA BUG-26 (#29953648): the per-address signal is the real cap.

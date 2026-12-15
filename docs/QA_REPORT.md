@@ -1,84 +1,74 @@
-# QA Report — Tank2Tank @ `b413b85`
+# QA Report — Tank2Tank @ `13125a3`
 
-- **Tested Commit:** `b413b850ccc0adc819824264b2de497e6f27e916` — `fix(L0#29953723): extract deferred late-start selector — hop=yes specifics pass the underlay gate`. Branch `t3/a709d9e2`, worktree `/home/yeshey/.t3/worktrees/tank2tank/t3-a709d9e2-fa77ca7f8f68a544` (protected via `/tmp/tank2tank-qa-wt.txt`, first command).
-- **Hosts:** primary **`hyrulecastle`** (RTX 2060 `chromium-gpu`, 12 threads) via `/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh` slots `qa-b413-visual`, `qa-b413-xhost`, `qa-b413-xhost2`, `qa-b413-smoke2`; **`skyloft`** (`flock -w 300 /tmp/tank2tank-browser.lock` + `nix develop`) for sky leg of cross-host. `ssh -o ConnectTimeout=4 yeshey@hyrulecastle true` OK at audit start; load later rose to ~15 under concurrent builder/QA lanes (see BUG-QAB413-3).
-- **Pinned CID tested:** live `:8451/bootstrap.json` commit `b413b85`, CID `bafybeidqycxefvl5kpbrzqttmdtgd5w4ziw6lwpx2h7tex3pw3z6lttmnm`. `node scripts/verify-pin.mjs --gateway https://skyloft.tailb6874b.ts.net:8452 bafybeidqycx...ttmnm` → **OK**; `node scripts/verify-published.mjs --url https://skyloft.tailb6874b.ts.net:8451/bootstrap.json --commit b413b85` → **OK**. Kubo PeerID `12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`; gateways `:8181/ipfs/<CID>/` and `:8452/ipfs/<CID>/` HTTP 200.
-- **Reference policy:** compared **only** against `docs/reference/arena-view.jpg` (deleted close-up never referenced).
-- **Screenshots (committed):** `latest-b413b85.png` (smoke failure-hook frame on hyrulecastle: blue tank in maze, white diamond grid, cream rounded walls, circular radar, pill HUD, HP/reload), `fps-b413b85.png` + `fps-b413b85-mobile.png` (fps-probe frames).
+- **Tested Commit:** `13125a341876524ecfc7ea7cd403853105a7844f` — `fix(L0#29953725): walk hard deadline — hung in-flight node can no longer strand seeding forever` (on top of `75f5fbd` Helia mount deadline+retry). Branch `t3/59e51e23`, worktree `/home/yeshey/.t3/worktrees/tank2tank/t3-59e51e23-951ade4743340d44` (protected via `/tmp/tank2tank-qa-wt.txt`, first command).
+- **Hosts:** primary **`hyrulecastle`** (RTX 2060 `chromium-gpu`, 12 threads) via `/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh` slots `qa-131-visual`, `qa-131-p2p`, `qa-131-xhost`; **`skyloft`** (`flock -w 300 /tmp/tank2tank-browser.lock` + `nix develop` + local `npm ci`) for sky leg of cross-host. `ssh -o ConnectTimeout=4 yeshey@hyrulecastle true` OK; load 3.7→~16 during run (concurrent lanes) — all legs still completed.
+- **Pinned CID tested:** live `:8451/bootstrap.json` commit `13125a3`, CID `bafybeiamjgo3bg4zbvq37gmlddkzl4joekr25tnuwhukfiwjbuphew3zom`. `verify-pin` → **OK**; `verify-published --commit 13125a3` → **OK**. Kubo PeerID `12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`.
+- **Reference policy:** compared **only** against `docs/reference/arena-view.jpg` (deleted close-up never referenced; only `docs/reference/` file present).
+- **Screenshots (committed):** `fps-13125a3.png` + `fps-13125a3-mobile.png` (fresh runner-synced fps-probe frames @13125a3: elevated-iso white grid, cream rounded maze walls, blue tank, circular radar, pill HUD), `latest-13125a3.png` (smoke frame; delta vs `b413b85` touches no render code — `ipfsSeed.ts` deadlines only — so visuals are code-identical).
 
 ## Verdict: **PARTIAL**
 
-Build/lint/unit (536), combat, desktop FPS, IPFS fetch/pin/publish, same-host local-relay P2P incl. `hop=yes` late-start, prod-Kubo Bitswap seeding (gateway cut, `blocksServed>0`), Safari-family WSS legs, and real cross-host `skyloft`↔`hyrulecastle` roster sync are green. Blockers: (1) `smoke.spec.ts` fails at the tread-trail leg before ever reaching the respawn-heading assert, so the BUG-QAD0-1 `getHullYaw` fix in this delta is **code-correct but E2E-unverified** at `b413b85`; (2) prod-Kubo direct-WebRTC leg fails `host-no-hop` — skyloft Kubo advertises no `/hop` (AutoNAT Private), so neither browser upgrades to direct `webrtc` through prod Kubo under `REQUIRE_HOP=1`; (3) mobile FPS misses directive target. Delta vs prior audit `2a633d5`: `getHullYaw` now reads Rapier body via new pure `hullYawFromQuaternion` (`Tank.tsx`, `constants.ts`) — the exact fix site prior QA prescribed; `deferredSpecificListenAddrs()` extracts the late-start selector with canonical relay match + `isCircuitListenUnderlayDialable` per addr (`netClient.ts:1430+`), unit-pinned https×WT matrix.
+Everything that blocked `b413b85` is now green at `13125a3`: smoke **34/34 batch PASS** (tread-trail leg fixed, respawn-heading assert now reached and passed), prod-Kubo strict `REQUIRE_HOP=1` **11/11 PASS** (Kubo `/hop` restored — AutoNAT Public again, direct `webrtc` upgrade through real Kubo), Bitswap seeding re-proven, cross-host symmetric, mobile FPS recovered to 59.9fps. Remaining partial reason: desktop fps-probe **p95 33.3ms exceeds the directive's ≤20ms budget** (median 59.9fps is fine) — a P2 perf nit, not a functional blocker. Visual nit unchanged: walls cream/chunkier than the reference's slim grey slabs.
 
-### vs prior audit (`2a633d5` PARTIAL)
-- Unit 530→**536** (+6). Build/lint clean; chunk-size warnings only.
-- Publish hygiene **holds**: live bootstrap == tested commit/CID, both verifiers OK.
-- Prior P1 (respawn heading, batch FAIL/solo PASS) → code fix landed, but smoke now fails **earlier** at tread-trail (BUG-QAB413-1) so heading leg is unreachable in this run; solo rerun timed out on webServer under load ~15 (BUG-QAB413-3). Not a heading regression — an unverified fix + a new/earlier smoke failure.
+### vs prior audit (`b413b85` PARTIAL)
+- Unit 536→**543** (+5 mount deadline, +2 walk hard deadline). Build/lint clean.
+- BUG-QAB413-1 (tread-trail) → **CLEARED**: smoke passes end-to-end including heading assert.
+- BUG-QAB413-4 (prod Kubo no `/hop`) → **CLEARED**: `ipfs id` now advertises `/libp2p/circuit/relay/0.2.0/hop`; strict hop leg passes.
+- BUG-QAB413-2 (mobile FPS 30.0) → **CLEARED this run**: 390×844 median 16.7ms / 59.9fps / p95 16.8ms. Desktop p95 33.3ms remains (BUG-QA131-1).
 
 ## Check Matrix
 
 | Area | Result | Host / Evidence |
 |---|---|---|
-| Nix + build + lint | ✅ PASS | **hyrulecastle** slot `qa-b413-visual`: `tsc -b && vite build` ✓ 1760 modules 18.94s, `eslint .` clean. (Runner devshell-fast; skyloft `nix develop` npm ci also done locally for cross-host sky leg.) |
-| Unit tests | ✅ PASS | **536/536** (11 files) hyrulecastle `qa-b413-visual`. |
-| Visual fidelity vs `arena-view.jpg` | ✅ PASS w/ nit | `latest-b413b85.png` vs ref: elevated-iso white diamond-grid floor, rounded cream/light-grey maze walls, soft shadows, saturated-blue rounded tank (charcoal treads, pale wheels, turret), circular radar, pill HUD. Nit P3: walls cream/chunkier than ref slim grey slabs; HUD denser (required diagnostics — accepted). Zero console/page errors in smoke frame's session up to failure point. |
-| Infinite maze | ✅ PASS | Maze unit tests in the 536; identical spawn geometry across cross-host legs. |
-| Minimap / radar | ✅ PASS | Circular radar with walls + heading visible in committed frames. |
-| Combat | ✅ PASS | `combat-loop.spec.ts` PASS (hit→kill→respawn vs dummy), hyrulecastle `qa-b413-visual`. |
-| Smoke (tread-trail + respawn heading) | ❌ FAIL (P1) | `smoke.spec.ts:376`: `tread trail never dropped fresh marks while driving (count stuck at 8)`, 15s poll. Respawn-heading assert (~:731) never reached → **no headingErr**. Solo rerun `qa-b413-smoke2`: webServer 60s timeout under load ~15. See BUG-QAB413-1/3. |
-| Performance (FPS) | ⚠️ PARTIAL | **hyrulecastle RTX 2060** `fps-probe.spec.ts` PASS as test, but numbers miss directive: desktop `{medianMs:16.7,fps:59.9,p95Ms:33.4,dpr:1.5}`, **390×844 `{medianMs:33.3,fps:30.0,p95Ms:50.1,dpr:1.25}`**, renderer `ANGLE (NVIDIA … RTX 2060 …)`. See BUG-QAB413-2. |
-| Mobile touch | ✅ PASS | `mobile-touch.spec.ts` **30/30** in `qa-b413-p2p` leg 1 (31 passed combined with p2p.spec.ts) on hyrulecastle. |
-| IPFS fetch (`/ipfs/<CID>/`) | ✅ PASS | `:8452/ipfs/bafybeidqycx...ttmnm/` and `:8181` HTTP 200; both cross-host legs joined there; `verify-pin` + `verify-published` OK. |
-| IPFS browser seeding (Helia/Bitswap) | ✅ PASS | `prod-kubo-bitswap.spec.ts` PASS strict (`qa-b413-p2p` leg 2): B seeded from A with gateway `/ipfs/**` aborted, `abortedBlocks>0`, A `blocksServed>0` asserted (no numeric value printed on success path), zero errors. Cross-host: sky pill fetched rising counts to **50**. |
-| Same-host P2P (local relay) | ✅ PASS | `p2p.spec.ts` PASS (`qa-b413-p2p` leg 1): both-online +7.1s, mesh+roster+BUG-28 +8.1s, generic-fire +10.9s, remote-hit +23.1s, direct `webrtc`, `hop=yes` late-start exactly-once +33.2s — the `b413b85` deferred-selector delta proven against local relay. |
-| Same-host P2P (prod Kubo) | ⚠️ PARTIAL: 10/11 PASS, direct-WebRTC hop leg FAIL | `prod-kubo.spec.ts`+bitswap: **10 passed, 1 failed** with `REQUIRE_KUBO=1 REQUIRE_HOP=1`. PASS: Bitswap seeding, HTTPS mesh, WSS-only `:8453`, Safari-class, RTC-less, WebKit, Safari<16, hung-IDB. ❌ `two browsers mesh through real skyloft Kubo` verdict `host-no-hop` after 120s: Kubo identify shows **no `/libp2p/circuit/relay/0.2.0/hop`** (AutoNAT Private); both peers stuck `upgrade waiting for relay reservation … hop=no`. Mesh held (remote=5/3) but no direct `webrtc` upgrade through prod Kubo. See BUG-QAB413-4. |
-| Cross-host P2P `skyloft`↔`hyrulecastle` | ✅ PASS (symmetric in overlap) | Simultaneous `scripts/cross-host-probe.mjs` pair on live CID, names `QACastleB413`/`QASkyB413`, 150s hold: castle rostered sky **+13.4s**, held rostered=true through +148.9s, `errors=0` (FINAL false only after sky window-skew); sky rostered castle **+20.6s**, held to +154s FINAL rostered=true, fetched 50 blocks, `errors=0`. Both via Kubo `webtransport` bootstrap. (First attempt's sky leg died `ERR_MODULE_NOT_FOUND @playwright/test` — no local `node_modules`; fixed with local `npm ci`, rerun clean. See nit.) |
-| Maze agreement between peers | ✅ PASS | Shared-seed determinism (unit) + identical spawn geometry both legs. |
-| Maintainability audit | ✅ PASS w/ nit | No `patch-package`/`overrides`/`file:` deps; exact upstream pins held (`libp2p 3.5.6`, `helia 7.2.1`, `@libp2p/webrtc 8.0.2`, `@helia/bitswap 4.0.22`). `FaultTolerance.NO_FATAL` on both `createLibp2p` calls. `deferredSpecificListenAddrs` is a bounded pure selector reusing the existing underlay gate — correct pattern, not a js-libp2p patch. Shims (AggregateError/AbortSignal.reason) remain capability-gated no-ops on default browsers. Nit: cross-host sky leg needs `npm ci` first (undocumented in probe header). |
+| Nix + build + lint | ✅ PASS | **hyrulecastle** slots `qa-131-visual`/`qa-131-p2p`: `tsc -b && vite build` ✓ 15.8s, `eslint .` clean (chunk-size warnings only). Sky leg via `nix develop` + `npm ci`. |
+| Unit tests | ✅ PASS | **543/543** (11 files) hyrulecastle. New: `mountHeliaWithDeadline` retry/hang tests, walk hard-deadline hung-cat fake + source guard. |
+| Visual fidelity vs `arena-view.jpg` | ✅ PASS w/ nit | `fps-13125a3.png` vs ref: elevated 45° iso, white fine-grid floor, rounded cream/light-grey maze walls, soft shadows, saturated-blue rounded tank (charcoal treads, road wheels, turret), circular radar, pill HUD. Nit P3: walls cream/chunkier than ref slim grey slabs; HUD denser (required diagnostics — accepted). Zero console/page errors across smoke/fps sessions. |
+| Infinite maze | ✅ PASS | Maze unit tests in the 543; identical spawn geometry across all legs. |
+| Minimap / radar | ✅ PASS | Circular radar with walls + heading + blips in committed frames. |
+| Combat | ✅ PASS | `combat-loop.spec.ts` PASS (hit→kill→respawn vs dummy); smoke dummy-kill leg PASS; p2p remote-hit PASS (`Hit by Alpha!`, alignErr 0.056 shot#1). |
+| Smoke (tread-trail + respawn heading) | ✅ PASS | `smoke.spec.ts` in 34-batch PASS (4.6m): tread marks drop while driving, mouse-slew 180° in 918ms, heading assert reached+passed, zero page errors. **BUG-QAB413-1 cleared.** |
+| Performance (FPS) | ⚠️ PARTIAL | **hyrulecastle RTX 2060**: desktop `{medianMs:16.7,fps:59.9,p95Ms:33.3,dpr:1.5}`, **390×844 `{medianMs:16.7,fps:59.9,p95Ms:16.8,dpr:1.5}`**. Mobile now meets target; desktop p95 33.3ms > 20ms budget. See BUG-QA131-1. |
+| Mobile touch | ✅ PASS | `mobile-touch.spec.ts` **30/30** in both legs on hyrulecastle (screen-relative sticks, floating origins, rotate, HUD non-overlap). |
+| IPFS fetch (`/ipfs/<CID>/`) | ✅ PASS | `:8452/ipfs/bafybeia…zom/` + `:8181` via tunnel; cross-host legs joined there; `verify-pin`+`verify-published` OK. |
+| IPFS browser seeding (Helia/Bitswap) | ✅ PASS | `prod-kubo-bitswap.spec.ts` PASS strict (`REQUIRE_KUBO=1`): B seeded from A with gateway cut (`abortedBlocks>0`), A `blocksServed>0` asserted, zero pageerrors. Walk/mount deadline delta regression-free. Cross-host sky pill fetched rising to 37 blocks. |
+| Same-host P2P (local relay) | ✅ PASS | `p2p.spec.ts` PASS: both-online +4.1s, mesh/roster +4.2s, generic-fire +6.3s, avenue +14.7s, remote-hit +17.2s, direct `webrtc`, `hop=yes` late-start exactly-once +27.2s. |
+| Same-host P2P (prod Kubo) | ✅ PASS 11/11 strict | `prod-kubo.spec.ts` 10/10 + bitswap 1/1 with `REQUIRE_KUBO=1 REQUIRE_HOP=1` (59.2s): mesh, HTTPS mesh, BUG-13 zero errors, `:8453` WSS-only, Safari-class, RTC-less, WebKit, Safari<16, hung-IDB. Direct-webrtc upgrade through prod Kubo now PASSES — **BUG-QAB413-4 cleared** (Kubo `ipfs id` advertises `/hop` again). |
+| Cross-host P2P `skyloft`↔`hyrulecastle` | ✅ PASS (symmetric in overlap) | Simultaneous `scripts/cross-host-probe.mjs` pair on live CID, `QACastle131`/`QASky131`, 150s hold: castle rostered sky **+17.4s** (lost+re-rostered +22–37s), held to FINAL +152.9s rostered=true, `errors=0`; sky rostered castle **+22.9s**, held rostered=true through +149.8s (FINAL false only after castle window expiry), fetched 37 blocks, `errors=0`. Both via Kubo `webtransport` bootstrap. Sky leg: `flock` + `nix develop` (local `npm ci` first). |
+| Maze agreement between peers | ✅ PASS | Shared-seed determinism (unit) + identical spawn geometry both legs; castle leg briefly lost+recovered roster (+22.4s LOST, +37.5s back) while sky held — transient gossip flap, self-healed, no intervention. |
+| Maintainability audit | ✅ PASS | No `patch-package`/`patches/`/`overrides`/`file:` deps; exact upstream pins held (`libp2p 3.5.6`, `helia 7.2.1`, `@libp2p/webrtc 8.0.2`, `@helia/bitswap 4.0.22`, `@playwright/test ^1.64.0`). `FaultTolerance.NO_FATAL` ×3 sites in `netClient.ts`. Walk hard deadline is a bounded `Promise.race` in app code around upstream Helia APIs — correct pattern, not a js-libp2p patch. Shims remain capability-gated no-ops on default browsers. |
 
-Sub-agent evidence: [QA b41383 visual/build probe](t3-thread://v2/dd5a83d6-6ee0-49bb-9a27-abbfd0dffa66/thread:delegated-task:command%3Amcp%3A3f273ac7-9fad-421e-ad1f-b09173b31aef%3Adelegate-task%3A6efc0091-784e-4848-88bf-8329723ceffb) (smoke tread fail, FPS); [QA b413 p2p prod probe](t3-thread://v2/dd5a83d6-6ee0-49bb-9a27-abbfd0dffa66/thread:delegated-task:command%3Amcp%3A3f273ac7-9fad-421e-ad1f-b09173b31aef%3Adelegate-task%3Abde26db8-db13-4e63-96eb-818f68159a0e) (41/42: p2p+mobile 31/31, prod 10/11, `host-no-hop` fail, Bitswap PASS).
+Sub-agent evidence: [QA 13125a3 visual/build probe](t3-thread://v2/dd5a83d6-6ee0-49bb-9a27-abbfd0dffa66/thread:delegated-task:command%3Amcp%3Ac94d8932-5a45-41b5-b736-c59a79bce17b%3Adelegate-task%3A3065c707-a479-4804-a21a-12c5f9107704) (visual leg: build/lint/unit 543, fps desktop 59.9/p95 33.3, mobile 59.9/p95 16.8, smoke batch 34 PASS); [QA 13125a3 p2p/ipfs probe](t3-thread://v2/dd5a83d6-6ee0-49bb-9a27-abbfd0dffa66/thread:delegated-task:command%3Amcp%3Ac94d8932-5a45-41b5-b736-c59a79bce17b%3Adelegate-task%3Ae9f935fd-c674-4b43-8173-f22dec1c2abb) (p2p+mobile 31/31, prod strict-hop 11/11, Bitswap PASS, `/hop` restored). Cross-host + pin/published + `/hop` probe run by QA owner directly.
 
 ## Defects (exact repro, prioritized)
 
-### BUG-QAB413-1 (P1) — smoke tread-trail leg: fresh marks never drop, heading leg unreachable
+### BUG-QA131-1 (P2) — desktop frame-time p95 33.3ms exceeds ≤20ms directive budget
 ```bash
-TANK2TANK_SLOT=qa-b413-visual /home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh \
-  bash -c 'npm run build && npm run lint && npm run test -- --run && \
-           npx playwright test tests/smoke.spec.ts tests/fps-probe.spec.ts tests/combat-loop.spec.ts'
-# → build/lint/unit(536)/combat/fps PASS; smoke ❌ at smoke.spec.ts:376
-#   "tread trail never dropped fresh marks while driving (count stuck at 8)" (15s poll)
-#   Respawn-heading assert (~:731-740) never reached; no headingErr emitted.
+TANK2TANK_SLOT=qa-131-visual /home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh  # (runner: tank2tank-run-remote.sh)
+TANK2TANK_SLOT=qa-131-visual /home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh \
+  bash -c 'npm run build && npx playwright test tests/fps-probe.spec.ts'
+# → desktop {n:443,medianMs:16.7,fps:59.9,p95Ms:33.3,dpr:1.5}
+# → 390x844 {n:458,medianMs:16.7,fps:59.9,p95Ms:16.8,dpr:1.5}  (mobile PASS this run)
 ```
-Note `latest-b413b85.png` (failure hook) visibly shows faint tread marks behind the tank, so the trail renders at least sometimes — suspect drop-gating (speed/distance threshold, juice-group pose vs body, or instanced-count surface lagging under load), not a missing trail. Fix: instrument `__tank2tankTreadInstances` drop condition against body speed/position; require smoke batch×2 + solo×2 on hyrulecastle **and** reach the heading assert. Do not loosen either assert.
+Median is at vsync cap; p95 spikes (GC/shadow/maze-stream churn) breach budget. Fix per directive B: adaptive DPR step-down, shadow caching, instanced walls/wheels, no per-frame allocations. Negative control: stash perf fix → p95 worsens. Note mobile improved 30.0→59.9fps since `b413b85` — record what changed in MEMORY.md so it isn't lost.
 
-### BUG-QAB413-2 (P2) — mobile FPS 30.0 / p95 50.1ms misses 55fps target
-Desktop median is fine (59.9fps) but p95 33.4ms already exceeds the ≤20ms budget; 390×844 is 30.0fps, p95 50.1ms, DPR 1.25 on RTX 2060. Per directive B: adaptive DPR step-down, shadow-map caching, instanced walls/wheels, no per-frame React state. Negative control: stash perf fix → FPS drops.
+### Nit (P3) — cross-host roster transient flap
+Castle leg: `LOST roster entry` at +22.4s, re-rostered +37.5s, then stable 115s. Sky leg unaffected. Self-healed gossip flap; watch on longer holds, no action unless it recurs in prod-kubo legs.
 
-### BUG-QAB413-3 (P2, infra) — hyrulecastle saturation breaks solo reruns
-Solo smoke rerun (`qa-b413-smoke2`) timed out waiting 60s for webServer while host load was ~15.9 (concurrent Lane-0/Lane-1/QA slots). Heading + prod-Kubo legs must be re-run in isolated slots / off-peak to be trustworthy; do not claim PASS from a load-timeout.
+### Nit (P3 tooling, carried)
+`scripts/cross-host-probe.mjs` header still doesn't state the skyloft leg needs a prior `npm ci` (fails `ERR_MODULE_NOT_FOUND @playwright/test` otherwise) — one-line doc fix for Lane 0.
 
-### BUG-QAB413-4 (P1, host config) — prod Kubo has no relay `/hop`: direct WebRTC upgrade through prod Kubo fails `host-no-hop`
-```bash
-TANK2TANK_SLOT=qa-b413-p2p /home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh bash -c \
- 'npm run build && npx playwright test tests/p2p.spec.ts tests/mobile-touch.spec.ts && \
-  TANK2TANK_REQUIRE_KUBO=1 TANK2TANK_REQUIRE_HOP=1 npx playwright test tests/prod-kubo.spec.ts tests/prod-kubo-bitswap.spec.ts'
-# Leg1 31/31 PASS (local hop=yes +33.2s, webrtc direct). Leg2 10/11: bitswap+Safari PASS;
-# prod-kubo.spec.ts:34 FAIL host-no-hop 120s — no /libp2p/circuit/relay/0.2.0/hop (AutoNAT Private),
-# both peers hop=no awaiting reservation; mesh held but no direct webrtc via prod Kubo.
-```
-This is skyloft Kubo host config (AutoNAT/relay), not app code — local-relay hop leg proves the `b413b85` selector. Fix on host: restore Kubo AutoNAT public + Circuit Relay v2 hop advertisement, re-probe `ipfs id`, then rerun strict leg. Record exact NixOS snippet in MEMORY/humanRequests; do not edit `/home/yeshey/.setup` from builder lanes.
-
-### Nit (P3 tooling)
-`scripts/cross-host-probe.mjs` header doesn't state the skyloft leg needs a prior `npm ci` (fails `ERR_MODULE_NOT_FOUND @playwright/test` otherwise) — one-line doc fix for Lane 0.
+## Cleared since `b413b85`
+- ✅ BUG-QAB413-1 tread-trail/head­ing: smoke 34/34 PASS incl. heading assert.
+- ✅ BUG-QAB413-4 prod `/hop`: Kubo advertises hop; strict `REQUIRE_HOP=1` 11/11 PASS.
+- ✅ BUG-QAB413-2 mobile FPS: 30.0→59.9fps, p95 50.1→16.8ms.
+- ✅ Publish hygiene holds: live bootstrap == `13125a3`/CID above, both verifiers OK.
 
 ## Prioritized Fixes for the Builder
-1. **BUG-QAB413-1 (P1, blocks PASS):** tread-trail drop gating; proof = smoke reaches + passes heading assert, solo×2 + batch×2 on quiet hyrulecastle.
-2. **BUG-QAB413-4 (P1, host):** restore skyloft Kubo `/hop` (AutoNAT public) so prod-Kubo direct-WebRTC strict leg passes; rerun `prod-kubo.spec.ts` with `REQUIRE_HOP=1`.
-3. **BUG-QAB413-2 (P2):** mobile/desktop p95 perf slice with before/after FPS numbers in MEMORY.md.
-4. **Keep (regression-guard):** `getHullYaw` from Rapier body; `deferredSpecificListenAddrs` underlay gate; `FaultTolerance.NO_FATAL`; publish gate (`verify-published` == `b413b85` — keep); symmetric cross-host overlap judging.
+1. **BUG-QA131-1 (P2):** desktop p95 frame-time slice (adaptive DPR, shadow cache, instancing); proof = fps-probe p95 ≤20ms desktop+mobile on hyrulecastle, before/after in MEMORY.md.
+2. **Keep (regression-guard):** walk hard deadline + mount deadline/retry (`ipfsSeed.ts`); every unbounded await layer now bounded store→mount→walk. Strict prod-hop leg `REQUIRE_HOP=1` 11/11 — keep in CI rotation. Publish gate (`verify-published` == HEAD).
+3. **Visual nit (P3, opportunistic with perf slice):** slim/grey the maze walls toward reference proportions if touched anyway; do not regress FPS doing it.
 
 ## Human Requests
-- **Lane 1:** fix BUG-QAB413-1 tread gating; then verify heading fix E2E (unreachable this audit). No code change in heading path itself — it is already the prescribed fix.
-- **Lane 0:** re-run/complete pending prod-Kubo + Bitswap strict legs for `b413b85` and publish counts; one-line `npm ci` note in `cross-host-probe.mjs` header.
-- **Scheduling:** run heading/prod proof legs when hyrulecastle load < ~4 (isolated slots); load ~15 invalidates webServer/timing legs.
-- **Kubo watcher / host fix (P1):** skyloft Kubo currently AutoNAT Private with no `/hop` — restore public AutoNAT + relay hop advertisement, re-probe `ipfs id`, rerun strict prod leg. Until then `crossHostVerified` relies on webtransport bootstrap mesh, not prod direct-webrtc upgrade.
+- **Lane 1:** desktop p95 perf slice (BUG-QA131-1); document the mobile-FPS recovery cause in MEMORY.md.
+- **Lane 0:** one-line `npm ci` note in `cross-host-probe.mjs` header. Keep strict-hop prod leg running — GAP-1 flap history means `/hop` must be re-probed each audit, not assumed.
+- **Host/Kubo watcher:** `/hop` is back this run (AutoNAT Public) — no action needed; if it flaps Private again, restore AutoNAT public + relay hop advertisement and re-probe `ipfs id` before strict legs.

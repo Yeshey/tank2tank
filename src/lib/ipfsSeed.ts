@@ -78,6 +78,83 @@ export function abortSignalTimeoutAvailable(): boolean {
  *  the missing prototype method (throw `this.reason` when aborted,
  *  no-op otherwise) at the one pre-createLibp2p choke point. Pure-ish
  *  (reads/extends globals only); no-op where native. */
+/** `AbortSignal.prototype.reason` is absent before Safari 17.2
+ *  (Chrome 116 / Firefox 124 / Safari 17.2 — the same era as
+ *  `.throwIfAborted`, but THIS member is a GETTER, not a method, so
+ *  no earlier sweep's `X.method(` token audit ever matched it). The
+ *  shipped bundle reads it ×8 via a `function r(s){return s.reason}`
+ *  helper in every abort-aware upstream leg (`signal.aborted ?
+ *  Promise.reject(signal.reason) : race(...)` in blockstore/datastore
+ *  I/O, Bitswap want-lists, Kademlia find-peers, SecureChannel noise
+ *  handshake, DCUtR upgrade) — on a <17.2 engine an already-aborted
+ *  signal rejects with `undefined` instead of its AbortError/reason,
+ *  corrupting every abort path the same silent way. A getter alone
+ *  cannot recover a CUSTOM reason (the engine's internal slot was
+ *  set by `AbortController.abort(reason)` before any JS ran), so the
+ *  installer also wraps `AbortController.prototype.abort` (writable+
+ *  configurable on every engine) to record the reason in a WeakMap
+ *  keyed by the signal, faithfully mirroring spec: `abort()` /
+ *  `abort(undefined)` → default AbortError DOMException ('This
+ *  operation was aborted'), explicit `null`/value → preserved
+ *  verbatim, second abort call is a no-op (already aborted), live
+ *  signal reads `undefined`. `AbortSignal.timeout`/`AbortSignal.any`
+ *  signals abort through an internal controller we cannot wrap, so
+ *  their reason falls back to a fresh AbortError (name-correct; the
+ *  engine without `reason` predates those statics anyway, and our
+ *  `.timeout` shim's TimeoutError is recorded because it aborts via
+ *  a wrapped controller). The bundle never calls `AbortSignal.abort(`
+ *  (0 hits), so no static wrapper is needed; if the native getter
+ *  exists we touch NOTHING (strict no-op, identity preserved).
+ *  Installed at the one pre-createLibp2p choke point. */
+export function abortSignalReasonAvailable(): boolean {
+  if (typeof AbortSignal === 'undefined') return false;
+  try {
+    const desc = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason');
+    return !!desc && typeof desc.get === 'function';
+  } catch { return false; }
+}
+
+export function installAbortSignalReasonShim(): boolean {
+  if (typeof AbortSignal === 'undefined' || typeof AbortController === 'undefined') return false;
+  if (abortSignalReasonAvailable()) return true;
+  const abortProto = AbortController.prototype as { abort?: unknown };
+  const origAbort = abortProto.abort;
+  if (typeof origAbort !== 'function') return false;
+  // Idempotent: a previous install already patched this prototype.
+  if ((origAbort as { __t2tReasonPatched?: boolean }).__t2tReasonPatched) return abortSignalReasonAvailable();
+  try {
+    const reasons = new WeakMap<object, unknown>();
+    const defaultReason = (): unknown => {
+      try { return typeof DOMException !== 'undefined' ? new DOMException('This operation was aborted', 'AbortError') : new Error('This operation was aborted'); }
+      catch { return new Error('This operation was aborted'); }
+    };
+    const patched = function abort(this: AbortController, reason?: unknown): void {
+      try {
+        const sig = (this as AbortController).signal;
+        if (sig && !sig.aborted && !reasons.has(sig)) {
+          reasons.set(sig, arguments.length === 0 || reason === undefined ? defaultReason() : reason);
+        }
+      } catch { /* signal access must never block the abort itself */ }
+      (origAbort as (this: AbortController, r?: unknown) => void).call(this, reason);
+    } as AbortController['abort'] & { __t2tReasonPatched?: boolean };
+    patched.__t2tReasonPatched = true;
+    Object.defineProperty(AbortSignal.prototype, 'reason', {
+      configurable: true,
+      enumerable: false,
+      get(this: AbortSignal): unknown {
+        if (!(this instanceof AbortSignal)) throw new TypeError('Illegal invocation');
+        if (!this.aborted) return undefined;
+        if (reasons.has(this)) return reasons.get(this);
+        return defaultReason();
+      },
+    });
+    Object.defineProperty(AbortController.prototype, 'abort', { value: patched, configurable: true, writable: true });
+    return abortSignalReasonAvailable();
+  } catch {
+    return false;
+  }
+}
+
 export function abortSignalThrowIfAbortedAvailable(): boolean {
   return typeof AbortSignal !== 'undefined'
     && typeof (AbortSignal.prototype as { throwIfAborted?: unknown }).throwIfAborted === 'function';
@@ -1398,6 +1475,11 @@ export function installAbortSignalTimeoutShim(): boolean {
   // the bundle already calls natively (throwIfAborted ×135, withResolvers
   // ×18 in dist) — absent on Safari <17.4, same silent-async death.
   installAbortSignalThrowIfAbortedShim();
+  // #29953721: AbortSignal.prototype.reason getter (Safari <17.2) —
+  // ×8 `return s.reason` helpers in dist (blockstore I/O, Bitswap,
+  // Kademlia, noise handshake, DCUtR); patched-abort WeakMap records
+  // custom reasons, default AbortError otherwise. See installer.
+  installAbortSignalReasonShim();
   installPromiseWithResolversShim();
   // #29953698: the array trio the bundle calls natively (findLast ×11 in
   // multiaddr parse, toSorted ×1 in Helia's fallback-router shuffle) —

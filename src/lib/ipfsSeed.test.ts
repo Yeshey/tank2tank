@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -686,6 +686,52 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(installPromiseWithResolversShim()).toBe(true);
       expect(holder.withResolvers).toBe(installed);
     } finally { holder.withResolvers = orig; }
+  });
+
+  it('installAbortSignalReasonShim: native no-op identity; absent getter + patched abort record custom/default/null reasons (#29953721)', () => {
+    const sigProto = AbortSignal.prototype as unknown as Record<string, unknown>;
+    const ctrlProto = AbortController.prototype as unknown as Record<string, unknown>;
+    const origReasonDesc = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason');
+    const origAbort = ctrlProto.abort;
+    // Native present → true, untouched (getter + abort identity).
+    expect(abortSignalReasonAvailable()).toBe(true);
+    expect(installAbortSignalReasonShim()).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get).toBe(origReasonDesc?.get);
+    expect(ctrlProto.abort).toBe(origAbort);
+    // Absent → installer installs getter + wraps abort; live reads
+    // undefined, abort() defaults to AbortError, custom/null verbatim,
+    // second abort no-op, our .timeout shim's TimeoutError recorded.
+    delete sigProto.reason;
+    try {
+      expect(abortSignalReasonAvailable()).toBe(false);
+      expect(installAbortSignalReasonShim()).toBe(true);
+      expect(abortSignalReasonAvailable()).toBe(true);
+      const live = new AbortController();
+      expect(live.signal.reason).toBeUndefined();
+      live.abort();
+      expect(live.signal.reason).toBeInstanceOf(Error);
+      expect((live.signal.reason as Error).name).toBe('AbortError');
+      const custom = new Error('dial aborted');
+      const dead = new AbortController();
+      dead.abort(custom);
+      expect(dead.signal.reason).toBe(custom);
+      dead.abort(new Error('second'));
+      expect(dead.signal.reason).toBe(custom);
+      const nul = new AbortController();
+      nul.abort(null);
+      expect(nul.signal.reason).toBeNull();
+      const undef = new AbortController();
+      undef.abort(undefined);
+      expect((undef.signal.reason as Error).name).toBe('AbortError');
+      const get = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get as ((this: unknown) => unknown) | undefined;
+      expect(() => get?.call({})).toThrow(TypeError);
+      const installedAbort = ctrlProto.abort;
+      expect(installAbortSignalReasonShim()).toBe(true);
+      expect(ctrlProto.abort).toBe(installedAbort);
+    } finally {
+      if (origReasonDesc) Object.defineProperty(AbortSignal.prototype, 'reason', origReasonDesc);
+      ctrlProto.abort = origAbort;
+    }
   });
 
   it('installAbortSignalTimeoutShim also installs throwIfAborted + withResolvers (one choke point, #29953697)', () => {

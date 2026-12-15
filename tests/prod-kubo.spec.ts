@@ -903,6 +903,13 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
     // must resurrect a working fill before createLibp2p keygen runs.
     try { delete (window.crypto as unknown as Record<string, unknown>).getRandomValues; } catch { /* fall through */ }
     try { Object.defineProperty(window.crypto, 'getRandomValues', { value: undefined, configurable: true }); } catch { /* already undefined */ }
+    // #29953721: AbortSignal.prototype.reason getter (Safari <17.2) —
+    // bundle `return s.reason` helpers ×8 (blockstore I/O, Bitswap,
+    // Kademlia, noise, DCUtR). Deleted pre-boot; the choke point must
+    // install getter + patched-abort WeakMap recording so an aborted
+    // signal rejects with its reason, never `undefined`.
+    try { delete (AbortSignal.prototype as unknown as Record<string, unknown>).reason; } catch { /* fall through */ }
+    try { Object.defineProperty(AbortSignal.prototype, 'reason', { value: undefined, configurable: true }); } catch { /* already undefined */ }
   });
   const page = await ctx.newPage();
   const errs: string[] = [];
@@ -941,6 +948,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (Object as unknown as { fromEntries?: unknown }).fromEntries)).toBe('undefined'); // #29953710 Object.fromEntries
   expect(await page.evaluate(() => typeof (Symbol as unknown as { dispose?: unknown }).dispose)).toBe('symbol'); // #29953713 choke-point twin resurrects the well-known after boot
   expect(await page.evaluate(() => typeof (globalThis as { crypto?: { getRandomValues?: unknown } }).crypto?.getRandomValues)).toBe('undefined'); // #29953719 deleted pre-boot
+  expect(await page.evaluate(() => Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get)).toBeUndefined(); // #29953721 reason getter deleted pre-boot
   await page.getByPlaceholder('Tank Commander').fill(prodRunName('Safari15', runTag()));
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -954,13 +962,18 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   // #29953719: after Start, the choke-point emergency fill is live:
   // a 32-byte fill succeeds (identify/keygen would be dead without it).
   expect(await page.evaluate(() => { const c = (globalThis as { crypto?: { getRandomValues?: (a: Uint8Array) => Uint8Array } }).crypto; if (!c || typeof c.getRandomValues !== 'function') return false; const a = new Uint8Array(32); c.getRandomValues(a); return a.some((x) => x !== 0); })).toBe(true);
+  // #29953721: after Start the choke-point reason shim is live — a
+  // custom abort reason round-trips verbatim through signal.reason
+  // (the bundle's `return s.reason` helpers depend on identity), a
+  // default abort() yields an AbortError, live signals read undefined.
+  expect(await page.evaluate(() => { const c = new AbortController(); const liveOk = c.signal.reason === undefined; c.abort(); const defOk = (c.signal.reason as Error)?.name === 'AbortError'; const d = new AbortController(); const mine = new Error('probe-abort'); d.abort(mine); const customOk = d.signal.reason === mine; const dbg = `${liveOk}:${defOk}:${customOk}:${typeof Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get}:${String(d.signal.reason)}:${String(c.signal.reason)}`; if (!customOk || !defOk || !liveOk) console.log('REASON-PROBE', dbg); return liveOk && defOk && customOk; })).toBe(true);
   await expect.poll(async () => {
     const t = await page.getByTestId('p2p-status').innerText();
     return /^online:/.test(t) && t.includes('wss');
   }, { timeout: 90_000, message: `Safari<16-surface peer never came online via :8453 WSS\nSTART: ${startLines.join(' | ')}\nERRS: ${errs.join(' | ').slice(0, 1500)}` }).toBe(true);
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|findLastIndex is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function|\.toHex is not a function|\.toBase64 is not a function|fromHex is not a function|fromBase64 is not a function|Float16Array is not defined|allSettled is not a function|queueMicrotask is not defined|fromEntries is not a function|AggregateError is not defined|Symbol\.dispose|Symbol\.asyncDispose|dispose is not a function|getRandomValues is not a function|crypto.*getRandomValues|Cannot read properties of undefined \(reading 'getRandomValues'\)/i.test(e)), errs.join('\n')).toEqual([]);
+  expect(errs.filter((e) => /AbortSignal.*timeout|timeout is not a function|AbortSignal\.any|any is not a function|throwIfAborted is not a function|withResolvers is not a function|findLast is not a function|toSorted is not a function|toReversed is not a function|toSpliced is not a function|\.with is not a function|findLastIndex is not a function|Object\.hasOwn is not a function|\.at is not a function|Promise\.any is not a function|BroadcastChannel is not defined|DOMException is not defined|replaceAll is not a function|\.toHex is not a function|\.toBase64 is not a function|fromHex is not a function|fromBase64 is not a function|Float16Array is not defined|allSettled is not a function|queueMicrotask is not defined|fromEntries is not a function|AggregateError is not defined|Symbol\.dispose|Symbol\.asyncDispose|dispose is not a function|getRandomValues is not a function|crypto.*getRandomValues|Cannot read properties of undefined \(reading 'getRandomValues'\)|reading 'reason'|Illegal invocation.*reason/i.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs);
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);

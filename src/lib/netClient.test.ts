@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -1518,6 +1518,24 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
               expect(isCircuitListenUnderlayDialable(a, caps)).toBe(true);
             }
           }
+          // Lane-0 #29953723: the hop=yes LATE-START selection (the
+          // second listen path — hands addrs to transportManager.
+          // listen) obeys the same invariant: no WT/RTCDIRECT
+          // underlay anywhere in the matrix, and WT-absent×https
+          // emits ONLY the :8453 WSS specific for Kubo.
+          const deferred = [deferredSpecificListenAddrs(sets[3], RELAY_ID, caps), deferredSpecificListenAddrs(sets[0], RELAY_ID, caps)];
+          for (const set of deferred) {
+            for (const a of set) {
+              expect(a).not.toMatch(/\/webtransport(\/|$)/);
+              expect(a).not.toMatch(/\/webrtc-direct(\/|$)/);
+              expect(isCircuitListenUnderlayDialable(a, caps)).toBe(true);
+            }
+          }
+          if (!caps.webTransport && protocol === 'https:') {
+            expect(deferredSpecificListenAddrs(sets[3], RELAY_ID, caps)).toEqual([
+              '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/' + RELAY_ID + '/p2p-circuit',
+            ]);
+          }
         }
         // WT is never REQUIRED: with WT absent on https the only
         // specific reservation is the :8453 WSS one (and here the
@@ -1569,6 +1587,44 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     const before = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get;
     expect(installAbortSignalReasonShim()).toBe(true);
     expect(Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get).toBe(before);
+  });
+  it('deferredSpecificListenAddrs (#29953723): relay match canonical, underlay re-checked, bare/garbage never emit', () => {
+    const RELAY = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const OTHER = '12D3KooWQ9fGcS3xV5mN7pR2tY8wZ4aB6cD1eF3gH5jK7mN9pQ2rS4tU';
+    const WSS = `/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/${RELAY}`;
+    const WT = `/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/${RELAY}`;
+    const WRTCD = `/ip6/2603::1/udp/4001/webrtc-direct/certhash/uEiX/p2p/${RELAY}`;
+    const FULL = { webTransport: true, rtcPeerConnection: true };
+    const NO_WT = { webTransport: false, rtcPeerConnection: true };
+    const cidForm = CID.createV1(0x72, peerIdFromString(RELAY).toMultihash()).toString();
+    // WSS specific for THIS relay emits on every caps matrix; CID-form
+    // relayId collapses to the same relay (BUG-11 spelling class).
+    for (const caps of [FULL, NO_WT, { webTransport: true, rtcPeerConnection: false }, { webTransport: false, rtcPeerConnection: false }]) {
+      expect(deferredSpecificListenAddrs([`${WSS}/p2p-circuit`], RELAY, caps)).toEqual([`${WSS}/p2p-circuit`]);
+      expect(deferredSpecificListenAddrs([`${WSS}/p2p-circuit`], cidForm, caps)).toEqual([`${WSS}/p2p-circuit`]);
+    }
+    // Defence in depth: faculty WT/RTCDIRECT specifics are refused
+    // even when the global exists (builder regression cannot leak
+    // a dead-underlay late-start listen through this selector).
+    expect(deferredSpecificListenAddrs([`${WT}/p2p-circuit`], RELAY, FULL)).toEqual([]);
+    expect(deferredSpecificListenAddrs([`${WRTCD}/p2p-circuit`], RELAY, FULL)).toEqual([]);
+    expect(deferredSpecificListenAddrs([`${WT}/p2p-circuit`], RELAY, NO_WT)).toEqual([]);
+    // Wrong relay / bare discovery / garbage / unsettled never emit.
+    expect(deferredSpecificListenAddrs([`${WSS}/p2p-circuit`], OTHER, FULL)).toEqual([]);
+    expect(deferredSpecificListenAddrs(['/p2p-circuit'], RELAY, FULL)).toEqual([]);
+    expect(deferredSpecificListenAddrs(['', 'garbage', undefined as never], RELAY, FULL)).toEqual([]);
+    expect(deferredSpecificListenAddrs(null, RELAY, FULL)).toEqual([]);
+    expect(deferredSpecificListenAddrs([`${WSS}/p2p-circuit`], '', FULL)).toEqual([]);
+    // Dedup + mixed https user shape (WT-first defaults): WT-absent
+    // keeps exactly the :8453 WSS specific.
+    expect(deferredSpecificListenAddrs([`${WT}/p2p-circuit`, `${WSS}/p2p-circuit`, `${WSS}/p2p-circuit`], RELAY, NO_WT)).toEqual([`${WSS}/p2p-circuit`]);
+    // Wiring: start() late-starts through THIS selector, never an
+    // inline regex filter (the pre-#29953723 shape).
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('deferredSpecificListenAddrs(circuitListenAddrs(bootstrapList, pageProtocol, browserCaps), relayIdStr, browserCaps)');
+    // exactly one late-start call site (the selector body is the only
+    // relay-id regex — the pre-#29953723 inline `.filter` is gone)
+    expect(src.match(/deferredSpecificListenAddrs\(circuitListenAddrs/g)?.length).toBe(1);
   });
   it('source guard: NO_FATAL + capability-gated registration on BOTH createLibp2p calls', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');

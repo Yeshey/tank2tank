@@ -1410,6 +1410,43 @@ export function deferredLateStartLine(addrs: readonly string[]): string {
 }
 
 /**
+ * Lane-0 #29953723: the hop=yes late-start SELECTION, extracted pure.
+ * Before this the relay-id filter lived inline in `start()` —
+ * `.filter((a) => { const m = /\/p2p\/([^/]+)\/p2p-circuit$/.exec(a);
+ * … })` — threading canonicalisation through an inline regex with
+ * NO unit pin and NO underlay re-check, so the identify-deferred
+ * path (the SECOND listen path, and the one that ultimately hands
+ * addrs to `transportManager.listen`) could not be swept against
+ * the Safari capability matrix the primary builders are pinned
+ * against (#29953696). Now ONE pure selector both the sweep and
+ * `start()` consume: relay-id match via `canonicalPeerId` (CID/
+ * bare spellings collapse), AND — defence in depth — every emitted
+ * addr must still pass `isCircuitListenUnderlayDialable(addr,
+ * caps)` (ws/wss-underlay only; WT/webrtc-direct never) even if a
+ * future `circuitListenAddrs` edit over-admits. Input addrString-
+ * safe (BUG-39): non-string entries never emit. Pure + unit-pinned
+ * over https × {WT present, WT absent} × {WSS-only, WT-only,
+ * mixed, empty}; `start()` wires it. */
+export function deferredSpecificListenAddrs(
+  listenAddrs: readonly string[] | null | undefined,
+  relayIdStr: string,
+  caps: BrowserCapabilities = defaultBrowserCapabilities(),
+): string[] {
+  const relay = canonicalPeerId(relayIdStr ?? '');
+  if (!relay) return [];
+  const out: string[] = [];
+  for (const entry of listenAddrs ?? []) {
+    const a = addrString(entry);
+    if (!a.endsWith('/p2p-circuit') || a === '/p2p-circuit') continue; // bare discovery is never a specific
+    const m = /\/p2p\/([^/]+)\/p2p-circuit$/.exec(a);
+    if (!m || canonicalPeerId(m[1]) !== relay) continue;
+    if (!isCircuitListenUnderlayDialable(a, caps)) continue;
+    if (!out.includes(a)) out.push(a);
+  }
+  return out;
+}
+
+/**
  * Transports to register for THIS browser (human mobile report
  * 2026-12-14: Safari has no `WebTransport` global). `@libp2p/
  * webtransport`'s `dialFilter` already returns [] without the
@@ -2042,11 +2079,7 @@ export function createNetClient(
         // a failed late reservation is upstream's listener error
         // path, and refreshPeers/self:peer:update pick up the
         // advertised addr whenever it lands.
-        const specifics = circuitListenAddrs(bootstrapList, pageProtocol, browserCaps)
-          .filter((a) => {
-            const m = /\/p2p\/([^/]+)\/p2p-circuit$/.exec(a);
-            return m != null && canonicalPeerId(m[1]) === relayIdStr;
-          });
+        const specifics = deferredSpecificListenAddrs(circuitListenAddrs(bootstrapList, pageProtocol, browserCaps), relayIdStr, browserCaps);
         if (specifics.length === 0) return;
         console.info(deferredLateStartLine(specifics));
         const tm = (node as unknown as { components: { transportManager: { listen: (addrs: ReturnType<typeof multiaddr>[]) => Promise<void> } } }).components.transportManager;

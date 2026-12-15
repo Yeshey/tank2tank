@@ -433,7 +433,7 @@ test('Safari-class browser (no WebTransport global) comes online via :8453 WSS a
   const errs: string[] = [];
   const startLines: string[] = [];
   page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
-  page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred')) startLines.push(m.text()); });
+  page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred') || m.text().includes('specific circuit listens late-started')) startLines.push(m.text()); });
   await page.goto(`/?bootstrap=${bootstrap}`);
   // Sanity: the capability deletion actually landed before app code.
   expect(await page.evaluate(() => typeof (globalThis as { WebTransport?: unknown }).WebTransport)).toBe('undefined');
@@ -457,6 +457,16 @@ test('Safari-class browser (no WebTransport global) comes online via :8453 WSS a
   // old : no pin was the no-hop host state. Accept either evidence
   // (classifies both host states) but require exactly one line.
   expect(startLines.filter((l) => l.includes('specific circuit listens deferred until relay identify:')).length, startLines.join('\n')).toBe(1);
+  // #29953723: the hop=yes late-start is handed addrs by the pure
+  // deferredSpecificListenAddrs selector — at most one late-start
+  // line, and it can never carry a WT/webrtc-direct underlay
+  // (#29953673 class) on this WT-less surface.
+  const lateStarts = startLines.filter((l) => l.includes('specific circuit listens late-started after hop proven'));
+  expect(lateStarts.length, startLines.join('\n')).toBeLessThanOrEqual(1);
+  for (const l of lateStarts) {
+    expect(l, l).not.toMatch(/\/webtransport(\/| )/);
+    expect(l, l).not.toMatch(/\/webrtc-direct(\/| )/);
+  }
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
   const real = realE2eErrors(errs); // #29953685: named noise only, no /WebGL/ blanket
   expect(real, real.join('\n')).toEqual([]);
@@ -569,7 +579,7 @@ test('Safari-class browser on HTTPS origin comes online via :8453 WSS alone', as
     const errs: string[] = [];
     const startLines: string[] = [];
     page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
-    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred')) startLines.push(m.text()); });
+    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred') || m.text().includes('specific circuit listens late-started')) startLines.push(m.text()); });
     // NO ?bootstrap= override: the real https user path (defaults +
     // in-CID ./bootstrap.json dynamic merge, both WT-first).
     await page.goto(`${base}/`);
@@ -590,6 +600,16 @@ test('Safari-class browser on HTTPS origin comes online via :8453 WSS alone', as
   // old : no pin was the no-hop host state. Accept either evidence
   // (classifies both host states) but require exactly one line.
   expect(startLines.filter((l) => l.includes('specific circuit listens deferred until relay identify:')).length, startLines.join('\n')).toBe(1);
+  // #29953723: the hop=yes late-start is handed addrs by the pure
+  // deferredSpecificListenAddrs selector — at most one late-start
+  // line, and it can never carry a WT/webrtc-direct underlay
+  // (#29953673 class) on this WT-less surface.
+  const lateStarts = startLines.filter((l) => l.includes('specific circuit listens late-started after hop proven'));
+  expect(lateStarts.length, startLines.join('\n')).toBeLessThanOrEqual(1);
+  for (const l of lateStarts) {
+    expect(l, l).not.toMatch(/\/webtransport(\/| )/);
+    expect(l, l).not.toMatch(/\/webrtc-direct(\/| )/);
+  }
     expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
     expect(errs.filter((e) => /Mixed Content|insecure.*[Ww]ebSocket|ws:\/\//i.test(e)), errs.join('\n')).toEqual([]);
     const real = realE2eErrors(errs); // #29953685: named noise only, no /WebGL/ blanket
@@ -664,7 +684,7 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
     const page = await ctx.newPage();
     const startLines: string[] = [];
     page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
-    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred')) startLines.push(m.text()); });
+    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred') || m.text().includes('specific circuit listens late-started')) startLines.push(m.text()); });
     // #29953696: boot with the DEFAULT bootstrap shape (WT addr FIRST
     // + :8453 WSS second), NOT WSS-only — a WSS-only list can never
     // emit the WT-underlay circuit listen this leg exists to forbid,
@@ -714,6 +734,16 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
   // old : no pin was the no-hop host state. Accept either evidence
   // (classifies both host states) but require exactly one line.
   expect(startLines.filter((l) => l.includes('specific circuit listens deferred until relay identify:')).length, startLines.join('\n')).toBe(1);
+  // #29953723: the hop=yes late-start is handed addrs by the pure
+  // deferredSpecificListenAddrs selector — at most one late-start
+  // line, and it can never carry a WT/webrtc-direct underlay
+  // (#29953673 class) on this WT-less surface.
+  const lateStarts = startLines.filter((l) => l.includes('specific circuit listens late-started after hop proven'));
+  expect(lateStarts.length, startLines.join('\n')).toBeLessThanOrEqual(1);
+  for (const l of lateStarts) {
+    expect(l, l).not.toMatch(/\/webtransport(\/| )/);
+    expect(l, l).not.toMatch(/\/webrtc-direct(\/| )/);
+  }
     expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
     const real = realE2eErrors(errs); // #29953685: named noise only, no /WebGL/ blanket
     expect(real, real.join('\n')).toEqual([]);

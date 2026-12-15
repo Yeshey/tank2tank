@@ -62,7 +62,135 @@ export interface ByeMessage {
   peerId: string;
 }
 
-export type NetMessage = StateMessage | FireMessage | HitMessage | ByeMessage;
+// --- Game-expansion support (#29953764 Lane 0, human 2026-12-15 ~14:35 CET;
+// Lane 1 leads gameplay, Lane 0 owns the wire). Every kind below goes
+// through the same gauntlet as state/fire/hit: `isNetMessage` shape +
+// semantic-range validation, sender binding in netClient
+// (`bindMessageToSender`: the claiming peer must be the signed
+// gossipsub sender, relay exemption aside), and claim-at-boundary
+// dedup (netClient trackers) BEFORE the app handler sees it.
+// Placement of walls/entities stays deterministic-seeded (maze.ts /
+// Lane-1 spawn director); these messages carry only session STATE
+// (damage ledgers, authority snapshots), never placement.
+
+/** Shell-impact damage against a destructible wall segment.
+ *  `peerId` = the shooter (sender-bound); `wallId` = the maze
+ *  `WallBox.id` (`w:<chunkX>,<chunkZ>:h|v:<line>:<from>`) — the
+ *  consumer matches it against its local streamed walls and ignores
+ *  unknown ids (a wall in a chunk the consumer has not streamed is a
+ *  no-op, damage resets on unload per the Lane-1 ADR). `seq` = the
+ *  shooter's shell seq (same counter as `fire.seq`/`hit.seq`);
+ *  `at` = impact point (crack/spark cosmetic anchor). Damage is
+ *  session state summed by consumers against their hidden wall-HP
+ *  pool — it is NOT victim-authoritative (no single victim exists);
+ *  sender-binding + dedup are the spoof guards at this layer. */
+export interface WallHitMessage {
+  kind: 'wallHit';
+  peerId: string;
+  wallId: string;
+  seq: number;
+  t: number;
+  damage: number;
+  at: Vec3Wire;
+}
+
+/** A wall segment was destroyed (its summed `wallHit` damage crossed
+ *  the pool). `peerId` = the peer whose local sim observed the
+ *  destruction (sender-bound). Advisory at the boundary: the first
+ *  admitted `wallDown` per `wallId` wins (netClient dedup); Lane-1
+ *  consumers should corroborate against their own damage ledger
+ *  before dropping a collider. */
+export interface WallDownMessage {
+  kind: 'wallDown';
+  peerId: string;
+  wallId: string;
+  seq: number;
+  t: number;
+}
+
+/** Tank-vs-tank ram damage claim: victim-authoritative application
+ *  exactly like `hit` (only the victim's app applies it), published
+ *  by the ATTACKER's sim when its local physics registers contact —
+ *  `attacker` is the sender-bound claim identity (mirrors
+ *  `hit.shooter`). `damage` ∝ `relativeSpeed` at contact is the
+ *  publisher's computation; the wire only bounds both fields.
+ *  `seq` optional for symmetry with `hit` (absent ⇒ the boundary's
+ *  legacy time-window dedup applies, see claimLegacyHitSeq). */
+export interface RamMessage {
+  kind: 'ram';
+  victim: string;
+  attacker: string;
+  attackerName: string;
+  damage: number;
+  relativeSpeed: number;
+  seq?: number;
+  t: number;
+}
+
+/** Simulated-entity kinds carried by `entity` snapshots. */
+export type EntityKind = 'ai' | 'boss' | 'polygon';
+
+/** Single-authority entity snapshot (AI mini-tank / boss / polygon):
+ *  ONE authority peer simulates the entity and publishes snapshots;
+ *  every other peer renders interpolated poses from the same
+ *  SnapshotBuffer discipline as player `state`. `peerId` = the
+ *  authority (sender-bound — a non-authority peer cannot inject
+ *  snapshots for an entity it claims to own; authority TRANSFER is
+ *  a Lane-1 consumer concern: bind entityId→authority on first
+ *  admitted snapshot, ignore later publishers). `seq` is the
+ *  authority's monotonic per-entity counter (stale/out-of-order
+ *  snapshots drop at the boundary, latest-wins). `hp <= maxHp` is
+ *  a wire invariant (boss-bar fraction). Placement (which polygon
+ *  sits where, AI spawn spots) stays seeded/deterministic — only
+ *  this live state rides the wire. */
+export interface EntityMessage {
+  kind: 'entity';
+  peerId: string;
+  entityId: string;
+  entityKind: EntityKind;
+  name: string;
+  seq: number;
+  t: number;
+  x: number;
+  z: number;
+  hullYaw: number;
+  turretYaw: number;
+  speed: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  level: number;
+  scale: number;
+  value: number;
+}
+
+/** Cosmetic event kinds: pure presentation triggers (an impact
+ *  spark, a crack appearing, a death burst, a spawn flash). No
+ *  damage/state authority rides here — consumers that need damage
+ *  use `wallHit`/`hit`/`ram`/`entity`. `targetId` names what the
+ *  effect plays on (wall id, entity id, peer id, …). */
+export type FxKind = 'impact' | 'crack' | 'death' | 'spawn' | 'spark';
+
+export interface FxMessage {
+  kind: 'fx';
+  peerId: string;
+  fx: FxKind;
+  targetId: string;
+  seq: number;
+  t: number;
+  at: Vec3Wire;
+}
+
+export type NetMessage =
+  | StateMessage
+  | FireMessage
+  | HitMessage
+  | ByeMessage
+  | WallHitMessage
+  | WallDownMessage
+  | RamMessage
+  | EntityMessage
+  | FxMessage;
 
 /** Wire-shape guards (#29953659 Lane 0): gossipsub is an untrusted
  *  boundary — any peer (or a future Kubo-forwarded sender) can publish
@@ -107,6 +235,15 @@ const MAX_WIRE_COORD = 1e6;
 const MAX_WIRE_HP = 1000;
 const MAX_WIRE_SPEED = 50;
 const MAX_WIRE_YAW = 100;
+// Expansion kinds (#29953764): boss/AI hp pools dwarf the 1000 player
+// cap (a boss is jackpot-scale by design); damage claims (wall/ram)
+// keep the hit cap; entity `value` is a points bounty.
+const MAX_WIRE_ENTITY_HP = 1_000_000;
+const MAX_WIRE_ENTITY_VALUE = 1_000_000;
+const MAX_WIRE_LEVEL = 1000;
+const ENTITY_KINDS: readonly string[] = ['ai', 'boss', 'polygon'];
+const FX_KINDS: readonly string[] = ['impact', 'crack', 'death', 'spawn', 'spark'];
+const isSeqField = (v: unknown): boolean => inRange(v, 0, Number.MAX_SAFE_INTEGER);
 const isWireId = (v: unknown): v is string => isNonEmptyStr(v) && v.length <= MAX_WIRE_ID_LEN;
 const isWireText = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_WIRE_TEXT_LEN;
 const inRange = (v: unknown, lo: number, hi: number): v is number =>
@@ -160,6 +297,47 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
       );
     case 'bye':
       return isWireId(m.peerId);
+    case 'wallHit':
+      return (
+        isWireId(m.peerId) && isWireId(m.wallId) &&
+        isSeqField(m.seq) && isSeqField(m.t) &&
+        isFiniteNum(m.damage) && m.damage > 0 && m.damage <= 1000 &&
+        isVec3Wire(m.at, MAX_WIRE_COORD)
+      );
+    case 'wallDown':
+      return isWireId(m.peerId) && isWireId(m.wallId) && isSeqField(m.seq) && isSeqField(m.t);
+    case 'ram':
+      return (
+        isWireId(m.victim) && isWireId(m.attacker) &&
+        isWireText(m.attackerName) &&
+        isFiniteNum(m.damage) && m.damage > 0 && m.damage <= 1000 &&
+        inRange(m.relativeSpeed, 0, MAX_WIRE_SPEED) &&
+        isSeqField(m.t) &&
+        (m.seq === undefined || (isFiniteNum(m.seq) && m.seq >= 0))
+      );
+    case 'entity':
+      return (
+        isWireId(m.peerId) && isWireId(m.entityId) &&
+        typeof m.entityKind === 'string' && ENTITY_KINDS.includes(m.entityKind) &&
+        isWireText(m.name) &&
+        isSeqField(m.seq) && isSeqField(m.t) &&
+        inRange(m.x, -MAX_WIRE_COORD, MAX_WIRE_COORD) && inRange(m.z, -MAX_WIRE_COORD, MAX_WIRE_COORD) &&
+        inRange(m.hullYaw, -MAX_WIRE_YAW, MAX_WIRE_YAW) && inRange(m.turretYaw, -MAX_WIRE_YAW, MAX_WIRE_YAW) &&
+        inRange(m.speed, 0, MAX_WIRE_SPEED) &&
+        inRange(m.hp, 0, MAX_WIRE_ENTITY_HP) && inRange(m.maxHp, 0, MAX_WIRE_ENTITY_HP) && m.hp <= m.maxHp &&
+        typeof m.alive === 'boolean' &&
+        Number.isInteger(m.level) && inRange(m.level, 0, MAX_WIRE_LEVEL) &&
+        inRange(m.scale, 0.1, 20) &&
+        inRange(m.value, 0, MAX_WIRE_ENTITY_VALUE)
+      );
+    case 'fx':
+      return (
+        isWireId(m.peerId) &&
+        typeof m.fx === 'string' && FX_KINDS.includes(m.fx) &&
+        isWireId(m.targetId) &&
+        isSeqField(m.seq) && isSeqField(m.t) &&
+        isVec3Wire(m.at, MAX_WIRE_COORD)
+      );
     default:
       return false;
   }

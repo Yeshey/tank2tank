@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -21,6 +21,11 @@ describe('scrubMessagePeerIds (BUG-11)', () => {
     expect(out.kind).toBe('state');
     if (out.kind === 'state') expect(out.peerId).toBe(BARE);
     expect(m.kind === 'state' && m.peerId).toBe(CID_FORM); // original untouched
+  });
+
+  it('canonicalises ram victim/attacker (#29953764), leaves other fields alone', () => {
+    const m: NetMessage = { kind: 'ram', victim: CID_FORM, attacker: `z${BARE}`, attackerName: 'X', damage: 12, relativeSpeed: 6, t: 1 };
+    expect(scrubMessagePeerIds(m)).toEqual({ kind: 'ram', victim: BARE, attacker: BARE, attackerName: 'X', damage: 12, relativeSpeed: 6, t: 1 });
   });
 
   it('canonicalises hit victim/shooter, leaves other fields alone', () => {
@@ -64,6 +69,26 @@ describe('bindMessageToSender (#29953661 sender binding)', () => {
     expect(bindMessageToSender(fire(OTHER), BARE, RELAYS).admitted).toBe(false); // shell spoof
     expect(bindMessageToSender({ kind: 'hit', victim: OTHER, shooter: OTHER, shooterName: 'Y', damage: 34 }, BARE, RELAYS).admitted).toBe(false); // kill-feed spoof
     expect(bindMessageToSender({ kind: 'bye', peerId: OTHER }, BARE, RELAYS).admitted).toBe(false); // forced-leave spoof
+  });
+
+  // Expansion kinds (#29953764): the claiming peer/authority must be
+  // the signed sender — a wallHit claiming another shooter, a ram
+  // claiming another attacker, or an entity snapshot from a
+  // non-authority peer is a spoof and drops at the boundary.
+  it('binds expansion kinds to the sender (wallHit/wallDown/entity/fx/ram)', () => {
+    const wallHit = (peerId: string): NetMessage => ({ kind: 'wallHit', peerId, wallId: 'w:0,0:h:6:0', seq: 1, t: 0, damage: 34, at: { x: 0, y: 0, z: 0 } });
+    const wallDown = (peerId: string): NetMessage => ({ kind: 'wallDown', peerId, wallId: 'w:0,0:h:6:0', seq: 1, t: 0 });
+    const ram = (attacker: string): NetMessage => ({ kind: 'ram', victim: OTHER, attacker, attackerName: 'X', damage: 12, relativeSpeed: 6, t: 0 });
+    const entity = (peerId: string): NetMessage => ({ kind: 'entity', peerId, entityId: 'boss-1', entityKind: 'boss', name: 'B', seq: 1, t: 0, x: 0, z: 0, hullYaw: 0, turretYaw: 0, speed: 0, hp: 100, maxHp: 100, alive: true, level: 1, scale: 2, value: 100 });
+    const fx = (peerId: string): NetMessage => ({ kind: 'fx', peerId, fx: 'impact', targetId: 'w:0,0:h:6:0', seq: 1, t: 0, at: { x: 0, y: 0, z: 0 } });
+    for (const m of [wallHit(BARE), wallDown(BARE), ram(BARE), entity(BARE), fx(BARE)])
+      expect(bindMessageToSender(m, BARE, RELAYS).admitted).toBe(true);
+    for (const m of [wallHit(OTHER), wallDown(OTHER), ram(OTHER), entity(OTHER), fx(OTHER)])
+      expect(bindMessageToSender(m, BARE, RELAYS).admitted).toBe(false); // claim != sender: spoof
+    for (const m of [wallHit(OTHER), wallDown(OTHER), ram(OTHER), entity(OTHER), fx(OTHER)])
+      expect(bindMessageToSender(m, RELAY, RELAYS).admitted).toBe(true); // relay re-publish exemption (same residual as hit)
+    for (const m of [wallHit(BARE), wallDown(BARE), ram(BARE), entity(BARE), fx(BARE)])
+      expect(bindMessageToSender(m, '', RELAYS).admitted).toBe(false); // empty from: fail closed
   });
 
   it('binds across spellings (CID-form claim vs bare sender)', () => {
@@ -2196,5 +2221,70 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     expect(src.match(/safePubsubWire\('/g)?.length).toBe(5);
     expect(src).not.toContain("\n      pubsub?.subscribe?.(topic);");
     expect(src).not.toContain("\n      pubsub?.addEventListener?.('message'");
+  });
+});
+
+// Expansion-kind dedup (#29953764 Lane 0): claim-at-boundary rules per
+// kind — wallHit/fx (peerId, seq), wallDown (once per wallId), ram
+// (attacker, victim, seq under the ram: keyspace; unstamped → windowed
+// legacy claim), entity (authority, entityId monotonic seq).
+describe('expansion dedup (#29953764: wallHit/wallDown/ram/entity/fx)', () => {
+  const A = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const B = '12D3KooWQ9fGcS3xV5mN7pR2tY8wZ4aB6cD1eF3gH5jK7mN9pQ2rS4tU';
+
+  it('claimWallHitSeq / claimFxSeq dedupe (peerId, seq) and fail closed', () => {
+    const wh: Map<string, Set<number>> = new Map();
+    expect(claimWallHitSeq(wh, A, 7)).toBe(true);
+    expect(claimWallHitSeq(wh, A, 7)).toBe(false); // relay re-delivery of the same shell impact
+    expect(claimWallHitSeq(wh, A, 8)).toBe(true); // next shot
+    expect(claimWallHitSeq(wh, B, 7)).toBe(true); // other shooter, same counter value
+    expect(claimWallHitSeq(wh, '', 9)).toBe(false);
+    expect(claimWallHitSeq(wh, A, NaN)).toBe(false);
+    const fx: Map<string, Set<number>> = new Map();
+    expect(claimFxSeq(fx, A, 1)).toBe(true);
+    expect(claimFxSeq(fx, A, 1)).toBe(false);
+    expect(claimFxSeq(fx, A, Infinity)).toBe(false);
+  });
+
+  it('claimWallDown admits once per wallId, drops every repeat, fails closed', () => {
+    const seen: WallDownTracker = new Set();
+    expect(claimWallDown(seen, 'w:0,0:h:6:0')).toBe(true);
+    expect(claimWallDown(seen, 'w:0,0:h:6:0')).toBe(false); // direct + relay legs
+    expect(claimWallDown(seen, 'w:0,0:v:6:3')).toBe(true); // different segment
+    expect(claimWallDown(seen, '')).toBe(false);
+    expect(claimWallDown(seen, 'x'.repeat(257))).toBe(false);
+    expect(claimWallDown(seen, 42 as unknown as string)).toBe(false);
+  });
+
+  it('claimRamSeq separates the ram keyspace from hit seqs', () => {
+    const hits: HitSeqTracker = new Map();
+    const rams: HitSeqTracker = new Map();
+    expect(claimHitSeq(hits, A, B, 10)).toBe(true);
+    expect(claimRamSeq(rams, A, B, 10)).toBe(true); // same seq value, different claim kind
+    expect(claimRamSeq(rams, A, B, 10)).toBe(false); // duplicate ram claim
+    expect(claimRamSeq(rams, A, B, 11)).toBe(true);
+    expect(claimRamSeq(rams, B, A, 10)).toBe(true); // reversed roles
+    expect(claimRamSeq(rams, A, B, undefined)).toBe(true); // legacy: boundary windowed claim owns it
+    // windowed legacy leg (what the boundary routes unstamped rams to):
+    const legacy: LegacyHitTracker = new Map();
+    expect(claimLegacyHitSeq(legacy, `ram:${A}`, B, 1000)).toBe(true);
+    expect(claimLegacyHitSeq(legacy, `ram:${A}`, B, 1200)).toBe(false); // inside window: DUPLICATE leg delivery
+    expect(claimLegacyHitSeq(legacy, `ram:${A}`, B, 2500)).toBe(true); // a genuinely later ram
+    expect(claimLegacyHitSeq(legacy, A, B, 1100)).toBe(true); // hit keyspace untouched by the ram window
+  });
+
+  it('claimEntitySeq is monotonic per (authority, entityId), order-independent across entities', () => {
+    const seen: EntitySeqTracker = new Map();
+    expect(claimEntitySeq(seen, A, 'boss-1', 5)).toBe(true);
+    expect(claimEntitySeq(seen, A, 'boss-1', 5)).toBe(false); // duplicate snapshot
+    expect(claimEntitySeq(seen, A, 'boss-1', 4)).toBe(false); // stale (delayed) snapshot must not rewind
+    expect(claimEntitySeq(seen, A, 'boss-1', 6)).toBe(true);
+    expect(claimEntitySeq(seen, A, 'boss-2', 1)).toBe(true); // own ladder per entity
+    expect(claimEntitySeq(seen, B, 'boss-1', 1)).toBe(true); // second authority starts its own ladder (transfer)
+    expect(claimEntitySeq(seen, '', 'boss-1', 9)).toBe(false);
+    expect(claimEntitySeq(seen, A, '', 9)).toBe(false);
+    expect(claimEntitySeq(seen, A, 'boss-1', NaN)).toBe(false);
+    expect(claimEntitySeq(seen, A, 'boss-1', -1)).toBe(false);
+    expect(claimEntitySeq(seen, A, 'boss-1', 7)).toBe(true); // garbage never claimed a slot
   });
 });

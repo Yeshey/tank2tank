@@ -658,7 +658,7 @@ const samePeer = (a: string, b: string): boolean =>
 /**
  * Scrub a received message's peer-id fields to canonical spelling
  * (BUG-11): the sender's `peerId` (state/fire/bye) and a hit's
- * `victim`/`shooter` may arrive CID-form from a peer whose own app
+ * `victim`/`shooter`/`attacker` may arrive CID-form from a peer whose own app
  * stamped ids differently — the roster must never store two spellings
  * of one peer. Pure (returns a new object only when something changed)
  * so it is unit-testable without a libp2p node.
@@ -666,7 +666,7 @@ const samePeer = (a: string, b: string): boolean =>
 export function scrubMessagePeerIds<M extends NetMessage>(m: M): M {
   const out: Record<string, unknown> = { ...(m as unknown as Record<string, unknown>) };
   let changed = false;
-  for (const k of ['peerId', 'victim', 'shooter'] as const) {
+  for (const k of ['peerId', 'victim', 'shooter', 'attacker'] as const) {
     const v = out[k];
     if (typeof v === 'string' && v) {
       const c = canonicalPeerId(v);
@@ -728,6 +728,22 @@ export function bindMessageToSender<M extends NetMessage>(
     }
     case 'bye': {
       if (claimsSelf(m.peerId)) return { msg: m, admitted: true };
+      if (isRelay) return { msg: m, admitted: true };
+      return { msg: m, admitted: false };
+    }
+    // Expansion kinds (#29953764): same binding rule — the claiming
+    // peer/attacker/authority must be the signed sender (relay
+    // exemption identical to above).
+    case 'wallHit':
+    case 'wallDown':
+    case 'entity':
+    case 'fx': {
+      if (claimsSelf(m.peerId)) return { msg: m, admitted: true };
+      if (isRelay) return { msg: m, admitted: true };
+      return { msg: m, admitted: false };
+    }
+    case 'ram': {
+      if (claimsSelf(m.attacker)) return { msg: m, admitted: true };
       if (isRelay) return { msg: m, admitted: true };
       return { msg: m, admitted: false };
     }
@@ -901,6 +917,77 @@ export function claimFireSeq(tracker: FireSeqTracker, peerId: string, seq: numbe
   return true;
 }
 
+// --- Expansion-kind dedup (#29953764 Lane 0): the same claim-at-boundary
+// discipline as fire/hit, one rule per kind. All trackers are
+// session-scoped Maps in the message-handler closure (bounded like
+// claimFireSeq), all fail closed on garbage ids/seqs, and every
+// function is pure (tracker in, boolean out) so unit tests drive them
+// without a libp2p node.
+
+/** Admitted (peerId, seq) pairs for `wallHit`/`fx` — same shape as
+ *  FireSeqTracker (shooter-keyed shell seqs). */
+export type WallHitSeqTracker = FireSeqTracker;
+export type FxSeqTracker = FireSeqTracker;
+
+/** Admitted `wallDown` wallIds — a segment is destroyed at most once:
+ *  the first admitted claim per canonical wallId wins, every repeat
+ *  (direct leg + relay leg) drops. Bounded by MAX_REMEMBERED_WALL_DOWN. */
+export type WallDownTracker = Set<string>;
+export const MAX_REMEMBERED_WALL_DOWN = 8192;
+
+export function claimWallDown(tracker: WallDownTracker, wallId: string): boolean {
+  if (typeof wallId !== 'string' || !wallId || wallId.length > 256) return false;
+  if (tracker.has(wallId)) return false;
+  tracker.add(wallId);
+  while (tracker.size > MAX_REMEMBERED_WALL_DOWN) {
+    const oldest = tracker.values().next().value;
+    if (oldest === undefined) break;
+    tracker.delete(oldest);
+  }
+  return true;
+}
+
+/** Admitted (authorityPeerId, entityId) → highest seq for `entity`
+ *  snapshots: stale/out-of-order snapshots (seq ≤ last admitted for
+ *  that authority+entity) drop — the SnapshotBuffer discipline
+ *  applied at the boundary so a delayed duplicate can never rewind
+ *  a rendered boss. A second authority publishing the same
+ *  entityId starts its own ladder (authority transfer stays a
+ *  Lane-1 consumer concern; see protocol.ts EntityMessage). */
+export type EntitySeqTracker = Map<string, number>;
+
+export function claimEntitySeq(tracker: EntitySeqTracker, peerId: string, entityId: string, seq: number): boolean {
+  const id = canonicalPeerId(peerId);
+  if (!id || typeof entityId !== 'string' || !entityId || entityId.length > 256 || !Number.isFinite(seq) || seq < 0) return false;
+  const key = `${id}\u0000${entityId}`;
+  const last = tracker.get(key);
+  if (last !== undefined && seq <= last) return false;
+  tracker.set(key, seq);
+  return true;
+}
+
+/** Duplicate-`ram`-claim admission: seq-stamped claims reuse the
+ *  exact `claimHitSeq` keyspace shape under the `ram:` prefix
+ *  (attacker, victim, seq) so a shell seq and a ram seq from the
+ *  same publisher never collide; unstamped claims route to
+ *  `claimLegacyHitSeq` with the same prefix (boundary-side). */
+export function claimRamSeq(tracker: HitSeqTracker, attacker: string, victim: string, seq: number | undefined): boolean {
+  if (seq === undefined) return true; // legacy: boundary-routed to the windowed claim
+  return claimHitSeq(tracker, `ram:${attacker}`, victim, seq);
+}
+
+/** Duplicate-`wallHit` admission: the shooter's shell seq is unique
+ *  per shot, so (peerId, seq) is the identity (claimFireSeq shape). */
+export function claimWallHitSeq(tracker: WallHitSeqTracker, peerId: string, seq: number): boolean {
+  return claimFireSeq(tracker, peerId, seq);
+}
+
+/** Duplicate-`fx` admission: (peerId, seq) identity like wallHit.
+ *  Cosmetic-only, but an un-deduped re-delivery would double-play
+ *  bursts/death effects — cheap to drop at the boundary. */
+export function claimFxSeq(tracker: FxSeqTracker, peerId: string, seq: number): boolean {
+  return claimFireSeq(tracker, peerId, seq);
+}
 
 /**
  * Is this conn addr a DIRECT browser<->browser WebRTC (DCUtR)
@@ -2253,6 +2340,14 @@ export function createNetClient(
   // (shooter, victim) — current publishers emit no seq, so the exact
   // tracker above cannot see their duplicates (live 100 -> 32).
   const admittedLegacyHits: LegacyHitTracker = new Map();
+  // Expansion-kind dedup (#29953764): separate trackers per kind so a
+  // wallHit seq can never shadow a fire/hit seq from the same peer.
+  const admittedWallHitSeqs: WallHitSeqTracker = new Map();
+  const admittedWallDownIds: WallDownTracker = new Set();
+  const admittedRamSeqs: HitSeqTracker = new Map();
+  const admittedLegacyRams: LegacyHitTracker = new Map();
+  const admittedEntitySeqs: EntitySeqTracker = new Map();
+  const admittedFxSeqs: FxSeqTracker = new Map();
   const canonSet = (ids: Iterable<string>) => new Set(canonicalPeerIdSet(ids));
   const canonicalPeerIdSet = (ids: Iterable<string>) => {
     const out = new Set<string>();
@@ -3031,6 +3126,19 @@ export function createNetClient(
             : claimHitSeq(admittedHitSeqs, bound.msg.shooter, bound.msg.victim, bound.msg.seq);
           if (!admitted) return;
         }
+        // Expansion-kind dedup (#29953764): claim-at-boundary, same
+        // discipline as fire/hit above — duplicates (direct + relay
+        // legs) drop before the app handler ever sees them.
+        if (bound.msg.kind === 'wallHit' && !claimWallHitSeq(admittedWallHitSeqs, bound.msg.peerId, bound.msg.seq)) return;
+        if (bound.msg.kind === 'wallDown' && !claimWallDown(admittedWallDownIds, bound.msg.wallId)) return;
+        if (bound.msg.kind === 'ram') {
+          const admitted = bound.msg.seq === undefined
+            ? claimLegacyHitSeq(admittedLegacyRams, `ram:${bound.msg.attacker}`, bound.msg.victim, Date.now())
+            : claimRamSeq(admittedRamSeqs, bound.msg.attacker, bound.msg.victim, bound.msg.seq);
+          if (!admitted) return;
+        }
+        if (bound.msg.kind === 'entity' && !claimEntitySeq(admittedEntitySeqs, bound.msg.peerId, bound.msg.entityId, bound.msg.seq)) return;
+        if (bound.msg.kind === 'fx' && !claimFxSeq(admittedFxSeqs, bound.msg.peerId, bound.msg.seq)) return;
         // Research P0-3: `state` proves the sender is a live player
         // (signed peerId) — a race-free trigger for the direct WebRTC
         // upgrade, unlike the one-shot peer:discovery event. Only an

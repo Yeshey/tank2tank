@@ -670,10 +670,23 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   // the heading assert so a failure here leaves visual evidence instead
   // of losing latest.png (only written at the very end of this spec).
   await page.screenshot({ path: 'docs/screenshots/latest.png' }).catch(() => {});
-  const headingErr = Math.atan2(Math.sin(poseRespawn!.hullYaw - Math.PI / 2), Math.cos(poseRespawn!.hullYaw - Math.PI / 2));
+  // BUG-QA90-1 re-proof hardening (#29953707): the product respawn writes
+  // are correct (live trace this run: yaw settles 1.466, err 0.10) but a
+  // single immediate read can still catch the pre-commit frame under
+  // batch load (err exactly pi/2). Poll wait-until-in-tolerance (strict
+  // 0.6 kept) instead of trusting that one read; screenshot above still
+  // precedes any failure. A genuinely wrong heading never enters the
+  // band, so this cannot mask a product regression.
+  const respawnErr = (yaw: number) => Math.abs(Math.atan2(Math.sin(yaw - Math.PI / 2), Math.cos(yaw - Math.PI / 2)));
+  await expect.poll(async () => {
+    const p = await readPose();
+    return p ? respawnErr(p.hullYaw) : Infinity;
+  }, { timeout: 10_000, intervals: [250, 500, 1000] }).toBeLessThan(0.6);
+  const poseRespawnSettled = await readPose();
+  const headingErr = Math.atan2(Math.sin(poseRespawnSettled!.hullYaw - Math.PI / 2), Math.cos(poseRespawnSettled!.hullYaw - Math.PI / 2));
   expect(
     Math.abs(headingErr),
-    `respawn heading is not the clear east avenue run (hullYaw=${poseRespawn!.hullYaw.toFixed(2)}, err=${headingErr.toFixed(2)})`,
+    `respawn heading is not the clear east avenue run (hullYaw=${poseRespawnSettled!.hullYaw.toFixed(2)}, err=${headingErr.toFixed(2)})`,
   ).toBeLessThan(0.6);
   const wrapYaw = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
   let posKeyR = 'a';

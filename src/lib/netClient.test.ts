@@ -1151,6 +1151,36 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     const dialSites = src.slice(src.indexOf('const dialBootstrap'), src.indexOf('const tryUpgradeToWebRTC'));
     expect(dialSites).not.toContain('AbortSignal.timeout(');
   });
+  // #29953693 (Safari-chain completion): the remaining RAW static in
+  // netClient.ts lived in fetchDynamicBootstrap's own inline ternary
+  // (the #29953690 discovery leg) — feature-detected, but a second
+  // call-site copy of the shared builder. Now every site routes
+  // through timeoutSignal; the raw static survives ONLY inside the
+  // feature-detect in ipfsSeed.ts (the native fast-path), and the
+  // whole-file guard below fails if any call site reintroduces it.
+  it('source guard: NO raw AbortSignal.timeout( call site remains in netClient.ts — shared timeoutSignal everywhere (#29953693)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    // Strip comments + string literals so doc mentions don't count.
+    const code = src
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '')
+      .replace(/'(?:[^'\\]|\\.)*'/g, "''")
+      .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+      .replace(/`(?:[^`\\]|\\.)*`/g, '``');
+    expect(code).not.toContain('AbortSignal.timeout(');
+    expect(src).toContain('const signal = timeoutSignal(timeoutMs);');
+  });
+  // #29953693: upstream libp2p internals call AbortSignal.timeout too —
+  // the shim must be installed BEFORE createLibp2p in start() (both the
+  // primary and the dial-only retry ride it; the retry reuses the same
+  // options object built before the install, so install once, early).
+  it('source guard: start() installs the AbortSignal.timeout shim before createLibp2p (#29953693)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    const installAt = src.indexOf('installAbortSignalTimeoutShim();');
+    const createAt = src.indexOf('node = await createLibp2p(libp2pOptions);');
+    expect(installAt).toBeGreaterThan(-1);
+    expect(createAt).toBeGreaterThan(installAt);
+  });
   it('source guard: tryUpgradeToWebRTC gates on the dialable reservation predicate (#29953690)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     expect(src).toContain('if (!canAttemptUpgradeDialable(node.getMultiaddrs().map((ma) => ma.toString()), browserCaps))');

@@ -47,6 +47,50 @@ export function abortSignalTimeoutAvailable(): boolean {
   return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
 }
 
+/**
+ * #29953693 (Safari-chain completion): on a no-static browser our own
+ * sites ride `timeoutSignal`, but UPSTREAM libp2p calls
+ * `AbortSignal.timeout(...)` internally too (dial-queue per-address
+ * budgets, upgrader inbound timeout, connection-manager,
+ * circuit-relay discovery, autonat — verified in installed
+ * sources). Those throws land in async dial paths and die silently:
+ * node starts (`dialOnly=no`, zero console errors) yet bootstrap
+ * dials never complete and the peer never comes `online` —
+ * live-proven by the Safari<16-surface E2E (`AbortSignal.timeout`
+ * deleted: CONNECTING forever, ERRS empty). Fix = install the
+ * MISSING static ourselves before `createLibp2p` (a capability shim,
+ * not a protocol change): when absent, define `AbortSignal.timeout`
+ * as `AbortController` + plain timer with identical semantics
+ * (abort reason is a `TimeoutError` DOMException when available).
+ * No-op when the native static exists (every default browser
+ * ≥2022) — zero flags, zero behaviour change there. Idempotent;
+ * returns whether the static is available afterwards. Pure-ish
+ * (reads globals only) + unit-tested with the static deleted.
+ */
+export function installAbortSignalTimeoutShim(): boolean {
+  if (typeof AbortSignal === 'undefined') return false;
+  if (abortSignalTimeoutAvailable()) return true;
+  try {
+    const shim = (ms: number): AbortSignal => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        let reason: unknown;
+        try {
+          reason = typeof DOMException !== 'undefined' ? new DOMException('The operation timed out.', 'TimeoutError') : undefined;
+        } catch { reason = undefined; }
+        if (reason !== undefined) controller.abort(reason as never);
+        else controller.abort();
+      }, ms);
+      (timer as { unref?: () => void }).unref?.();
+      return controller.signal;
+    };
+    Object.defineProperty(AbortSignal, 'timeout', { value: shim, configurable: true, writable: true });
+    return abortSignalTimeoutAvailable();
+  } catch {
+    return false;
+  }
+}
+
 export function timeoutSignal(timeoutMs: number): AbortSignal {
   if (abortSignalTimeoutAvailable()) return AbortSignal.timeout(timeoutMs);
   const controller = new AbortController();

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalTimeoutAvailable, announceToBitswapPeers, dropHttpBlockBrokers, installBitswapServedCounter, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalTimeoutAvailable, announceToBitswapPeers, dropHttpBlockBrokers, installAbortSignalTimeoutShim, installBitswapServedCounter, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -529,6 +529,36 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(stats.seeded).toBe(true);
       expect(catCalls).toContain(file.toString());
       expect(announced).toContain(file.toString());
+    } finally { (AbortSignal as unknown as { timeout?: unknown }).timeout = orig; }
+  });
+  // #29953693: UPSTREAM libp2p also calls AbortSignal.timeout internally
+  // (dial-queue/upgrader/connection-manager/discovery/autonat). On a
+  // no-static browser those throws die silently in async dial paths —
+  // node starts, never online, zero console errors (live-proven by the
+  // Safari<16-surface E2E pre-fix). The shim installs the missing static
+  // (AbortController + timer) before createLibp2p; no-op when native.
+  it('installAbortSignalTimeoutShim: installs a working static when absent; idempotent; no-op when native', async () => {
+    const orig = AbortSignal.timeout;
+    // Native present → true, static untouched.
+    expect(installAbortSignalTimeoutShim()).toBe(true);
+    expect(AbortSignal.timeout).toBe(orig);
+    // Absent → installs; the installed static really aborts after budget.
+    (AbortSignal as unknown as { timeout?: unknown }).timeout = undefined;
+    try {
+      expect(abortSignalTimeoutAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(typeof AbortSignal.timeout).toBe('function');
+      const sig = AbortSignal.timeout(20);
+      expect(sig).toBeInstanceOf(AbortSignal);
+      expect(sig.aborted).toBe(false);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(sig.aborted).toBe(true);
+      // timeoutSignal now rides the native fast-path (the shim).
+      expect(abortSignalTimeoutAvailable()).toBe(true);
+      // Idempotent: second install keeps the same function.
+      const installed = AbortSignal.timeout;
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(AbortSignal.timeout).toBe(installed);
     } finally { (AbortSignal as unknown as { timeout?: unknown }).timeout = orig; }
   });
 });

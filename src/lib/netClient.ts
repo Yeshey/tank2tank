@@ -2762,7 +2762,15 @@ export function createNetClient(
       void mountHeliaWithDeadline(() => startIpfsSeed(liveNode, ipfsStats), { isStopped: () => stopped })
         .then((handle) => {
           if (!handle) return;
-          if (stopped) { void handle.stop().catch(() => undefined); return; }
+          // #29953743 (TOP Safari residual): mount landed AFTER stop() —
+          // this late handle must be torn down, but its stop() hung bare
+          // here while both sibling call sites race `withHeliaStopDeadline`
+          // (#29953724 late-mount stop inside the mount watcher, and
+          // #29953742 in stop() itself). A never-settling late stop leaked
+          // a second Bitswap handler on the shared node behind every
+          // remount (ghost-seeder class, one frame out from #29953742).
+          // Race it at the Helia deadline; never throws, late settle harmless.
+          if (stopped) { void withHeliaStopDeadline(() => Promise.resolve(handle.stop())).catch(() => undefined); return; }
           ipfsHandleRef.current = handle;
           // BUG-2: replay peer:connected to Bitswap for connections
           // that predated the Helia mount (see kickBitswapPeers) —

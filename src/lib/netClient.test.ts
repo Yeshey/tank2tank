@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -1882,5 +1882,61 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     expect(src).toContain('transports: browserTransports({');
     expect(src).toContain('addresses: { listen: dialOnlyListenAddrs(browserCaps) }');
     expect(src).not.toContain('addresses: { listen: bootstrapList');
+  });
+  // #29953739 (TOP Safari residual — last ungated leg): the
+  // non-transport stack (noise/yamux/discovery/identify/gossipsub)
+  // was built BARE around createLibp2p — a throwing factory there
+  // aborted node creation before NO_FATAL (listen failures only)
+  // could apply, the same node-never-starts class one frame out.
+  // safeLibp2pStack drops only the throwing leg (named warn);
+  // start()'s post-start pubsub wiring is optional-chained so a
+  // dropped gossipsub leg cannot crash the started node.
+  it('#29953739: safeLibp2pStack drops only throwing legs, never aborts createLibp2p', () => {
+    const lines: string[] = [];
+    const warn = (l: string) => lines.push(l);
+    const ok = safeLibp2pStack({
+      connectionEncrypters: () => 'noise' as const,
+      streamMuxers: () => 'yamux' as const,
+      peerDiscovery: () => ['boot', 'ppd'] as const as unknown as string[],
+      services: { identify: () => 'id' as const, pubsub: () => 'gs' as const },
+    }, warn);
+    expect(ok.connectionEncrypters).toEqual(['noise']);
+    expect(ok.streamMuxers).toEqual(['yamux']);
+    expect(ok.peerDiscovery).toEqual(['boot', 'ppd']);
+    expect(ok.services).toEqual({ identify: 'id', pubsub: 'gs' });
+    expect(lines).toHaveLength(0);
+    const bad = safeLibp2pStack({
+      connectionEncrypters: () => { throw new Error('noise boom'); },
+      streamMuxers: () => 'yamux' as const,
+      peerDiscovery: () => { throw new Error('disc boom'); },
+      services: { identify: () => 'id' as const, pubsub: () => { throw new Error('gs boom'); } },
+    }, warn);
+    expect(bad.connectionEncrypters).toEqual([]);
+    expect(bad.streamMuxers).toEqual(['yamux']);
+    expect(bad.peerDiscovery).toEqual([]);
+    expect(bad.services).toEqual({ identify: 'id' });
+    expect(lines.some((l) => l.includes('[netClient] noise transport unavailable') && l.includes('noise boom'))).toBe(true);
+    expect(lines.some((l) => l.includes('[netClient] peer-discovery transport unavailable') && l.includes('disc boom'))).toBe(true);
+    expect(lines.some((l) => l.includes('[netClient] pubsub transport unavailable') && l.includes('gs boom'))).toBe(true);
+    // Every leg throws → empty stack surfaces (libp2p still builds a
+    // dial-less node surface instead of dying at construction).
+    const allBad = safeLibp2pStack({
+      connectionEncrypters: () => { throw new Error('x'); },
+      streamMuxers: () => { throw new Error('x'); },
+      peerDiscovery: () => { throw new Error('x'); },
+      services: { identify: () => { throw new Error('x'); }, pubsub: () => { throw new Error('x'); } },
+    }, warn);
+    expect(allBad).toEqual({ connectionEncrypters: [], streamMuxers: [], peerDiscovery: [], services: {} });
+    // Wiring: start() builds the stack through safeLibp2pStack and
+    // consumes it — no bare factory invocation remains on the
+    // construction path.
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('const stack = safeLibp2pStack({');
+    expect(src).not.toContain('connectionEncrypters: [noise()]');
+    expect(src).not.toContain('streamMuxers: [yamux()]');
+    expect(src).not.toContain('identify: identify(),');
+    expect(src).not.toContain('pubsubPeerDiscoveryFactory');
+    expect(src).toContain("pubsub?.subscribe?.(topic)");
+    expect(src).toContain("pubsub.addEventListener?.('message'");
   });
 });

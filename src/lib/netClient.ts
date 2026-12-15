@@ -1836,6 +1836,83 @@ export function browserTransports<T>(
 }
 
 /**
+ * Lane-0 #29953739 (TOP Safari residual, last ungated leg): stack
+ * factories for the non-transport createLibp2p options (encrypters,
+ * muxers, peerDiscovery, services). The #29953733/#29953738 guards
+ * cover the five TRANSPORT factories, but `start()` still invoked
+ * `noise()` / `yamux()` / `pubsubPeerDiscovery()` /
+ * `bootstrap()` / `identify()` / `gossipsub()` BARE — a throw in any
+ * of them (exotic/stripped engine missing an internal slot the
+ * constructor touches) aborted node creation before
+ * `transportManager.faultTolerance: NO_FATAL` (a LISTEN-failure
+ * knob only) could apply: the exact node-never-starts shape the TOP
+ * Safari chain eliminated for listens (#29953664) and transports
+ * (#29953738), one frame further out on the SAME construction path.
+ * Every leg now runs through `safeTransportFactory` (throw → named
+ * `[netClient] <label> transport unavailable…` warn — the shared
+ * line shape, so one grep harvests every dropped leg — + drop ONLY
+ * that leg). Dropping encrypters/muxers degrades cleanly (libp2p
+ * tolerates empty lists → node still starts dial-only); dropping a
+ * discovery/service leg likewise never strands the player in the
+ * permanent error pill. Caps gating is unchanged and lives in the
+ * caller (transports via `browserTransports`); there is no
+ * capability gate for these legs today — the guard is purely
+ * construction-safety. Pure (factories in, survivors out) +
+ * unit-tested incl. the throwing-factory matrix; the caller passes
+ * factories so tests need no libp2p browser imports.
+ */
+export function safeLibp2pStack<T = unknown>(
+  factories: {
+    connectionEncrypters: () => T;
+    streamMuxers: () => T;
+    peerDiscovery: () => T[];
+    services: { identify: () => T; pubsub: () => T };
+  },
+  warn: (line: string) => void = (line) => console.info(line),
+): {
+  connectionEncrypters: T[];
+  streamMuxers: T[];
+  peerDiscovery: T[];
+  services: { identify?: T; pubsub?: T };
+} {
+  const one = (
+    factory: (() => T) | undefined,
+    label: string,
+  ): T[] => {
+    if (factory === undefined) return [];
+    try {
+      return [factory()];
+    } catch (e) {
+      warn(`[netClient] ${label} transport unavailable in this browser (capability present but construction failed; continuing without it): ${e instanceof Error ? e.message.slice(0, 180) : String(e).slice(0, 180)}`);
+      return [];
+    }
+  };
+  const many = (
+    factory: (() => T[]) | undefined,
+    label: string,
+  ): T[] => {
+    if (factory === undefined) return [];
+    try {
+      return factory() ?? [];
+    } catch (e) {
+      warn(`[netClient] ${label} transport unavailable in this browser (capability present but construction failed; continuing without it): ${e instanceof Error ? e.message.slice(0, 180) : String(e).slice(0, 180)}`);
+      return [];
+    }
+  };
+  const [identify] = one(factories.services?.identify, 'identify');
+  const [pubsub] = one(factories.services?.pubsub, 'pubsub');
+  return {
+    connectionEncrypters: one(factories.connectionEncrypters, 'noise'),
+    streamMuxers: one(factories.streamMuxers, 'yamux'),
+    peerDiscovery: many(factories.peerDiscovery, 'peer-discovery'),
+    services: {
+      ...(identify !== undefined ? { identify } : {}),
+      ...(pubsub !== undefined ? { pubsub } : {}),
+    },
+  };
+}
+
+/**
  * BUG-12 glare tie-break (#29953638): when BOTH peers run
  * tryUpgradeToWebRTC on each other's `state`, both initiate
  * simultaneous DCUtR handshakes (glare) — each receiver must then
@@ -2243,10 +2320,41 @@ export function createNetClient(
           collectBootstrapIds(bootstrapList);
         }
       }
-      const pubsubPeerDiscoveryFactory = pubsubPeerDiscovery({
-        topics: options.discoveryTopics ?? [topic],
-        interval: 2000,
-      } as Parameters<typeof pubsubPeerDiscovery>[0]);
+      // #29953739 (TOP Safari residual): the whole non-transport stack
+      // (encrypters/muxers/discovery/services) + the transports are
+      // built through safe factories — a throwing constructor on an
+      // exotic/stripped engine drops only that leg (named warn)
+      // instead of aborting createLibp2p before NO_FATAL (listen
+      // failures only) can apply. See safeLibp2pStack/browserTransports.
+      const stack = safeLibp2pStack({
+        connectionEncrypters: () => noise() as never,
+        streamMuxers: () => yamux() as never,
+        peerDiscovery: () => [
+          bootstrap({ list: bootstrapList, tagName: 'tank-bootstrap', tagValue: 50, tagTTL: Infinity }),
+          pubsubPeerDiscovery({
+            topics: options.discoveryTopics ?? [topic],
+            interval: 2000,
+          } as Parameters<typeof pubsubPeerDiscovery>[0]),
+        ] as never,
+        services: {
+          identify: () => identify() as never,
+          pubsub: () => gossipsub({
+            allowPublishToZeroTopicPeers: true,
+            emitSelf: false,
+            // small player counts published at 12Hz: flood is fine and
+            // avoids mesh-formation latency through the relay (skyloft)
+            floodPublish: true,
+            doPX: false,
+            // Upstream gossipsub tagMeshPeer calls peerIdFromString() on
+            // ids not yet in its peers map, which throws
+            // InvalidParametersError for multihash-form ids reloaded
+            // from Helia's persistent peerstore (seen live #11, both
+            // gateway peers). Mesh tagging only prioritizes connection
+            // retention — safe to disable; gameplay is unaffected.
+            tagMeshPeers: false,
+          }) as never,
+        },
+      });
       const libp2pOptions: Libp2pInit = {
         addresses: {
           // GAP-1/BUG-31 (#29953656): specific relay listen addrs (one
@@ -2292,8 +2400,8 @@ export function createNetClient(
           webTransport: () => webTransport() as never,
           circuitRelay: () => circuitRelayTransport() as never,
         }, browserCaps),
-        connectionEncrypters: [noise()],
-        streamMuxers: [yamux()],
+        connectionEncrypters: stack.connectionEncrypters as Libp2pInit['connectionEncrypters'],
+        streamMuxers: stack.streamMuxers as Libp2pInit['streamMuxers'],
         // BUG-12 (#29953638, code-verified in installed libp2p@3.5.6
         // upgrader.js): the receiver side of a DCUtR handshake runs
         // under createInboundAbortSignal = ANY(signal, timeout(
@@ -2314,28 +2422,8 @@ export function createNetClient(
           denyDialMultiaddr: (ma) => shouldDenyDial(ma.toString(), pageProtocol, browserCaps),
           denyDialPeer: () => false,
         },
-        peerDiscovery: [
-          bootstrap({ list: bootstrapList, tagName: 'tank-bootstrap', tagValue: 50, tagTTL: Infinity }),
-          pubsubPeerDiscoveryFactory,
-        ] as Libp2pInit['peerDiscovery'],
-        services: {
-          identify: identify(),
-          pubsub: gossipsub({
-            allowPublishToZeroTopicPeers: true,
-            emitSelf: false,
-            // small player counts published at 12Hz: flood is fine and
-            // avoids mesh-formation latency through the relay (skyloft)
-            floodPublish: true,
-            doPX: false,
-            // Upstream gossipsub tagMeshPeer calls peerIdFromString() on
-            // ids not yet in its peers map, which throws
-            // InvalidParametersError for multihash-form ids reloaded
-            // from Helia's persistent peerstore (seen live #11, both
-            // gateway peers). Mesh tagging only prioritizes connection
-            // retention — safe to disable; gameplay is unaffected.
-            tagMeshPeers: false,
-          }),
-        },
+        peerDiscovery: stack.peerDiscovery as Libp2pInit['peerDiscovery'],
+        services: stack.services as Libp2pInit['services'],
       };
       // BUG-15 (QA @3d68165 suspect #1): create + START the plain
       // libp2p node FIRST and register dial/discovery/pubsub wiring
@@ -2591,10 +2679,10 @@ export function createNetClient(
       // 'gossipsub:prune' (peerId+topic) — refresh on any of them;
       // mesh/subscriber sets change without peer:connect (BUG-8).
       const onTopicChange = () => onPubsubSubscribe();
-      pubsub.addEventListener('subscription-change', onTopicChange);
-      pubsub.addEventListener('gossipsub:graft', onTopicChange);
-      pubsub.addEventListener('gossipsub:prune', onTopicChange);
-      pubsub.addEventListener('message', (evt) => {
+      pubsub.addEventListener?.('subscription-change', onTopicChange);
+      pubsub.addEventListener?.('gossipsub:graft', onTopicChange);
+      pubsub.addEventListener?.('gossipsub:prune', onTopicChange);
+      pubsub.addEventListener?.('message', (evt) => {
         if (!evt.detail.data) return;
         const msg = decodeMessage(evt.detail.data);
         if (!msg) return;
@@ -2636,7 +2724,11 @@ export function createNetClient(
         const canonMsg = scrubMessagePeerIds(bound.msg);
         onMessage(canonMsg, from);
       });
-      pubsub.subscribe(topic);
+      // #29953739: pubsub.subscribe exists only when the gossipsub
+      // factory constructed (safeLibp2pStack dropped a throwing leg);
+      // a dropped pubsub means a dial-only node with no game topic —
+      // subscribe only when the service is actually present.
+      pubsub?.subscribe?.(topic);
 
       // stay 'connecting' until a bootstrap/relay dial actually lands
       emit({ peerId: node.peerId.toString() });
@@ -2741,7 +2833,7 @@ export function createNetClient(
       };
       void (async () => {
         try {
-          await pubsub.publish(topic, encodeMessage(msg));
+          await pubsub?.publish?.(topic, encodeMessage(msg));
         } catch {
           /* topic has no peers yet / shutting down */
         }

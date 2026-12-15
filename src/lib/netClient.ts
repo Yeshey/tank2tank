@@ -20,7 +20,7 @@
 
 import { createLibp2p } from 'libp2p';
 import { FaultTolerance } from '@libp2p/interface';
-import { announceToBitswapPeers, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedWithRetries, startIpfsSeed, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalTimeoutAvailable, announceToBitswapPeers, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedWithRetries, startIpfsSeed, timeoutSignal, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
 import type { Libp2p, Libp2pInit } from 'libp2p';
 import { webSockets } from '@libp2p/websockets';
 import { webRTC, webRTCDirect } from '@libp2p/webrtc';
@@ -217,17 +217,11 @@ export function parseBootstrapJson(data: unknown): string[] {
  */
 let dynamicBootstrapCache: Promise<string[]> | null = null;
 
-/** Safari 15.4–15.x / older WebKit-class browsers have `fetch` but no
- *  `AbortSignal.timeout` (shipped Safari 16 / Chrome 103 / Firefox 100).
- *  The difference: one missing STATIC is enough to throw synchronously
- *  and kill ./bootstrap.json discovery for the whole session on exactly
- *  the browsers the UnsupportedListenAddressesError fix is for.
- *  Feature-detect the static (`AbortSignal.timeout != null`); when
- *  absent fall back to a plain AbortController cleared on success so
- *  the timeout semantics are unchanged. Pure global read. */
-export function abortSignalTimeoutAvailable(): boolean {
-  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
-}
+// abortSignalTimeoutAvailable/timeoutSignal are shared with ipfsSeed
+// (defined there, re-exported here): Safari <16 has no AbortSignal.timeout
+// static — the discovery fetch, the bootstrap/upgrade dials and the
+// Bitswap walk all degrade to AbortController+timer via ONE builder.
+export { abortSignalTimeoutAvailable, timeoutSignal };
 
 export async function fetchDynamicBootstrap(timeoutMs = 2500): Promise<string[]> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return [];
@@ -236,10 +230,12 @@ export async function fetchDynamicBootstrap(timeoutMs = 2500): Promise<string[]>
       const url = new URL('./bootstrap.json', window.location.href).toString();
       // #29953690 (Safari-chain): AbortSignal.timeout is absent on
       // Safari <16 — feature-detect and degrade to AbortController.
+      // (Fallback timers unref'd in timeoutSignal; the clearTimeout below
+      // still releases the discovery probe's timer on success.)
       let timer: ReturnType<typeof setTimeout> | undefined;
       const signal = abortSignalTimeoutAvailable()
         ? AbortSignal.timeout(timeoutMs)
-        : (() => { const c = new AbortController(); timer = setTimeout(() => c.abort(), timeoutMs); return c.signal; })();
+        : (() => { const c = new AbortController(); timer = setTimeout(() => { c.abort(); }, timeoutMs); return c.signal; })();
       try {
         const res = await fetch(url, { signal });
         if (!res.ok) return [];
@@ -1510,7 +1506,7 @@ export function createNetClient(
     void Promise.allSettled(
       targets.map(async (ma) => {
         try {
-          await node!.dial(multiaddr(ma), { signal: AbortSignal.timeout(BOOTSTRAP_DIAL_TIMEOUT_MS) });
+          await node!.dial(multiaddr(ma), { signal: timeoutSignal(BOOTSTRAP_DIAL_TIMEOUT_MS) });
         } catch (e) {
           // surface (was silently swallowed — QA BUG-6) and keep retrying;
           // console line so E2E traces can classify connecting:0 stalls
@@ -1689,7 +1685,7 @@ export function createNetClient(
             // DIALER while the receiver still waited — a guaranteed
             // fail band. The receiver must get to finish or time
             // out first; only then does the dialer move on.
-            await node.dial(multiaddr(a), { signal: AbortSignal.timeout(75_000) });
+            await node.dial(multiaddr(a), { signal: timeoutSignal(75_000) });
             refreshPeers();
             return;
           } catch (e) {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { announceToBitswapPeers, dropHttpBlockBrokers, installBitswapServedCounter, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedCurrentPage, seedWithRetries, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalTimeoutAvailable, announceToBitswapPeers, dropHttpBlockBrokers, installBitswapServedCounter, kickBitswapPeers, lastSeededCids, pageCidFromLocation, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -488,5 +488,47 @@ describe('pageCidFromLocation', () => {
     expect(pageCidFromLocation({ pathname: '/ipfs/bafyX/', hostname: 'gw.example' })).toBe('bafyX');
     expect(pageCidFromLocation({ pathname: '/', hostname: 'bafyY.ipfs.example' })).toBe('bafyY');
     expect(pageCidFromLocation({ pathname: '/', hostname: 'localhost' })).toBeNull();
+  });
+});
+
+// Safari <16 has AbortSignal/AbortController/fetch but NO AbortSignal.timeout
+// static. The walk's ls/cat called it unguarded (inside the per-node catch),
+// so the walk silently never landed a block on exactly the browsers the
+// UnsupportedListenAddressesError fix targets. timeoutSignal() is the one
+// shared feature-detected builder (netClient re-uses it for dials).
+describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
+  it('timeoutSignal({ms}) builds a signal that actually aborts after the budget', async () => {
+    vi.useFakeTimers();
+    // Native AbortSignal.timeout runs on the REAL clock (immune to fake
+    // timers) — hide the static so this leg drives the AbortController
+    // fallback, which is the path Safari <16 actually takes.
+    const orig = AbortSignal.timeout;
+    (AbortSignal as unknown as { timeout?: unknown }).timeout = undefined;
+    try {
+      const sig = timeoutSignal(1000);
+      expect(sig).toBeInstanceOf(AbortSignal);
+      expect(sig.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(sig.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sig.aborted).toBe(true);
+    } finally { (AbortSignal as unknown as { timeout?: unknown }).timeout = orig; vi.useRealTimers(); }
+  });
+  it('seedCurrentPage still walks + seeds with AbortSignal.timeout deleted (fake unixfs, pre-fix threw per-node)', async () => {
+    const root = cid(201); const file = cid(202);
+    const { helia, announced, catCalls } = fakeHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: file }]]]),
+      catCids: new Set([file.toString()]),
+    });
+    const orig = AbortSignal.timeout;
+    (AbortSignal as unknown as { timeout?: unknown }).timeout = undefined;
+    try {
+      expect(abortSignalTimeoutAvailable()).toBe(false);
+      const stats = freshStats();
+      await seedCurrentPage(helia, stats, root.toString());
+      expect(stats.seeded).toBe(true);
+      expect(catCalls).toContain(file.toString());
+      expect(announced).toContain(file.toString());
+    } finally { (AbortSignal as unknown as { timeout?: unknown }).timeout = orig; }
   });
 });

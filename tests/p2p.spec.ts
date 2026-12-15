@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
 import { hasDirectWebrtcTransport, realE2eErrors } from '../src/lib/bitswapProbe';
+import { SustainedAligner } from '../src/lib/testAim';
 
 // Two-headless-browser P2P test: both pages load the game, join the same
 // libp2p network through a local circuit-relay (scripts/test-relay.mjs,
@@ -462,18 +463,35 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       const w = window as unknown as { __tank2tankTurretYaw?: () => number | null };
       return w.__tank2tankTurretYaw?.() ?? null;
     });
-    const waitAligned = async (desired: number, timeoutMs: number) => {
+    // QA BUG-QA243-2 flake (#29953716): the old gate accepted ONE
+    // sample <0.06 rad and the post-reaim `waitAligned(desired, 2_000)`
+    // result was DISCARDED — shots fired mid-slew at alignErr
+    // 0.06–0.24 rad (the recorded failing signature), spraying past
+    // SHELL_HIT_RADIUS at ~8u. Now: alignment must be SUSTAINED
+    // (SustainedAligner, 3 consecutive samples <0.06 rad, unit-pinned
+    // in src/lib/testAim.test.ts), the post-reaim check is a real
+    // gate (no fire on timeout), and `desired` is LIVE — every 5th
+    // sample re-projects B's fresh pose and moves the mouse there,
+    // so camera settling/hull drift during the slew cannot strand
+    // the aim at a stale projection. Receipt asserts unchanged.
+    type AimResult = { aligned: boolean; err: number };
+    const waitAligned = async (
+      desiredOf: () => number,
+      timeoutMs: number,
+      refresh?: () => Promise<void>,
+    ): Promise<AimResult> => {
+      const aligner = new SustainedAligner();
       const until = Date.now() + timeoutMs;
-      let err = NaN;
+      let samples = 0;
       while (Date.now() < until) {
         const y = await turretYawA().catch(() => null);
-        if (y !== null && Number.isFinite(y)) {
-          err = Math.abs(wrap(y - desired));
-          if (err < 0.06) return err;
-        }
+        const err = y !== null && Number.isFinite(y) ? Math.abs(wrap(y - desiredOf())) : NaN;
+        if (aligner.push(err)) return { aligned: true, err: aligner.lastErr };
+        samples++;
+        if (refresh && samples % 5 === 0) await refresh().catch(() => undefined);
         await pageA.waitForTimeout(100);
       }
-      return err;
+      return { aligned: false, err: aligner.lastErr };
     };
     let victimHp = await hpB();
     expect(Number.isFinite(victimHp), 'B hp-value unreadable before firing').toBe(true);
@@ -490,8 +508,12 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     // base); only the min-hp baseline is re-read per shot.
     let firstHitDelta = NaN;
     let remoteFireSeenInLoop = false;
-    const hitDeadline = Date.now() + 25_000;
+    // QA BUG-QA243-2: 25s could be burned by 4× 6s unaligned skips
+    // without a single sustained-aligned shot; 60s gives the
+    // sustained gate room to fire while mesh/idle phases already ran.
+    const hitDeadline = Date.now() + 60_000;
     let shots = 0;
+    let aimAttempts = 0;
     while (Date.now() < hitDeadline && victimHp >= 100) {
       const pb = await poseB();
       const pa = await poseA();
@@ -512,18 +534,35 @@ test('two browsers discover each other over libp2p and exchange state', async ({
         const shellA0 = await pageA.getByTestId('shell-count').innerText().catch(() => '?');
         console.log(`[p2p aim-diag] shot=0 pa=${JSON.stringify(pa)} pb=${JSON.stringify(pb)} desired=${Math.atan2(pb.x - pa.x, pb.z - pa.z).toFixed(3)} turretYaw=${yaw0} px=${px.x.toFixed(0)},${px.y.toFixed(0)} shellA=${shellA0}`);
       }
-      const desired = Math.atan2(pb.x - pa.x, pb.z - pa.z);
-      const alignErr = await waitAligned(desired, 6_000);
-      if (!Number.isFinite(alignErr) || alignErr >= 0.06) {
-        console.log(`[p2p remote-hit] SKIP unaligned alignErr=${alignErr.toFixed(3)} desired=${desired.toFixed(2)} pa=${pa.x.toFixed(1)},${pa.z.toFixed(1)} hullYaw=${pa.hullYaw.toFixed(2)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
+      let desired = Math.atan2(pb.x - pa.x, pb.z - pa.z);
+      // Live re-projection (see waitAligned note): refresh desired
+      // from BOTH fresh poses + mouse onto B's fresh projection.
+      const refreshAim = async () => {
+        const pb2 = await poseB();
+        const pa2 = await poseA();
+        if (!pb2 || !pa2) return;
+        await pageA.evaluate((pos) => { (window as unknown as { __p2pVictimPos?: { x: number; z: number } }).__p2pVictimPos = pos; }, { x: pb2.x, z: pb2.z });
+        const pxr = await projectBOnA();
+        if (pxr) await pageA.mouse.move(pxr.x, pxr.y);
+        desired = Math.atan2(pb2.x - pa2.x, pb2.z - pa2.z);
+      };
+      aimAttempts++;
+      const firstAim = await waitAligned(() => desired, 6_000, refreshAim);
+      if (!firstAim.aligned) {
+        console.log(`[p2p remote-hit] SKIP unaligned attempt=${aimAttempts} alignErr=${firstAim.err.toFixed(3)} desired=${desired.toFixed(2)} pa=${pa.x.toFixed(1)},${pa.z.toFixed(1)} hullYaw=${pa.hullYaw.toFixed(2)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
         continue;
       }
-      // Re-aim once at the fresh projection in case the slew poll's
-      // mouse point drifted (camera settling), then re-check alignment
-      // briefly before committing the click.
-      const px2 = await projectBOnA();
-      if (px2) await pageA.mouse.move(px2.x, px2.y);
-      await waitAligned(desired, 2_000);
+      // Re-aim at the fresh projection in case the slew poll's mouse
+      // point drifted (camera settling), then REQUIRE sustained
+      // re-alignment before committing the click — the old code
+      // discarded this result and fired anyway (BUG-QA243-2).
+      await refreshAim();
+      const ensureAim = await waitAligned(() => desired, 2_000, refreshAim);
+      if (!ensureAim.aligned) {
+        console.log(`[p2p remote-hit] SKIP post-reaim-unaligned attempt=${aimAttempts} alignErr=${ensureAim.err.toFixed(3)} desired=${desired.toFixed(2)} pa=${pa.x.toFixed(1)},${pa.z.toFixed(1)} hullYaw=${pa.hullYaw.toFixed(2)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
+        continue;
+      }
+      const alignErr = ensureAim.err;
       // Hold the button ~0.45s: pointerdown fires once (fire() itself
       // gates on the 0.38s cooldown + alive), an instant click can
       // land inside a cooldown window left by the earlier generic
@@ -549,7 +588,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
         const w = window as unknown as { __aimedShellCount?: number; __aimedShellSeen?: boolean };
         return { n: w.__aimedShellCount ?? 0, seen: w.__aimedShellSeen === true };
       }).catch(() => ({ n: -1, seen: false }));
-      console.log(`[p2p remote-hit] shot=${shots} alignErr=${alignErr.toFixed(3)} aimedShells=${aimedNow.n} seen=${aimedNow.seen} px=${px.x.toFixed(0)},${px.y.toFixed(0)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
+      console.log(`[p2p remote-hit] shot=${shots} attempt=${aimAttempts} alignErr=${alignErr.toFixed(3)} aimedShells=${aimedNow.n} seen=${aimedNow.seen} px=${px.x.toFixed(0)},${px.y.toFixed(0)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
       await pageA.waitForTimeout(900);
       victimHp = await hpB();
       // #29953667: ONE evidence evaluate replaces the old chain

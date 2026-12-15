@@ -8,7 +8,7 @@
 // These pins drive the SAME pure parser + preflight arithmetic run.ts
 // uses (imported, not copied) so guard and tests cannot drift.
 import { describe, it, expect } from 'vitest';
-import { parseMemAvailableKb, peersPerWorker, MAX_PEERS_PER_WORKER, requiredHoldMs, SERIAL_START_SETTLE_MS, MESH_CONVERGENCE_SLACK_MS, barrierHoldMs, BARRIER_HOLD_SLACK_MS } from './run';
+import { parseMemAvailableKb, peersPerWorker, MAX_PEERS_PER_WORKER, requiredHoldMs, SERIAL_START_SETTLE_MS, MESH_CONVERGENCE_SLACK_MS, barrierHoldMs, BARRIER_HOLD_SLACK_MS, twoHostSplit, remoteReachableRelayAddr } from './run';
 
 describe('S2 RAM guard: MemAvailable semantics (#29953777)', () => {
   it('parses MemAvailable from realistic /proc/meminfo (cache-rich host)', () => {
@@ -80,5 +80,28 @@ describe('S2 hold window: must outlive serial starts (#29953778)', () => {
     const worst = requiredHoldMs(MAX_PEERS_PER_WORKER);
     expect(worst).toBeLessThan(8 * 60 * 1000);
     expect(worst).toBeGreaterThan(15_000); // the old flat hold that failed s2-spatial300
+  });
+});
+
+describe('S2 two-host split (#29953788)', () => {
+  it('halves by default (remote ceil), keeps >=1 local', () => {
+    expect(twoHostSplit(20, 0)).toEqual({ local: 10, remote: 10 });
+    expect(twoHostSplit(11, 0)).toEqual({ local: 5, remote: 6 });
+    expect(twoHostSplit(2, 0)).toEqual({ local: 1, remote: 1 });
+    expect(twoHostSplit(1, 0)).toEqual({ local: 1, remote: 0 });
+  });
+  it('explicit remote count clamps to total-1 (local never 0)', () => {
+    expect(twoHostSplit(20, 6)).toEqual({ local: 14, remote: 6 });
+    expect(twoHostSplit(20, 99)).toEqual({ local: 1, remote: 19 });
+    expect(twoHostSplit(20, NaN)).toEqual({ local: 10, remote: 10 });
+  });
+  it('relay rewrite: loopback ephemeral -> staging host:port, refuses others', () => {
+    expect(remoteReachableRelayAddr('/ip4/127.0.0.1/tcp/0/ws/p2p/12D3KooW-relay', '100.95.244.52', 40123))
+      .toBe('/ip4/100.95.244.52/tcp/40123/ws/p2p/12D3KooW-relay');
+    expect(() => remoteReachableRelayAddr('/ip4/143.47.53.175/tcp/4001/ws/p2p/x', '100.95.244.52', 40123)).toThrow(/refusing/);
+    // #29953788 fix: go daemon already bound hostIP:port under --two-host,
+    // so RELAY_READY carries the reachable addr — pass through unchanged.
+    expect(remoteReachableRelayAddr('/ip4/100.95.244.52/tcp/40123/ws/p2p/12D3KooW-relay', '100.95.244.52', 40123))
+      .toBe('/ip4/100.95.244.52/tcp/40123/ws/p2p/12D3KooW-relay');
   });
 });

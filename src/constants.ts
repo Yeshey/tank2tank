@@ -616,6 +616,29 @@ export function hullYawQuaternion(
   out.x = 0; out.y = Math.sin(theta / 2); out.z = 0; out.w = Math.cos(theta / 2);
   return out;
 }
+
+/** Inverse of `hullYawQuaternion` (BUG-QAD0-1, Lane 1 #29953720): hullYaw
+ *  (forward = (sin yaw, cos yaw), 0 = +Z) read straight from a quaternion
+ *  via fwd = q·(0,0,−1) = (−2(xz+wy), ·, 2(x²+y²)−1), yaw = atan2(fwd.x,
+ *  fwd.z). Pure + alloc-free so the authoritative Rapier body rotation can
+ *  be the single yaw source for `Tank.getHullYaw` (publish loop, pose
+ *  diagnostic, juice step) instead of the juice-group world quaternion,
+ *  which lagged the body after respawn teleports — the mesh-sync copies
+ *  body→object per frame, so a group read can serve a stale pre-teleport
+ *  yaw while the body is already correct (QA trace: readbackYaw 1.466 vs
+ *  pose hullYaw −1.571 ≥5s). Degenerate/non-finite/zero quats read yaw 0
+ *  (the old no-group fallback), never NaN. Identity quat reads ±π
+ *  (rotY 0 ⇔ yaw −π under the yaw+π convention). */
+export function hullYawFromQuaternion(q: { x: number; y: number; z: number; w: number }): number {
+  const { x, y, z, w } = q;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !Number.isFinite(w)) return 0;
+  const n2 = x * x + y * y + z * z + w * w;
+  if (n2 < 1e-12) return 0; // zero quat has no direction (fz raw formula reads −1)
+  const fx = -2 * (x * z + w * y) / n2;
+  const fz = (2 * (x * x + y * y) - n2) / n2;
+  if (fx * fx + fz * fz < 1e-12) return 0;
+  return Math.atan2(fx, fz);
+}
 export const TREAD_Y_DROP = 0.02; // tread slab sits this far below the wheel-centre line
 
 /** Cosmetic spring juice (#29953660 Lane 1, TOP MISSION C — 'giggly'): under-

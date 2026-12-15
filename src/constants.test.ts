@@ -180,7 +180,7 @@ import {
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, TURRET_ENVMAP_INTENSITY, BODY_HEIGHT, BODY_EDGE_RADIUS, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
   BARREL_END_RADIUS_FACTOR, BARREL_SEGMENTS, BARREL_METALNESS, BARREL_ROUGHNESS, BARREL_Y_OFFSET,
-  springStep, springStepInto, springKick, springKickInto, hullAccelFromVelocity, hullAccelInto, springTargets, springTargetsInto, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, WHEEL_TRACK_HALF_WIDTH, wheelTrackSpeeds, wheelTrackAngleStep, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE,
+  springStep, springStepInto, springKick, springKickInto, hullAccelFromVelocity, hullAccelInto, springTargets, springTargetsInto, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, WHEEL_TRACK_HALF_WIDTH, wheelTrackSpeeds, wheelTrackAngleStep, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
   MUZZLE_RIM_COLOR, MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS,
   STATE_PUBLISH_INTERVAL_MS,
@@ -3545,6 +3545,27 @@ describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake cla
     expect(Number.isFinite(q3.w)).toBe(true);
   });
 
+  it('hullYawFromQuaternion: exact inverse of hullYawQuaternion; degenerate/non-finite quats read 0 (BUG-QAD0-1)', () => {
+    const out = { x: 0, y: 0, z: 0, w: 1 };
+    for (const yaw of [0, Math.PI / 4, Math.PI / 2, Math.PI, -Math.PI / 2, -2.4, 1.466]) {
+      hullYawQuaternion(yaw, out);
+      const read = hullYawFromQuaternion(out);
+      const err = Math.atan2(Math.sin(read - yaw), Math.cos(read - yaw));
+      expect(Math.abs(err), `yaw ${yaw}`).toBeLessThan(1e-9);
+    }
+    // Identity quaternion = rotY(0) = yaw −π under the yaw+π convention.
+    expect(Math.abs(Math.abs(hullYawFromQuaternion({ x: 0, y: 0, z: 0, w: 1 })) - Math.PI)).toBeLessThan(1e-12);
+    // Cross-check vs the THREE-side derivation Tank used pre-fix.
+    for (const yaw of [0.3, -1.571, 2.9]) {
+      hullYawQuaternion(yaw, out);
+      const v = new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(out.x, out.y, out.z, out.w));
+      expect(hullYawFromQuaternion(out)).toBeCloseTo(Math.atan2(v.x, v.z), 9);
+    }
+    expect(hullYawFromQuaternion({ x: 0, y: 0, z: 0, w: 0 })).toBe(0);
+    expect(hullYawFromQuaternion({ x: Number.NaN, y: 0, z: 0, w: 1 })).toBe(0);
+    expect(hullYawFromQuaternion({ x: Infinity, y: 0, z: 0, w: 1 })).toBe(0);
+  });
+
   it('wiring: Tank dead→alive + GameScene.respawn both consume spawnClearHeading/hullYawQuaternion (local only)', () => {
     const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
     const leg = tank.slice(tank.indexOf('} else if (!dead && parkedRef.current)'));
@@ -3557,6 +3578,16 @@ describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake cla
     expect(body).toContain('key === localKey');
     expect(body).toContain('spawnClearHeading({ x: spawn[0], z: spawn[2] })');
     expect(body).toContain('hullYawQuaternion(');
+  });
+
+  it('wiring BUG-QAD0-1: Tank.getHullYaw + juice step read the Rapier body via hullYawFromQuaternion (no group-quat lag path)', () => {
+    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    const at = tank.indexOf('getHullYaw: () => {');
+    const gh = tank.slice(at, at + 1200);
+    expect(gh).toContain('hullYawFromQuaternion(rb.rotation())');
+    // Juice step shares the same body-derived yaw (no second atan2 on a group quat).
+    expect(tank).toContain('hullYawFromQuaternion(_q.copy(rb.rotation()))');
+    expect(tank).not.toContain('__t2tUnpark');
   });
 });
 

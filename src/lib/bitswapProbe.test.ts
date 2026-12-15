@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, gap1VerdictPaired, hasDirectWebrtcTransport, latestHopEvidence, normalizeKuboGateway, prodMeshNames, prodRunName, rosterContainsNames } from './bitswapProbe';
+import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, gap1VerdictPaired, hasDirectWebrtcTransport, isFleetDnsaddrDohRequest, latestHopEvidence, nonFleetExternalRequests, normalizeKuboGateway, prodMeshNames, prodRunName, rosterContainsNames } from './bitswapProbe';
 
 describe('bitswapAbortStalled (BUG-2 fail-fast classifier)', () => {
   it('fires only past the window with zero aborts', () => {
@@ -317,5 +317,72 @@ describe('BUG-QA243-3: prodRunName (single-peer prod-Kubo legs namespaced)', () 
     // (the `=== '1'` on the remote-count element specifically)
     expect(bitswap).not.toContain("getByTestId('remote-count').innerText()) === '1'");
     expect(prod).not.toContain("toHaveText('1'");
+  });
+});
+
+// BUG-QA94-1 (#29953753): explicit DoH decision — the fleet slice's
+// dnsaddr TXT lookups are admitted, everything else on those hosts fails.
+describe('BUG-QA94-1: isFleetDnsaddrDohRequest (narrow fleet-DoH allowlist)', () => {
+  const CF = 'https://cloudflare-dns.com/dns-query';
+  const GG = 'https://dns.google/resolve';
+
+  it('admits the shipped fleet TXT lookups on the upstream resolver chain', () => {
+    for (const h of ['sg1', 'sv15', 'am6', 'ny5']) {
+      expect(isFleetDnsaddrDohRequest(`${CF}?name=_dnsaddr.${h}.bootstrap.libp2p.io&type=TXT`), h).toBe(true);
+      expect(isFleetDnsaddrDohRequest(`${GG}?name=_dnsaddr.${h}.bootstrap.libp2p.io&type=TXT`), h).toBe(true);
+    }
+    expect(isFleetDnsaddrDohRequest(`${CF}?name=_dnsaddr.bootstrap.libp2p.io&type=TXT`)).toBe(true);
+    expect(isFleetDnsaddrDohRequest('https://dns.dnsbycomodo.net/dns-query?name=_dnsaddr.sg1.bootstrap.libp2p.io&type=TXT')).toBe(true);
+    // case-insensitive name/type; type omitted = resolver default TXT walk
+    expect(isFleetDnsaddrDohRequest(`${CF}?name=_DNSADDR.SG1.BOOTSTRAP.LIBP2P.IO&type=txt`)).toBe(true);
+    expect(isFleetDnsaddrDohRequest(`${CF}?name=_dnsaddr.ny5.bootstrap.libp2p.io`)).toBe(true);
+  });
+
+  it('decodes the wire-format (base64url path) form back to the fleet name', () => {
+    // _dnsaddr.sg1.bootstrap.libp2p.io as a DNS wire query (16=TXT,1=IN)
+    expect(isFleetDnsaddrDohRequest('https://cloudflare-dns.com/dns-query/AAEAAAABAAAAAAAACF9kbnNhZGRyA3NnMQlib290c3RyYXAGbGlicDJwAmlvAAAQAAE')).toBe(true);
+    expect(isFleetDnsaddrDohRequest('https://cloudflare-dns.com/dns-query/AAEAAAABAAAAAAAACF9kbnNhZGRyBGV2aWwHZXhhbXBsZQNjb20AABAAAQ')).toBe(false);
+  });
+
+  it('rejects every non-fleet shape on the same hosts (no blanket host allow)', () => {
+    expect(isFleetDnsaddrDohRequest(`${CF}?name=example.com&type=TXT`)).toBe(false);
+    expect(isFleetDnsaddrDohRequest(`${CF}?name=_dnsaddr.sg1.bootstrap.libp2p.io&type=A`)).toBe(false);
+    expect(isFleetDnsaddrDohRequest(`${CF}?name=_dnsaddr.xx9.bootstrap.libp2p.io&type=TXT`)).toBe(false);
+    expect(isFleetDnsaddrDohRequest(`${CF}?name=_dnsaddr.sg1.bootstrap.libp2p.io.evil.com&type=TXT`)).toBe(false);
+    expect(isFleetDnsaddrDohRequest(`${CF}/`)).toBe(false);
+    expect(isFleetDnsaddrDohRequest(`${GG}?name=_dnsaddr.am6.bootstrap.libp2p.io&type=AAAA`)).toBe(false);
+    // right name, wrong host = not the resolver chain
+    expect(isFleetDnsaddrDohRequest('https://evil-doh.example/dns-query?name=_dnsaddr.sg1.bootstrap.libp2p.io&type=TXT')).toBe(false);
+    expect(isFleetDnsaddrDohRequest('https://cloudflare-dns.com.evil.example/dns-query?name=_dnsaddr.sg1.bootstrap.libp2p.io&type=TXT')).toBe(false);
+  });
+
+  it('never throws / never admits on garbage input', () => {
+    expect(isFleetDnsaddrDohRequest(undefined)).toBe(false);
+    expect(isFleetDnsaddrDohRequest(null)).toBe(false);
+    expect(isFleetDnsaddrDohRequest('')).toBe(false);
+    expect(isFleetDnsaddrDohRequest('not a url')).toBe(false);
+    expect(isFleetDnsaddrDohRequest(42)).toBe(false);
+  });
+
+  it('nonFleetExternalRequests strips only the fleet class (the QA94-1 shape passes, abuse still fails)', () => {
+    const qaShape = [
+      'https://cloudflare-dns.com/dns-query?name=_dnsaddr.sg1.bootstrap.libp2p.io&type=TXT',
+      'https://cloudflare-dns.com/dns-query?name=_dnsaddr.sv15.bootstrap.libp2p.io&type=TXT',
+      'https://dns.google/resolve?name=_dnsaddr.am6.bootstrap.libp2p.io&type=TXT',
+      'https://dns.google/resolve?name=_dnsaddr.ny5.bootstrap.libp2p.io&type=TXT',
+    ];
+    expect(nonFleetExternalRequests(qaShape)).toEqual([]);
+    expect(nonFleetExternalRequests([...qaShape, 'https://tracker.example/pixel.gif'])).toEqual(['https://tracker.example/pixel.gif']);
+    expect(nonFleetExternalRequests(undefined)).toEqual([]);
+    expect(nonFleetExternalRequests(null)).toEqual([]);
+  });
+
+  it('source guard: prod-kubo gate consumes the predicate (the allowlist cannot silently rot)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const prod = readFileSync(resolve(process.cwd(), 'tests/prod-kubo.spec.ts'), 'utf8');
+    expect(prod).toContain('nonFleetExternalRequests(');
+    expect(prod).not.toContain("!u.includes('cloudflare-dns.com')");
+    expect(prod).not.toContain("!u.includes('dns.google')");
   });
 });

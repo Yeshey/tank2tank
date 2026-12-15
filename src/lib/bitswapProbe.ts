@@ -84,6 +84,85 @@ export function realE2eErrors(errors: readonly string[], extraFilters: readonly 
   return errors.filter((e) => !isFilteredE2eError(e, extraFilters));
 }
 
+/** BUG-QA94-1 (#29953753, QA @94eb238 P1): explicit decision on the
+ *  fleet's DoH cost. QA's option (a), implemented NARROWLY: the
+ *  `prod-kubo.spec.ts` zero-external-requests gate allowlists ONLY
+ *  the three upstream js-libp2p dnsaddrResolver DoH endpoints
+ *  (`cloudflare-dns.com/dns-query`, `dns.google/resolve`,
+ *  `dns.dnsbycomodo.net/dns-query` — the resolver fallbacks in
+ *  installed `@libp2p/utils` `dns.ts`: `[(cloudflare-dns,json),
+ *  (dns.google,json),(dns.dnsbycomodo,doh)]`) AND only for the four
+ *  fleet TXT names the shipped bootstrap legitimately resolves:
+ *  `_dnsaddr.<{sg1,sv15,am6,ny5}>.bootstrap.libp2p.io` (the second
+ *  hop of the dnsaddr walk; the first hop `_dnsaddr.bootstrap.
+ *  libp2p.io` is likewise admitted so a resolver that walks the
+ *  parent is covered). Any other URL on those hosts — a different
+ *  name, a different type, a bare host hit — still FAILS the gate:
+ *  this is a named, fleet-shaped allowlist, never a blanket host
+ *  allow. (Option (b), gating `/dnsaddr/` behind skyloft failure,
+ *  was rejected: the publics are deliberate discovery fallbacks
+ *  racing alongside skyloft, and gating them would strand the
+ *  fly-only leg (`public-bootstrap.spec.ts`) and delete the
+ *  fleet's value when skyloft is slow-but-alive. Option (c) is
+ *  satisfied by recording the leak here + MEMORY.md: every default
+ *  join MAY issue ≤5 TXT lookups naming only the public fleet
+ *  hosts — no game/CID/peer data — to the browser's DoH resolver
+ *  chain.) Pure (URL string in, boolean out); non-string / garbage
+ *  input never matches — never a throw, never a false allow. */
+const FLEET_DNSADDR_TXT_NAMES: ReadonlySet<string> = new Set([
+  '_dnsaddr.bootstrap.libp2p.io',
+  '_dnsaddr.sg1.bootstrap.libp2p.io',
+  '_dnsaddr.sv15.bootstrap.libp2p.io',
+  '_dnsaddr.am6.bootstrap.libp2p.io',
+  '_dnsaddr.ny5.bootstrap.libp2p.io',
+]);
+const FLEET_DOH_HOSTS: ReadonlySet<string> = new Set([
+  'cloudflare-dns.com',
+  'dns.google',
+  'dns.dnsbycomodo.net',
+]);
+
+export function isFleetDnsaddrDohRequest(url: unknown): boolean {
+  if (typeof url !== 'string' || !url) return false;
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return false; }
+  if (!FLEET_DOH_HOSTS.has(parsed.hostname.toLowerCase())) return false;
+  // DoH JSON: ?name=<n>&type=TXT · DoH wire: /dns-query/<base64url>
+  // (the name rides base64url-encoded in the path — decode it back
+  // rather than regexing the encoded blob).
+  const name = parsed.searchParams.get('name');
+  if (name !== null) {
+    const type = parsed.searchParams.get('type');
+    return (type === null || type.toUpperCase() === 'TXT') && FLEET_DNSADDR_TXT_NAMES.has(name.toLowerCase());
+  }
+  const wire = /^\/dns-query\/([A-Za-z0-9_-]+)$/.exec(parsed.pathname)?.[1];
+  if (wire) {
+    try {
+      const bytes = Uint8Array.from(atob(wire.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+      const text = new TextDecoder().decode(bytes);
+      // DNS wire format after the 12-byte header: length-prefixed labels.
+      let i = 12;
+      let host = '';
+      while (i < bytes.length && bytes[i] !== 0) {
+        const len = bytes[i];
+        host += `${host ? '.' : ''}${text.slice(i + 1, i + 1 + len)}`;
+        i += 1 + len;
+      }
+      return FLEET_DNSADDR_TXT_NAMES.has(host.toLowerCase());
+    } catch { return false; }
+  }
+  return false;
+}
+
+/** The subset of observed external request URLs that is NOT the
+ *  admitted fleet-dnsaddr DoH traffic (BUG-QA94-1) — what the
+ *  `prod-kubo.spec.ts` zero-external gate asserts empty. Skyloft
+ *  URLs stay admitted by the caller (its existing filter); this
+ *  helper only removes the fleet-DoH class. Pure + unit-pinned. */
+export function nonFleetExternalRequests(urls: readonly string[] | null | undefined): string[] {
+  return (urls ?? []).filter((u) => !isFleetDnsaddrDohRequest(u));
+}
+
 /** GAP-1 / BUG-35 (#29953688): host-state-aware verdict for the
  *  prod-Kubo direct-WebRTC leg of `tests/prod-kubo.spec.ts` test 1.
  *  Skyloft Kubo's `/libp2p/circuit/relay/0.2.0/hop` registration

@@ -870,10 +870,20 @@ test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on 
   // the SPEC ceiling is SPAWN_RING_MAX_LIVE=14 — assert BOTH so the
   // spec cannot silently drift (BUG-QA-9E8-1).
   const poseBFinal = await pageB.evaluate(() => { const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null }; return w.__tank2tankPlayerPose?.() ?? null; }).catch(() => null);
+  // BUG-QA-963-1 (QA @9638425): the ring law is a PLACEMENT-TIME
+  // invariant — dist(placed, anchorPose) in [5, shippedMax] vs the
+  // anchor snapshot the ring was centred on (probe.anchorPose). The
+  // anchor may settle/drive after placement, so the spec ceiling
+  // (SPAWN_RING_MAX_LIVE=14) is asserted vs the anchor's FINAL pose
+  // with both numbers in the failure message (which leg escaped).
+  const anchorPose = (probe as { anchorPose?: { x: number; z: number } | null }).anchorPose ?? null;
+  expect(anchorPose, 'probe carries placement-time anchorPose (BUG-QA-963-1)').toBeTruthy();
+  const distPlace = Math.hypot(probe!.x - anchorPose!.x, probe!.z - anchorPose!.z);
   const distAB = Math.hypot(probe!.x - (poseBFinal?.x ?? poseB!.x), probe!.z - (poseBFinal?.z ?? poseB!.z));
-  expect(distAB, `ring radius dist(A,B)=${distAB.toFixed(2)}`).toBeGreaterThanOrEqual(5);
-  expect(distAB, `live dist inside shipped ring max ${Math.max(...SPAWN_RING_RADII)}`).toBeLessThanOrEqual(Math.max(...SPAWN_RING_RADII) + 1e-9);
-  expect(distAB, `live dist inside spec ceiling ${SPAWN_RING_MAX_LIVE}`).toBeLessThanOrEqual(SPAWN_RING_MAX_LIVE + 1e-9);
+  expect(distPlace, `placement-time dist=${distPlace.toFixed(2)} finalDist=${distAB.toFixed(2)}`).toBeGreaterThanOrEqual(5);
+  expect(distPlace, `placement dist inside shipped ring max ${Math.max(...SPAWN_RING_RADII)} (final=${distAB.toFixed(2)})`).toBeLessThanOrEqual(Math.max(...SPAWN_RING_RADII) + 1e-9);
+  expect(distAB, `live dist inside spec ceiling ${SPAWN_RING_MAX_LIVE} (placement=${distPlace.toFixed(2)})`).toBeLessThanOrEqual(SPAWN_RING_MAX_LIVE + 1e-9);
+  expect(distAB, `live dist at/above spec floor 5 (placement=${distPlace.toFixed(2)})`).toBeGreaterThanOrEqual(5);
   expect(pointInsideWall(probe!.x, probe!.z, wallsAround), 'produced spawn spot clear of live maze walls').toBe(false);
   const realA = realE2eErrors(errorsA);
   const realB = realE2eErrors(errorsB);

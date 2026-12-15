@@ -20,7 +20,7 @@ import { touchInput, invalidateTouchInputEpoch } from '../helpers/touchInput';
 import { useTouchLayout } from '../hooks/useTouchLayout';
 import { createNetClient, spatialShardingEnabled, type NetStatus } from '../lib/netClient';
 import { RemoteWorld } from '../lib/remoteWorld';
-import { spawnNearClosestPeer, type SpawnNearResult } from '../lib/spawnNearPeers';
+import { spawnNearClosestPeer, shouldPlaceNearAnchor, type SpawnNearResult } from '../lib/spawnNearPeers';
 import { canonicalPeerId } from '../lib/peerId';
 import type { NetMessage } from '../lib/protocol';
 import type { WallBox } from '../lib/maze';
@@ -611,6 +611,17 @@ export function GameScene({ playerName }: GameSceneProps) {
         const rttById = new Map(rtts.map((r) => [canonicalPeerId(r.peerId), r]));
         const candidates: { peerId: string; rttMs: number; direct: boolean; x: number; z: number }[] = [];
         const others: { x: number; z: number }[] = [];
+        // BUG-QA-963-1 (QA @9638425, dist 4.79<5 AND 15.83>11 across
+        // runs): exactly ONE peer moves. Both clients fire this effect
+        // at join — the veteran also sees a fresh roster pose and would
+        // teleport onto a ring around the newcomer, recentring the
+        // newcomer's own ring (and vice versa), so the final distance
+        // escaped the band on either side. The NEWCOMER places (higher
+        // state seq — its stream started later); the veteran stands.
+        // Eligibility needs both seqs: our own publish seq (seqRef) and
+        // the anchor's newest received seq (rt.buffer.latest.seq).
+        const moverEligible = Number.isFinite(seqRef.current) && seqRef.current >= 0;
+        let bestSelfSeq = -1;
         // BUG-QA-799-4 (escalated @7998275, dist 4.66<5 batch / 14.43>14
         // solo): snapshot poses AFTER the RTT await, never before it —
         // the anchor's own spawn-near teleport (or any drive) during the
@@ -627,14 +638,22 @@ export function GameScene({ playerName }: GameSceneProps) {
           // The spawn verdict must describe where the anchor IS now.
           const anchorPose = rt.buffer.latest ?? pose;
           others.push({ x: anchorPose.x, z: anchorPose.z });
+          const anchorSeq = rt.buffer.latest?.seq ?? Number.NaN;
+          if (anchorSeq > bestSelfSeq) bestSelfSeq = anchorSeq;
           const r = rttById.get(canonicalPeerId(rt.peerId));
           if (r) candidates.push({ peerId: rt.peerId, rttMs: r.rttMs, direct: r.direct, x: anchorPose.x, z: anchorPose.z });
         }
+        // One-mover gate (BUG-QA-963-1): with no measurable anchor or
+        // a veteran seq, stay put. The verdict probe still records the
+        // would-be placement (recorded below) so QA can observe both
+        // sides, but only the newcomer teleports.
+        const isMover = moverEligible && shouldPlaceNearAnchor(seqRef.current, bestSelfSeq);
         const res = spawnNearClosestPeer({ candidates, selfPeerId: localPeerIdRef.current, others });
         spawnNearResultRef.current = res;
         setSpawnNearInfo(res);
         if (spawnNearCancelledRef.current) return;
         if (res.fallback) return; // unmeasurable/ring-exhausted: stay, retry on next roster change
+        if (!isMover) return; // veteran stands — the newcomer places itself (BUG-QA-963-1)
         spawnNearPlacedRef.current = true;
         if (!fightersRef.current[localKey]?.alive) return;
         const live = tankRef.current;

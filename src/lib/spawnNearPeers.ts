@@ -186,6 +186,35 @@ export interface SpawnNearResult {
   radius: number | null;
   /** True when no legal ring spot existed and the default spawn won. */
   fallback: boolean;
+  /** Placement-time anchor pose (the newest received snapshot the
+   *  ring was centred on; BUG-QA-963-1). The live envelope law is
+   *  dist(result, anchorPose) ∈ [5, maxRadius] at THIS instant; the
+   *  anchor may settle/drive afterward, so a later live dist vs the
+   *  anchor's FINAL pose can fall outside the band honestly.
+   *  Null on fallback. */
+  anchorPose: { x: number; z: number } | null;
+}
+
+/** Should THIS peer place itself near the anchor (BUG-QA-963-1)?
+ *  The spawn-near effect fires on BOTH peers when a newcomer joins a
+ *  veteran: each measures RTT to the other and teleports onto a ring
+ *  around the other's belief pose. Two independent ring placements
+ *  compose uncontrolled — the veteran's teleport recentres the
+ *  newcomer's ring and vice versa, so the final A-B distance escapes
+ *  [5,11] on either bound (QA @9638425: 4.79 and 15.83, 2/2 runs).
+ *  Exactly ONE peer must move: the NEWCOMER (the higher pubsub seq —
+ *  its state stream started later). The veteran stands still and
+ *  absorbs the joiner onto its ring, making the placed distance a
+ *  single-placement invariant. Pure + deterministic: both peers
+ *  compute the same mover for a given (selfSeq, anchorSeq) pair, and
+ *  the newcomer's seq exceeds the veteran's by construction (the
+ *  veteran accumulated every seq since its own join). Junk seqs
+ *  (non-finite / negative) fail closed to "do not move" — staying
+ *  put is always safe; the peer with a real higher seq still moves. */
+export function shouldPlaceNearAnchor(selfSeq: number, anchorSeq: number): boolean {
+  if (!Number.isFinite(selfSeq) || !Number.isFinite(anchorSeq)) return false;
+  if (selfSeq < 0 || anchorSeq < 0) return false;
+  return selfSeq > anchorSeq;
 }
 
 /**
@@ -247,6 +276,7 @@ export function spawnNearClosestPeer(opts: {
     anchorRttMs: a?.rttMs ?? null,
     radius: null,
     fallback: true,
+    anchorPose: null,
   });
   if (!anchor) return fallbackTo(null);
   const clearance = finiteOr(opts.clearance, SPAWN_RING_CLEARANCE);
@@ -278,7 +308,7 @@ export function spawnNearClosestPeer(opts: {
       if (dx * dx + dz * dz < minDist * minDist) { clear2 = false; break; }
     }
     if (!clear2) continue;
-    return { x: clamped.x, z: clamped.z, anchorPeerId: anchor.peerId, anchorRttMs: anchor.rttMs, radius: cand.radius, fallback: false };
+    return { x: clamped.x, z: clamped.z, anchorPeerId: anchor.peerId, anchorRttMs: anchor.rttMs, radius: cand.radius, fallback: false, anchorPose: { x: anchor.x, z: anchor.z } };
   }
   return fallbackTo(anchor);
 }

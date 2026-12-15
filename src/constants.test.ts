@@ -173,7 +173,7 @@ import {
   IMPACT_SPHERE_WIDTH_SEGMENTS, IMPACT_SPHERE_HEIGHT_SEGMENTS, IMPACT_RING_INNER_RADIUS,
   IMPACT_RING_OUTER_RADIUS, IMPACT_RING_SEGMENTS, IMPACT_SPHERE_MIN_SCALE,
   SHELL_HIT_RADIUS, SHELL_RADIUS, SHELL_SPHERE_WIDTH_SEGMENTS, SHELL_SPHERE_HEIGHT_SEGMENTS,
-  SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, WALL_METALNESS, WALL_ROUGHNESS, WALL_SMOOTHNESS,
+  SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, WALL_METALNESS, WALL_ROUGHNESS, WALL_ENVMAP_INTENSITY, WALL_SMOOTHNESS,
   HULL_METALNESS, HULL_ROUGHNESS, HULL_ENVMAP_INTENSITY, TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_EDGE_RADIUS, TREAD_SMOOTHNESS,
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, TURRET_ENVMAP_INTENSITY, BODY_HEIGHT, BODY_EDGE_RADIUS, TURRET_HEIGHT, BODY_DEPTH, BARREL_RADIUS, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS, wallPresentationSize, CANVAS_DPR, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLOOR, ADAPTIVE_DPR_LOWER_FPS, ADAPTIVE_DPR_UPPER_FPS, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, WHEEL_OR_HUB_CASTS_SHADOW, TURRET_VISUAL_SCALE_Y,
@@ -1769,9 +1769,14 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
     // pinning the darker greys.
     expect(1 - wall).toBeGreaterThan(0.2); // vs white clear colour
     expect(grid - wall).toBeGreaterThan(0.05); // walls still below grid lines
-    expect(WALL_COLOR).toBe('#bfc7d5'); // #29953680 paler neutral slab
     expect(wall).toBeLessThan(luminance('#ccd3df')); // below the washed-out pale (#29953680)
-    expect(wall).toBeGreaterThan(luminance('#bcc5cf')); // paler than the #29953677 slab, still below the grid
+    // #29953697 Lane 1 measured step: at the shipped rig the #bfc7d5 slab's
+    // sunlit faces clipped to 254-255 (58-60% of wall-region neutral pixels,
+    // juice-idle census) vs the reference tops ~240 / flanks 200-235 — the
+    // albedo + WALL_ENVMAP_INTENSITY cut is pins' job now. Still paler than
+    // the prior #a9b2bd blue-grey read and still below the grid lines.
+    expect(WALL_COLOR).toBe('#9fb0c0'); // #29953697 measured slab grey (two census-driven steps)
+    expect(wall).toBeGreaterThan(luminance('#8b95a3')); // #29953697: paler than the heavy #8b95a3 bars, darker than the clipped #bfc7d5
   });
 });
 
@@ -2246,6 +2251,7 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(SHELL_ROUGHNESS).toBe(0.4);
     expect(WALL_METALNESS).toBe(0.05);
     expect(WALL_ROUGHNESS).toBe(0.85);
+    expect(WALL_ENVMAP_INTENSITY).toBe(0.12); // #29953697 RoomEnv IBL wash guard (walls missed the #29953688 hull guard; tops clipped 254-255)
     expect(WALL_SMOOTHNESS).toBe(2);
     expect(HULL_METALNESS).toBe(0); // matte toy paint (#29953680)
     expect(HULL_ROUGHNESS).toBe(0.6);
@@ -2303,6 +2309,7 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(tm).not.toMatch(/BARREL_RADIUS \* 0\.62/);
     const rw = read('src/components/game/RoundedWall.tsx');
     expect(rw).toContain('WALL_METALNESS');
+    expect(rw).toContain('WALL_ENVMAP_INTENSITY'); // both material sites (JSX single-wall + pooled instanced) carry the guard
     expect(rw).not.toMatch(/metalness=\{0\.05\}/);
     expect(rw).not.toMatch(/smoothness=\{3\}/);
   });

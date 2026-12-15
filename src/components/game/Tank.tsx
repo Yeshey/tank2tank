@@ -28,6 +28,10 @@ export interface TankRef {
   resyncJuice?: () => void;
   /** Live cosmetic state for the E2E juice proof (idle-vs-accel pair). wheelAngle is the legacy mean of the two track angles (positive under forward drive); wheelAngleLeft/Right are the differential track angles (#29953712) the reverse/pivot proof reads. */
   getJuice: () => { pitch: number; roll: number; bob: number; recoil: number; squash: number; wheelAngle: number; wheelAngleLeft: number; wheelAngleRight: number };
+  /** Death-window diagnostic (BUG-QA966-1 instrument): reads the Tank's
+   *  own dead/alive useFrame branch + body readbacks so the smoke E2E can
+   *  prove park/un-park ordering without hooks on the render path. */
+  getDeadDbg?: () => { name: string; deadFrames: number; parkY: number; unparkFrames: number; unparkY: number; lastDead: boolean; events: string[] };
 }
 
 interface TankProps {
@@ -94,6 +98,21 @@ export const Tank = forwardRef<TankRef, TankProps>(
       aliveChangedAtRef.current = nowSeconds();
     }
     const parkedRef = useRef(false);
+    const deadDbgRef = useRef({ deadFrames: 0, parkY: NaN, unparkFrames: 0, unparkY: NaN, lastDead: false, events: [] as string[] });
+    // BUG-QA966-1 root cause (library-verified @react-three/rapier esm):
+    // `useUpdateRigidBodyOptions` re-applies ALL mutable RigidBody options
+    // in an effect whose deps include `vectorToTuple(props.userData)` =
+    // `[userData]` — a FRESH object identity per Tank render re-fires that
+    // effect, and `setRigidBodyOptions` first decomposes
+    // `object.matrixWorld` back onto the body (`setTranslation(
+    // _position, false)`). In the death→respawn window the object still
+    // carries the park pose when the alive-commit lands, so the effect
+    // stomped the freshly teleported body back to y=-100 while Dynamic
+    // (gravity re-asserted by the same pass) — free-fall to y≈-162,
+    // identity quat, intermittently (~50% of smoke runs; parkedRef had
+    // already cleared so nothing re-teleported). Identity-stable userData
+    // stops the effect re-firing on ordinary re-renders.
+    const rigidBodyUserData = useMemo(() => ({ type: 'tank', name }), [name]);
     // Teleport-resync refs (BUG-QA82D-1): Tank's un-park leg + GameScene
     // respawn teleport run between frames; the juice step below must
     // treat the next frame as a fresh seed, never as velocity.
@@ -133,6 +152,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         _v.set(0, 0, -1).applyQuaternion(_q);
         return Math.atan2(_v.x, _v.z);
       },
+      getDeadDbg: () => { const d = deadDbgRef.current; return { name, deadFrames: d.deadFrames, parkY: d.parkY, unparkFrames: d.unparkFrames, unparkY: d.unparkY, lastDead: d.lastDead, events: [...d.events] }; },
       resyncJuice: () => {
         jResyncRef.current = true;
         const j = juiceRef.current;
@@ -161,6 +181,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
       // the body to the spawn point — the two writes agree on respawn,
       // and while dead respawn's teleport is then overridden next frame
       // until the fighters-state flip lands the same tick).
+      { const d = deadDbgRef.current; d.lastDead = dead; if (dead) { d.deadFrames++; if (d.events.length < 60) d.events.push(`park@${state.clock.elapsedTime.toFixed(2)}`); } }
       if (dead) {
         // Park unconditionally every frame (BUG-QA82D-1 decisive
         // trace @8a1e7b1+: body stranded at y=-162 = pure free-fall
@@ -179,7 +200,10 @@ export const Tank = forwardRef<TankRef, TankProps>(
         rb.setTranslation({ x: 0, y: DEAD_TANK_PARK_Y, z: 0 }, true);
         rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
         rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        deadDbgRef.current.parkY = rb.translation().y;
       } else if (!dead && parkedRef.current) {
+        deadDbgRef.current.unparkFrames++;
+        if (deadDbgRef.current.events.length < 60) deadDbgRef.current.events.push(`unpark@${state.clock.elapsedTime.toFixed(2)}`);
         parkedRef.current = false;
         // Un-park + teleport. Dynamic + gravity + wake BEFORE the
         // translation/rotation writes (BUG-QAE677-1: writes on a
@@ -194,6 +218,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         // reads as a drive spike (QA batch deflection 0.947).
         jResyncRef.current = true;
         rb.setTranslation({ x: px ?? 0, y: py ?? TANK_GROUND_Y, z: pz ?? 0 }, true);
+        deadDbgRef.current.unparkY = rb.translation().y;
         rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
         rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
         // Respawn heading (#29953671): face the clearest run from the
@@ -314,7 +339,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         // and always driven/aimed, so never sleeping is free.
         canSleep={false}
         ccd={true}
-        userData={{ type: 'tank', name }}
+        userData={rigidBodyUserData}
       >
         <group ref={juiceGroupRef}>
           <TankModel ref={visualGroupRef} turretRef={turretRef} muzzleRef={muzzleRef} barrelRef={barrelRef} wheelRefs={wheelRefCbs} color={color}>

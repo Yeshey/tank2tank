@@ -682,6 +682,19 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     const w = window as unknown as { __tank2tankInjectHit?: (d: number) => boolean };
     if (!w.__tank2tankInjectHit?.(100)) throw new Error('inject surface missing / no peer id');
   });
+  // #29953726 Lane 1 dbg: 100ms page-side sampler over the death window —
+  // records (alive, bodyY) so a free-fall is captured even on frames the
+  // test never reads. Removed/asserted below; read back on failure.
+  await page.evaluate(() => {
+    const w = window as unknown as { __tank2tankDeathTrace?: string[]; __tank2tankDeathTraceStop?: () => void; __tank2tankPlayerPose?: () => { bodyPos?: { y?: number } } | null };
+    w.__tank2tankDeathTrace = [];
+    const id = window.setInterval(() => {
+      const p = w.__tank2tankPlayerPose?.();
+      const row = document.querySelector('[data-player="QA Tank"]');
+      w.__tank2tankDeathTrace?.push(`${row?.getAttribute('data-alive')}:${typeof p?.bodyPos?.y === 'number' ? p.bodyPos.y.toFixed(1) : '?'}`);
+    }, 100);
+    w.__tank2tankDeathTraceStop = () => window.clearInterval(id);
+  });
   await expect.poll(async () => localRow.getAttribute('data-alive'), { timeout: 15_000 }).toBe('0');
   await page.keyboard.up('w'); // during the dead window: unheard on purpose
   await expect.poll(async () => localRow.getAttribute('data-alive'), { timeout: 15_000 }).toBe('1');
@@ -702,6 +715,7 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
   await page.waitForTimeout(1200);
   const poseB = await readPose();
   expect(poseB, 'player pose missing after respawn window').not.toBeNull();
+  await page.evaluate(() => { (window as unknown as { __tank2tankDeathTraceStop?: () => void }).__tank2tankDeathTraceStop?.(); }).catch(() => {});
   const phantomTravel = Math.hypot(poseB!.x - poseA!.x, poseB!.z - poseA!.z);
   expect(phantomTravel, `respawned tank drove itself on a stale latch (travel=${phantomTravel.toFixed(2)}u)`).toBeLessThan(1.5);
   // Control: fresh input still drives (the clear must not wedge controls).
@@ -741,7 +755,11 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
       if (last && respawnErr(last.hullYaw) < 0.6) { settled = true; break; }
       await page.waitForTimeout(500);
     }
-    expect(settled, `respawn heading never entered tolerance; last pose=${JSON.stringify(last)}`).toBe(true);
+    const dbg = await page.evaluate(() => {
+      const w = window as unknown as { __tank2tankDeadDbg?: () => unknown; __tank2tankDeathTrace?: string[] };
+      return { counters: w.__tank2tankDeadDbg?.() ?? null, trace: (w.__tank2tankDeathTrace ?? []).join(' ') };
+    }).catch(() => null);
+    expect(settled, `respawn heading never entered tolerance; last pose=${JSON.stringify(last)} deadDbg=${JSON.stringify(dbg)}`).toBe(true);
   }
   const poseRespawnSettled = await readPose();
   const headingErr = Math.atan2(Math.sin(poseRespawnSettled!.hullYaw - Math.PI / 2), Math.cos(poseRespawnSettled!.hullYaw - Math.PI / 2));

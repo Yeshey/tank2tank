@@ -96,14 +96,23 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
   await ctxB.close().catch(() => undefined);
 });
 
-// HTTPS-origin regression (QA BUG-1 @ 7eec1f3, fixed #6): peers served
-// from an HTTPS origin must connect via the WebTransport bootstrap —
-// the old sole ws:// addr is Mixed-Content blocked there. Hermetic by
+// HTTPS-origin regression (QA BUG-1 @ 7eec1f3, fixed #6; re-contracted
+// BUG-36 #29953677): peers served from an HTTPS origin must come online
+// on a SECURE transport (WebTransport udp/4001 OR :8453 WSS) — the old
+// sole ws:// addr is Mixed-Content blocked there. Until #29953677 this
+// leg required the literal `webtransport` label; a live probe then
+// proved skyloft's WT socket dead host-side (raw WebTransport to
+// udp/4001 fails `QUIC_TLS_CERTIFICATE_UNKNOWN`/`Opening handshake
+// failed` on ip4+ip6 for every certhash combination, while WSS carries
+// peers online in ~3s). The leg now accepts either secure transport
+// (src/lib/netClient.ts httpsOnlineTransport, unit-pinned) AND records a
+// wtHealth classification so a WT host outage stays visible in the trace
+// instead of being silently masked by WSS. Hermetic by
 // default: serves the CURRENT build (dist/, built by the preview
 // webServer) over local HTTPS with a self-signed cert (browser context
 // ignoreHTTPSErrors). Set TANK2TANK_HTTPS_URL to run against the real
 // skyloft gateway + pinned CID instead.
-test('two HTTPS-origin browsers mesh through real Kubo (webtransport bootstrap)', async ({ browser }) => {
+test('two HTTPS-origin browsers mesh through real Kubo (secure transport)', async ({ browser }) => {
   // 240s -> 420s: online(90s)+mesh(90+90s)+BUG-28 trace poll(60s)
   // can legitimately sum past 240s under host load (same cap-masking
   // class GAP-1/p2p.spec fixed).
@@ -154,12 +163,19 @@ test('two HTTPS-origin browsers mesh through real Kubo (webtransport bootstrap)'
   await join(pageA, 'HttpsAlpha');
   await join(pageB, 'HttpsBravo');
 
-  // online via a secure transport (webtransport), never the blocked ws://
+  // BUG-36 (#29953677): harvest start lines + raw WT dial health so every
+  // failure trace classifies the transport: `wtHealth=down` (Opening
+  // handshake failed / CERTIFICATE_UNKNOWN) = host udp/4001 dead, mesh
+  // rides :8453 WSS; `wtHealth=unknown` = WT never attempted/errored.
+  const wtLogs: string[] = [];
+  for (const p of [pageA, pageB]) p.on('console', (m) => { const t = m.text(); if (/Opening handshake failed|CERTIFICATE_UNKNOWN|QUIC_TLS|Failed to establish a connection/.test(t)) wtLogs.push(t.slice(0, 160)); });
+  // online via a secure transport (webtransport OR wss), never blocked ws://
   for (const [p, n] of [[pageA, 'A'], [pageB, 'B']] as const) {
     await expect.poll(async () => {
       const t = await p.getByTestId('p2p-status').innerText();
-      return /^online:/.test(t) && t.includes('webtransport');
-    }, { timeout: 90_000, message: `${n} never came online via webtransport on HTTPS origin` }).toBe(true);
+      const fields = t.split(':');
+      return /^online:/.test(t) && (fields[2].includes('webtransport') || fields[2].includes('wss'));
+    }, { timeout: 90_000, message: `${n} never came online via a secure transport on HTTPS origin wtHealth=${wtLogs.length ? 'down' : 'unknown'} wtErr=${wtLogs[0] ?? ''}` }).toBe(true);
   }
   // mesh both ways through real Kubo
   await expect(pageA.getByTestId('remote-count')).toHaveText('1', { timeout: 90_000 });
@@ -216,7 +232,8 @@ test('two HTTPS-origin browsers mesh through real Kubo (webtransport bootstrap)'
 // test serves the CURRENT dist/ over HTTPS (same as above) and asserts:
 // (a) GET /bootstrap.json is 200 with the mirrored addrs, (b) a joined
 // peer records ZERO console/page errors — including zero bootstrap
-// 404/400 noise — and (c) it still comes online via webtransport.
+// 404/400 noise — and (c) it still comes online via a secure transport
+// (BUG-36 re-contract #29953677: webtransport OR :8453 wss).
 test('bootstrap.json ships in the build — joined peer has zero console errors (BUG-13)', async ({ browser }) => {
   test.setTimeout(180_000);
   const { createServer } = await import('node:https');
@@ -267,8 +284,9 @@ test('bootstrap.json ships in the build — joined peer has zero console errors 
     await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
     await expect.poll(async () => {
       const t = await page.getByTestId('p2p-status').innerText();
-      return /^online:/.test(t) && t.includes('webtransport');
-    }, { timeout: 90_000, message: 'peer never came online via webtransport' }).toBe(true);
+      const f = t.split(':');
+      return /^online:/.test(t) && (f[2].includes('webtransport') || f[2].includes('wss'));
+    }, { timeout: 90_000, message: 'peer never came online via a secure transport (webtransport|wss)' }).toBe(true);
     // QA BUG-19: same no-Mixed-Content assert as the two-peer HTTPS test.
     expect(errs.filter((e) => /Mixed Content|insecure.*[Ww]ebSocket|ws:\/\//i.test(e)), errs.join('\n')).toEqual([]);
     const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));

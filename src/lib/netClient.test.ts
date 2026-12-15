@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, startDiagnosticsLine, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, shouldInitiateUpgrade, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, circuitListenAddrs, circuitUpgradeAddr, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, fetchDynamicBootstrap, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, startDiagnosticsLine, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -992,5 +992,26 @@ describe('playerPeerIds (BUG-28: roster is a floor, never erasable by transport 
     // Bye/prune paths call reportPlayers([]) — the count then honestly
     // falls to the transport-evidence remainder (also empty here).
     expect(playerPeerIds([], []).size).toBe(0);
+  });
+});
+
+describe('httpsOnlineTransport + transportLabel (BUG-36: HTTPS secure-transport contract)', () => {
+  const ma = (s: string) => ({ toString: () => s });
+  it('labels: circuit-relay wins over webrtc (BUG-12), WT/wss/ws distinct', () => {
+    expect(transportLabel([ma('/dns4/x/tcp/8453/wss/p2p/ABC')])).toEqual(['wss']);
+    expect(transportLabel([ma('/ip6/x/udp/4001/quic-v1/webtransport/certhash/aa/p2p/ABC')])).toEqual(['webtransport']);
+    expect(transportLabel([ma('/ip6/x/tcp/4002/ws/p2p/ABC')])).toEqual(['ws']);
+    expect(transportLabel([ma('/dns4/x/tcp/8453/wss/p2p/ABC/p2p-circuit/webrtc/p2p/DEF')])).toEqual(['circuit-relay']);
+    expect(transportLabel([])).toEqual([]);
+  });
+  it('accepts webtransport OR wss (either secure transport), rejects bare ws/circuit-relay/empty', () => {
+    expect(httpsOnlineTransport('webtransport')).toBe(true);
+    expect(httpsOnlineTransport('wss')).toBe(true);
+    expect(httpsOnlineTransport('webtransport,wss')).toBe(true);
+    expect(httpsOnlineTransport('circuit-relay,wss')).toBe(true);
+    expect(httpsOnlineTransport('ws')).toBe(false);
+    expect(httpsOnlineTransport('circuit-relay')).toBe(false);
+    expect(httpsOnlineTransport('webrtc')).toBe(false);
+    expect(httpsOnlineTransport('')).toBe(false);
   });
 });

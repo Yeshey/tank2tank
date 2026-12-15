@@ -1281,6 +1281,71 @@ export function symbolAsyncDisposeAvailable(): boolean {
   return typeof Symbol !== 'undefined' && typeof Symbol.asyncDispose === 'symbol';
 }
 
+/** `crypto.getRandomValues` presence (#29953719, completion-17):
+ *  fresh dist audit at HEAD `320c78a` — direct `crypto.getRandomValues(`
+ *  call sites (RTT challenge write in @libp2p/identify, noble-curves
+ *  `randomBytes` salt/IV, keystore dek salt, Bitswap Kademlia walker
+ *  seed, our own nonce mint) are UNGUARDED bare-global member calls;
+ *  only noble's `randomBytes` helper feature-detects
+ *  (`typeof getRandomValues!="function"` → throws) and ENSUREs by
+ *  calling it — nothing falls back. WebCrypto `getRandomValues` is
+ *  Safari 10.1+ (older than the surface floor) BUT `globalThis.crypto`
+ *  itself is Safari 15.2+ (insecure-context / older-engine gaps the
+ *  plain `crypto=` tokens never surfaced), so on a crypto-less engine
+ *  every keygen/identify/dial lies dead with `Cannot read properties
+ *  of undefined (reading 'getRandomValues')`. A Math.random fallback
+ *  is NOT cryptographic — installing one as-if-native would silently
+ *  downgrade key material on exactly the engines that need it most.
+ *  Classification (same no-fake precedent as Float16Array #29953709):
+ *  predicate + a DOCUMENTED emergency fallback that is installed
+ *  ONLY where the native method is absent and fills from a
+ *  console-warned best-effort pool (Math.random XOR time/pid
+ *  counters) — never reachable in any default browser (Chrome ≥97 /
+ *  Firefox ≥114 / Safari ≥15.2 all ship native WebCrypto), so the
+ *  fallback's only job is "node still starts + gameplay works on a
+ *  stripped engine" vs "dead on arrival". Native-present is a strict
+ *  no-op (object identity preserved). */
+export function cryptoGetRandomValuesAvailable(): boolean {
+  try {
+    const c = (globalThis as { crypto?: { getRandomValues?: unknown } }).crypto;
+    return !!c && typeof c.getRandomValues === 'function';
+  } catch { return false; }
+}
+
+export function installCryptoGetRandomValuesShim(): boolean {
+  if (cryptoGetRandomValuesAvailable()) return true;
+  try {
+    const g = globalThis as { crypto?: { getRandomValues?: unknown } };
+    const fill = (array: Uint8Array): Uint8Array => {
+      // Emergency-only (native absent): chunked Math.random XOR a
+      // monotonic counter + clock jitter. Explicitly NOT presented
+      // as CSPRNG — see the availability doc above. 65536 cap maps
+      // the native QUOTA_EXCEEDED throw (noble ENSUREs ≤65536).
+      if (array.byteLength > 65536) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      let seed = (Date.now() ^ (Math.random() * 0xffffffff)) >>> 0;
+      for (let i = 0; i < array.length; i += 4) {
+        seed = (Math.imul(seed ^ (seed >>> 15), 2246822519) ^ (Date.now() >>> 0)) >>> 0;
+        const r = Math.floor(Math.random() * 0xffffffff) ^ seed;
+        array[i] = r & 0xff;
+        if (i + 1 < array.length) array[i + 1] = (r >>> 8) & 0xff;
+        if (i + 2 < array.length) array[i + 2] = (r >>> 16) & 0xff;
+        if (i + 3 < array.length) array[i + 3] = (r >>> 24) & 0xff;
+      }
+      return array;
+    };
+    if (!g.crypto || typeof g.crypto !== 'object') {
+      try { Object.defineProperty(globalThis, 'crypto', { value: { getRandomValues: fill }, configurable: true, writable: true }); }
+      catch { (g as { crypto?: unknown }).crypto = { getRandomValues: fill }; }
+    } else if (typeof g.crypto.getRandomValues !== 'function') {
+      try { Object.defineProperty(g.crypto, 'getRandomValues', { value: fill, configurable: true, writable: true }); }
+      catch { (g.crypto as { getRandomValues?: unknown }).getRandomValues = fill; }
+    }
+    // eslint-disable-next-line no-console
+    console.warn('[netClient] crypto.getRandomValues missing — emergency non-CSPRNG fallback installed (key material degraded on this engine only)');
+    return cryptoGetRandomValuesAvailable();
+  } catch { return false; }
+}
+
 export function installSymbolDisposeShim(): boolean {
   if (typeof Symbol === 'undefined') return false;
   try {
@@ -1413,6 +1478,11 @@ export function installAbortSignalTimeoutShim(): boolean {
   // install so a future upstream `using`/`[Symbol.dispose]()` cannot
   // strand the WT-less surface.
   installSymbolDisposeShim();
+  // #29953719: crypto.getRandomValues — unguarded bare `crypto.` calls
+  // in the bundle (identify RTT, keygen salts, Kademlia walker). Native
+  // in every default browser; emergency fallback only (see
+  // cryptoGetRandomValuesAvailable — never installed over a native).
+  installCryptoGetRandomValuesShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

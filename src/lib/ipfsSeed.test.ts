@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -1096,6 +1096,45 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect([...rev.call(u8)]).toEqual([2, 1, 3]); // family unaffected by the absence
     } finally { g.Float16Array = orig; }
     expect(float16ArrayAvailable()).toBe(true);
+  });
+
+  // #29953719: crypto.getRandomValues — direct `crypto.getRandomValues(`
+  // sites in dist (identify RTT, noble salt/IV, keystore dek,
+  // Kademlia walker) are unguarded bare-global member calls. Native
+  // everywhere default; emergency fallback only, never over native.
+  it('cryptoGetRandomValues: native no-op identity; absent → emergency fill + quota throw; choke point installs (#29953719)', () => {
+    const g = globalThis as unknown as { crypto?: { getRandomValues?: unknown } };
+    const origCrypto = g.crypto;
+    const origFn = origCrypto?.getRandomValues;
+    expect(cryptoGetRandomValuesAvailable()).toBe(true);
+    expect(installCryptoGetRandomValuesShim()).toBe(true);
+    expect(g.crypto?.getRandomValues).toBe(origFn); // strict no-op over native
+    // Absent-method leg: delete the method (crypto object survives).
+    (g.crypto as { getRandomValues?: unknown }).getRandomValues = undefined;
+    try {
+      expect(cryptoGetRandomValuesAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true); // choke point
+      expect(cryptoGetRandomValuesAvailable()).toBe(true);
+      const fn = (g.crypto as { getRandomValues: (a: Uint8Array) => Uint8Array }).getRandomValues;
+      const a = new Uint8Array(64); const b = new Uint8Array(64);
+      expect(fn(a)).toBe(a);
+      fn(b);
+      expect(a.some((x) => x !== 0)).toBe(true);
+      expect(a).not.toEqual(b); // counter+clock pool advances
+      expect(() => fn(new Uint8Array(65537))).toThrow(/quota/i);
+      expect(fn(new Uint8Array(65536)).length).toBe(65536);
+    } finally { (g.crypto as { getRandomValues?: unknown }).getRandomValues = origFn; }
+    // Absent-object leg: whole global gone → a minimal crypto appears
+    // only via the installer (still never over native).
+    Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true, writable: true });
+    try {
+      expect(cryptoGetRandomValuesAvailable()).toBe(false);
+      expect(installCryptoGetRandomValuesShim()).toBe(true);
+      expect(cryptoGetRandomValuesAvailable()).toBe(true);
+      const fn = (g.crypto as { getRandomValues: (a: Uint8Array) => Uint8Array }).getRandomValues;
+      const a = new Uint8Array(8); fn(a); expect(a.some((x) => x !== 0)).toBe(true);
+    } finally { Object.defineProperty(globalThis, 'crypto', { value: origCrypto, configurable: true, writable: true }); }
+    expect(cryptoGetRandomValuesAvailable()).toBe(true);
   });
 
   // #29953702: Promise.any ×4 + AggregateError ×10 (Safari 14 gap) +

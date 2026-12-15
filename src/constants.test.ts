@@ -2362,7 +2362,7 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     expect(SUN_SHADOW_RADIUS).toBe(4); // #29953696 provenance: PCFSoft ignores radius; the PCF+26 cut streaked (measured) — throw lengthened via SUN_HEIGHT instead
     expect(SUN_LIGHT_INTENSITY).toBe(1.6); // softer studio sun (#29953680)
     expect(AMBIENT_LIGHT_INTENSITY).toBe(0.12); // #29953696: residual flat floor; hemisphere carries the fill
-    expect(SUN_SHADOW_MAP_SIZE).toBe(2048);
+    expect(SUN_SHADOW_MAP_SIZE).toBe(1024); // #29953719: quarters refresh texel writes; ~0.06u/texel still sub-pixel at the shipped overview
     expect(SUN_SHADOW_BIAS).toBe(-0.0004);
     expect(ENVIRONMENT_BLUR).toBe(0.04);
     expect(PHYSICS_GROUND_HALF_THICKNESS).toBe(0.1);
@@ -3033,7 +3033,7 @@ describe('on-demand shadow refresh (#29953683 Lane 1, TOP MISSION B tail)', () =
     expect(shadowRefreshDue({ ...aged, shellLive: true })).toBe(true);
   });
   it('moving casters refresh at most SHADOW_MIN_INTERVAL_SECONDS apart (30Hz cap, human 2026-12-14 BUG-QA131-1)', () => {
-    // Motion asks every frame while driving, but the 2048px sun-map
+    // Motion asks every frame while driving, but the sun-map
     // re-render must not run at 60Hz under a vsync-bound frame — that
     // is the desktop p95 spike QA measured (33.3ms). A motion ask
     // inside the interval is deferred, not dropped: expiry refreshes.

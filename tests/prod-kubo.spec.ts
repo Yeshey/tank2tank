@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { gap1VerdictPaired, hasDirectWebrtcTransport, nonFleetExternalRequests, prodMeshNames, prodRunName, realE2eErrors, rosterContainsNames } from '../src/lib/bitswapProbe';
+import { gap1VerdictPaired, hasDirectWebrtcTransport, nonFleetExternalRequests, p2pStatusRelayPeersAtLeastOne, prodMeshNames, prodRunName, realE2eErrors, rosterContainsNames } from '../src/lib/bitswapProbe';
 
 // BUG-QA686-2 (#29953714): parallel QA/builder slots announce into
 // the SHARED skyloft Kubo pubsub forwarder, so each slot's roster
@@ -73,14 +73,24 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
 
   // both reach online with the Kubo relay counted separately (relayPeers>=1).
   // NOTE format: state:totalPeers:transports:peerId:relayPeers:playerPeers —
-  // total>=1 while relayPeers shows ':1:' (5th field) once Kubo connects.
+  // relayPeers is the 5th field (index 4).
+  // BUG-QA85-1 (#29953756): was the EXACT string '1', which the
+  // #29953750 public fleet broke legitimately — a default join now
+  // also dials the 4 Amino bootstrappers, so the field reads 5 (QA
+  // @85b07ea snapshot `5 relay`, mesh succeeded, poll still timed
+  // out and masked every downstream assertion). The leg needs
+  // "at least one bootstrap/relay connection" (>=1), membership
+  // past the first is not this test's business — same fix class as
+  // BUG-QA686-2's roster-membership pin directly below. Pure +
+  // unit-pinned (`p2pStatusRelayPeersAtLeastOne`); the hermetic
+  // p2p.spec keeps its exact asserts (sole local relay).
   await expect.poll(async () => {
     const t = await pageA.getByTestId('p2p-status').innerText();
-    return /^online:/.test(t) && t.split(':')[4] === '1';
+    return /^online:/.test(t) && p2pStatusRelayPeersAtLeastOne(t);
   }, { timeout: 60_000, message: 'A never connected to Kubo relay' }).toBe(true);
   await expect.poll(async () => {
     const t = await pageB.getByTestId('p2p-status').innerText();
-    return /^online:/.test(t) && t.split(':')[4] === '1';
+    return /^online:/.test(t) && p2pStatusRelayPeersAtLeastOne(t);
   }, { timeout: 60_000, message: 'B never connected to Kubo relay' }).toBe(true);
   // THE regression assertion: peers actually discover each other via Kubo.
   // BUG-QA686-2: membership by namespaced callsign, NOT remote-count===1

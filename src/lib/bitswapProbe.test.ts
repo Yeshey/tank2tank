@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, gap1VerdictPaired, hasDirectWebrtcTransport, isFleetDnsaddrDohRequest, latestHopEvidence, nonFleetExternalRequests, normalizeKuboGateway, prodMeshNames, prodRunName, rosterContainsNames } from './bitswapProbe';
+import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, gap1VerdictPaired, hasDirectWebrtcTransport, isFleetDnsaddrDohRequest, latestHopEvidence, nonFleetExternalRequests, normalizeKuboGateway, p2pStatusRelayPeersAtLeastOne, prodMeshNames, prodRunName, rosterContainsNames } from './bitswapProbe';
 
 describe('bitswapAbortStalled (BUG-2 fail-fast classifier)', () => {
   it('fires only past the window with zero aborts', () => {
@@ -384,5 +384,61 @@ describe('BUG-QA94-1: isFleetDnsaddrDohRequest (narrow fleet-DoH allowlist)', ()
     expect(prod).toContain('nonFleetExternalRequests(');
     expect(prod).not.toContain("!u.includes('cloudflare-dns.com')");
     expect(prod).not.toContain("!u.includes('dns.google')");
+  });
+});
+
+// BUG-QA85-1 (#29953756, QA @85b07ea P1): the prod-Kubo mesh leg pinned
+// relayPeers === '1' exactly; the #29953750 public fleet makes a default
+// join dial skyloft + 4 Amino bootstrappers, so the field legitimately
+// reads 5 (QA snapshot `P2P ONLINE 1 player · 5 relay`, mesh succeeded,
+// poll still timed out and masked GAP-1 + the DoH/external gate).
+// AT-LEAST-ONE is the leg's real requirement.
+describe('BUG-QA85-1: p2pStatusRelayPeersAtLeastOne (relayPeers>=1, not ===1)', () => {
+  // state:peers:transports:peerId:relayPeers:playerPeers:topicPeers:seeded:served:fetched
+  const snap = (relay: string, state = 'online') =>
+    `${state}:6:webrtc-direct,webtransport:12D3KooWpeer:${relay}:1:3:1:42:3`;
+
+  it('admits the QA failure shape and every count >= 1 (fleet, not sole-Kubo)', () => {
+    expect(p2pStatusRelayPeersAtLeastOne(snap('5'))).toBe(true); // QA @85b07ea exact snapshot shape
+    expect(p2pStatusRelayPeersAtLeastOne(snap('1'))).toBe(true); // pre-fleet sole-bootstrap shape still passes
+    expect(p2pStatusRelayPeersAtLeastOne(snap('2'))).toBe(true);
+    expect(p2pStatusRelayPeersAtLeastOne(snap('17'))).toBe(true);
+  });
+
+  it('rejects zero / negative / non-integer field-4 (0 relay = leg not met)', () => {
+    expect(p2pStatusRelayPeersAtLeastOne(snap('0'))).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne(snap('-1'))).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne(snap('1x'))).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne(snap('1e3'))).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne(snap('0x10'))).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne(snap('team'))).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne(snap(''))).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne(snap(' 5'))).toBe(false);
+  });
+
+  it('reads only field 4 — a >=1 count elsewhere never passes', () => {
+    // peers=9, players=9, served=9 but relayPeers (field 4) = 0
+    expect(p2pStatusRelayPeersAtLeastOne('online:9:webrtc:peer:0:9:9:1:9:9')).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne('online:9:webrtc:peer:9:0:0:0:0:0')).toBe(true);
+  });
+
+  it('never throws / never passes on garbage or short input', () => {
+    expect(p2pStatusRelayPeersAtLeastOne(undefined)).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne(null)).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne('')).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne('not a status')).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne('online:6:webrtc')).toBe(false);
+    expect(p2pStatusRelayPeersAtLeastOne('online:6:webrtc:peer')).toBe(false);
+  });
+
+  it('source guard: prod-kubo consumes the predicate, exact-\'1\' pin cannot return', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const prod = readFileSync(resolve(process.cwd(), 'tests/prod-kubo.spec.ts'), 'utf8');
+    expect(prod).toContain('p2pStatusRelayPeersAtLeastOne(t)');
+    expect(prod).not.toContain("t.split(':')[4] === '1'");
+    // the hermetic p2p.spec keeps its own (sole local relay) exactness untouched
+    const p2p = readFileSync(resolve(process.cwd(), 'tests/p2p.spec.ts'), 'utf8');
+    expect(p2p).not.toContain('p2pStatusRelayPeersAtLeastOne');
   });
 });

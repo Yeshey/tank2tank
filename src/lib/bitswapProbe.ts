@@ -249,6 +249,36 @@ export function rosterContainsNames(scoreboardText: unknown, names: readonly str
   return wanted.filter((n) => scoreboardText.includes(n)).length;
 }
 
+/** BUG-QA85-1 (#29953756, QA @85b07ea P1): `relayPeers>=1` check on a
+ *  `p2p-status` snapshot
+ *  (`state:peers:transports:peerId:relayPeers:playerPeers:…`, the
+ *  hidden span in GameScene.tsx — field 4, 0-based `[4]`, is
+ *  relayPeers). The prod-Kubo mesh leg pinned the EXACT string
+ *  `'1'`, which only held while skyloft was the sole bootstrap: the
+ *  #29953750 public fleet made a default join dial the 4 Amino
+ *  bootstrappers too, so the field legitimately reads `5`
+ *  (QA snapshot: `P2P ONLINE 1 player · 5 relay` while both peers
+ *  rostered each other) and the poll burned its full 60 s after
+ *  the mesh had already succeeded — masking every downstream
+ *  assertion (GAP-1, the DoH/external gate, the zero-error gate)
+ *  behind a red leg. Membership past the first is not this test's
+ *  business: the leg NEEDS "at least one bootstrap/relay
+ *  connection", i.e. field-4 integer >= 1. Garbage / missing /
+ *  non-integer fields read 0 — never a throw, never a (>=1) pass;
+ *  a suffixed token (`1x`) is not an integer count and reads 0
+ *  (Number('1x') would be NaN anyway; explicit regex keeps `1e3`/
+ *  `0x10` from parsing as counts). The `online:` prefix is pinned
+ *  separately by the caller (unchanged) so a connecting snapshot
+ *  with a stale relay count can never satisfy the leg. Pure + unit-
+ *  pinned; `p2p.spec`'s hermetic local-relay leg keeps its exact
+ *  asserts (its relay is sole-bootstrap by construction). */
+export function p2pStatusRelayPeersAtLeastOne(statusText: string | null | undefined): boolean {
+  if (typeof statusText !== 'string') return false;
+  const field = statusText.split(':')[4];
+  if (field === undefined || !/^-?\d+$/.test(field)) return false;
+  return Number(field) >= 1;
+}
+
 export function hasDirectWebrtcTransport(transportsField: string | null | undefined): boolean {
   // BUG-39 (#29953694): a status read before first emit hands back
   // undefined; missing field = no direct transport proven, never a throw.

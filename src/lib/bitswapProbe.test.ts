@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, gap1VerdictPaired, hasDirectWebrtcTransport, isFleetDnsaddrDohRequest, latestHopEvidence, nonFleetExternalRequests, normalizeKuboGateway, p2pStatusRelayPeersAtLeastOne, prodMeshNames, prodRunName, rosterContainsNames } from './bitswapProbe';
+import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, gap1VerdictPaired, hasDirectWebrtcTransport, isDelegatedRoutingRequest, isFleetDnsaddrDohRequest, latestHopEvidence, nonFleetExternalRequests, normalizeKuboGateway, p2pStatusRelayPeersAtLeastOne, prodMeshNames, prodRunName, rosterContainsNames } from './bitswapProbe';
 
 describe('bitswapAbortStalled (BUG-2 fail-fast classifier)', () => {
   it('fires only past the window with zero aborts', () => {
@@ -384,6 +384,50 @@ describe('BUG-QA94-1: isFleetDnsaddrDohRequest (narrow fleet-DoH allowlist)', ()
     expect(prod).toContain('nonFleetExternalRequests(');
     expect(prod).not.toContain("!u.includes('cloudflare-dns.com')");
     expect(prod).not.toContain("!u.includes('dns.google')");
+  });
+});
+
+// DELEGATED-R1 (#29953757): #29953750 wired delegated routing as a
+// fallback Helia router, so default joins legitimately query it —
+// the zero-external gate must admit exactly that class, narrowly.
+describe('DELEGATED-R1: isDelegatedRoutingRequest (narrow delegated-routing allowlist)', () => {
+  const LIVE = 'bafybeia6pcbzkazo5hpactre75roqcgclxr7kneyl24h62b5acl2byvwna';
+  it('admits the shipped providers/<CID> query shape (live CID + public CID)', () => {
+    expect(isDelegatedRoutingRequest(`https://delegated-ipfs.dev/routing/v1/providers/${LIVE}`)).toBe(true);
+    expect(isDelegatedRoutingRequest('https://delegated-ipfs.dev/routing/v1/providers/bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi')).toBe(true);
+  });
+  it('admits a CIDv0-shaped provider segment', () => {
+    expect(isDelegatedRoutingRequest('https://delegated-ipfs.dev/routing/v1/providers/QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn')).toBe(true);
+  });
+  it('rejects every non-providers shape on the same host (no blanket host allow)', () => {
+    expect(isDelegatedRoutingRequest('https://delegated-ipfs.dev/')).toBe(false);
+    expect(isDelegatedRoutingRequest('https://delegated-ipfs.dev/routing/v1')).toBe(false);
+    expect(isDelegatedRoutingRequest('https://delegated-ipfs.dev/routing/v1/providers/')).toBe(false);
+    expect(isDelegatedRoutingRequest(`https://delegated-ipfs.dev/routing/v1/providers/${LIVE}/extra`)).toBe(false);
+    expect(isDelegatedRoutingRequest('https://delegated-ipfs.dev/routing/v1/peers/QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn')).toBe(false);
+    expect(isDelegatedRoutingRequest('https://delegated-ipfs.dev/routing/v1/providers/not-a-cid!!')).toBe(false);
+    expect(isDelegatedRoutingRequest('https://delegated-ipfs.dev/routing/v1/providers/')).toBe(false);
+  });
+  it('rejects downgrade + lookalike hosts', () => {
+    expect(isDelegatedRoutingRequest(`http://delegated-ipfs.dev/routing/v1/providers/${LIVE}`)).toBe(false);
+    expect(isDelegatedRoutingRequest(`https://delegated-ipfs.dev.evil.example/routing/v1/providers/${LIVE}`)).toBe(false);
+    expect(isDelegatedRoutingRequest(`https://evil-delegated-ipfs.dev/routing/v1/providers/${LIVE}`)).toBe(false);
+  });
+  it('never throws / never admits on garbage', () => {
+    for (const g of [undefined, null, '', 'not a url', 42]) expect(isDelegatedRoutingRequest(g)).toBe(false);
+  });
+  it('nonFleetExternalRequests strips delegated class too, abuse still fails', () => {
+    const delegated = [`https://delegated-ipfs.dev/routing/v1/providers/${LIVE}`];
+    expect(nonFleetExternalRequests(delegated)).toEqual([]);
+    expect(nonFleetExternalRequests([...delegated, 'https://delegated-ipfs.dev/other/pixel'])).toEqual(['https://delegated-ipfs.dev/other/pixel']);
+  });
+  it('source guard: gate consumes nonFleetExternalRequests and ipfsSeed wires the router', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const prod = readFileSync(resolve(process.cwd(), 'tests/prod-kubo.spec.ts'), 'utf8');
+    expect(prod).toContain('nonFleetExternalRequests(');
+    const seed = readFileSync(resolve(process.cwd(), 'src/lib/ipfsSeed.ts'), 'utf8');
+    expect(seed).toContain("delegatedRouters: ['https://delegated-ipfs.dev']");
   });
 });
 

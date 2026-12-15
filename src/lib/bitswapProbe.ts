@@ -154,13 +154,46 @@ export function isFleetDnsaddrDohRequest(url: unknown): boolean {
   return false;
 }
 
-/** The subset of observed external request URLs that is NOT the
- *  admitted fleet-dnsaddr DoH traffic (BUG-QA94-1) — what the
+/** DELEGATED-R1 (#29953757): the second admitted fleet class.
+ *  #29953750 wired `https://delegated-ipfs.dev` as a fallback Helia
+ *  router (`delegatedRouters` in ipfsSeed.ts, via upstream
+ *  `@helia/delegated-routing-v1-http-api-client`), so a DEFAULT-boot
+ *  join legitimately issues routing/v1 provider queries there —
+ *  the prod-kubo zero-external gate must admit exactly that class
+ *  or the mesh leg reds itself (BUG-QA85-1's masking class, now on
+ *  the external-requests axis). NARROW like the DoH allowlist: host
+ *  exactly `delegated-ipfs.dev`, https only, pathname exactly
+ *  `/routing/v1/providers/<CID>` (one non-empty segment, base32/
+ *  base58 CIDv0 `Qm…` or CIDv1 `bafy…`/`bafk…` shape — the segment
+ *  is a content address, never arbitrary path). Every other
+ *  delegated-ipfs.dev URL (root, other routing verbs, lookalike
+ *  hosts, http downgrade, extra path segments) still FAILS the
+ *  gate. Note: this ADMITS the category for the test gate — the
+ *  product wiring (deadline-gated fallback router, skyloft-first)
+ *  lives in ipfsSeed.ts and is pinned there. Pure; never throws,
+ *  never a false allow on garbage. */
+export function isDelegatedRoutingRequest(url: unknown): boolean {
+  if (typeof url !== 'string' || !url) return false;
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return false; }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.hostname.toLowerCase() !== 'delegated-ipfs.dev') return false;
+  const m = /^\/routing\/v1\/providers\/([A-Za-z0-9]+)$/.exec(parsed.pathname);
+  if (!m) return false;
+  const cid = m[1];
+  return /^Qm[1-9A-HJ-NP-Za-km-z]{44,}$/.test(cid) || /^baf[ky][a-z2-7]+$/.test(cid);
+}
+
+/** The subset of observed external request URLs that is NOT admitted
+ *  fleet traffic — deliberately-named public-fleet discovery only:
+ *  the dnsaddr DoH class (BUG-QA94-1) and the delegated-routing
+ *  provider-query class (DELEGATED-R1, #29953757). What the
  *  `prod-kubo.spec.ts` zero-external gate asserts empty. Skyloft
  *  URLs stay admitted by the caller (its existing filter); this
- *  helper only removes the fleet-DoH class. Pure + unit-pinned. */
+ *  helper only removes the two fleet classes above. Pure +
+ *  unit-pinned. */
 export function nonFleetExternalRequests(urls: readonly string[] | null | undefined): string[] {
-  return (urls ?? []).filter((u) => !isFleetDnsaddrDohRequest(u));
+  return (urls ?? []).filter((u) => !isFleetDnsaddrDohRequest(u) && !isDelegatedRoutingRequest(u));
 }
 
 /** GAP-1 / BUG-35 (#29953688): host-state-aware verdict for the

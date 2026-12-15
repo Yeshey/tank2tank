@@ -170,6 +170,12 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
   // (`nonFleetExternalRequests`, pure + unit-pinned in
   // bitswapProbe.ts) — every other external URL still fails the
   // gate. The skyloft filter below is pre-existing.
+  // DELEGATED-R1 (#29953757): same gate now also admits the second
+  // deliberate fleet class — `delegated-ipfs.dev/routing/v1/
+  // providers/<CID>` queries from the #29953750 fallback Helia
+  // router (`isDelegatedRoutingRequest`, pure + unit-pinned,
+  // consumed inside `nonFleetExternalRequests`). Skyloft-first is
+  // unchanged; any other delegated-ipfs.dev URL still fails.
   const external = nonFleetExternalRequests([...new Set(ext)]).filter((u) => !u.includes('skyloft.tailb6874b'));
   const real = realE2eErrors(errs, [/Failed to load resource.*404/i, /net::ERR_FAILED/i, /WebSocket/i]); // #29953685: named noise only, no /WebGL/ blanket
   expect(external, `external requests: ${external.join(', ')}`).toEqual([]);

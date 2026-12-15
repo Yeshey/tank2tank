@@ -576,6 +576,25 @@ describe('isDirectUpgradeAddr (BUG-12: destination-suffix filter)', () => {
     // Omitted caps read real globals (Node/vitest = WT-absent).
     expect(isDirectUpgradeAddr(wtCircuit, PEER)).toBe(false);
   });
+  // #29953678 (Safari residual): the underlay gate covered only
+  // `/p2p-circuit` addrs, so a NON-circuit WT-underlay `/webrtc` form
+  // (a WT peer's direct-addr advertisement) still became an upgrade
+  // target on WT-less browsers — the gater denied it downstream but
+  // the doomed dial churned the error pill every attempt. Same for
+  // webrtc-direct-underlay forms on RTC-less browsers.
+  it('Safari-class: non-circuit WT/RTCDIRECT-underlay webrtc forms rejected; bare/ws kept', () => {
+    const NO_WT = { webTransport: false, rtcPeerConnection: true };
+    const FULL = { webTransport: true, rtcPeerConnection: true };
+    const NO_RTC = { webTransport: true, rtcPeerConnection: false };
+    const wtDirect = `/ip6/2603:c027:8700:c37e::1/udp/4001/quic-v1/webtransport/certhash/uEiX/p2p/${RELAY_ID}/webrtc/p2p/${PEER}`;
+    const rtcDirect = `/ip6/2603:c027:8700:c37e::1/udp/4001/webrtc-direct/certhash/uEiX/p2p/${RELAY_ID}/webrtc/p2p/${PEER}`;
+    expect(isDirectUpgradeAddr(wtDirect, PEER, NO_WT)).toBe(false);
+    expect(isDirectUpgradeAddr(wtDirect, PEER, FULL)).toBe(false); // WT-underlay excluded unconditionally (#29953673)
+    expect(isDirectUpgradeAddr(rtcDirect, PEER, NO_RTC)).toBe(false);
+    expect(isDirectUpgradeAddr(rtcDirect, PEER, FULL)).toBe(false); // webrtc-direct-underlay excluded unconditionally
+    expect(isDirectUpgradeAddr(`/webrtc/p2p/${PEER}`, PEER, NO_WT)).toBe(true);
+    expect(isDirectUpgradeAddr(`/ip4/127.0.0.1/tcp/44101/ws/p2p/${RELAY_ID}/webrtc/p2p/${PEER}`, PEER, NO_WT)).toBe(true);
+  });
 });
 
 describe('isUnsupportedListenError (#29953669 start-failure fallback predicate)', () => {

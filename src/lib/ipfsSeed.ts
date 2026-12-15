@@ -2694,7 +2694,18 @@ export async function seedCurrentPage(
     // (already-connected peers also get it via per-connect
     // re-announce), and pinning is GC bookkeeping, so racing both
     // after the splice loses nothing.
-    if (walked.length > 0) await announceToBitswapPeers(h, walked);
+    // Lane-0 #29953759: the announce is notify-to-current-peers
+    // only and already re-fires on every peer:connect (netClient) —
+    // awaiting its full 15s race here only delays seedCurrentPage's
+    // return (seedWithRetries' next-attempt check + stats readers)
+    // behind a broker that may never settle. Fire it WITHOUT
+    // awaiting: serving needs blocks stored, not announced-to-
+    // current-peers (announce raced after the drop, before the pin,
+    // #29953755). The promise is rejection-safe by construction
+    // (announceToBitswapPeers catches internally + .catch here is
+    // belt-and-braces) so the detached leg can never surface an
+    // unhandled rejection.
+    if (walked.length > 0) void announceToBitswapPeers(h, walked).catch(() => undefined);
   } catch (e) {
     // Seeding is best-effort (dev origin/offline): log at info level so
     // the diagnostics stay visible WITHOUT tripping the zero-console-

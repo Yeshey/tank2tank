@@ -1,0 +1,237 @@
+// SPAWN-NEAR-CLOSEST-PEERS (human 2026-12-15 ~16:05 CET, Lane 0 #29953763):
+// a new player spawns near the existing player they have the LOWEST
+// measured RTT to (libp2p ping service, measured at join), at a legal
+// open spot on a deterministic ring around that anchor — never inside
+// a wall or another hull. Solo / unmeasurable fallback = the default
+// spawn (0,0). Every leg is pure + injected (probes, walls, anchor
+// poses in; pick out), so unit tests drive tie-breaks, direct-over-
+// relay preference, illegal-spot rejection and the fallback matrix
+// without a live mesh; the browser measurement lives in netClient.ts
+// (`measurePeerRtts`) against the upstream `@libp2p/ping` service.
+//
+// Ring determinism: the ring-angle offset is seeded from
+// (anchorPeerId, selfPeerId) so both peers compute the same candidate
+// ORDER for a given pairing — but only the joiner actually places
+// itself; the anchor never moves. Candidates are scanned in ring
+// order (radius bands outer→inner? no: fixed-offset candidates first,
+// then widening radii) and the first legal one wins, so the choice is
+// stable for identical inputs on every peer (no Math.random, no Date).
+
+import { getChunkWalls, getChunksAround, type WallBox } from './maze';
+import { canonicalPeerId } from './peerId';
+
+/** Default spawn (solo fallback) — mirrors SPAWN_POSITION in
+ *  src/constants.ts (Lane 1 owned; restated here so this module stays
+ *  dependency-light inside the Lane-0 lane, land-mined by the
+ *  spawnNearPeers test which pins the equality). */
+export const DEFAULT_SPAWN = { x: 0, z: 0 } as const;
+
+/** Ring radii probed around the anchor, nearest first. 8u is ~4 tank
+ *  lengths — close enough to play together immediately, far enough
+ *  that hulls (half-depth ~1u + collider pad) can never overlap. */
+export const SPAWN_RING_RADII = [8, 11, 14] as const;
+/** Angular candidates per radius (16 = a candidate every 22.5°). */
+export const SPAWN_RING_STEPS = 16;
+/** Centre-to-wall-face clearance: hull half-diagonal (~1.5u) + margin,
+ *  so a spawned tank's rotated hull can never clip a wall face. */
+export const SPAWN_RING_CLEARANCE = 2.6;
+/** Minimum centre distance to any other hull (anchor included). */
+export const SPAWN_MIN_PEER_DISTANCE = 5;
+
+export interface SpawnAnchorCandidate {
+  peerId: string;
+  /** Measured RTT in ms; null/undefined = unmeasured (never chosen
+   *  over a measured peer; used only when NOTHING was measured). */
+  rttMs?: number | null;
+  /** True when the best connection to this peer is a direct WebRTC
+   *  data channel (no relay leg) — preferred on ties AND as a class:
+   *  a direct peer at 2× the RTT still beats a relayed one, because
+   *  the relay leg adds jitter/loss the ping average hides. */
+  direct?: boolean;
+  /** Anchor pose (world x/z of the existing player). */
+  x?: number;
+  z?: number;
+}
+
+export interface SpawnAnchor {
+  peerId: string;
+  rttMs: number;
+  direct: boolean;
+  x: number;
+  z: number;
+}
+
+const finiteOr = (v: unknown, fallback: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+
+function hashSeed(text: string): number {
+  // FNV-1a over the canonical pair string — tiny, deterministic,
+  // dependency-free (same result on every peer/browser).
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967296;
+}
+
+/**
+ * Pick the anchor: the existing player with the lowest measured RTT.
+ * Class order (hard, before raw RTT): direct-WebRTC peers beat
+ * relayed peers; within a class, lowest finite RTT wins; exact RTT
+ * ties break deterministically on the canonical peer id (lexicographic
+ * — same winner on every peer). Peers without a finite RTT or without
+ * a finite pose are unmeasurable and never chosen; self, duplicates
+ * (same canonical id twice — best RTT kept) and garbage entries are
+ * skipped. Returns null when nobody is measurable (solo fallback).
+ * Pure + unit-tested.
+ */
+export function pickSpawnAnchor(
+  candidates: readonly SpawnAnchorCandidate[],
+  selfPeerId?: string | null,
+): SpawnAnchor | null {
+  const self = selfPeerId ? canonicalPeerId(selfPeerId) : '';
+  const bestById = new Map<string, SpawnAnchorCandidate>();
+  for (const c of candidates ?? []) {
+    if (!c || typeof c.peerId !== 'string' || !c.peerId) continue;
+    const id = canonicalPeerId(c.peerId);
+    if (!id || id === self) continue;
+    const rtt = typeof c.rttMs === 'number' && Number.isFinite(c.rttMs) && c.rttMs >= 0 ? c.rttMs : null;
+    const x = typeof c.x === 'number' && Number.isFinite(c.x) ? c.x : null;
+    const z = typeof c.z === 'number' && Number.isFinite(c.z) ? c.z : null;
+    if (rtt === null || x === null || z === null) continue;
+    const prior = bestById.get(id);
+    if (!prior || rtt < (prior.rttMs ?? Infinity)) bestById.set(id, { ...c, peerId: id, rttMs: rtt, x, z });
+  }
+  let best: SpawnAnchor | null = null;
+  for (const c of bestById.values()) {
+    const next: SpawnAnchor = {
+      peerId: c.peerId,
+      rttMs: c.rttMs ?? Infinity,
+      direct: c.direct === true,
+      x: c.x ?? 0,
+      z: c.z ?? 0,
+    };
+    if (!best) { best = next; continue; }
+    if (next.direct !== best.direct) { if (next.direct) best = next; continue; }
+    if (next.rttMs < best.rttMs) { best = next; continue; }
+    if (next.rttMs === best.rttMs && next.peerId < best.peerId) best = next;
+  }
+  return best;
+}
+
+/** Point-in-expanded-wall test (same slab convention as
+ *  `headingBlockedDistance` in constants.ts): true when (x,z) lies
+ *  inside any wall box grown by `clearance` on every side. */
+export function pointInsideWall(
+  x: number,
+  z: number,
+  walls: readonly WallBox[],
+  clearance: number = SPAWN_RING_CLEARANCE,
+): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(clearance) || clearance < 0) return true;
+  for (const w of walls) {
+    if (
+      x >= w.position[0] - w.size[0] / 2 - clearance &&
+      x <= w.position[0] + w.size[0] / 2 + clearance &&
+      z >= w.position[2] - w.size[2] / 2 - clearance &&
+      z <= w.position[2] + w.size[2] / 2 + clearance
+    ) return true;
+  }
+  return false;
+}
+
+export interface SpawnNearResult {
+  x: number;
+  z: number;
+  /** The anchor chosen (null on the solo/default fallback). */
+  anchorPeerId: string | null;
+  anchorRttMs: number | null;
+  /** Ring radius actually used; null on fallback. */
+  radius: number | null;
+  /** True when no legal ring spot existed and the default spawn won. */
+  fallback: boolean;
+}
+
+/**
+ * Deterministic ring candidates around the anchor, in scan order:
+ * radii nearest-first; within a radius, angles start at a seeded
+ * offset (hash of anchor+self ids, stable across peers) and step
+ * 2π/steps. Exported for tests/probes. Pure.
+ */
+export function spawnRingCandidates(
+  anchor: { x: number; z: number },
+  seedText: string,
+  radii: readonly number[] = SPAWN_RING_RADII,
+  steps: number = SPAWN_RING_STEPS,
+): { x: number; z: number; radius: number; angle: number }[] {
+  const out: { x: number; z: number; radius: number; angle: number }[] = [];
+  const offset = hashSeed(seedText) * Math.PI * 2;
+  const n = Math.max(1, Math.floor(steps));
+  for (const radius of radii) {
+    if (!Number.isFinite(radius) || radius <= 0) continue;
+    for (let k = 0; k < n; k++) {
+      const angle = offset + (k * 2 * Math.PI) / n;
+      out.push({ x: anchor.x + Math.cos(angle) * radius, z: anchor.z + Math.sin(angle) * radius, radius, angle });
+    }
+  }
+  return out;
+}
+
+const defaultWallsAround = (x: number, z: number): WallBox[] =>
+  getChunksAround(x, z, 1).flatMap(([cx, cz]) => getChunkWalls(cx, cz));
+
+/**
+ * Choose the spawn point near the closest peer. `walls` defaults to
+ * the real deterministic 3×3 chunks around the anchor; `others` are
+ * hull centres that must keep SPAWN_MIN_PEER_DISTANCE (the anchor is
+ * always included — a ring candidate can never sit on the anchor).
+ * Illegal candidates (inside/on a wall, too close to a hull,
+ * non-finite) are rejected in scan order; the first legal one wins.
+ * No anchor, or no legal ring spot at any radius ⇒ default spawn
+ * (0,0) with `fallback: true` (the anchor id/RTT are still reported
+ * when an anchor existed but every ring spot was illegal, so probes
+ * can distinguish "solo" from "nowhere legal near peer").
+ * Pure + unit-tested.
+ */
+export function spawnNearClosestPeer(opts: {
+  candidates: readonly SpawnAnchorCandidate[];
+  selfPeerId?: string | null;
+  others?: readonly { x: number; z: number }[];
+  walls?: readonly WallBox[];
+  clearance?: number;
+  minPeerDistance?: number;
+  radii?: readonly number[];
+  steps?: number;
+}): SpawnNearResult {
+  const anchor = pickSpawnAnchor(opts.candidates ?? [], opts.selfPeerId ?? null);
+  const fallbackTo = (a: SpawnAnchor | null): SpawnNearResult => ({
+    x: DEFAULT_SPAWN.x,
+    z: DEFAULT_SPAWN.z,
+    anchorPeerId: a?.peerId ?? null,
+    anchorRttMs: a?.rttMs ?? null,
+    radius: null,
+    fallback: true,
+  });
+  if (!anchor) return fallbackTo(null);
+  const clearance = finiteOr(opts.clearance, SPAWN_RING_CLEARANCE);
+  const minDist = finiteOr(opts.minPeerDistance, SPAWN_MIN_PEER_DISTANCE);
+  const hulls: { x: number; z: number }[] = [
+    { x: anchor.x, z: anchor.z },
+    ...(opts.others ?? []).filter((o) => o && Number.isFinite(o.x) && Number.isFinite(o.z)),
+  ];
+  const walls = opts.walls ?? defaultWallsAround(anchor.x, anchor.z);
+  const seedText = `${anchor.peerId}->${canonicalPeerId(opts.selfPeerId ?? '')}`;
+  for (const cand of spawnRingCandidates(anchor, seedText, opts.radii ?? SPAWN_RING_RADII, opts.steps ?? SPAWN_RING_STEPS)) {
+    if (pointInsideWall(cand.x, cand.z, walls, clearance)) continue;
+    let clear = true;
+    for (const h of hulls) {
+      const dx = cand.x - h.x;
+      const dz = cand.z - h.z;
+      if (dx * dx + dz * dz < minDist * minDist) { clear = false; break; }
+    }
+    if (!clear) continue;
+    return { x: cand.x, z: cand.z, anchorPeerId: anchor.peerId, anchorRttMs: anchor.rttMs, radius: cand.radius, fallback: false };
+  }
+  return fallbackTo(anchor);
+}

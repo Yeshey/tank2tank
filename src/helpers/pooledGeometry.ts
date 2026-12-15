@@ -88,8 +88,8 @@ export function pooledRingGeometry(innerRadius: number, outerRadius: number, seg
  *  Degenerate (zero-size) footprints fall back to a plain BoxGeometry —
  *  same sharp-fallback policy as wallCornerRadius. Pooled/process-lifetime
  *  like every entry here; never disposed. */
-export function pooledWallSlabGeometry(width: number, height: number, depth: number, radius: number, curveSegments = 6, bevelSize = 0): THREE.BufferGeometry {
-  return pooled(geometryCache, `ws:${width},${height},${depth},${radius},${curveSegments},${bevelSize}`, () => {
+export function pooledWallSlabGeometry(width: number, height: number, depth: number, radius: number, curveSegments = 6, bevelSize = 0, bevelSegments = 3): THREE.BufferGeometry {
+  return pooled(geometryCache, `ws:${width},${height},${depth},${radius},${curveSegments},${bevelSize},${bevelSegments}`, () => {
     const w = Number.isFinite(width) && width > 0 ? width : 0;
     const d = Number.isFinite(depth) && depth > 0 ? depth : 0;
     const h = Number.isFinite(height) && height > 0 ? height : 0;
@@ -118,7 +118,7 @@ export function pooledWallSlabGeometry(width: number, height: number, depth: num
     s.lineTo(-hw, -hd + r);
     s.absarc(-hw + r, -hd + r, r, Math.PI, Math.PI * 1.5, false);
     const geo = core > 0
-      ? new THREE.ExtrudeGeometry(s, { depth: h - 2 * core, bevelEnabled: true, bevelThickness: core, bevelSize: core, bevelSegments: 3, curveSegments })
+      ? new THREE.ExtrudeGeometry(s, { depth: h - 2 * core, bevelEnabled: true, bevelThickness: core, bevelSize: core, bevelSegments, curveSegments })
       : new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments });
     if (core > 0) geo.translate(0, 0, core); // bevel extends z to −core…depth+core → now 0…h
     geo.rotateX(-Math.PI / 2); // extrusion +Z → +Y; shape plane → XZ ground

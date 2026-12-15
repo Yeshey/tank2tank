@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { WallBox } from '../../lib/maze';
 import { pooledWallSlabGeometry, pooledStandardMaterial } from '../../helpers/pooledGeometry';
 import {
-  WALL_COLOR, WALL_METALNESS, WALL_ROUGHNESS, WALL_ENVMAP_INTENSITY, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE,
+  WALL_COLOR, WALL_METALNESS, WALL_ROUGHNESS, WALL_ENVMAP_INTENSITY, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS,
   wallCornerRadius, wallPresentationSize, wallGeometryBucketKey,
 } from '../../constants';
 
@@ -25,7 +25,7 @@ export function RoundedWall({ position, size }: RoundedWallProps) {
   const presentationSize = wallPresentationSize(size);
   const radius = wallCornerRadius(presentationSize);
   // Pooled, process-lifetime (#29953665) — never disposed.
-  const geometry = pooledWallSlabGeometry(presentationSize[0], presentationSize[1], presentationSize[2], radius, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE);
+  const geometry = pooledWallSlabGeometry(presentationSize[0], presentationSize[1], presentationSize[2], radius, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS);
   return (
     <mesh geometry={geometry} position={[position[0], 0, position[2]]} castShadow receiveShadow>
       <meshStandardMaterial color={WALL_COLOR} metalness={WALL_METALNESS} roughness={WALL_ROUGHNESS} envMapIntensity={WALL_ENVMAP_INTENSITY} />
@@ -70,7 +70,7 @@ export function WallInstances({ walls }: { walls: WallBox[] }) {
   // buffers the pool already held. InstancedMesh args recompute from the
   // pooled instances per render; counts still come from the effect below.
   const material = pooledStandardMaterial({ color: WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS, envMapIntensity: WALL_ENVMAP_INTENSITY });
-  const geometries = new Map(buckets.map((b) => [b.key, pooledWallSlabGeometry(b.size[0], b.size[1], b.size[2], b.radius, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE)]));
+  const geometries = new Map(buckets.map((b) => [b.key, pooledWallSlabGeometry(b.size[0], b.size[1], b.size[2], b.radius, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS)]));
   // Write instance matrices once buckets (or their counts) change.
   useEffect(() => {
     for (const b of buckets) {

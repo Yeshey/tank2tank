@@ -1912,7 +1912,7 @@ describe('rounded maze wall corners (flat slab ends vs arena-view.jpg, #29953711
     // the slim 0.72u face (0.36) so every end rendered as a half-
     // cylinder capsule — the fat-bar read. 0.18 = 25% of the 0.72u
     // presentation face, 13% of the 1.4u collider thickness.
-    expect(WALL_CORNER_RADIUS).toBe(0.18);
+    expect(WALL_CORNER_RADIUS).toBe(0.09); // #29953720 (was 0.18 #29953711; 15% of 0.60u face)
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.2);
     expect(WALL_CORNER_RADIUS / WALL_PRESENTATION_THICKNESS).toBeLessThanOrEqual(0.3); // never half-face (pill end)
     expect(WALL_CORNER_RADIUS / 1.4).toBeLessThan(0.2);
@@ -1920,10 +1920,11 @@ describe('rounded maze wall corners (flat slab ends vs arena-view.jpg, #29953711
     expect(wallCornerRadius([1.4, 2.2, 6])).toBe(WALL_CORNER_RADIUS);
   });
   it('clamps to half the smallest side so thin/short walls stay valid geometry', () => {
-    expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(0.18); // 0.18 cap binds before half-thickness (0.2)
-    expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(0.18); // cap binds before half-height (0.25)
-    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.18); // cap binds before half-thickness (0.4)
-    expect(wallCornerRadius([0.2, 2.2, 6])).toBeCloseTo(0.1); // half-thickness binds below the cap
+    expect(wallCornerRadius([0.4, 2.2, 6])).toBeCloseTo(0.09); // #29953720 cap binds before half-thickness (0.2)
+    expect(wallCornerRadius([6, 0.5, 1.4])).toBeCloseTo(0.09); // cap binds before half-height (0.25)
+    expect(wallCornerRadius([6, 2.2, 0.8])).toBeCloseTo(0.09); // cap binds before half-thickness (0.4)
+    expect(wallCornerRadius([0.15, 2.2, 6])).toBeCloseTo(0.075); // half-thickness binds below the cap (#29953720)
+    expect(wallCornerRadius([0.2, 2.2, 6])).toBeCloseTo(0.09); // cap binds below half-thickness 0.1 (#29953720)
   });
   it('degenerate dimensions render sharp (0) instead of propagating NaN', () => {
     expect(wallCornerRadius([0, 2.2, 1.4])).toBe(0);
@@ -2651,10 +2652,10 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.8);
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(1.4 / 2);
     // visual-slim split (#29953679 Lane 1): rendered thin axis is the slim
-    // presentation thickness (0.72u, #29953691); corner radius is the small
-    // 0.18 cap (#29953711 flat slab ends) — never half the face
+    // presentation thickness (0.60u, #29953720); corner radius is the small
+    // 0.09 cap (#29953720 near-square slab ends) — never half the face
     expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS]);
-    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(WALL_CORNER_RADIUS); // 0.18 flat-end cap (#29953711)
+    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(WALL_CORNER_RADIUS); // 0.09 flat-end cap (#29953720)
   });
   it('chunky saturated toy tank: wider/shorter hull, short thick barrel, dome turret', () => {
     expect(TANK_HULL_COLOR).toBe('#0a4f96'); // #29953713 census green-step toward ref (64,134,200)
@@ -3110,20 +3111,20 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
 });
 
 describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright slabs, presentation only)', () => {
-  it('canonical walls slim the thin axis to 0.72u in BOTH orientations; long axis + centreline length preserved; height unchanged', () => {
-    expect(WALL_PRESENTATION_THICKNESS).toBe(0.72); // #29953691 (was 0.9 fat bar at 45°)
-    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.72]); // horiz run
-    expect(wallPresentationSize([1.4, 2.2, 6])).toEqual([0.72, WALL_PRESENTATION_HEIGHT, 6]); // vert run
+  it('canonical walls slim the thin axis to 0.60u in BOTH orientations; long axis + centreline length preserved; height unchanged', () => {
+    expect(WALL_PRESENTATION_THICKNESS).toBe(0.6); // #29953720 (was 0.72 #29953691, 0.9 before that)
+    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.6]); // horiz run
+    expect(wallPresentationSize([1.4, 2.2, 6])).toEqual([0.6, WALL_PRESENTATION_HEIGHT, 6]); // vert run
     // slim share of the 1.4u collider footprint: ~51%, inside the collider on both sides (0.34u inset/side) so nothing pokes through the visible face
-    expect(WALL_PRESENTATION_THICKNESS / 1.4).toBeCloseTo(0.72 / 1.4);
+    expect(WALL_PRESENTATION_THICKNESS / 1.4).toBeCloseTo(0.6 / 1.4);
     expect(WALL_PRESENTATION_THICKNESS).toBeLessThan(1.4);
-    expect((1.4 - WALL_PRESENTATION_THICKNESS) / 2).toBeCloseTo(0.34); // #29953691
+    expect((1.4 - WALL_PRESENTATION_THICKNESS) / 2).toBeCloseTo(0.4); // #29953720
     // small flat-end radius (#29953711): 0.18 cap, straight end faces survive
-    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(0.18);
-    expect(wallCornerRadius(wallPresentationSize([1.4, 2.2, 6]))).toBeCloseTo(0.18);
+    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(0.09);
+    expect(wallCornerRadius(wallPresentationSize([1.4, 2.2, 6]))).toBeCloseTo(0.09);
   });
   it('never fattens a thinner wall and never propagates NaN: degenerate axes fall back to the presentation thickness', () => {
-    expect(wallPresentationSize([6, 2.2, 0.6])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.6]); // thinner stays thinner
+    expect(wallPresentationSize([6, 2.2, 0.5])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.5]); // thinner stays thinner (#29953720 re-derived)
     expect(wallPresentationSize([0.5, 2.2, 6])).toEqual([0.5, WALL_PRESENTATION_HEIGHT, 6]);
     expect(wallPresentationSize([0, 2.2, 1.4])).toEqual([WALL_PRESENTATION_THICKNESS, WALL_PRESENTATION_HEIGHT, 1.4]); // 0 thin axis -> presentation, long axis untouched... sx is thin here so it slims to 0.9 either way
     expect(wallPresentationSize([Number.NaN, 2.2, 6])).toEqual([WALL_PRESENTATION_THICKNESS, WALL_PRESENTATION_HEIGHT, 6]);
@@ -3134,8 +3135,8 @@ describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright sla
     const horiz = wallGeometryBucketKey([6, 2.2, 1.4]);
     const vert = wallGeometryBucketKey([1.4, 2.2, 6]);
     expect(horiz).not.toBe(vert); // orientation in the key
-    expect(horiz).toContain('6x1.65x0.72r0.18'); // long run + presentation height + slim thickness + flat-end radius
-    expect(vert).toContain('0.72x1.65x6');
+    expect(horiz).toContain('6x1.65x0.6r0.09'); // long run + presentation height + slim thickness + flat-end radius
+    expect(vert).toContain('0.6x1.65x6');
     expect(wallGeometryBucketKey([6, 2.2, 1.41])).toBe(horiz); // generator thickness never leaks into the rendered bucket
   });
   it('colliders + radar keep the full generator box: MazeField collides on w.size, MiniMap draws w.size — slimming is presentation-only', () => {
@@ -3246,7 +3247,7 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     // the bevel (shape inset by WALL_BEVEL_SIZE compensates three.js's
     // contour expansion) — shells stop at the visible face. The flat top
     // face sits inset by the bevel; verts at max y span exactly that inset.
-    const slab = pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE);
+    const slab = pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS);
     slab.computeBoundingBox();
     const bb = slab.boundingBox!;
     expect(bb.min.y).toBeCloseTo(0, 5);
@@ -3264,7 +3265,8 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(topMaxX - topMinX).toBeCloseTo(6 - 2 * WALL_BEVEL_SIZE, 3); // flat top inset by the bevel rim
     expect(topMaxZ - topMinZ).toBeCloseTo(1.4 - 2 * WALL_BEVEL_SIZE, 3);
     // no-bevel call stays available (sharp slab) and distinct; pooled identity per key
-    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE)).toBe(slab);
+    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS)).toBe(slab);
+    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, 3)).not.toBe(slab); // bevelSegments in pool key (#29953720)
     expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS)).not.toBe(slab);
     expect(pooledWallSlabGeometry(0, WALL_PRESENTATION_HEIGHT, 1.4, 0, WALL_CAP_CURVE_SEGMENTS)).not.toBe(slab);
     // height = ~1.5x the real tank silhouette (brief: upright slabs 1.2-1.6x)
@@ -3272,8 +3274,8 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.6);
     expect(WALL_CAP_CURVE_SEGMENTS).toBe(6);
-    expect(WALL_BEVEL_SIZE).toBe(0.12);
-    expect(WALL_BEVEL_SEGMENTS).toBe(3);
+    expect(WALL_BEVEL_SIZE).toBe(0.06); // #29953720 (was 0.12 rolled rim)
+    expect(WALL_BEVEL_SEGMENTS).toBe(1); // #29953720 single-segment chamfer, threaded through pool (was dead pin)
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.7);
     expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS]);
     // wiring: flat-top slab geometry serves both the single wall and the
@@ -3281,7 +3283,8 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
     expect(rw).toContain('pooledWallSlabGeometry');
     expect(rw).toContain('WALL_CAP_CURVE_SEGMENTS');
-    expect(rw).toContain('WALL_BEVEL_SIZE'); // bullnose bevel wired into both slab consumers
+    expect(rw).toContain('WALL_BEVEL_SIZE'); // bevel wired into both slab consumers
+    expect(rw).toContain('WALL_BEVEL_SEGMENTS'); // #29953720 threaded, not hardcoded in pool
     expect(rw).not.toContain('pooledRoundedBoxGeometry');
     expect(rw).not.toContain('WALL_SMOOTHNESS');
     expect(rw).toContain("__tank2tankWallInstances");

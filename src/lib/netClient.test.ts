@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -1227,12 +1227,35 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     const stopAt = src.indexOf('async stop()');
     expect(stopAt).toBeGreaterThan(-1);
     const body = src.slice(stopAt);
-    expect(body).toContain('await Promise.resolve(node.stop()).catch(() => undefined);');
+    // #29953728: the node stop is now bounded by withNodeStopDeadline
+    // (a hung libp2p stop stranded teardown/remount exactly like the
+    // Helia leg #29953727 bounded) — pin the bounded call.
+    expect(body).toContain('await withNodeStopDeadline(() => Promise.resolve(node!.stop()));');
     // Anchor on the EXECUTABLE statements (the comment above them
     // also mentions both — first-mention games would be brittle).
-    expect(body.indexOf('await ipfsHandleRef.current.stop()')).toBeLessThan(body.indexOf('await Promise.resolve(node.stop())'));
+    expect(body.indexOf('await ipfsHandleRef.current.stop()')).toBeLessThan(body.indexOf('await withNodeStopDeadline'));
     expect(body).toContain('} finally {');
     expect(body).not.toContain('} else {\n          await Promise.resolve(node.stop()).catch(() => undefined);');
+    expect(body).not.toContain('await Promise.resolve(node.stop()).catch(() => undefined);');
+  });
+
+  // #29953728: the node-stop race itself — fast settle passes through,
+  // rejections/sync-throws resolve (legacy swallow semantics), and a
+  // never-settling stop resolves at the deadline so teardown proceeds.
+  it('withNodeStopDeadline: resolves on fast settle, swallows reject/throw, bounds a hung stop (#29953728)', async () => {
+    const calls: string[] = [];
+    await expect(withNodeStopDeadline(async () => { calls.push('ok'); }, 1000)).resolves.toBeUndefined();
+    await expect(withNodeStopDeadline(async () => { throw new Error('wedged listener'); }, 1000)).resolves.toBeUndefined();
+    await expect(withNodeStopDeadline(() => { throw new Error('sync boom'); }, 1000)).resolves.toBeUndefined();
+    expect(calls).toEqual(['ok']);
+    const hung = () => new Promise<void>(() => undefined);
+    const t0 = Date.now();
+    await expect(withNodeStopDeadline(hung, 40)).resolves.toBeUndefined();
+    expect(Date.now() - t0).toBeLessThan(2000); // bounded, not stranded
+    expect(NODE_STOP_DEADLINE_MS).toBe(10_000);
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('libp2p node stop timed out after');
+    expect(src).toContain('await withNodeStopDeadline(() => Promise.resolve(node!.stop()));');
   });
 });
 

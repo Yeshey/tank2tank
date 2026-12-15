@@ -674,6 +674,9 @@ test('mobile 390x844 stick-right drives right-screen from shipped spawn (calibra
   const before0 = await poseOf();
   await expectShippedSpawnYaw(before0.p!, 'stick-right');
   await calibrateTurnToPlusZ(page);
+  // Re-snapshot after a settle beat: calibrate keyup drift must not be charged to the push.
+  await page.waitForTimeout(400);
+  await calibrateTurnToPlusZ(page).catch(() => undefined);
   const before = await poseOf();
   await touch([{ id: 70, x: dcx, y: dcy }], 'touchStart');
   await touch([{ id: 70, x: dcx + 48, y: dcy }], 'touchMove');
@@ -741,6 +744,10 @@ for (const dir of [
     const before0 = await poseOf();
     await expectShippedSpawnYaw(before0.p!, 'direction');
     await calibrateTurnToPlusZ(page);
+    // Re-snapshot after a settle beat: calibrate's keyup can leave residual
+    // yaw drift / physics frames that must not be charged to the push.
+    await page.waitForTimeout(400);
+    await calibrateTurnToPlusZ(page).catch(() => undefined);
     const before = await poseOf();
     await touch([{ id: 80, x: dcx, y: dcy }], 'touchStart');
     await touch([{ id: 80, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchMove');
@@ -806,6 +813,9 @@ test('mobile 390x844 stick-up-right drives up-right-screen from shipped spawn (c
   const before0 = await poseOf();
   await expectShippedSpawnYaw(before0!, 'stick-diagonal');
   await calibrateTurnToPlusZ(page);
+  // Re-snapshot after a settle beat: calibrate keyup drift must not be charged to the push.
+  await page.waitForTimeout(400);
+  await calibrateTurnToPlusZ(page).catch(() => undefined);
   const before = await poseOf();
   // 48px diagonal push (34,34) — same throw length as the cardinals.
   await touch([{ id: 90, x: dcx, y: dcy }], 'touchStart');
@@ -859,6 +869,9 @@ test('mobile 390x844 stick-down-left drives down-left-screen from shipped spawn 
   const before0 = await poseOf();
   await expectShippedSpawnYaw(before0!, 'stick-diagonal');
   await calibrateTurnToPlusZ(page);
+  // Re-snapshot after a settle beat: calibrate keyup drift must not be charged to the push.
+  await page.waitForTimeout(400);
+  await calibrateTurnToPlusZ(page).catch(() => undefined);
   const before = await poseOf();
   // 48px diagonal push (-34,+34) — same throw length as the cardinals.
   await touch([{ id: 91, x: dcx, y: dcy }], 'touchStart');
@@ -918,6 +931,10 @@ for (const dir of [
     const before0 = await poseOf();
     await expectShippedSpawnYaw(before0!, 'direction-diagonal');
     await calibrateTurnToPlusZ(page);
+    // Re-snapshot after a settle beat: calibrate's keyup can leave residual
+    // yaw drift / physics frames that must not be charged to the push.
+    await page.waitForTimeout(400);
+    await calibrateTurnToPlusZ(page).catch(() => undefined);
     const before = await poseOf();
     await touch([{ id: 92, x: dcx, y: dcy }], 'touchStart');
     await touch([{ id: 92, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchMove');
@@ -1168,6 +1185,10 @@ for (const dir of [
     const before0 = await poseOf();
     await expectShippedSpawnYaw(before0.p!, 'direction');
     await calibrateTurnToPlusZ(page);
+    // Re-snapshot after a settle beat: calibrate's keyup can leave residual
+    // yaw drift / physics frames that must not be charged to the push.
+    await page.waitForTimeout(400);
+    await calibrateTurnToPlusZ(page).catch(() => undefined);
     const before = await poseOf();
     await touch([{ id: 71, x: dcx, y: dcy }], 'touchStart');
     await touch([{ id: 71, x: dcx + dir.dx, y: dcy + dir.dy }], 'touchMove');
@@ -1443,6 +1464,10 @@ test.describe('mobile 844x390 mid-screen floating sticks', () => {
     const before0 = await poseOf();
     await expectShippedSpawnYaw(before0.p!, 'direction');
     await calibrateTurnToPlusZ(page);
+    // Re-snapshot after a settle beat: calibrate's keyup can leave residual
+    // yaw drift / physics frames that must not be charged to the push.
+    await page.waitForTimeout(400);
+    await calibrateTurnToPlusZ(page).catch(() => undefined);
     const before = await poseOf();
     // Mid-arena LEFT-half thumb (90,120): inside the old dead zone
     // (148px band top was y~242). Deflect straight up (-38px travel).

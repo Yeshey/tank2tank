@@ -4453,6 +4453,10 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(rttAwaitAt).toBeGreaterThan(-1);
     expect(freshSnapAt).toBeGreaterThan(rttAwaitAt);
     expect(placeAt).toBeGreaterThan(freshSnapAt);
+    // Residual BUG-QA-799-4 (@6498862, dist>14 batch): the ring centre
+    // must be the NEWEST received snapshot (rt.buffer.latest), not the
+    // sampled render pose (120ms-delayed + up-to-1s extrapolation).
+    expect(gs).toContain('const anchorPose = rt.buffer.latest ?? pose;');
     expect(gs).toContain('spawnNearResultRef.current = res');
     expect(gs).toContain('data-testid="spawn-near-value"');
     expect(gs).toContain('__tank2tankSpawnNear');

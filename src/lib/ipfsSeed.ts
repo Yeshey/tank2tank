@@ -1035,6 +1035,32 @@ export function installUint8ArrayBase64HexShim(): boolean {
   }
 }
 
+/** ES2025 `Float16Array` presence predicate (#29953709, deliberate
+ *  NO-FAKE classification — same precedent as the lookbehind
+ *  regexes in #29953704). Fresh built-bundle audit: ZERO
+ *  `Float16Array` constructions; the single token is our own
+ *  `typeof`-guarded name string in `typedArrayProtos()` (collects
+ *  prototypes that are present), and three.js's
+ *  `Float16BufferAttribute` is its own class over `Uint16Array`
+ *  (`h instanceof Float32Array` / `Uint16Array` dispatch, never
+ *  the global). A JS fake cannot be faithful — verified this run:
+ *  a `Uint16Array` subclass can hold the bits and matches length/
+ *  byteLength/BYTES_PER_ELEMENT, but indexed reads (`a[0]`) are
+ *  own data properties of the TypedArray exotic object and CANNOT
+ *  be intercepted (`Cannot redefine property: 0`), so `a[0]`
+ *  would return raw bits (0x3c00) instead of the half value (1.0)
+ *  — a silently-wrong fake is worse than an honest absence, and a
+ *  Proxy breaks `ArrayBuffer.isView`/species. Chrome 135+ /
+ *  Safari 26+ ship it natively; every older engine (incl. the
+ *  whole WT-less surface) simply does not have it, exactly like
+ *  `WebTransport` — feature-detect and degrade. No installer by
+ *  design: the choke point installs nothing for this family, and
+ *  the Safari<16-surface E2E deletes the global to pin that boot
+ *  + online-via-WSS holds without it. */
+export function float16ArrayAvailable(): boolean {
+  return typeof (globalThis as { Float16Array?: unknown }).Float16Array === 'function';
+}
+
 export function installArrayAtShim(): boolean {
   if (typeof Array === 'undefined') return false;
   if (arrayAtAvailable()) return true;
@@ -1121,6 +1147,9 @@ export function installAbortSignalTimeoutShim(): boolean {
   // leg is Rv-gated today, this covers an upstream minor dropping
   // the gate (same choke point, Uint8Array-only scope).
   installUint8ArrayBase64HexShim();
+  // #29953709: Float16Array deliberately NOT installed (see
+  // float16ArrayAvailable — no faithful JS fake exists; bundle
+  // constructs it zero times). Predicate-only classification.
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

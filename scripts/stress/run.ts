@@ -72,6 +72,33 @@ export const MAX_PEERS_PER_WORKER = 100;
 export const peersPerWorker = (target: number, workers: number): number =>
   Math.max(1, Math.ceil((Number.isFinite(target) && target > 0 ? target : 1) / (Number.isFinite(workers) && workers > 0 ? workers : 1)));
 
+/**
+ * Lane-0 #29953778 (S2 gate attempt #3, iteration #29953778): the serial-
+ * start window the pubsub/spatial generator needs before its mesh can be
+ * judged. Workers start peers SERIALLY (600ms settle each, noise-EOF fix
+ * #29953770) — at 30 peers/worker the LAST peer joins at ~18s, so a flat
+ * 15s hold (the #29953777 shape) expired BEFORE late peers even existed:
+ * early peers stopped publishing before late peers joined, and late peers
+ * held only long enough for ~1 discovery tick. The measured 268/300
+ * isolated was that window artefact (named in s2-spatial-gate-29953777),
+ * not a relay partition — but the run still correctly FAILED, because a
+ * gate you cannot judge is a gate you have not passed.
+ *
+ * Fix: the hold must OUTLIVE the serial-start window + mesh-convergence
+ * slack. `requiredHoldMs(perWorker)` = perWorker*600ms (serial settles) +
+ * 30s (discovery+gossipsub convergence at the product 2s rebroadcast).
+ * At the preflight cap (100/worker) that is 90s — comfortably inside the
+ * 8-min hard ceiling for a 1000-peer ramp, and the pubsub-60 regression
+ * shape (3 workers, 20/worker) gets 42s instead of the old flat 15s.
+ * Pure + exported for unit pins (run-guard.test.ts).
+ */
+export const SERIAL_START_SETTLE_MS = 600;
+export const MESH_CONVERGENCE_SLACK_MS = 30_000;
+export function requiredHoldMs(peersPerWorkerCount: number): number {
+  const n = Number.isFinite(peersPerWorkerCount) && peersPerWorkerCount > 0 ? peersPerWorkerCount : 1;
+  return Math.ceil(n) * SERIAL_START_SETTLE_MS + MESH_CONVERGENCE_SLACK_MS;
+}
+
 function arg(name: string, fallback: string): string {
   // Accept both `--name value` and `--name=value` (shell-quoted runs in the
   // remote runner easily lose the `=` form).
@@ -264,7 +291,17 @@ async function main() {
   const perWorkerMetrics: { cpuPercent: number; eventLoopLagP95Ms: number }[] = [];
   const reportedDone: boolean[] = [];
 
-  const holdMs = scenario === 'steady-churn' ? 60_000 : scenario === 'burst' ? 5_000 : 15_000;
+  // #29953778: pubsub/spatial hold must outlive the serial-start window
+  // (see requiredHoldMs). Reserve/burst keep their lean shapes; smoke
+  // keeps 15s (2 peers mesh in <2s — proven by the 2-peer probe).
+  const holdMs =
+    profile === 'pubsub' || profile === 'spatial'
+      ? Math.max(15_000, requiredHoldMs(perWorker))
+      : scenario === 'steady-churn'
+        ? 60_000
+        : scenario === 'burst'
+          ? 5_000
+          : 15_000;
   const churnEveryMs = scenario === 'steady-churn' ? 20_000 : 0;
   // Reserve profile stagger: 50ms produced a hard cliff at ~187 live
   // conns/process (ws-error on every later dial while the relay idled at
@@ -453,7 +490,26 @@ async function main() {
     perClientDownstreamKBs: profile === 'reserve' ? 0 : (s2MeasuredKBs ?? Math.round(((180 * 12) / 1024) * 10) / 10),
     failures,
     profile,
-    ...(profile !== 'reserve' ? { s2: { measuredDownstreamKBs: s2MeasuredKBs, isolatedPeers: s2Isolated, gate: s2Gate } } : {}),
+    ...(profile !== 'reserve'
+      ? {
+          s2: {
+            measuredDownstreamKBs: s2MeasuredKBs,
+            isolatedPeers: s2Isolated,
+            gate: s2Gate,
+            measuredContactPeers: peerStats.filter((p) => p.heardPeers > 0).length,
+            relayPeak: peak
+              ? {
+                  connections: peak.connections,
+                  reservations: peak.reservations,
+                  openFds: peak.openFds,
+                  fdPercent: fdLimit > 0 ? Math.round((peak.openFds / fdLimit) * 1000) / 10 : 0,
+                  cpuPercent: peak.cpuPercent,
+                  rssMiB: Math.round((peak.rssBytes / 1048576) * 10) / 10,
+                }
+              : undefined,
+          },
+        }
+      : {}),
   };
 
   const outDir = resolve(process.cwd(), 'docs/stress');

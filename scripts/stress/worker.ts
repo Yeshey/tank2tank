@@ -33,7 +33,7 @@ import { FaultTolerance } from '@libp2p/interface';
 // in netClient.GOSSIPSUB_OPTS) so the gate measures what players run.
 // The spatial helpers are pure (no browser deps) — importing them here
 // keeps generator sharding and product sharding bit-identical.
-import { GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, discoveryTopicsFor, DISCOVERY_TOPIC } from '../../src/lib/netClient';
+import { GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, GAME_TOPIC, spatialTopicFor, spatialTopicsFor, discoveryTopicsFor, DISCOVERY_TOPIC } from '../../src/lib/netClient';
 import { dialAddrsFromDiscovery, shouldDialDiscovered } from './discovery';
 
 interface WorkerCfg {
@@ -189,7 +189,15 @@ async function runPeer(index: number, rand: () => number) {
     // Join latency cost: mesh forms within ~1-2 intervals of the LAST
     // peer joining; serial starts (600ms apart) mean early peers hear
     // later joiners on their next tick — measured in the gate run.
-    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: discoveryTopicsFor('tank2tank/v1'), interval: profile === 'spatial' ? 10000 : 2000 } as Parameters<typeof pubsubPeerDiscovery>[0])] : [],
+    // #29953778 (gate attempt #3): spatial ALSO uses the product 2s
+    // rebroadcast. The #29953777 10s spatial interval was chosen to cut
+    // discovery flood CPU, but combined with the flat 15s hold it meant
+    // late joiners got ≤1 tick before expiry (s2-spatial300: 268/300
+    // isolated). With requiredHoldMs (run.ts) the mesh window is now
+    // long enough that 2s ticks converge in ~2 intervals; the flood
+    // cost is generator CPU, judged by the validity rule — if workers
+    // saturate the run reads INVALID, never a fake PASS.
+    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: discoveryTopicsFor(GAME_TOPIC), interval: 2000 } as Parameters<typeof pubsubPeerDiscovery>[0])] : [],
     services,
   });
   let firstPeerMs: number | null = null;
@@ -390,7 +398,7 @@ async function runPeer(index: number, rand: () => number) {
   };
   if (pubsub) {
     node.addEventListener('peer:discovery', onPeer);
-    pubsub.subscribe('tank2tank/v1');
+    pubsub.subscribe(GAME_TOPIC);
     pubsub.subscribe(DISCOVERY_TOPIC);
     if (profile === 'spatial') for (const t of spatialTopicsFor(pos.x, pos.z)) pubsub.subscribe(t);
     // S2 measurement: every received message counts distinct senders +
@@ -415,7 +423,7 @@ async function runPeer(index: number, rand: () => number) {
     // by pubsubPeerDiscovery) are NOT gameplay senders. Counting them
     // would fake a formed mesh with ~0 gameplay bytes. Spatial profile:
     // the peer's 3x3 shard topics ARE its gameplay topics.
-    const gameplayTopics = new Set(profile === 'spatial' ? spatialTopicsFor(pos.x, pos.z) : ['tank2tank/v1']);
+    const gameplayTopics = new Set(profile === 'spatial' ? spatialTopicsFor(pos.x, pos.z) : [GAME_TOPIC]);
     ps.addEventListener('message', (evt) => {
       const topic = evt.detail?.topic ?? '';
       if (!gameplayTopics.has(topic)) return;
@@ -455,7 +463,7 @@ async function runPeer(index: number, rand: () => number) {
     iv = setInterval(() => {
       const payload = new Uint8Array(180); // ~12Hz state-sized message
       payload[0] = index & 0xff;
-      const topic = profile === 'spatial' ? spatialTopicFor(pos.x, pos.z) : 'tank2tank/v1';
+      const topic = profile === 'spatial' ? spatialTopicFor(pos.x, pos.z) : GAME_TOPIC;
       void Promise.resolve(pubsub.publish(topic, payload)).catch(() => undefined);
     }, Math.round(1000 / cfg.publishHz));
   }

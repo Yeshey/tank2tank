@@ -2042,10 +2042,30 @@ export function createNetClient(
         } catch {
           /* already stopped */
         }
-        if (ipfsHandleRef.current) {
-          await ipfsHandleRef.current.stop().catch(() => undefined);
-          ipfsHandleRef.current = null;
-        } else {
+        // #29953684 (Safari-chain teardown audit): stop the SHARED
+        // libp2p node UNCONDITIONALLY, Helia handle or not. The old
+        // else-branch meant a mounted Helia replaced node.stop()
+        // entirely — but Helia never stops our BYO node: we pass
+        // `libp2pRouting(node)` (a bare router, NOT withLibp2pLight's
+        // mixin whose stop() calls `libp2p?.stop()` on ITS OWN
+        // internally-created node), so helia.stop() tears down only
+        // blockstore/datastore/routing/brokers (node_modules/helia
+        // helia.js stop() + @helia/libp2p light.js, verified
+        // #29953684) and the node — transports, listeners, peerstore
+        // timers, gossipsub — kept running after GameScene unmount:
+        // a ghost peer behind every React remount (dev StrictMode,
+        // route changes) advertising listens on browsers that just
+        // failed to start cleanly. Order: Helia first (Bitswap
+        // handlers deregister while transports are still up), then
+        // node.stop() in finally so a Helia teardown failure can
+        // never strand the node either. stop() is idempotent
+        // upstream (libp2p Node.stop() no-ops when not started).
+        try {
+          if (ipfsHandleRef.current) {
+            await ipfsHandleRef.current.stop().catch(() => undefined);
+            ipfsHandleRef.current = null;
+          }
+        } finally {
           await Promise.resolve(node.stop()).catch(() => undefined);
         }
         node = null;

@@ -1100,6 +1100,25 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     expect(gate).toBeGreaterThan(trigger);
     expect(claim).toBeGreaterThan(gate);
   });
+  // #29953684: teardown must stop the SHARED libp2p node even when
+  // Helia is mounted — Helia never stops a BYO node (we pass
+  // `libp2pRouting(node)`, not withLibp2pLight's mixin), so the old
+  // if/else left transports/listeners/gossipsub running after
+  // unmount: a ghost peer behind every remount. Pin: node.stop()
+  // is unconditional in stop(), in a finally after the Helia stop,
+  // and the old else-branch shape is gone.
+  it('source guard: stop() always stops the shared node (Helia stop cannot strand it) (#29953684)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    const stopAt = src.indexOf('async stop()');
+    expect(stopAt).toBeGreaterThan(-1);
+    const body = src.slice(stopAt);
+    expect(body).toContain('await Promise.resolve(node.stop()).catch(() => undefined);');
+    // Anchor on the EXECUTABLE statements (the comment above them
+    // also mentions both — first-mention games would be brittle).
+    expect(body.indexOf('await ipfsHandleRef.current.stop()')).toBeLessThan(body.indexOf('await Promise.resolve(node.stop())'));
+    expect(body).toContain('} finally {');
+    expect(body).not.toContain('} else {\n          await Promise.resolve(node.stop()).catch(() => undefined);');
+  });
 });
 
 // QA BUG-13: fetchDynamicBootstrap must probe ./bootstrap.json ONCE per

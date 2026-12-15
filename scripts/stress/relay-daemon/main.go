@@ -25,7 +25,6 @@ package main
 
 import (
 	"context"
-	"github.com/libp2p/go-libp2p/core/host"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -39,9 +38,13 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/p2p/host/resource-manager"
 	"github.com/libp2p/go-libp2p/p2p/net/connmgr"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
+	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
+	"github.com/libp2p/go-libp2p/p2p/transport/websocket"
 )
 
 func envInt(name string, fallback int) int {
@@ -123,20 +126,59 @@ func main() {
 	maxPerIP := envInt("STRESS_MAX_RES_PER_IP", math.MaxInt32)
 	maxPerASN := envInt("STRESS_MAX_RES_PER_ASN", math.MaxInt32)
 
+	// Tunables validated by the S1 gate (2026-12-15 #29953769): the first
+	// daemon shipped ConnMgr lowWater=200 + libp2p v0.52 ResourceMgr
+	// defaults (System.ConnsInbound 576, Transient.ConnsInbound 160) and
+	// every generator plateaued at exactly 187 conns regardless of shard
+	// count/stagger — new inbound conns trimmed past lowWater (grace only
+	// protects established conns). These are env-tunable so the prod diff
+	// carries the same knobs; defaults below are sized for the 2000 gate.
+	connLow := envInt("STRESS_CONN_LOW", 2000)
+	connHigh := envInt("STRESS_CONN_HIGH", 4500)
 	cmgr, err := connmgr.NewConnManager(
-		200,  // lowWater: trim below this many conns
-		4000, // highWater: trim above this many conns
+		connLow,  // lowWater: trim below this many conns
+		connHigh, // highWater: trim above this many conns
 		connmgr.WithGracePeriod(time.Minute),
 	)
 	if err != nil {
 		log.Fatalf("connmgr: %v", err)
 	}
 
+	// ResourceMgr: v0.52 defaults cap System.ConnsInbound at 576 (and the
+	// Transient scope at 160) — both below the 2000-reservation S1 gate.
+	// Explicit limits sized for the gate; the FD cap stays under the
+	// daemon's LimitNOFILE (runbooks raise it to 65535).
+	systemLimits := rcmgr.ResourceLimits{
+		ConnsInbound: 8192,
+		Conns:        16384,
+		FD:           32768,
+		Memory:       4 * 1024 * 1024 * 1024,
+	}
+	transientLimits := rcmgr.ResourceLimits{
+		ConnsInbound: 4096,
+		Conns:        8192,
+		FD:           16384,
+		Memory:       2 * 1024 * 1024 * 1024,
+	}
+	limits := rcmgr.PartialLimitConfig{
+		System:               systemLimits,
+		Transient:            transientLimits,
+		AllowlistedSystem:    systemLimits,
+		AllowlistedTransient: transientLimits,
+	}.Build(rcmgr.DefaultLimits.AutoScale())
+	rcmgrInst, err := rcmgr.NewResourceManager(rcmgr.NewFixedLimiter(limits))
+	if err != nil {
+		log.Fatalf("resource manager: %v", err)
+	}
+
 	h, err := libp2p.New(
+		libp2p.ResourceManager(rcmgrInst),
 		libp2p.ListenAddrStrings(listen),
-		// DefaultTransports is a ChainOptions *value* in v0.52 (not a func) —
-		// includes WS; the listen addr below restricts us to WS loopback.
-		libp2p.DefaultTransports,
+		// Explicit WS+TCP transports (v0.52 DefaultTransports pulls QUIC/
+		// WebTransport/WebRTC which need extra listeners + certhash handling
+		// the S1 gate does not measure; the harness dials WS).
+		libp2p.Transport(tcp.NewTCPTransport),
+		libp2p.Transport(websocket.New),
 		libp2p.ConnectionManager(cmgr),
 		libp2p.EnableRelayService(
 			relay.WithResources(relay.Resources{
@@ -226,3 +268,4 @@ func countReservationsInline(h host.Host) int {
 	}
 	return count
 }
+

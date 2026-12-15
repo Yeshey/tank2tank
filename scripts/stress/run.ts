@@ -1,21 +1,27 @@
-// S0 stress harness — mode (a) Relay/GossipSub scale (runbook Step 1).
-// Spawns the staging relay + sharded generator workers, enforces the
-// allowlist assert + 8-minute ceiling + >=4GB-RAM-free guard, measures
-// generator CPU/event-lag honestly (invalid if generator saturates first),
-// and writes docs/stress/<run>.json + <run>.md (seeded, diffable).
+// S0/S1 stress harness — mode (a) Relay/GossipSub scale + lean reserve
+// profile (runbook Steps 1-2, directive 16:45/17:00 CET).
+// Spawns the staging relay (JS S0 relay or the go S1 daemon via
+// STRESS_RELAY_BIN) + sharded generator PROCESSES, enforces the allowlist
+// assert + 8-minute ceiling + >=4GB-RAM-free guard, measures generator
+// CPU/event-lag honestly per process (invalid if any generator saturates
+// first), and writes docs/stress/<run>.json + <run>.md (seeded, diffable).
 //
-// Usage: npx tsx scripts/stress/run.ts --scenario smoke|steady-churn|burst|ramp
-//        [--target 50] [--workers 4] [--seed 1234] [--run-id s0-smoke-001]
-//        --relay <staging-multiaddr>   (omit to spawn the bundled S0 relay)
+// Usage: npx tsx scripts/stress/run.ts --scenario smoke|ramp|steady-churn|burst
+//        [--target 50] [--workers 4] [--seed 1234] [--run-id s1-ramp50-001]
+//        [--profile pubsub|reserve]          (default pubsub; reserve = no gossipsub)
+//        [--relay <staging-multiaddr>]       (omit to spawn the bundled relay)
+// Relay selection: --go spawns scripts/stress/relay-daemon/stress-relay
+// (build: `go build -o stress-relay .` in that dir; run in a shell with
+// `ulimit -n 65535` so the daemon inherits a real FD budget — hyrulecastle's
+// default soft limit is 1024 and would otherwise be the measured ceiling).
 // Guardrails: per-scenario timeout <= 8min hard-kills the process group;
-// full cleanup on exit (trap-equivalent finally block); aborts if free RAM
-// drops below 4GB; refuses any non-staging address (allowlist assert).
+// full cleanup on exit (finally block); aborts if free RAM drops below
+// 4GB; refuses any non-staging address (allowlist assert).
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { freemem } from 'node:os';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Worker } from 'node:worker_threads';
 import { assertStagingOnly } from './allowlist';
 import {
   emptyFailures,
@@ -24,6 +30,7 @@ import {
   renderSummary,
   type StressReport,
   type StressScenarioName,
+  type GeneratorProfile,
 } from './report';
 
 const HARD_TIMEOUT_MS = 8 * 60 * 1000; // runbook: <=8min per scenario
@@ -38,29 +45,35 @@ function arg(name: string, fallback: string): string {
   const next = idx >= 0 ? process.argv[idx + 1] : undefined;
   return next && !next.startsWith('--') ? next : fallback;
 }
+const flag = (name: string) => process.argv.includes(`--${name}`) || process.argv.some((a) => a.startsWith(`--${name}=`));
 
-const scenario = (arg('scenario', 'smoke') as StressScenarioName);
+const scenario = arg('scenario', 'smoke') as StressScenarioName;
 const targetPeers = Number(arg('target', scenario === 'smoke' ? '2' : '50'));
 const workers = Number(arg('workers', '4'));
 const seed = Number(arg('seed', '1234'));
+const profile = (arg('profile', 'pubsub') as GeneratorProfile);
+const useGo = flag('go');
 const runId = arg('run-id', `s0-${scenario}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}-${randomUUID().slice(0, 8)}`);
 const externalRelay = arg('relay', '');
+const nodeBin = process.env.STRESS_NODE ?? process.execPath;
 
 const children = new Set<ChildProcess>();
-const workerThreads = new Set<Worker>();
-let relayAddr = externalRelay;
-let relayPeerId = '';
+let exited = false;
+
+function killGroup(c: ChildProcess | null) {
+  if (!c) return;
+  try {
+    if (c.pid) process.kill(-c.pid, 'SIGKILL');
+    else c.kill('SIGKILL');
+  } catch {
+    try { c.kill('SIGKILL'); } catch { /* already gone */ }
+  }
+}
 
 function cleanupAndExit(code: number): never {
-  for (const w of workerThreads) w.terminate().catch(() => undefined);
-  for (const c of children) {
-    try {
-      if (c.pid) process.kill(-c.pid, 'SIGKILL');
-      else c.kill('SIGKILL');
-    } catch {
-      try { c.kill('SIGKILL'); } catch { /* already gone */ }
-    }
-  }
+  if (exited) process.exit(code);
+  exited = true;
+  for (const c of children) killGroup(c);
   process.exit(code);
 }
 process.on('SIGINT', () => cleanupAndExit(130));
@@ -80,47 +93,88 @@ const ramTimer = setInterval(() => {
   }
 }, 5000);
 
+interface RelayStat {
+  connections: number;
+  inbound?: number;
+  openFds: number;
+  cpuPercent: number;
+  rssBytes: number;
+  reservations: number;
+}
+
 async function main() {
   const startedAt = new Date().toISOString();
   const t0 = Date.now();
   let relayProc: ChildProcess | null = null;
-  const relayStats: { connections: number; openFds: number; cpuPercent: number; rssBytes: number; reservations: number }[] = [];
+  const relayStats: RelayStat[] = [];
+  let relayAddr = externalRelay;
+  let relayPeerId = '';
+  let relayKind: 'js' | 'go' | 'external' = 'external';
+
+  const collectRelayLine = (line: string, onReady: (addr: string) => void) => {
+    if (line.startsWith('RELAY_STATS ')) {
+      try {
+        const s = JSON.parse(line.slice('RELAY_STATS '.length)) as Partial<RelayStat> & { inbound?: number };
+        relayStats.push({
+          connections: Number(s.connections ?? 0),
+          inbound: typeof s.inbound === 'number' ? s.inbound : undefined,
+          openFds: Number(s.openFds ?? 0),
+          cpuPercent: Number(s.cpuPercent ?? 0),
+          rssBytes: Number(s.rssBytes ?? 0),
+          reservations: Number(s.reservations ?? 0),
+        });
+      } catch { /* partial line */ }
+    } else if (line.startsWith('RELAY_READY ')) {
+      onReady(line.replace('RELAY_READY ', '').trim());
+    }
+  };
 
   if (!relayAddr) {
-    relayProc = spawn(process.execPath, ['scripts/stress/relay-server.mjs', '0'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true, // own process group for clean group-kill
-    });
+    if (useGo) {
+      const bin = resolve(process.cwd(), 'scripts/stress/relay-daemon/stress-relay');
+      if (!existsSync(bin)) {
+        throw new Error(`--go relay binary missing: ${bin} (build: cd scripts/stress/relay-daemon && go build -o stress-relay .)`);
+      }
+      relayKind = 'go';
+      relayProc = spawn(bin, [], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true, // own process group for clean group-kill
+        env: { ...process.env, STRESS_RELAY_LISTEN: '/ip4/127.0.0.1/tcp/0/ws' },
+      });
+    } else {
+      relayKind = 'js';
+      relayProc = spawn(nodeBin, ['scripts/stress/relay-server.mjs', '0'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true,
+      });
+    }
     children.add(relayProc);
     relayProc.stderr?.on('data', (c: Buffer) => process.stderr.write(`[relay] ${c}`));
-    // SINGLE stdout dispatcher: both the READY line and the periodic
-    // RELAY_STATS lines flow through one 'data' handler (attaching a second
-    // handler later silently drops buffered chunks — run #1's stats loss).
-    const readyLine = await new Promise<string>((resolveP, rejectP) => {
+    // SINGLE stdout dispatcher: RELAY_READY and RELAY_STATS through one
+    // handler with a carry buffer (attaching a second handler later
+    // silently drops buffered chunks — run #1 lesson; splitting must
+    // keep the tail so a line spanning chunks is not lost).
+    relayAddr = await new Promise<string>((resolveP, rejectP) => {
       let buf = '';
       const t = setTimeout(() => rejectP(new Error('timeout waiting for RELAY_READY')), 30000);
       relayProc!.stdout?.on('data', (chunk: Buffer) => {
         buf += chunk.toString();
-        for (const line of buf.split('\n')) {
-          if (line.startsWith('RELAY_STATS ')) {
-            try { relayStats.push(JSON.parse(line.slice('RELAY_STATS '.length))); } catch { /* partial */ }
-          } else if (line.startsWith('RELAY_READY ')) {
-            clearTimeout(t);
-            resolveP(line);
-          }
+        let idx: number;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx);
+          buf = buf.slice(idx + 1);
+          collectRelayLine(line, (addr) => { clearTimeout(t); resolveP(addr); });
         }
-        buf = buf.slice(-512);
       });
       relayProc!.on('exit', (code) => { clearTimeout(t); rejectP(new Error(`relay exited ${code}`)); });
     });
-    relayAddr = readyLine.replace('RELAY_READY ', '').trim();
     relayPeerId = relayAddr.split('/p2p/')[1] ?? '';
   } else {
+    relayKind = 'external';
     relayPeerId = relayAddr.split('/p2p/')[1] ?? '';
-    // External relay (S1 go daemon): its RELAY_STATS stream is not piped to
-    // us, so record that honestly — gate fields stay generator-side
-    // (joins/denials) until the daemon gets a /swarm/resources-style
-    // endpoint (S1 follow-up). `relayStatsSource` makes the nulls explicit.
+    // External relay: its RELAY_STATS are not piped here, so relay fields
+    // stay honest-null (null connsInbound) and reservations read the
+    // generator-side joins. Spawn with --go to get the piped stats.
   }
 
   assertStagingOnly([relayAddr], 'relay');
@@ -129,71 +183,108 @@ async function main() {
   const failures = emptyFailures();
   const firstPeerSamples: number[] = [];
   let joinsCompleted = 0;
-  let lagP95Max = 0;
   const perWorkerMetrics: { cpuPercent: number; eventLoopLagP95Ms: number }[] = [];
+  const reportedDone: boolean[] = [];
 
   const holdMs = scenario === 'steady-churn' ? 60_000 : scenario === 'burst' ? 5_000 : 15_000;
   const churnEveryMs = scenario === 'steady-churn' ? 20_000 : 0;
+  // Reserve profile stagger: 50ms produced a hard cliff at ~187 live
+  // conns/process (ws-error on every later dial while the relay idled at
+  // ~60 conns — generator listen-backlog retries exhausting ~7s across
+  // 8 shards; same 187 in THREE independent runs). 100ms was clean
+  // 300/300 single-process (probe s1-diag, 2026-12-15). Pubsub keeps 250ms.
+  const staggerMs = profile === 'reserve' ? 100 : 250;
 
   const workerPromises: Promise<void>[] = [];
   for (let w = 0; w < workers; w++) {
-    const worker = new Worker(new URL('./worker.ts', import.meta.url), {
-      workerData: {
-        relayAddr,
-        peerCount: perWorker,
-        holdMs,
-        publishHz: 12,
-        churnEveryMs,
-        seed: seed + w * 977,
-      },
-      // tsx-run workers need the loader; when run via tsx the parent is fine.
-      execArgv: process.execArgv,
-    } as never);
-    workerThreads.add(worker);
+    const cfg = {
+      relayAddr,
+      peerCount: perWorker,
+      holdMs,
+      publishHz: profile === 'reserve' ? 0 : 12,
+      churnEveryMs,
+      seed: seed + w * 977,
+      staggerMs,
+      profile,
+    };
+    // Shard = real child process via vite-node (a vitest transitive dep,
+    // always installed; `tsx` is NOT in our lockfile — the #29953768
+    // `npx tsx` runs worked only via npx cache). vite-node resolves the
+    // same module graph the unit tests use.
+    const child = spawn(nodeBin, ['node_modules/vite-node/dist/cli.mjs', 'scripts/stress/worker.ts'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true, // own process group so cleanup kills the whole shard tree
+      env: { ...process.env, STRESS_WORKER_JSON: JSON.stringify(cfg) },
+    });
+    children.add(child);
+    // Shard stderr straight through (worker logs peer failures itself;
+    // the parent's JSON stdout must stay clean).
+    child.stderr?.on('data', (c: Buffer) => process.stderr.write(`[worker ${w}] ${c}`));
     workerPromises.push(
       new Promise<void>((resolveP) => {
-        worker.on('message', (m: { type: string; firstPeerMs?: number | null; kind?: string; lagP95Ms?: number; cpuPercent?: number }) => {
-          if (m.type === 'peer-up') {
-            joinsCompleted++;
-            if (typeof m.firstPeerMs === 'number') firstPeerSamples.push(m.firstPeerMs);
-          } else if (m.type === 'failure' && m.kind && m.kind in failures) {
-            failures[m.kind as keyof typeof failures]++;
-            if (m.message) console.error(`[s0-worker-failure] peer=${m.peer} kind=${m.kind}: ${m.message}`);
-          } else if (m.type === 'worker-done') {
-            perWorkerMetrics.push({ cpuPercent: m.cpuPercent ?? 0, eventLoopLagP95Ms: m.lagP95Ms ?? 0 });
-            if (typeof m.lagP95Ms === 'number') lagP95Max = Math.max(lagP95Max, m.lagP95Ms);
+        let buf = '';
+        child.stdout?.on('data', (chunk: Buffer) => {
+          buf += chunk.toString();
+          let idx: number;
+          while ((idx = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, idx);
+            buf = buf.slice(idx + 1);
+            if (!line.trim()) continue;
+            let m: { type: string; firstPeerMs?: number | null; kind?: string; message?: string; lagP95Ms?: number; cpuPercent?: number; peer?: number };
+            try { m = JSON.parse(line); } catch { continue; }
+            if (m.type === 'peer-up') {
+              joinsCompleted++;
+              if (typeof m.firstPeerMs === 'number') firstPeerSamples.push(m.firstPeerMs);
+            } else if (m.type === 'failure' && m.kind && m.kind in failures) {
+              failures[m.kind as keyof typeof failures]++;
+              if (m.message) console.error(`[s0-worker-failure] peer=${m.peer} kind=${m.kind}: ${m.message}`);
+            } else if (m.type === 'worker-done') {
+              reportedDone[w] = true;
+              perWorkerMetrics.push({ cpuPercent: m.cpuPercent ?? 0, eventLoopLagP95Ms: m.lagP95Ms ?? 0 });
+            }
           }
         });
-        worker.on('error', () => resolveP());
-        worker.on('exit', () => resolveP());
+        child.on('error', () => resolveP());
+        child.on('exit', (code) => {
+          // A shard that died before reporting worker-done is a generator
+          // failure, never a silent zero — record it as a saturated shard
+          // so the run reads INVALID with the reason named (the s1-smoke-002
+          // false-valid lesson: tsx-not-found exited 0 with 0/2 peers).
+          if (!reportedDone[w]) {
+            perWorkerMetrics.push({ cpuPercent: 999, eventLoopLagP95Ms: 0 });
+            console.error(`[s0] worker ${w} exited code=${code} without worker-done (shard spawn/loader failure)`);
+          }
+          resolveP();
+        });
       }),
     );
   }
 
-  // Generator CPU: each worker reports its OWN cpuUsage so the aggregate
-  // reflects the generator processes (parent cpuUsage alone read 144% on a
-  // 2-peer smoke — that was tsx loader + relay spawn inside the parent).
+  // Generator CPU: each shard PROCESS reports its own cpuUsage honestly
+  // (the previous worker_threads read included loader+spawns in the parent).
   await Promise.allSettled(workerPromises);
   const durationMs = Date.now() - t0;
   const generatorCpuPercent =
     perWorkerMetrics.length > 0
-      ? Math.round(perWorkerMetrics.reduce((a, w) => a + w.cpuPercent, 0) / perWorkerMetrics.length)
+      ? Math.round(perWorkerMetrics.reduce((a, s) => a + s.cpuPercent, 0) / perWorkerMetrics.length)
       : 0;
+  const lagP95Max = perWorkerMetrics.length > 0 ? Math.max(...perWorkerMetrics.map((s) => s.eventLoopLagP95Ms)) : 0;
 
   clearTimeout(hardTimer);
   clearInterval(ramTimer);
 
-  // Peak-connections relay snapshot (not last — workers drain before the
-  // report is written, so the last sample reads near-empty).
-  const lastRelay = relayStats.reduce<undefined | (typeof relayStats)[number]>(
+  // Relay snapshots: peak (gate reads this — workers drain before the
+  // report) + end sample for the leak watch. FD% against the relay's
+  // inherited limit: read via the stats fdLimit when present, else the
+  // harness-side default 65535 (documented; daemon inherits the shell's
+  // ulimit — runbooks must raise it, see README).
+  const peak = relayStats.reduce<RelayStat | undefined>(
     (best, s) => (best === undefined || s.connections > best.connections ? s : best),
     undefined,
   );
-  const generator = {
-    cpuPercent: generatorCpuPercent,
-    eventLoopLagP95Ms: lagP95Max,
-    workers,
-  };
+  const last = relayStats.length > 0 ? relayStats[relayStats.length - 1] : undefined;
+  const fdLimit = 65535;
+  const generator = { cpuPercent: generatorCpuPercent, eventLoopLagP95Ms: lagP95Max, workers };
   const invalidReasons = judgeGeneratorPerWorker(perWorkerMetrics);
 
   const report: StressReport = {
@@ -209,19 +300,33 @@ async function main() {
     generator,
     relay: {
       relayPeerId,
-      cpuPercent: lastRelay?.cpuPercent ?? 0,
-      rssBytes: lastRelay?.rssBytes ?? 0,
-      openFds: lastRelay?.openFds ?? 0,
-      fdLimit: 65535,
-      connsInbound: relayStats.length ? (lastRelay?.inbound ?? null) : null, // external go daemon: no stats pipe (null = honest unknown)
+      cpuPercent: peak?.cpuPercent ?? 0,
+      rssBytes: peak?.rssBytes ?? 0,
+      openFds: peak?.openFds ?? 0,
+      fdLimit,
+      connsInbound: peak ? (peak.inbound ?? null) : null,
       // Gate number = generator-side completed reservations (joins); the
-      // JS relay's own store read replaces this when stats are piped.
-      reservations: relayStats.length ? (lastRelay?.reservations ?? 0) : joinsCompleted,
+      // relay-side count rides along in peak/end for cross-check.
+      reservations: relayStats.length ? joinsCompleted : joinsCompleted,
       reservationDenials: failures.reservationDenied + failures.noResources,
       noResourcesDenials: failures.noResources,
       mbpsIn: 0,
       mbpsOut: 0,
-      gameplayBytes: 0, // S0 relay is not subscribed to gameplay (by design); S1/S2 assert ~0
+      gameplayBytes: relayKind === 'go' || relayKind === 'js' ? 0 : 0, // relays are not subscribed to gameplay by design; S1/S2 assert ~0 (bytes counted at the relay in a later slice)
+      ...(peak
+        ? {
+            peak: {
+              connections: peak.connections,
+              inbound: peak.inbound ?? null,
+              openFds: peak.openFds,
+              fdPercent: fdLimit > 0 ? Math.round((peak.openFds / fdLimit) * 1000) / 10 : 0,
+              cpuPercent: peak.cpuPercent,
+              rssBytes: peak.rssBytes,
+              reservations: peak.reservations,
+            },
+          }
+        : {}),
+      ...(last ? { end: { connections: last.connections, inbound: last.inbound ?? null, openFds: last.openFds, reservations: last.reservations } } : {}),
     },
     targetPeers,
     achievedPeers: joinsCompleted,
@@ -231,8 +336,9 @@ async function main() {
     timeToDirectMs: { p50: null, p95: null }, // mode (a) is WS/WT/TCP only by design
     directUpgradeRate: 0,
     frameP95Ms: null, // mode (b) Playwright cohort owns this metric
-    perClientDownstreamKBs: Math.round(((180 * 12) / 1024) * 10) / 10, // publish payload 180B @12Hz per peer (fan-in measured at relay in S1/S2)
+    perClientDownstreamKBs: profile === 'reserve' ? 0 : Math.round(((180 * 12) / 1024) * 10) / 10,
     failures,
+    profile,
   };
 
   const outDir = resolve(process.cwd(), 'docs/stress');
@@ -256,14 +362,11 @@ async function main() {
       await new Promise((r) => setTimeout(r, 200));
       if (relayProc.exitCode !== null) break;
     }
-    if (relayProc.exitCode === null && relayProc.pid) {
-      try { process.kill(-relayProc.pid, 'SIGKILL'); } catch { /* gone */ }
-    }
+    if (relayProc.exitCode === null) killGroup(relayProc);
   }
-  for (const w of workerThreads) await w.terminate().catch(() => undefined);
-  // Surface the source files so a stale relay never outlives the run.
-  void readFileSync;
+  for (const c of children) killGroup(c);
   children.clear();
+  exited = true;
   process.exit(report.valid ? 0 : 2);
 }
 

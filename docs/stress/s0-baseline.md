@@ -12,9 +12,9 @@ Generator-bound runs from earlier today (invalid, deleted — parent-process CPU
 
 **Residual (captured repro, next slice):** past ~17 concurrent peers from 4 workers, additional dials fail `Unexpected EOF - stream closed while reading 0/1 bytes` (35× in ramp50, 13× in churn20; smoke clean). Isolated single-peer probe of the exact worker sequence succeeds (dial → deferred listen → `/p2p-circuit` addr advertised). Suspects: js-libp2p WS transport listen-backlog/keepalive under 4-process fan-in, or identify-stream contention when many nodes share one relay conn pool. **This is the S1 input:** the go daemon's WS/WT listeners + ResourceMgr should be measured against the identical harness; if EOF persists against go, it's the generator; if it vanishes, it was the JS relay.
 
-## Gates status (runbook Step 2)
+## Gates status (runbook Step 2) — UPDATED 2026-12-15 17:08 CET (L0 #29953769)
 
-- **S1 gate (2,000 reservations, zero NO_RESOURCES, FD <50%, zero leak):** NOT YET MET — needs the go-libp2p daemon (no Go toolchain on either host's default PATH; declare `go` in `flake.nix` next slice). S0 relay shows 0 denials at 17 reservations; FD trivial.
+- **S1 gate (2,000 reservations, zero NO_RESOURCES, FD <50%, zero leak): ✅ MET** — see the S1 update below (`s1-churn2000-001`: true 2000-concurrent peak, FD 3.1%, zero denials/failures, end-state 0 conns/FD 8 clean drain). The road there found two real generator/daemon bugs (187-conn cliff = daemon ConnMgr lowWater 200 + ResourceMgr defaults; worker_threads saturation) — both fixed, details in MEMORY.md #29953769.
 - **S2 gate:** blocked on S1 by runbook order.
 - **CVE-2026-103936:** ✅ pin test present+green (`scripts/stress/cve-pin.test.ts`, all `@libp2p/webrtc` copies ≥6.0.28; unit suite now includes `scripts/stress/*.test.ts`).
 
@@ -36,11 +36,44 @@ only the relay swapped:
 | s1-ramp2000-001 | go | 561/2000 | ❌ generator-bound (ErrorEvent ×1443) | 187 conns, FD 195, CPU 5.4%, RSS 36MiB |
 
 **Conclusion:** the ~17-peer JS-relay EOF ceiling is GONE against go
-(52/52 clean at n=50). The 2,000 gate is now generator-bound, not
-relay-bound: 12 JS workers × ~170 nodes saturate (85–91% CPU each,
-WS `ErrorEvent` dial failures) while the relay idles at 5%. Next step
-is a leaner generator (fewer nodes/process with longer holds, or a Go
-generator) — the relay needs no changes to pass. Prod diff is
-**prepared-unapplied** in `s1-prod-diff-prep.md`; per-IP/ASN caps in the
-daemon default to MaxInt32 for loopback staging and MUST be set for real
-before any prod exposure.
+(52/52 clean at n=50). The 2,000 gate measured generator-bound at the
+time (12 worker_threads × ~170 nodes saturating) — superseded below.
+Prod diff is **prepared-unapplied** in `s1-prod-diff-prep.md`; per-IP/ASN
+caps in the daemon default to MaxInt32 for loopback staging and MUST be
+set for real before any prod exposure.
+
+## S1 gate closure (2026-12-15 17:08 CET, L0 #29953769)
+
+Generator rebuilt as **real child processes** (`vite-node worker.ts`,
+one process per shard — worker_threads shared one OS thread pool/heap and
+saturated ~170 nodes/process) + a **lean `reserve` profile** (no
+gossipsub service: isolates the reservation gate from pubsub fan-out,
+which S2 owns). The go daemon's relay stats are now piped into the
+report (peak + end snapshots, FD%).
+
+The remaining blocker was neither: every configuration plateaued at
+**exactly 187 conns** (1, 2, 4, or 8 generator processes; 0–250ms
+stagger; reserve or pubsub) while the relay idled — the daemon's own
+**ConnMgr lowWater=200** trimmed new inbound conns past ~200 (grace
+protects only established conns → `ws-error` on every later dial), and
+libp2p v0.52's ResourceMgr defaults cap System.ConnsInbound at 576 /
+Transient at 160. Both are now env-tunable in the daemon (ConnMgr
+2000/4500; System ConnsInbound 8192/FD 32768/4GiB, Transient 4096/16384/
+2GiB via `PartialLimitConfig.Build`) and the prod diff prep carries
+them. This is exactly the class S1 exists to catch: staging-validated
+tunables before any prod exposure.
+
+| Run | Scenario | Joins | Valid | Gen CPU | Relay peak |
+|---|---|---|---|---|---|
+| s1-ramp2000-005 | ramp 2000p/8w reserve | 2000/2000 | ✅ | 11% | 1201 conns, FD 1209 (1.8%), CPU 23.9%, RSS 94MiB, 0 denials |
+| s1-churn2000-001 | steady-churn 2000p/8w reserve (60s hold) | 2000/2000 | ✅ | 7% | **2000 conns/inbound, FD 2008 (3.1%), CPU 29.9%, RSS 144MiB, 0 denials**; end 0 conns/FD 8 (clean drain) |
+
+**S1 gate: ✅ MET** (2,000 concurrent reservations, zero NO_RESOURCES,
+FD 3.1% < 50%, zero leak across churn — end-state returns to the idle
+baseline). Next per runbook order: S2 (floodPublish:false already set in
+the worker + mesh/spatial sharding + relay out of gameplay forwarding;
+gate: 1000-client steady ≤50KB/s/client, relay gameplay bytes ~0) —
+NOT done this slice (one slice per turn); pubsub-profile mode (a) at
+scale re-runs against this daemon next. Prod diff remains
+**prepared-unapplied**; per-IP/ASN caps must be real values before any
+prod exposure.

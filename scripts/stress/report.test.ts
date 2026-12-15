@@ -102,4 +102,51 @@ describe('S0 report: summary renders every gate field', () => {
     expect(md).toContain('12D3test'.slice(0, 4));
     expect(md).toContain('NO_RESOURCES 0');
   });
+
+  it('renders peak/end relay snapshots + profile when present (S1 gate lines)', () => {
+    const r: StressReport = {
+      schemaVersion: 1,
+      runId: 's1-ramp2000-002',
+      seed: 42,
+      scenario: 'ramp',
+      mode: 'relay-gossipsub-scale',
+      startedAt: '2026-12-15T00:00:00.000Z',
+      durationMs: 60000,
+      valid: true,
+      invalidReasons: [],
+      generator: { cpuPercent: 40, eventLoopLagP95Ms: 10, workers: 8 },
+      relay: {
+        relayPeerId: '12D3test',
+        cpuPercent: 2,
+        rssBytes: 36 * 1048576,
+        openFds: 30,
+        fdLimit: 65535,
+        connsInbound: 0,
+        reservations: 0,
+        reservationDenials: 0,
+        noResourcesDenials: 0,
+        mbpsIn: 0,
+        mbpsOut: 0,
+        gameplayBytes: 0,
+        peak: { connections: 2000, inbound: 2000, openFds: 2100, fdPercent: 3.2, cpuPercent: 5.4, rssBytes: 36 * 1048576, reservations: 1998 },
+        end: { connections: 0, inbound: 0, openFds: 12, reservations: 0 },
+      },
+      targetPeers: 2000,
+      achievedPeers: 2000,
+      joinsAttempted: 2000,
+      joinsCompleted: 2000,
+      timeToFirstPeerMs: { p50: null, p95: null },
+      timeToDirectMs: { p50: null, p95: null },
+      directUpgradeRate: 0,
+      frameP95Ms: null,
+      perClientDownstreamKBs: 0,
+      failures: { dialTimeout: 0, dialRefused: 0, reservationDenied: 0, noResources: 0, noiseHandshake: 0, yamuxReset: 0, other: 0 },
+      profile: 'reserve',
+    };
+    const md = renderSummary(r);
+    expect(md).toContain('profile reserve');
+    expect(md).toContain('relay peak: 2000 conns (2000 inbound)');
+    expect(md).toContain('FD 2100 (3.2%)');
+    expect(md).toContain('relay end (post-drain): 0 conns');
+  });
 });

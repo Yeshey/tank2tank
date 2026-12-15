@@ -37,7 +37,25 @@ export interface RelayMetrics {
   mbpsOut: number;
   /** Gameplay-topic bytes seen by the relay (S2 gate: ~0 once sharded). */
   gameplayBytes: number;
+  /** Peak snapshot over the run (workers drain before the report, so the
+   *  end-of-run sample alone under-reads; the gate reads the peak). */
+  peak?: {
+    connections: number;
+    inbound: number | null;
+    openFds: number;
+    fdPercent: number;
+    cpuPercent: number;
+    rssBytes: number;
+    reservations: number;
+  };
+  /** End-of-run snapshot (post-drain) — leak watch compares peak vs end. */
+  end?: { connections: number; inbound: number | null; openFds: number; reservations: number };
 }
+
+/** Generator profile: `pubsub` = full mode (a) incl. 12Hz publish;
+ *  `reserve` = reservation-only (gossipsub skipped — isolates the S1
+ *  reservation gate from pubsub fan-out, which S2 owns). */
+export type GeneratorProfile = 'pubsub' | 'reserve';
 
 export interface FailureCounts {
   dialTimeout: number;
@@ -77,6 +95,8 @@ export interface StressReport {
   frameP95Ms: number | null;
   perClientDownstreamKBs: number | null;
   failures: FailureCounts;
+  /** Which generator profile produced this run (default pubsub). */
+  profile?: GeneratorProfile;
 }
 
 /**
@@ -143,6 +163,11 @@ export function renderSummary(r: StressReport): string {
     `- relay ${r.relay.relayPeerId}: CPU ${r.relay.cpuPercent}%, RSS ${(r.relay.rssBytes / 1048576).toFixed(1)}MiB, FD ${r.relay.openFds}/${r.relay.fdLimit}, reservations ${r.relay.reservations} (denials ${r.relay.reservationDenials}, NO_RESOURCES ${r.relay.noResourcesDenials}), ${r.relay.mbpsIn}Mbps in / ${r.relay.mbpsOut}Mbps out, gameplay bytes ${r.relay.gameplayBytes}`,
     `- time-to-first-peer ${lat(r.timeToFirstPeerMs)}; time-to-direct ${lat(r.timeToDirectMs)}; direct-upgrade rate ${r.directUpgradeRate.toFixed(3)}`,
     `- per-client downstream ${r.perClientDownstreamKBs ?? '-'}KB/s; browser frame p95 ${r.frameP95Ms ?? '-'}ms`,
+    `- profile ${r.profile ?? 'pubsub'}`,
+    ...(r.relay.peak
+      ? [`- relay peak: ${r.relay.peak.connections} conns (${r.relay.peak.inbound ?? '-'} inbound), FD ${r.relay.peak.openFds} (${r.relay.peak.fdPercent}%), CPU ${r.relay.peak.cpuPercent}%, RSS ${(r.relay.peak.rssBytes / 1048576).toFixed(1)}MiB, reservations ${r.relay.peak.reservations}`]
+      : []),
+    ...(r.relay.end ? [`- relay end (post-drain): ${r.relay.end.connections} conns, FD ${r.relay.end.openFds}, reservations ${r.relay.end.reservations}`] : []),
     `- failures ${JSON.stringify(r.failures)}`,
     ``,
   ];

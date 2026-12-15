@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -2076,5 +2076,45 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     // is raced (see withPublishDeadline test) so no bare await remains.
     expect(src).toContain('if (pubsub?.publish)');
     expect(src).toContain('await withPublishDeadline(async () => { await pubsub.publish(topic, encodeMessage(msg)); })');
+  });
+  // #29953749 (TOP Safari residual, post-start pubsub leg): the
+  // #29953740 `?.` chains guard a MISSING pubsub, but the PRESENT
+  // service was invoked bare synchronously inside start() AFTER
+  // createLibp2p succeeded — a synchronously-throwing subscribe /
+  // addEventListener on an exotic engine threw out of start() with
+  // the node live, recreating the node-never-starts shape one frame
+  // in. Every wiring leg now routes through safePubsubWire.
+  it('#29953749: safePubsubWire drops only the throwing leg, never throws out of start()', () => {
+    const lines: string[] = [];
+    const warn = (l: string) => lines.push(l);
+    let ran = false;
+    expect(safePubsubWire('subscribe', () => { ran = true; }, warn)).toBe(true);
+    expect(ran).toBe(true);
+    expect(lines).toHaveLength(0);
+    expect(safePubsubWire('subscribe', () => { throw new Error('subscribe boom'); }, warn)).toBe(false);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('[netClient] pubsub wiring subscribe failed');
+    expect(lines[0]).toContain('subscribe boom');
+    expect(lines[0]).toContain('continuing dial-only');
+    // Non-Error throws are stringified, never re-thrown.
+    expect(safePubsubWire('addEventListener(message)', () => { throw 'raw string throw'; }, warn)).toBe(false);
+    expect(lines[1]).toContain('raw string throw');
+    // Siblings survive a throwing leg: each call is independent.
+    const done: string[] = [];
+    expect(safePubsubWire('subscribe', () => { throw new Error('x'); }, warn)).toBe(false);
+    expect(safePubsubWire('addEventListener(message)', () => { done.push('msg'); }, warn)).toBe(true);
+    expect(done).toEqual(['msg']);
+    // Wiring: all five post-create legs route through the guard and
+    // no bare invocation remains in start().
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain("safePubsubWire('subscribe', () => pubsub?.subscribe?.(topic))");
+    expect(src).toContain("safePubsubWire('addEventListener(message)', () => pubsub?.addEventListener?.('message'");
+    expect(src).toContain("safePubsubWire('addEventListener(subscription-change)'");
+    expect(src).toContain("safePubsubWire('addEventListener(gossipsub:graft)'");
+    expect(src).toContain("safePubsubWire('addEventListener(gossipsub:prune)'");
+    // exactly five call sites (the helper def + comment mentions excluded)
+    expect(src.match(/safePubsubWire\('/g)?.length).toBe(5);
+    expect(src).not.toContain("\n      pubsub?.subscribe?.(topic);");
+    expect(src).not.toContain("\n      pubsub?.addEventListener?.('message'");
   });
 });

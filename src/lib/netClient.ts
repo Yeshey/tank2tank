@@ -1209,6 +1209,38 @@ export const DEFERRED_LISTEN_HARD_DEADLINE_MS = 30_000;
  *  catch) so the cure never manufactures an unhandled rejection.
  *  Pure race, unit-tested with injected publish fns. */
 export const PUBLISH_HARD_DEADLINE_MS = 5_000;
+
+/** Lane-0 #29953749 (TOP Safari residual, post-start pubsub leg):
+ *  the #29953740 optional-chains guard a MISSING pubsub service, but
+ *  `pubsub?.subscribe?.(topic)` + the four `addEventListener` calls
+ *  still invoke the PRESENT service bare, synchronously, inside
+ *  `start()` AFTER `createLibp2p` succeeded (the node is live,
+ *  already dialling). A gossipsub build whose subscribe/listener
+ *  registration throws synchronously on an exotic/stripped engine
+ *  (missing internal slot the constructor path already survived)
+ *  then throws straight out of `start()` — GameScene's catch flips
+ *  the pill to the permanent error state for a node that IS online:
+ *  the #29953740 node-never-starts class, one frame further in
+ *  (optional-chain guards absence, not a throwing present leg).
+ *  Fix: every post-create pubsub-wiring invocation goes through
+ *  `safePubsubWire` — one throwing leg warns once (named
+ *  `[netClient] pubsub wiring <what> failed…`) and drops ONLY that
+ *  leg: the node stays dial-only over bootstrap WSS, direct peers
+ *  still roster via `refreshPeers`, and gameplay continues solo
+ *  instead of the permanent error pill. Pure (fn in, boolean out)
+ *  + unit-tested incl. the throwing matrix; each wiring leg is
+ *  safe-wrapped individually so one throw cannot skip its siblings
+ *  (a throw from `subscribe` must not cost the `message` listener
+ *  and vice-versa). */
+export function safePubsubWire(what: string, wire: () => void, warn: (line: string) => void = (line) => console.warn(line)): boolean {
+  try {
+    wire();
+    return true;
+  } catch (e) {
+    warn(`[netClient] pubsub wiring ${what} failed (continuing dial-only, node stays up): ${e instanceof Error ? e.message.slice(0, 180) : String(e).slice(0, 180)}`);
+    return false;
+  }
+}
 let lastPublishDeadlineWarnMs = -Infinity;
 export async function withPublishDeadline<T>(
   publish: () => Promise<T>,
@@ -2843,10 +2875,16 @@ export function createNetClient(
       // 'gossipsub:prune' (peerId+topic) — refresh on any of them;
       // mesh/subscriber sets change without peer:connect (BUG-8).
       const onTopicChange = () => onPubsubSubscribe();
-      pubsub?.addEventListener?.('subscription-change', onTopicChange);
-      pubsub?.addEventListener?.('gossipsub:graft', onTopicChange);
-      pubsub?.addEventListener?.('gossipsub:prune', onTopicChange);
-      pubsub?.addEventListener?.('message', (evt) => {
+      // #29953749 (TOP Safari residual): each wiring leg is throw-
+      // guarded individually (safePubsubWire) — a PRESENT gossipsub
+      // whose subscribe/listener registration throws synchronously
+      // on an exotic engine must degrade to dial-only, never throw
+      // out of start() after the node is live (the #29953740 class
+      // one frame in: `?.` guards absence, not a throwing leg).
+      safePubsubWire('addEventListener(subscription-change)', () => pubsub?.addEventListener?.('subscription-change', onTopicChange));
+      safePubsubWire('addEventListener(gossipsub:graft)', () => pubsub?.addEventListener?.('gossipsub:graft', onTopicChange));
+      safePubsubWire('addEventListener(gossipsub:prune)', () => pubsub?.addEventListener?.('gossipsub:prune', onTopicChange));
+      safePubsubWire('addEventListener(message)', () => pubsub?.addEventListener?.('message', (evt) => {
         if (!evt.detail.data) return;
         const msg = decodeMessage(evt.detail.data);
         if (!msg) return;
@@ -2887,12 +2925,15 @@ export function createNetClient(
         // store two spellings of one peer.
         const canonMsg = scrubMessagePeerIds(bound.msg);
         onMessage(canonMsg, from);
-      });
+      }));
       // #29953739: pubsub.subscribe exists only when the gossipsub
       // factory constructed (safeLibp2pStack dropped a throwing leg);
       // a dropped pubsub means a dial-only node with no game topic —
       // subscribe only when the service is actually present.
-      pubsub?.subscribe?.(topic);
+      // #29953749: safe-wrapped like the listener legs above — a
+      // synchronously-throwing subscribe degrades to dial-only
+      // instead of throwing out of start() with the node live.
+      safePubsubWire('subscribe', () => pubsub?.subscribe?.(topic));
 
       // stay 'connecting' until a bootstrap/relay dial actually lands
       emit({ peerId: node.peerId.toString() });

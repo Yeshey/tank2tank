@@ -290,6 +290,10 @@ export const WALL_ROUGHNESS = 0.85;
 export const WALL_SMOOTHNESS = 2;
 export const HULL_METALNESS = 0; // matte toy paint — metalness washed the blue to sky (#29953680)
 export const HULL_ROUGHNESS = 0.6;
+/** Scene env still adds IBL specular on metalness-0 paint (roughness 0.6 ≈ 40% env) —
+ *  kills saturation (ref q1 lum 68 vs ours 68 only in shade; lit faces 146 vs ref 161
+ *  in grey-blue cast). 0.35 keeps studio softness, restores the #0d5cb8 read (#29953682). */
+export const HULL_ENVMAP_INTENSITY = 0.35;
 export const TREAD_METALNESS = 0.1;
 export const TREAD_ROUGHNESS = 0.9;
 export const TREAD_EDGE_RADIUS = 0.16;
@@ -304,6 +308,7 @@ export const TURRET_EDGE_RADIUS = 0.24;
 export const TURRET_SMOOTHNESS = 4;
 export const TURRET_METALNESS = 0; // matte toy paint (#29953680)
 export const TURRET_ROUGHNESS = 0.6;
+export const TURRET_ENVMAP_INTENSITY = 0.35; // dome catches most env (#29953682)
 export const BARREL_END_RADIUS_FACTOR = 1.25;
 export const BARREL_SEGMENTS = 16;
 export const BARREL_METALNESS = 0.3; // dark charcoal cannon, low sheen (#29953680)

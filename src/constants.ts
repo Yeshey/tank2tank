@@ -1586,6 +1586,22 @@ export const SUN_SHADOW_HALF_EXTENT = 30; // covers the pulled-back 45° overvie
  *  missed signal self-heal instead of freezing a shadow forever.
  *  Pure decision + unit-tested; the wiring is source-guarded. */
 export const SHADOW_HEARTBEAT_SECONDS = 0.5;
+/** Minimum spacing between shadow-map refreshes while casters move
+ *  (#29953718 Lane 1, BUG-QA131-1): the gate used to flag needsUpdate
+ *  EVERY frame a caster moved — a 2048px sun-map re-render inside an
+ *  already vsync-bound 59.9fps frame, which is exactly the desktop
+ *  p95 spike (33.3ms) QA measured under load while the idle probe sat
+ *  clean at 16.8ms. Live probe this run (hyrulecastle RTX 2060,
+ *  driving): 381 refreshes / 8s ≈ 48/s with ZERO frames over 20ms on
+ *  an unloaded GPU — so under concurrent-lane load each re-render
+ *  pushes a frame past budget. Capping refreshes at 30Hz (one map
+ *  per 33ms) leaves headroom for the colour pass; a caster at tank
+ *  speed smears its shadow by ≤0.3u between refreshes (sub-texel at
+ *  the ±30u box is 0.03u, so this is a soft shadow trailing ~10
+ *  texels for 33ms — invisible in the reference's soft-shadow read
+ *  and self-healing at the heartbeat). Motion asks inside the window
+ *  are DEFERRED (expiry still refreshes), never dropped. */
+export const SHADOW_MIN_INTERVAL_SECONDS = 1 / 30;
 /** Juice amplitude (rad / scale units) under which a settled spring is
  *  treated as at-rest for shadow purposes: below this the visual
  *  shadow displacement is sub-texel at 2048px over the ±30u box
@@ -1609,6 +1625,10 @@ export function shadowRefreshDue(s: ShadowMotionState): boolean {
   // = -Infinity; a poisoned clock reads as due (fail-open to the
   // old every-frame behaviour, never a permanently frozen frame).
   if (!(s.nowSeconds - s.lastRefreshSeconds >= 0)) return true;
+  // 30Hz cap (BUG-QA131-1): every refresh flavour — motion, peers,
+  // shells, juice, heartbeat — waits out the minimum interval since
+  // the last stamp before the 2048px map re-renders again.
+  if (s.nowSeconds - s.lastRefreshSeconds < SHADOW_MIN_INTERVAL_SECONDS) return false;
   if (s.peerActive || s.shellLive) return true;
   if (Math.abs(s.localX) > SHADOW_MOTION_EPSILON || Math.abs(s.localZ) > SHADOW_MOTION_EPSILON || Math.abs(s.localYaw) > SHADOW_MOTION_EPSILON) return true;
   if (Number.isFinite(s.juiceAmp) && Math.abs(s.juiceAmp) > SHADOW_JUICE_AMP) return true;

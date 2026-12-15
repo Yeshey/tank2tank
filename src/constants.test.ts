@@ -164,7 +164,7 @@ import {
   RAYCAST_PLANE_Y,
   GRID_HELPER_Y,
   SUN_SHADOW_HALF_EXTENT,
-  SHADOW_HEARTBEAT_SECONDS, SHADOW_JUICE_AMP, SHADOW_MOTION_EPSILON, shadowRefreshDue,
+  SHADOW_HEARTBEAT_SECONDS, SHADOW_JUICE_AMP, SHADOW_MOTION_EPSILON, SHADOW_MIN_INTERVAL_SECONDS, shadowRefreshDue,
   SUN_SHADOW_MAX_ASPECT,
   sunShadowHalfExtentForAspect,
   SUN_SHADOW_FAR,
@@ -3016,18 +3016,35 @@ describe('on-demand shadow refresh (#29953683 Lane 1, TOP MISSION B tail)', () =
     expect(shadowRefreshDue({ ...base, nowSeconds: 10 + SHADOW_HEARTBEAT_SECONDS })).toBe(true);
   });
   it('any caster motion forces a refresh (tank move/turn, juice, peer, shell)', () => {
-    expect(shadowRefreshDue({ ...base, localX: 0.01 })).toBe(true);
-    expect(shadowRefreshDue({ ...base, localZ: -0.01 })).toBe(true);
-    expect(shadowRefreshDue({ ...base, localYaw: 0.01 })).toBe(true);
+    // Past the 30Hz cap window (see the cap test below): base stamps
+    // lastRefresh at now=10, so motion asks are read at now=11.
+    const aged = { ...base, nowSeconds: 10 + SHADOW_MIN_INTERVAL_SECONDS + 0.01 }; // past cap, inside heartbeat
+    expect(shadowRefreshDue({ ...aged, localX: 0.01 })).toBe(true);
+    expect(shadowRefreshDue({ ...aged, localZ: -0.01 })).toBe(true);
+    expect(shadowRefreshDue({ ...aged, localYaw: 0.01 })).toBe(true);
     // Rapier rest jitter (~1e-4 u/frame) + yaw float noise is NOT
     // motion: at/below the epsilon the gate stays closed.
     expect(SHADOW_MOTION_EPSILON).toBeGreaterThan(0);
     expect(shadowRefreshDue({ ...base, localX: SHADOW_MOTION_EPSILON })).toBe(false);
     expect(shadowRefreshDue({ ...base, localYaw: SHADOW_MOTION_EPSILON / 2 })).toBe(false);
-    expect(shadowRefreshDue({ ...base, juiceAmp: SHADOW_JUICE_AMP + 0.001 })).toBe(true);
-    expect(shadowRefreshDue({ ...base, juiceAmp: SHADOW_JUICE_AMP })).toBe(false); // at-rest epsilon
-    expect(shadowRefreshDue({ ...base, peerActive: true })).toBe(true);
-    expect(shadowRefreshDue({ ...base, shellLive: true })).toBe(true);
+    expect(shadowRefreshDue({ ...aged, juiceAmp: SHADOW_JUICE_AMP + 0.001 })).toBe(true);
+    expect(shadowRefreshDue({ ...aged, juiceAmp: SHADOW_JUICE_AMP })).toBe(false); // at-rest epsilon
+    expect(shadowRefreshDue({ ...aged, peerActive: true })).toBe(true);
+    expect(shadowRefreshDue({ ...aged, shellLive: true })).toBe(true);
+  });
+  it('moving casters refresh at most SHADOW_MIN_INTERVAL_SECONDS apart (30Hz cap, human 2026-12-14 BUG-QA131-1)', () => {
+    // Motion asks every frame while driving, but the 2048px sun-map
+    // re-render must not run at 60Hz under a vsync-bound frame — that
+    // is the desktop p95 spike QA measured (33.3ms). A motion ask
+    // inside the interval is deferred, not dropped: expiry refreshes.
+    expect(SHADOW_MIN_INTERVAL_SECONDS).toBeGreaterThan(0);
+    expect(SHADOW_MIN_INTERVAL_SECONDS).toBeLessThanOrEqual(0.05);
+    const moving = { ...base, localX: 0.5, localZ: 0.5 };
+    expect(shadowRefreshDue(moving)).toBe(false); // same instant as last refresh
+    expect(shadowRefreshDue({ ...moving, nowSeconds: 10 + SHADOW_MIN_INTERVAL_SECONDS - 0.005 })).toBe(false);
+    expect(shadowRefreshDue({ ...moving, nowSeconds: 10 + SHADOW_MIN_INTERVAL_SECONDS + 0.005 })).toBe(true);
+    expect(shadowRefreshDue({ ...moving, peerActive: true })).toBe(false); // peers capped too
+    expect(shadowRefreshDue({ ...moving, shellLive: true })).toBe(false); // shells capped too
   });
   it('first frame + poisoned clock fail open to a refresh (never a frozen unshadowed frame)', () => {
     expect(shadowRefreshDue({ ...base, lastRefreshSeconds: -Infinity })).toBe(true);

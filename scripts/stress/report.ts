@@ -18,6 +18,9 @@ export interface GeneratorMetrics {
   /** Longest single-process event-loop lag p95 (ms) over the run. */
   eventLoopLagP95Ms: number;
   workers: number;
+  /** #29953788 (S2 two-host, additive): shard split across hosts so
+   *  validity can be read per-host. Absent on single-host reports. */
+  twoHost?: { localWorkers: number; remoteWorkers: number; remoteHost: string; remoteRelayAddr: string };
 }
 
 export interface RelayMetrics {
@@ -234,7 +237,7 @@ export function renderSummary(r: StressReport): string {
     ``,
     `- valid: **${r.valid}**${r.invalidReasons.length ? ` — ${r.invalidReasons.join('; ')}` : ''}`,
     `- seed ${r.seed}, duration ${r.durationMs}ms, peers ${r.achievedPeers}/${r.targetPeers}, joins ${r.joinsCompleted}/${r.joinsAttempted}`,
-    `- generator: CPU ${r.generator.cpuPercent}% across ${r.generator.workers} worker(s), event-loop lag p95 ${r.generator.eventLoopLagP95Ms}ms`,
+    `- generator: CPU ${r.generator.cpuPercent}% across ${r.generator.workers} worker(s), event-loop lag p95 ${r.generator.eventLoopLagP95Ms}ms${r.generator.twoHost ? ` (two-host: ${r.generator.twoHost.localWorkers} local + ${r.generator.twoHost.remoteWorkers} on ${r.generator.twoHost.remoteHost})` : ''}`,
     `- relay ${r.relay.relayPeerId}: CPU ${r.relay.cpuPercent}%, RSS ${(r.relay.rssBytes / 1048576).toFixed(1)}MiB, FD ${r.relay.openFds}/${r.relay.fdLimit}, reservations ${r.relay.reservations} (denials ${r.relay.reservationDenials}, NO_RESOURCES ${r.relay.noResourcesDenials}), ${r.relay.mbpsIn}Mbps in / ${r.relay.mbpsOut}Mbps out, gameplay bytes ${r.relay.gameplayBytes}`,
     `- time-to-first-peer ${lat(r.timeToFirstPeerMs)}; time-to-direct ${lat(r.timeToDirectMs)}; direct-upgrade rate ${r.directUpgradeRate.toFixed(3)}`,
     `- per-client downstream ${r.perClientDownstreamKBs ?? '-'}KB/s; browser frame p95 ${r.frameP95Ms ?? '-'}ms`,

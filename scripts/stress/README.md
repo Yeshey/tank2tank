@@ -118,3 +118,16 @@ rather than faked.
 npx tsx scripts/stress/run.ts --go --profile spatial --scenario ramp \
   --target 120 --workers 20 --seed 42 --run-id s2-spatial120-29953787
 ```
+
+## Two-host generator (#29953788)
+
+`--two-host` splits shards across this host and a remote staging host
+(default skyloft via ssh-from-hyrulecastle) so no host exceeds ~6
+worker processes — attempt #12 proved process count against the host
+thread count, not CPU, invalidates the lag leg. Relay binds the
+Tailscale IP:port; remote shards run `remote-worker.mjs` (ssh stdin,
+cfg via `STRESS_REMOTE_CFG`, `REMOTE_LINE` wrappers). **Known defect
+(#29953788):** the relay-host's OWN shards dial the Tailscale addr and
+ws-error (joins 8/120 deterministic) — per-host dial addrs (loopback
+local / Tailscale remote) are the named fix; prove with a 2-peer
+two-host smoke before the 120-gate. Single-host shapes unaffected.

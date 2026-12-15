@@ -139,6 +139,52 @@ const useForwarder = flag('forwarder');
 const runId = arg('run-id', `s0-${scenario}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}-${randomUUID().slice(0, 8)}`);
 const externalRelay = arg('relay', '');
 const nodeBin = process.env.STRESS_NODE ?? process.execPath;
+// Lane-0 #29953788 (S2 two-host generator): --two-host splits the
+// shards across this host and a remote staging host (default
+// skyloft, ssh'd FROM hyrulecastle) so no host exceeds ~6 worker
+// processes — attempt #12 proved process count against the 12-thread
+// host, not CPU, is what invalidates the lag leg. The relay stays on
+// this host but binds a Tailscale-reachable WS addr (relayAddr
+// rewritten /ip4/127.0.0.1/ -> the staging HostIP). Remote shards run
+// scripts/stress/remote-worker.mjs via ssh stdin, repo at
+// --remote-repo (default ~/Documents/tank2tank on skyloft), node at
+// --remote-node (absolute nix-store bin; skyloft has no node on PATH).
+// --remote-workers N = shards on the remote host (default: half of
+// --workers, rounded up). Local workers = --workers - remote.
+const useTwoHost = flag('two-host');
+const remoteHost = arg('remote-host', 'skyloft.tailb6874b.ts.net');
+const remoteUser = arg('remote-user', 'yeshey');
+const remoteRepo = arg('remote-repo', '/home/yeshey/Documents/tank2tank');
+const remoteNode = arg('remote-node', '/nix/store/8prd4qbj9hrbj4zp0afyz5w6kdjrf3fn-nodejs-24.22.3/bin/node');
+const remoteWorkersArg = Number(arg('remote-workers', '0'));
+const twoHostRelayPort = Number(arg('relay-port', '40123'));
+// Pure split math (unit-pinned in run-guard.test.ts): remote gets
+// ceil(total/2) unless explicitly set; local keeps the rest, min 1.
+export function twoHostSplit(totalWorkers: number, remoteWorkers: number): { local: number; remote: number } {
+  const total = Number.isFinite(totalWorkers) && totalWorkers > 0 ? Math.floor(totalWorkers) : 1;
+  let remote = Number.isFinite(remoteWorkers) && remoteWorkers > 0 ? Math.floor(remoteWorkers) : Math.ceil(total / 2);
+  remote = Math.min(remote, total - 1);
+  if (total === 1) remote = 0;
+  return { local: total - remote, remote };
+}
+// Pure relay-addr reachability rewrite (unit-pinned): local listen
+// /ip4/127.0.0.1/tcp/0/ws -> /ip4/<stagingHostIP>/tcp/<port>/ws for
+// remote dials. Refuses non-loopback addrs (never rewrites away).
+export function remoteReachableRelayAddr(relayAddr: string, hostIP: string, port: number): string {
+  // Two accepted shapes: the loopback ephemeral listen (JS relay /
+  // single-host default) AND the Tailscale bind the go daemon already
+  // honoured at spawn under --two-host (#29953788 fix: the daemon
+  // binds hostIP:port directly, so RELAY_READY already carries the
+  // reachable addr — rewriting it again was the bug). Anything else
+  // is refused: never rewrite away a non-staging addr.
+  if (relayAddr.startsWith('/ip4/127.0.0.1/tcp/0/ws')) {
+    const rest = relayAddr.slice('/ip4/127.0.0.1/tcp/0/ws'.length);
+    return `/ip4/${hostIP}/tcp/${port}/ws${rest}`;
+  }
+  const already = `/ip4/${hostIP}/tcp/${port}/ws`;
+  if (relayAddr.startsWith(`${already}/`)) return relayAddr;
+  throw new Error(`two-host: relayAddr ${relayAddr} is neither the loopback ephemeral listen nor the ${hostIP}:${port} bind; refusing to rewrite`);
+}
 
 const children = new Set<ChildProcess>();
 let exited = false;
@@ -157,7 +203,12 @@ function cleanupAndExit(code: number): never {
   if (exited) process.exit(code);
   exited = true;
   for (const c of children) killGroup(c);
-  process.exit(code);
+  // #29953788: remote shards die only via ssh pidfile kill (an ssh
+  // channel close does not reliably reap them). Fire-and-forget with
+  // a short fuse so exit is never delayed past the runbook bound.
+  const kr = (globalThis as { __s2KillRemote?: () => Promise<void> }).__s2KillRemote;
+  if (kr) { void Promise.race([kr(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(code)); }
+  else process.exit(code);
 }
 process.on('SIGINT', () => cleanupAndExit(130));
 process.on('SIGTERM', () => cleanupAndExit(143));
@@ -223,7 +274,9 @@ async function main() {
       relayProc = spawn(bin, [], {
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: true, // own process group for clean group-kill
-        env: { ...process.env, STRESS_RELAY_LISTEN: '/ip4/127.0.0.1/tcp/0/ws' },
+        // #29953788: two-host binds the Tailscale IP:port so skyloft
+        // shards can dial in; loopback ephemeral otherwise.
+        env: { ...process.env, STRESS_RELAY_LISTEN: useTwoHost ? `/ip4/${arg('relay-host-ip', '100.95.244.52')}/tcp/${twoHostRelayPort}/ws` : '/ip4/127.0.0.1/tcp/0/ws' },
       });
     } else {
       relayKind = 'js';
@@ -262,6 +315,26 @@ async function main() {
   }
 
   assertStagingOnly([relayAddr], 'relay');
+
+  // Lane-0 #29953788 (S2 two-host): when remote shards will dial in,
+  // the relay must listen on a Tailscale-reachable addr, not loopback.
+  // Local shards keep the loopback relayAddr; remote shards get the
+  // rewritten addr. Bind is staging-only (HostIP = this host's
+  // Tailscale IP, resolved by --relay-host-ip; default hyrulecastle
+  // 100.95.244.52). STRESS_RELAY_LISTEN is set BEFORE the daemon
+  // spawns in the --go path above via env passthrough is impossible
+  // after spawn, so relocation happens by respawning is avoided:
+  // the listen env is honoured by passing --relay-host-ip a port and
+  // binding through the env var read at spawn time (see below).
+  const split = useTwoHost ? twoHostSplit(workers, remoteWorkersArg) : { local: workers, remote: 0 };
+  let remoteRelayAddr = '';
+  if (useTwoHost) {
+    if (externalRelay) throw new Error('two-host: --relay external addr is incompatible (remote shards need a reachable bind); use --go/--js with --two-host');
+    const hostIP = arg('relay-host-ip', '100.95.244.52');
+    assertStagingOnly([`/ip4/${hostIP}/tcp/${twoHostRelayPort}/ws`], 'two-host relay bind');
+    remoteRelayAddr = remoteReachableRelayAddr(relayAddr, hostIP, twoHostRelayPort);
+    console.error(`[s0] two-host: local relay ${relayAddr} -> remote dial ${remoteRelayAddr} (split local=${split.local} remote=${split.remote})`);
+  }
 
   // S2 discovery forwarder (opt-in): dialled into the relay + subscribed
   // to the discovery topic ONLY before any worker starts, so discovery
@@ -327,41 +400,61 @@ async function main() {
   // 300/300 single-process (probe s1-diag, 2026-12-15). Pubsub keeps 250ms.
   const staggerMs = profile === 'reserve' ? 100 : 250; // spatial rides the pubsub class
 
+  // Lane-0 #29953788 (S2 two-host): shard ids 0..split.local-1 run
+  // locally; ids split.local..workers-1 run on the remote host via
+  // scripts/stress/remote-worker.mjs (ssh stdin). Both feed the SAME
+  // dispatcher (handleWorkerLine) — gate logic, validity and
+  // aggregation are host-blind; perWorkerMetrics judge each process
+  // wherever it ran. Remote cfgs dial remoteRelayAddr.
+  const handleWorkerLine = (w: number, raw: string) => {
+    const line = raw.trim();
+    if (!line) return;
+    let m: { type: string; firstPeerMs?: number | null; kind?: string; message?: string; lagP95Ms?: number; cpuPercent?: number; peer?: number; heardPeers?: number; bytesReceived?: number; holdMs?: number; expectedNeighbours?: number; discEmits?: number; dialAttemptsTotal?: number; dialledCount?: number; dialOk?: number; dialFail?: number; beaconsLearned?: number; openConns?: number; subsGame?: number; subsMine?: number; preBarrierDeferred?: number };
+    try { m = JSON.parse(line); } catch { return; }
+    if (m.type === 'peer-up') {
+      joinsCompleted++;
+      if (typeof m.firstPeerMs === 'number') firstPeerSamples.push(m.firstPeerMs);
+    } else if (m.type === 'peer-stats') {
+      peerStats.push({ heardPeers: m.heardPeers ?? 0, bytesReceived: m.bytesReceived ?? 0, holdMs: m.holdMs ?? 0, expectedNeighbours: m.expectedNeighbours ?? 0, discEmits: m.discEmits, dialAttemptsTotal: m.dialAttemptsTotal, dialledCount: m.dialledCount, dialOk: m.dialOk, dialFail: m.dialFail, beaconsLearned: m.beaconsLearned, openConns: m.openConns, subsGame: m.subsGame, subsMine: m.subsMine, preBarrierDeferred: m.preBarrierDeferred });
+    } else if (m.type === 'failure' && m.kind && m.kind in failures) {
+      failures[m.kind as keyof typeof failures]++;
+      if (m.message) console.error(`[s0-worker-failure] peer=${m.peer} kind=${m.kind}: ${m.message}`);
+    } else if (m.type === 'worker-done') {
+      reportedDone[w] = true;
+      perWorkerMetrics.push({ cpuPercent: m.cpuPercent ?? 0, eventLoopLagP95Ms: m.lagP95Ms ?? 0 });
+      const pr = (m as { profile?: Record<string, unknown> }).profile;
+      if (pr && typeof pr === 'object') workerProfiles[w] = pr as never;
+    }
+  };
+  const makeShardCfg = (w: number, addr: string) => ({
+    relayAddr: addr,
+    peerCount: perWorker,
+    holdMs,
+    publishHz: profile === 'reserve' ? 0 : 12,
+    churnEveryMs,
+    seed: seed + w * 977,
+    staggerMs,
+    profile,
+    totalPeers: targetPeers,
+    shardOffset: w * perWorker,
+    ...(profile === 'pubsub' || profile === 'spatial' ? { startBarrier: true } : {}),
+  });
+  const markShardDead = (w: number, code: unknown) => {
+    if (!reportedDone[w]) {
+      perWorkerMetrics.push({ cpuPercent: 999, eventLoopLagP95Ms: 0 });
+      console.error(`[s0] worker ${w} exited code=${String(code)} without worker-done (shard spawn/loader failure)`);
+    }
+  };
+
   const workerPromises: Promise<void>[] = [];
-  for (let w = 0; w < workers; w++) {
-    const cfg = {
-      relayAddr,
-      peerCount: perWorker,
-      holdMs,
-      publishHz: profile === 'reserve' ? 0 : 12,
-      churnEveryMs,
-      seed: seed + w * 977,
-      staggerMs,
-      profile,
-      // S2 (#29953776): global peer indexing for the spatial world
-      // shape — each shard owns a contiguous global range so
-      // expectedNeighbours counts the WHOLE cohort, not just its own
-      // slice (a peer's neighbours live in other shards too).
-      totalPeers: targetPeers,
-      shardOffset: w * perWorker,
-      // #29953782 (S2 attempt #7): pubsub/spatial only — the barrier
-      // decouples the measured hold from the serial-start ramp.
-      // Reserve keeps its lean pipelined shape (barrier would change
-      // the S1 reservation-ramp measurement).
-      ...(profile === 'pubsub' || profile === 'spatial' ? { startBarrier: true } : {}),
-    };
-    const cfgJson = JSON.stringify(cfg);
-    // always installed; `tsx` is NOT in our lockfile — the #29953768
-    // `npx tsx` runs worked only via npx cache). vite-node resolves the
-    // same module graph the unit tests use.
+  for (let w = 0; w < split.local; w++) {
+    const cfg = makeShardCfg(w, relayAddr);
     const child = spawn(nodeBin, ['node_modules/vite-node/dist/cli.mjs', 'scripts/stress/worker.ts'], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true, // own process group so cleanup kills the whole shard tree
-      env: { ...process.env, STRESS_WORKER_JSON: cfgJson },
+      detached: true,
+      env: { ...process.env, STRESS_WORKER_JSON: JSON.stringify(cfg) },
     });
     children.add(child);
-    // Shard stderr straight through (worker logs peer failures itself;
-    // the parent's JSON stdout must stay clean).
     child.stderr?.on('data', (c: Buffer) => process.stderr.write(`[worker ${w}] ${c}`));
     workerPromises.push(
       new Promise<void>((resolveP) => {
@@ -372,41 +465,69 @@ async function main() {
           while ((idx = buf.indexOf('\n')) >= 0) {
             const line = buf.slice(0, idx);
             buf = buf.slice(idx + 1);
-            if (!line.trim()) continue;
-            let m: { type: string; firstPeerMs?: number | null; kind?: string; message?: string; lagP95Ms?: number; cpuPercent?: number; peer?: number; heardPeers?: number; bytesReceived?: number; holdMs?: number; expectedNeighbours?: number; discEmits?: number; dialAttemptsTotal?: number; dialledCount?: number; dialOk?: number; dialFail?: number; beaconsLearned?: number; openConns?: number; subsGame?: number; subsMine?: number; preBarrierDeferred?: number };
-            try { m = JSON.parse(line); } catch { continue; }
-            if (m.type === 'peer-up') {
-              joinsCompleted++;
-              if (typeof m.firstPeerMs === 'number') firstPeerSamples.push(m.firstPeerMs);
-            } else if (m.type === 'peer-stats') {
-              peerStats.push({ heardPeers: m.heardPeers ?? 0, bytesReceived: m.bytesReceived ?? 0, holdMs: m.holdMs ?? 0, expectedNeighbours: m.expectedNeighbours ?? 0, discEmits: m.discEmits, dialAttemptsTotal: m.dialAttemptsTotal, dialledCount: m.dialledCount, dialOk: m.dialOk, dialFail: m.dialFail, beaconsLearned: m.beaconsLearned, openConns: m.openConns, subsGame: m.subsGame, subsMine: m.subsMine, preBarrierDeferred: m.preBarrierDeferred });
-            } else if (m.type === 'failure' && m.kind && m.kind in failures) {
-              failures[m.kind as keyof typeof failures]++;
-              if (m.message) console.error(`[s0-worker-failure] peer=${m.peer} kind=${m.kind}: ${m.message}`);
-            } else if (m.type === 'worker-done') {
-              reportedDone[w] = true;
-              perWorkerMetrics.push({ cpuPercent: m.cpuPercent ?? 0, eventLoopLagP95Ms: m.lagP95Ms ?? 0 });
-              // #29953784 profiler (additive): stash the shard split;
-              // validity above still reads ONLY cpuPercent/lagP95Ms.
-              const pr = (m as { profile?: Record<string, unknown> }).profile;
-              if (pr && typeof pr === 'object') workerProfiles[w] = pr as never;
-            }
+            handleWorkerLine(w, line);
           }
         });
         child.on('error', () => resolveP());
-        child.on('exit', (code) => {
-          // A shard that died before reporting worker-done is a generator
-          // failure, never a silent zero — record it as a saturated shard
-          // so the run reads INVALID with the reason named (the s1-smoke-002
-          // false-valid lesson: tsx-not-found exited 0 with 0/2 peers).
-          if (!reportedDone[w]) {
-            perWorkerMetrics.push({ cpuPercent: 999, eventLoopLagP95Ms: 0 });
-            console.error(`[s0] worker ${w} exited code=${code} without worker-done (shard spawn/loader failure)`);
-          }
-          resolveP();
-        });
+        child.on('exit', (code) => { markShardDead(w, code); resolveP(); });
       }),
     );
+  }
+  // Remote shards: one ssh session driving remote-worker.mjs. Shards
+  // run on the remote host; lines return as REMOTE_LINE wrappers.
+  // Kill path: pidfile on the remote host (driver pid) — the driver
+  // runs in its own session (setsid) so `kill -TERM -<pid>` reaps the
+  // whole remote tree; see killRemoteGroup in the cleanup below.
+  const remotePidFile = `/tmp/tank2tank-s2-remote-${runId}.pid`;
+  const killRemoteGroup = async () => {
+    if (!useTwoHost || split.remote === 0) return;
+    try {
+      const { execFileSync } = await import('node:child_process');
+      execFileSync('ssh', ['-o', 'ConnectTimeout=8', '-o', 'BatchMode=yes', `${remoteUser}@${remoteHost}`,
+        `if [ -f ${remotePidFile} ]; then P=$(cat ${remotePidFile}); kill -TERM -$P 2>/dev/null; sleep 1; kill -KILL -$P 2>/dev/null; rm -f ${remotePidFile}; fi; true`], { timeout: 20000, stdio: 'ignore' });
+    } catch { /* remote already gone — best effort */ }
+  };
+  // Stash on the process object so cleanupAndExit (top-level) can reach
+  // it without threading through every exit path.
+  (globalThis as { __s2KillRemote?: () => Promise<void> }).__s2KillRemote = killRemoteGroup;
+  if (useTwoHost && split.remote > 0) {
+    const { readFileSync: rf } = await import('node:fs');
+    const driverSrc = rf(resolve(process.cwd(), 'scripts/stress/remote-worker.mjs'), 'utf8');
+    const remoteShards: { id: number; cfg: ReturnType<typeof makeShardCfg> }[] = [];
+    for (let w = split.local; w < workers; w++) remoteShards.push({ id: w, cfg: makeShardCfg(w, remoteRelayAddr) });
+    const remoteCfg = { tag: 'remote', repo: remoteRepo, nodeBin: remoteNode, pidFile: remotePidFile, shards: remoteShards };
+    const cfgJsonEscaped = JSON.stringify(remoteCfg).replace(/'/g, `'\\''`);
+    const ssh = spawn('ssh', ['-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', `${remoteUser}@${remoteHost}`,
+      `cd ${remoteRepo} && STRESS_REMOTE_CFG='${cfgJsonEscaped}' exec ${remoteNode} --input-type=module -`],
+      { stdio: ['pipe', 'pipe', 'pipe'] });
+    children.add(ssh);
+    ssh.stdin?.end(driverSrc);
+    ssh.stderr?.on('data', (c: Buffer) => process.stderr.write(String(c)));
+    workerPromises.push(new Promise<void>((resolveP) => {
+      let buf = '';
+      let finished = false;
+      const finish = () => { if (!finished) { finished = true; resolveP(); } };
+      ssh.stdout?.on('data', (chunk: Buffer) => {
+        buf += chunk.toString();
+        let idx: number;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx); buf = buf.slice(idx + 1);
+          if (line.startsWith('REMOTE_LINE ')) {
+            try {
+              const wrap = JSON.parse(line.slice('REMOTE_LINE '.length)) as { shard: number; line: string };
+              handleWorkerLine(wrap.shard, wrap.line);
+            } catch { /* partial wrap */ }
+          } else if (line.trim() === 'REMOTE_DONE') {
+            finish();
+          }
+        }
+      });
+      ssh.on('error', (e) => { console.error(`[s0] remote ssh error: ${e instanceof Error ? e.message : String(e)}`); finish(); });
+      ssh.on('exit', (code) => {
+        for (let rw = split.local; rw < workers; rw++) markShardDead(rw, code);
+        finish();
+      });
+    }));
   }
 
   // Generator CPU: each shard PROCESS reports its own cpuUsage honestly
@@ -433,7 +554,11 @@ async function main() {
   );
   const last = relayStats.length > 0 ? relayStats[relayStats.length - 1] : undefined;
   const fdLimit = 65535;
-  const generator = { cpuPercent: generatorCpuPercent, eventLoopLagP95Ms: lagP95Max, workers };
+  const generator = { cpuPercent: generatorCpuPercent, eventLoopLagP95Ms: lagP95Max, workers,
+    // #29953788 two-host (additive): which host ran which shards so a
+    // validity verdict can be read host-by-host from the report.
+    ...(useTwoHost ? { twoHost: { localWorkers: split.local, remoteWorkers: split.remote, remoteHost, remoteRelayAddr } } : {}),
+  };
   const invalidReasons = judgeGeneratorPerWorker(perWorkerMetrics);
 
   // S2 gate (#29953770): MEASURED per-client downstream = mean over
@@ -586,6 +711,7 @@ async function main() {
   }
   for (const c of children) killGroup(c);
   children.clear();
+  await killRemoteGroup();
   exited = true;
   process.exit(report.valid && s2GatePassed ? 0 : 2);
 }

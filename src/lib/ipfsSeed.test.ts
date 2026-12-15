@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, fetchBlockDag, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -1660,5 +1660,43 @@ describe('IDB store open deadline (#29953720)', () => {
     expect(seed).toContain('if (!indexedDbAvailable()) throw');
     expect(seed).toContain('await withStoreOpenDeadline(openPromise)');
     expect(seed).toContain("console.warn('[ipfsSeed] persistent stores unavailable/slow");
+  });
+});
+
+// #29953722: RegExp lookbehind (Safari <16.4). @helia/unixfs compiles a
+// lookbehind when its chunk loads/each ls-cat, and libp2p's ip-validator
+// chunk carries one for multiaddr validation. Engine syntax cannot be
+// shimmed, so seedCurrentPage falls back to a pure-blockstore DAG fetch
+// (raw/dag-pb decode only, link recursion) on engines whose RegExp
+// rejects lookbehind — seeding must still LAND blocks there.
+describe('RegExp lookbehind fallback (#29953722)', () => {
+  it('regExpLookbehindAvailable is true on this engine (compiles the upstream pattern)', () => {
+    expect(regExpLookbehindAvailable()).toBe(true);
+  });
+  it('fetchBlockDag recurses decoded links, treats null as a landed leaf, and swallows fetch failure', async () => {
+    const child = { toString: () => 'bafyChild' };
+    const got = await fetchBlockDag(null, { toString: () => 'bafyRoot' }, {
+      getParsed: async () => ({ Links: [{ Hash: child }] }),
+      childCidsOf: (parsed) => ((parsed as { Links: Array<{ Hash: { toString(): string } }> }).Links.map((l) => l.Hash)),
+    }, new AbortController().signal);
+    expect(got?.children).toEqual([child]);
+    const leaf = await fetchBlockDag(null, { toString: () => 'bafyLeaf' }, {
+      getParsed: async () => null,
+      childCidsOf: () => [],
+    }, new AbortController().signal);
+    expect(leaf).toEqual({ cid: { toString: expect.any(Function) }, children: [] });
+    const failed = await fetchBlockDag(null, { toString: () => 'bafyGone' }, {
+      getParsed: async () => { throw new SyntaxError('Invalid regular expression: lookbehind'); },
+      childCidsOf: () => [],
+    }, new AbortController().signal);
+    expect(failed).toBeNull();
+  });
+  it('seedCurrentPage source gates the unixfs walk on lookbehind and skips fs on the fallback path', async () => {
+    const { readFileSync } = await import('node:fs');
+    const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
+    expect(seed).toContain('const useBlockDagWalk = !regExpLookbehindAvailable();');
+    expect(seed).toContain('const fs = useBlockDagWalk ? null : unixfs(h as never);');
+    expect(seed).toContain("await import('@ipld/dag-pb')");
+    expect(seed).toContain('if (useBlockDagWalk)'); // fallback branch present
   });
 });

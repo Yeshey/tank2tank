@@ -1793,6 +1793,45 @@ export async function withStoreOpenDeadline<T>(
   }
 }
 
+/** #29953727: Helia STOP deadline — the teardown leg of the
+ *  store→mount→walk deadline chain (#29953720/#29953724/#29953725).
+ *  `IpfsSeedHandle.stop()` awaited `helia.stop()` unbounded, and
+ *  netClient's teardown awaits THAT before `node.stop()` in its
+ *  finally — one hung Helia stop (wedged Bitswap broker / IDB close
+ *  that never settles) stranded the SHARED libp2p node forever:
+ *  transports keep running, a ghost peer advertises listens behind
+ *  every React remount, zero console errors (the same silent
+ *  half-dead class, now on the way DOWN). Healthy stops land in
+ *  ms; past the deadline we warn and resolve so teardown proceeds
+ *  to `node.stop()` (which actually kills the transports — Helia
+ *  never stops our BYO node). Never throws: a rejecting stop is
+ *  swallowed exactly as the old `.catch(() => undefined)` callers
+ *  did. Timer unref'd so a test/shutdown race never keeps a
+ *  process alive. */
+export const HELIA_STOP_DEADLINE_MS = 10_000;
+
+export async function withHeliaStopDeadline(
+  stop: () => Promise<void>,
+  deadlineMs: number = HELIA_STOP_DEADLINE_MS,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve().then(stop),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          console.warn(`[ipfsSeed] helia stop timed out after ${deadlineMs}ms — proceeding with libp2p teardown (gameplay node stop continues)`);
+          resolve();
+        }, deadlineMs);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } catch { /* a rejecting/throwing stop must never strand teardown */ }
+  finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /** #29953724: Helia mount deadline + retry wrapper. The IDB open deadline (#29953720) closed the store leg, but `startIpfsSeed`
  *  itself remains a chain of unbounded awaits (dynamic imports,
  *  `withBitswap(...).start()`) whose caller swallowed any failure
@@ -1843,7 +1882,7 @@ export async function mountHeliaWithDeadline<T extends { stop(): Promise<void> }
       if (timer !== undefined) clearTimeout(timer);
       if (opts.isStopped?.()) {
         void Promise.resolve(handle as { stop?: () => Promise<void> })
-          .then((h) => h?.stop?.().catch(() => undefined))
+          .then((h) => (h?.stop ? withHeliaStopDeadline(() => h.stop!()) : Promise.resolve()))
           .catch(() => undefined);
         return null;
       }
@@ -1857,7 +1896,7 @@ export async function mountHeliaWithDeadline<T extends { stop(): Promise<void> }
       // handler below is a no-op re-stop only on the timeout path,
       // gated by the same promise identity via .then pass-through.
       void mountPromise
-        .then((h) => (h as { stop?: () => Promise<void> } | null)?.stop?.().catch(() => undefined))
+        .then((h) => (h as { stop?: () => Promise<void> } | null)?.stop ? withHeliaStopDeadline(() => (h as { stop: () => Promise<void> }).stop()) : Promise.resolve())
         .catch(() => undefined);
       const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
       console.warn(`[ipfsSeed] helia mount attempt ${attempt}/${maxAttempts} failed (${msg.slice(0, 200)}) — ${attempt < maxAttempts ? 'retrying' : 'giving up (gameplay continues WSS-only)'}`);
@@ -2004,7 +2043,10 @@ export async function startIpfsSeed(
     node,
     stats,
     stop: async () => {
-      await (helia as unknown as { stop(): Promise<void> }).stop().catch(() => undefined);
+      // #29953727: bounded — a hung helia.stop() must never strand
+      // netClient teardown before node.stop() (ghost peer). See
+      // withHeliaStopDeadline. Never throws.
+      await withHeliaStopDeadline(() => (helia as unknown as { stop(): Promise<void> }).stop());
     },
   };
 }

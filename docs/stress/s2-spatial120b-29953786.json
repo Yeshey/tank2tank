@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "runId": "s2-spatial120b-29953786",
+  "seed": 42,
+  "scenario": "ramp",
+  "mode": "relay-gossipsub-scale",
+  "startedAt": "2026-12-15T22:15:50.440Z",
+  "durationMs": 45431,
+  "valid": false,
+  "invalidReasons": [
+    "worker 0 event-loop lag p95 559.4ms > 100ms (generator-bound)",
+    "worker 1 CPU 86.1% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 1 event-loop lag p95 582.5ms > 100ms (generator-bound)",
+    "worker 2 CPU 86.2% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 2 event-loop lag p95 513ms > 100ms (generator-bound)",
+    "worker 3 event-loop lag p95 265.2ms > 100ms (generator-bound)",
+    "worker 4 CPU 85.9% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 4 event-loop lag p95 771.2ms > 100ms (generator-bound)",
+    "worker 5 CPU 86.9% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 5 event-loop lag p95 1077.9ms > 100ms (generator-bound)",
+    "worker 6 event-loop lag p95 1325.4ms > 100ms (generator-bound)",
+    "worker 7 CPU 86.2% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 7 event-loop lag p95 914.4ms > 100ms (generator-bound)",
+    "worker 8 CPU 87.7% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 8 event-loop lag p95 2659.2ms > 100ms (generator-bound)",
+    "worker 9 CPU 87.3% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 9 event-loop lag p95 2109.7ms > 100ms (generator-bound)"
+  ],
+  "generator": {
+    "cpuPercent": 86,
+    "eventLoopLagP95Ms": 2659.2,
+    "workers": 10
+  },
+  "relay": {
+    "relayPeerId": "12D3KooWEMLahrkVz674rxmAikQe8PJbicFMBwi7gDWcNTENsfE8",
+    "cpuPercent": 0,
+    "rssBytes": 37498880,
+    "openFds": 128,
+    "fdLimit": 65535,
+    "connsInbound": 120,
+    "reservations": 120,
+    "reservationDenials": 0,
+    "noResourcesDenials": 0,
+    "mbpsIn": 0,
+    "mbpsOut": 0,
+    "gameplayBytes": 0,
+    "peak": {
+      "connections": 120,
+      "inbound": 120,
+      "openFds": 128,
+      "fdPercent": 0.2,
+      "cpuPercent": 0,
+      "rssBytes": 37498880,
+      "reservations": 0
+    },
+    "end": {
+      "connections": 12,
+      "inbound": 12,
+      "openFds": 20,
+      "reservations": 0
+    }
+  },
+  "targetPeers": 120,
+  "achievedPeers": 120,
+  "joinsAttempted": 120,
+  "joinsCompleted": 120,
+  "timeToFirstPeerMs": {
+    "p50": null,
+    "p95": null
+  },
+  "timeToDirectMs": {
+    "p50": null,
+    "p95": null
+  },
+  "directUpgradeRate": 0,
+  "frameP95Ms": null,
+  "perClientDownstreamKBs": 1.1,
+  "failures": {
+    "dialTimeout": 0,
+    "dialRefused": 0,
+    "reservationDenied": 0,
+    "noResources": 0,
+    "noiseHandshake": 0,
+    "yamuxReset": 0,
+    "other": 0
+  },
+  "profile": "spatial",
+  "s2": {
+    "measuredDownstreamKBs": 1.1,
+    "isolatedPeers": 0,
+    "gate": "PASS at 120 peers (<=50KB/s/client, zero partitions, relay gameplay 0)",
+    "measuredContactPeers": 120,
+    "diag": {
+      "discEmitsMean": 118.3,
+      "dialAttemptsMean": 11.7,
+      "dialledMean": 8.1,
+      "dialOkMean": 5.5,
+      "dialFailMean": 6,
+      "beaconsLearnedMean": 118.8,
+      "openConnsMean": 4.8,
+      "subsGameMean": 3.7,
+      "subsShardMean": 14.9,
+      "preBarrierDeferredMean": 19.8
+    },
+    "profile": {
+      "rampCpuPercentMean": 96,
+      "rampLagP95MsMax": 60.8,
+      "holdCpuPercentMean": 85.5,
+      "holdLagP95MsMax": 2659.2,
+      "rampWallMsMean": 876.6,
+      "holdWallMsMean": 39195.9,
+      "msgDiscoveryPerPeer": 870.9,
+      "msgGameplayPerPeer": 325.3,
+      "msgOtherPerPeer": 0,
+      "pubGamePerPeer": 81.5,
+      "pubBeaconDiscoveryPerPeer": 5.8,
+      "pubBeaconShardPerPeer": 19.3,
+      "pubDiscGatePerPeer": 0,
+      "pubDiscRealPerPeer": 0
+    },
+    "relayPeak": {
+      "connections": 120,
+      "reservations": 0,
+      "openFds": 128,
+      "fdPercent": 0.2,
+      "cpuPercent": 0,
+      "rssMiB": 35.8
+    }
+  }
+}

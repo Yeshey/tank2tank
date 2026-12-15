@@ -165,6 +165,9 @@ export interface StressReport {
       msgGameplayPerPeer: number;
       msgOtherPerPeer: number;
       pubGamePerPeer: number;
+      /** #29953786 additive: pubsubPeerDiscovery gate ticks vs real broadcasts per peer (spatial only; 0 elsewhere). */
+      pubDiscGatePerPeer?: number;
+      pubDiscRealPerPeer?: number;
       pubBeaconDiscoveryPerPeer: number;
       pubBeaconShardPerPeer: number;
     };

@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "runId": "s2-spatial120-29953786",
+  "seed": 42,
+  "scenario": "ramp",
+  "mode": "relay-gossipsub-scale",
+  "startedAt": "2026-12-15T22:14:27.505Z",
+  "durationMs": 44847,
+  "valid": false,
+  "invalidReasons": [
+    "worker 0 CPU 89.8% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 0 event-loop lag p95 234.1ms > 100ms (generator-bound)",
+    "worker 1 CPU 95.1% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 1 event-loop lag p95 557.3ms > 100ms (generator-bound)",
+    "worker 2 CPU 95.1% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 2 event-loop lag p95 2053.1ms > 100ms (generator-bound)",
+    "worker 3 CPU 90.8% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 3 event-loop lag p95 224.5ms > 100ms (generator-bound)",
+    "worker 4 event-loop lag p95 127ms > 100ms (generator-bound)",
+    "worker 5 CPU 85.4% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 5 event-loop lag p95 154.4ms > 100ms (generator-bound)",
+    "worker 6 CPU 92.9% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 6 event-loop lag p95 975.2ms > 100ms (generator-bound)",
+    "worker 7 CPU 94.1% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 7 event-loop lag p95 1595.9ms > 100ms (generator-bound)",
+    "worker 8 CPU 95.2% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 8 event-loop lag p95 460.8ms > 100ms (generator-bound)",
+    "worker 9 CPU 95.5% > 85% (generator-bound, not relay-bound; shard more)",
+    "worker 9 event-loop lag p95 2824.9ms > 100ms (generator-bound)"
+  ],
+  "generator": {
+    "cpuPercent": 92,
+    "eventLoopLagP95Ms": 2824.9,
+    "workers": 10
+  },
+  "relay": {
+    "relayPeerId": "12D3KooWPG7iLhoaVDJvvkH3EV3hMFGszUNYxar9dwzJYuFvFyQG",
+    "cpuPercent": 0,
+    "rssBytes": 37433344,
+    "openFds": 128,
+    "fdLimit": 65535,
+    "connsInbound": 120,
+    "reservations": 120,
+    "reservationDenials": 0,
+    "noResourcesDenials": 0,
+    "mbpsIn": 0,
+    "mbpsOut": 0,
+    "gameplayBytes": 0,
+    "peak": {
+      "connections": 120,
+      "inbound": 120,
+      "openFds": 128,
+      "fdPercent": 0.2,
+      "cpuPercent": 0,
+      "rssBytes": 37433344,
+      "reservations": 0
+    },
+    "end": {
+      "connections": 0,
+      "inbound": 0,
+      "openFds": 8,
+      "reservations": 0
+    }
+  },
+  "targetPeers": 120,
+  "achievedPeers": 120,
+  "joinsAttempted": 120,
+  "joinsCompleted": 120,
+  "timeToFirstPeerMs": {
+    "p50": null,
+    "p95": null
+  },
+  "timeToDirectMs": {
+    "p50": null,
+    "p95": null
+  },
+  "directUpgradeRate": 0,
+  "frameP95Ms": null,
+  "perClientDownstreamKBs": 2.1,
+  "failures": {
+    "dialTimeout": 0,
+    "dialRefused": 0,
+    "reservationDenied": 0,
+    "noResources": 0,
+    "noiseHandshake": 0,
+    "yamuxReset": 0,
+    "other": 0
+  },
+  "profile": "spatial",
+  "s2": {
+    "measuredDownstreamKBs": 2.1,
+    "isolatedPeers": 0,
+    "gate": "PASS at 120 peers (<=50KB/s/client, zero partitions, relay gameplay 0)",
+    "measuredContactPeers": 120,
+    "diag": {
+      "discEmitsMean": 118.2,
+      "dialAttemptsMean": 10.3,
+      "dialledMean": 8.7,
+      "dialOkMean": 5.8,
+      "dialFailMean": 4.4,
+      "beaconsLearnedMean": 119,
+      "openConnsMean": 6.4,
+      "subsGameMean": 5.3,
+      "subsShardMean": 20.1,
+      "preBarrierDeferredMean": 18.1
+    },
+    "profile": {
+      "rampCpuPercentMean": 96.1,
+      "rampLagP95MsMax": 53,
+      "holdCpuPercentMean": 91.5,
+      "holdLagP95MsMax": 2824.9,
+      "rampWallMsMean": 875.8,
+      "holdWallMsMean": 38954.7,
+      "msgDiscoveryPerPeer": 871.3,
+      "msgGameplayPerPeer": 565.2,
+      "msgOtherPerPeer": 0,
+      "pubGamePerPeer": 120.6,
+      "pubBeaconDiscoveryPerPeer": 5.9,
+      "pubBeaconShardPerPeer": 21.9,
+      "pubDiscGatePerPeer": 0,
+      "pubDiscRealPerPeer": 0
+    },
+    "relayPeak": {
+      "connections": 120,
+      "reservations": 0,
+      "openFds": 128,
+      "fdPercent": 0.2,
+      "cpuPercent": 0,
+      "rssMiB": 35.7
+    }
+  }
+}

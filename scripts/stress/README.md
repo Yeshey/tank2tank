@@ -43,6 +43,40 @@ free-RAM floor (abort, never OOM hyrulecastle), full cleanup on
 exit/SIGINT/SIGTERM. Output: `docs/stress/<run>.json` + `<run>.md`,
 seeded (`--seed`) and diffable.
 
+## S1 gate run (validated 2026-12-15 #29953769)
+
+Generator shards are **real child processes** (`vite-node worker.ts` —
+`tsx` is NOT in our lockfile; vite-node is a vitest transitive dep and
+always installed). One process per shard; `worker_threads` shared one
+OS thread pool/heap and saturated ~170 nodes/process. A shard that
+dies at spawn counts **invalid + named** (cpuPercent=999 sentinel),
+never valid-with-zeros.
+
+Profiles: `--profile pubsub` (full mode (a): gossipsub + 12Hz publish)
+and `--profile reserve` (no gossipsub service — reservation gate
+isolated from pubsub fan-out; S2 owns the pubsub leg).
+
+Relay stats are piped to the parent (`RELAY_STATS` every 2s) for both
+the JS relay and the go daemon (`--go` spawns
+`scripts/stress/relay-daemon/stress-relay`; build it with
+`cd scripts/stress/relay-daemon && CGO_ENABLED=0 go build -o stress-relay .`).
+Reports carry peak + end snapshots and FD% (`fdLimit=65535` — the
+daemon inherits the shell's `ulimit -n`, so rais
+e it before a run:
+hyrulecastle's default soft limit is 1024 and would otherwise be the
+measured ceiling).
+
+Daemon tunables that matter (the 187-conn cliff, #29953769): ConnMgr
+lowWater (default 200 trims new inbound conns) and ResourceMgr
+System.ConnsInbound (v0.52 default 576). Both are env-tunable in the
+daemon and sized for the 2000 gate by default.
+
+```sh
+# S1 gate (reserve profile, true concurrent peak via steady-churn):
+ulimit -n 65535
+npx tsx scripts/stress/run.ts --go --scenario steady-churn --target 2000 --workers 8 --profile reserve --run-id s1-churn2000-001 --seed 42
+```
+
 ## Scenarios
 
 | Scenario | Shape |
@@ -57,6 +91,10 @@ seeded (`--seed`) and diffable.
 `relay-server.mjs`: js-libp2p Circuit Relay v2 + identify **only** — no
 DHT, no Bitswap, **not subscribed to gameplay** (the S1 go-libp2p daemon
 keeps the same no-gameplay-forwarding contract; `--relay <addr>` points
-the harness at it). `applyDefaultLimit: false` mirrors prod Kubo (the
-128 KiB/2 min default killed Bitswap adoption in test-relay history).
-Emits `RELAY_STATS` JSON every 2s (conns, FDs via `/proc`, CPU, RSS).
+the harness at it, `--go` spawns the daemon). `applyDefaultLimit: false`
+mirrors prod Kubo (the 128 KiB/2 min default killed Bitswap adoption in
+test-relay history). Emits `RELAY_STATS` JSON every 2s (conns, FDs via
+`/proc`, CPU, RSS). The go daemon emits the same shape (plus goroutines)
+and is the S1/S2 measurement relay; the JS relay remains the S0
+baseline comparator (its ~17-peer EOF ceiling is the known js-relay
+limit).

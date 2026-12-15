@@ -636,3 +636,6 @@ $RECYCLE.BIN/
 docs/screenshots/latest.png
 test-results/
 .e2e-preview-port
+
+# S1 staging daemon binary (built on hyrulecastle, never committed)
+scripts/stress/relay-daemon/stress-relay

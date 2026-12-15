@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, transportLabel, upgradeWaitLine, usableBootstrap, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import type { NetMessage } from './protocol';
 
@@ -1563,6 +1563,12 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     expect(src).toContain('if (!explicitBootstrap && claimDynamicBootstrapRefresh');
     expect(src).toContain('const merged = mergeDynamicBootstrap(bootstrapList, fresh, pageProtocol, browserCaps);');
     expect(src).toContain('bootstrapList = mergeDynamicBootstrap(bootstrapList, dyn, pageProtocol, browserCaps);');
+  });
+  it('AbortSignal.reason shim re-export (#29953721): native getter is a strict no-op', () => {
+    expect(abortSignalReasonAvailable()).toBe(true);
+    const before = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get;
+    expect(installAbortSignalReasonShim()).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get).toBe(before);
   });
   it('source guard: NO_FATAL + capability-gated registration on BOTH createLibp2p calls', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');

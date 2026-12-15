@@ -40,6 +40,30 @@ import { canonicalPeerId, peerIdFromAny } from './peerId';
 
 export const GAME_TOPIC = 'tank2tank/v1';
 
+/** Lane-0 #29953772 (S2 2-peer probe, human 2026-12-15 ~19:05 CET):
+ *  the low-frequency discovery channel MUST be separate from the 12 Hz
+ *  gameplay topic. `pubsubPeerDiscovery._broadcast` skips a topic while
+ *  `getSubscribers(topic).length === 0` — on the S2 topology the relay
+ *  deliberately does NOT subscribe to tank2tank/v1 (out of gameplay
+ *  forwarding), so broadcasting discovery ON the game topic deadlocks
+ *  (s2-pubsub60-006/-007: mesh=0, subs=0, 0 bytes heard). The fix is a
+ *  tiny discovery/greeter-directory channel the relay DOES forward:
+ *  the default global discovery topic (also forwarded by Kubo's
+ *  pubsub-forwarder alongside tank2tank/v1) PLUS the game topic while
+ *  any peer still meshes through it (belt-and-braces: a relay that
+ *  subscribes only to the game topic keeps working). Discovery is
+ *  ~200B @2s vs gameplay 180B @12Hz × N peers — separating it costs the
+ *  relay only control-plane bytes, gameplay bytes through the relay
+ *  stay ~0 (circuit pipes / direct WebRTC carry gameplay peer↔peer).
+ *  Pinned here as ONE pure constant so the browser client, the stress
+ *  generator and the S2 probe share the exact channel set. */
+export const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub';
+
+export const discoveryTopicsFor = (gameTopic: string = GAME_TOPIC): string[] => {
+  const t = typeof gameTopic === 'string' && gameTopic.length > 0 ? gameTopic : GAME_TOPIC;
+  return t === DISCOVERY_TOPIC ? [DISCOVERY_TOPIC] : [DISCOVERY_TOPIC, t];
+};
+
 /** Lane-0 #29953770 (S2 commute leg 1 — runbook order after the S1 gate,
  *  #29953769): the product gossipsub options, pinned as ONE pure constant
  *  so the browser client and the stress generator share the exact mesh
@@ -386,7 +410,7 @@ export interface NetClient {
 export interface NetClientOptions {
   /** explicit bootstrap multiaddrs (defaults to skyloft Kubo over Tailscale) */
   bootstrapList?: string[];
-  /** extra peer-discovery topics (defaults to [GAME_TOPIC]) */
+  /** extra peer-discovery topics (defaults to `discoveryTopicsFor(topic)`: the separate low-frequency discovery channel + the game topic — see DISCOVERY_TOPIC) */
   discoveryTopics?: string[];
   /** gossipsub topic for game messages */
   topic?: string;
@@ -2994,7 +3018,7 @@ export function createNetClient(
         peerDiscovery: () => [
           bootstrap({ list: bootstrapList, tagName: 'tank-bootstrap', tagValue: 50, tagTTL: Infinity }),
           pubsubPeerDiscovery({
-            topics: options.discoveryTopics ?? [topic],
+            topics: options.discoveryTopics ?? discoveryTopicsFor(topic),
             interval: 2000,
           } as Parameters<typeof pubsubPeerDiscovery>[0]),
         ] as never,

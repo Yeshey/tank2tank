@@ -42,20 +42,22 @@ const node = await createLibp2p({
     // THIS relay (--external or default); the go daemon remains the
     // reservation-gate relay (S1). Same split as prod: Kubo forwards
     // discovery via kubo-pubsub-forward.sh, gameplay is peer-to-peer.
-    // S2 (#29953771): floodPublish:true + runOnLimitedConnection:true
-    // HERE (relay-side regression fix, control plane only). The
-    // 3-peer diag (docs/stress/s2-diag-001.md) proved discovery
-    // broadcasts on tank2tank/v1 deadlock: this relay never joins
-    // the game topic, so every peer's getSubscribers(game) stays 0
-    // and _broadcast skips forever (s2-pubsub60-006/-007). Workers
-    // now broadcast on the discovery topic (product's OTHER channel;
-    // browsers also carry the game-topic channel) and dial circuit
-    // addrs from peer:discovery. The relay floods discovery (bounded:
-    // 2s cadence, ~200B) and accepts gossipsub streams on peers'
-    // limited circuit conns (the receiver-side opt-in js-libp2p
-    // requires). It still holds ZERO gameplay subscriptions — the
-    // worker-side discovery dial, not relay forwarding, forms mesh.
-    pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, floodPublish: true }),
+    // S2 (#29953771/#29953772): discovery broadcasts on tank2tank/v1
+    // deadlock through this relay (it never joins the game topic, so
+    // peers' getSubscribers(game) stays 0 and _broadcast skips forever
+    // — s2-pubsub60-006/-007). The product now separates discovery
+    // onto _peer-discovery._p2p._pubsub (netClient.DISCOVERY_TOPIC,
+    // forwarded here) + the game topic as belt-and-braces; workers
+    // broadcast on the discovery topic and dial circuit addrs from
+    // peer:discovery. floodPublish:true HERE only (relay-side
+    // control plane: discovery is ~200B @2s, bounded) so a late joiner
+    // hears broadcasts without waiting for a mesh heartbeat; gameplay
+    // is NEVER published through this relay (zero subscriptions) and
+    // peers use floodPublish:false (GOSSIPSUB_OPTS). runOnLimited:
+    // true lets the relay accept gossipsub streams on peers' limited
+    // circuit conns for the discovery topic only. The worker-side
+    // discovery dial, not relay forwarding, forms the gameplay mesh.
+    pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, floodPublish: true, runOnLimitedConnection: true }),
     relay: circuitRelayServer({
       advertise: true,
       reservations: { maxReservations, applyDefaultLimit: false },

@@ -14,21 +14,25 @@ export const RAYCAST_PLANE_SIDE_LENGTH = 10000; // e.g., 10km, can be same or la
 // Floor grid (InfiniteGridHelper sizes): maze CELLs are 6u wide
 // (src/lib/maze.ts), so the REAL cell edges must be the major lines
 // (size2 = 6u) and the minor grid subdivides each cell into 8 tiles
-// (size1 = 0.375u) — the reference floor's fine light tiles. The old
-// (2u, 12u) pairing put major lines every TWO cells and left the fine
-// grid near-invisible (QA P3 @0c27431); 4 tiles/cell (1.5u) still read
-// coarser than the reference's dense fine tiles in the QA @002970d
-// screenshot, hence 8 — and #29953705 Lane 1 same-pose floor crops
-// (ref-pose.png vs arena-view.jpg floor strips, tank-normalised)
-// measured our diamonds still ~2-3x the reference's (ref ~0.13-0.17u
-// tiles at tank ~1.6u wide; ours at 0.75u read as coarse graph paper),
-// hence 16/cell = 0.375u. The 0.5u <1px aliasing fear (#29953690) is
-// handled shader-side: getGrid's fwidth AA keeps sub-pixel lines at a
-// stable faint weight instead of sparkling (verified by fps-probe
-// screenshot at 1280x720 after this change). Kept as literals here
-// (not an import of CELL) so constants stays dependency-free; the
-// unit test pins the 16-tiles-per-cell relationship against maze.CELL.
-export const GRID_MINOR_SIZE = 0.375; // 16 per 6u cell — ref-fine diamond tiles (#29953705 same-pose floor-crop measure; AA via fwidth)
+// (size1 = 1.5u, #29953710 Lane 1 re-measure) — the reference floor
+// tiles. DISCRIMINATOR (#29953710, fresh ref-pose.png @HEAD vs
+// arena-view.jpg floor crops): the reference NEVER had a micro-grid —
+// its only lines are ~1.7u diamonds at tank-scale (~3.5 tiles per 6u
+// cell, ~2.5px lines @2000px ref), while the #29953705 0.375u
+// (16/cell) minor mesh rendered as a sub-pixel-aliasing veil
+// (~4.5x the ref line density at matched tank scale, floor reads
+// grey-hazy vs ref near-white (239,240,245)). The #29953705 premise
+// ('ref ~0.13-0.17u tiles') was measured across frames of different
+// tank scale and is retired. Fix: minor = 1.5u (4/cell, the old
+// 4-tiles/cell step that #29953705 over-corrected) — ref diamond
+// period ~1.7u at tank 1.6-2.2u; 1.5u tiles projects ~28px at the
+// shipped 720p overview (~2.2px lines, fully resolved, no AA veil),
+// majors stay on the 6u cell edges so the maze reads. The 0.5u <1px
+// aliasing fear (#29953690) is moot (lines are multi-px now). Kept
+// as literals here (not an import of CELL) so constants stays
+// dependency-free; the unit test pins the 4-tiles-per-cell
+// relationship against maze.CELL.
+export const GRID_MINOR_SIZE = 1.5; // 4 per 6u cell — ref diamond tiles (#29953710 same-pose re-measure; was 0.375u micro-mesh)
 export const GRID_MAJOR_SIZE = 6; // world units between major lines (= one maze cell)
 export const GRID_COLOR = 0xb9c0c6; // #29953697 neutral-warm step (see SCENE_CLEAR_COLOR census): lum 0.749 (gap 0.198 vs ref fill 0.947, still >0.18 pinned) at B-R 13 vs #a7b4c2 lum 0.699 B-R 27
 export const GRID_FADE_DISTANCE = 140; // shader fade-to-transparent range

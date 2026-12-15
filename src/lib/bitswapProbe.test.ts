@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, gap1VerdictPaired, hasDirectWebrtcTransport, latestHopEvidence, normalizeKuboGateway, prodMeshNames, rosterContainsNames } from './bitswapProbe';
+import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, gap1VerdictPaired, hasDirectWebrtcTransport, latestHopEvidence, normalizeKuboGateway, prodMeshNames, prodRunName, rosterContainsNames } from './bitswapProbe';
 
 describe('bitswapAbortStalled (BUG-2 fail-fast classifier)', () => {
   it('fires only past the window with zero aborts', () => {
@@ -276,6 +276,46 @@ describe('BUG-QA686-2: prodMeshNames + rosterContainsNames', () => {
     // The BUG-QA686-2 shape must not come back: exact remote-count=1
     // asserts in the SHARED-Kubo legs (test 1 + HTTPS leg). Hermetic
     // local-relay p2p.spec keeps its exact-1.
+    expect(prod).not.toContain("toHaveText('1'");
+  });
+});
+
+describe('BUG-QA243-3: prodRunName (single-peer prod-Kubo legs namespaced)', () => {
+  it('prefixes the readable leg name and appends the run tag within the 20-char cap', () => {
+    expect(prodRunName('Boot', 'abc123')).toBe('Bootabc123');
+    expect(prodRunName('SafariHttps', 'x9')).toBe('SafariHttpsx9');
+    expect(prodRunName('RtcLess', '12345678901234567890')).toBe('RtcLess1234567890123'); // 7+13=20
+    expect(prodRunName('Boot', '12345678901234567890')).toBe('Boot1234567890123456'); // 4+16=20
+    expect(prodRunName('12345678901234567890', 'abc')).toBe('12345678901234567890'); // prefix fills cap: tag truncated to '' (still unique-by-prefix, never >20)
+  });
+
+  it('sanitises both halves and tolerates missing inputs — never throws, never empty-peers collide-safe for real prefixes', () => {
+    expect(prodRunName('Saf-ari!', 'a-b_c!!d')).toBe('Safariabcd');
+    expect(prodRunName(undefined, 'abc')).toBe('abc');
+    expect(prodRunName(null, null)).toBe('');
+    expect(prodRunName('Boot', undefined)).toBe('Boot');
+    // distinct run tags ⇒ distinct names (the QA243-3 invariant)
+    expect(prodRunName('Boot', 'run111')).not.toBe(prodRunName('Boot', 'run222'));
+    expect(prodRunName('Boot', 'run111').length).toBeLessThanOrEqual(20);
+  });
+
+  it('source guard: zero fixed callsigns and zero remote-count==1 asserts survive in the prod-Kubo specs', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const prod = readFileSync(resolve(process.cwd(), 'tests/prod-kubo.spec.ts'), 'utf8');
+    const bitswap = readFileSync(resolve(process.cwd(), 'tests/prod-kubo-bitswap.spec.ts'), 'utf8');
+    for (const fixed of ['BootAlpha', 'WssAlpha', 'SafariAlpha', 'RtcLessAlpha', 'SafariHttps', 'WebKitAlpha', 'Safari15Alpha']) {
+      // comments may name the old shape; the FILL (join) is what must be namespaced
+      expect(prod, fixed).not.toContain(`fill('${fixed}')`);
+    }
+    expect(prod).toContain('prodRunName(');
+    expect(bitswap).not.toContain("join(pageA, 'SeedAlpha')");
+    expect(bitswap).not.toContain("join(pageB, 'SeedBravo')");
+    expect(bitswap).toContain('prodMeshNames(');
+    expect(bitswap).toContain('rosterContainsNames(');
+    // the size-based assert that flaked under parallel slots must be gone
+    // (the `=== '1'` on the remote-count element specifically)
+    expect(bitswap).not.toContain("getByTestId('remote-count').innerText()) === '1'");
     expect(prod).not.toContain("toHaveText('1'");
   });
 });

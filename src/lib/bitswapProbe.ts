@@ -132,6 +132,29 @@ export function prodMeshNames(runTag: string | null | undefined): { a: string; b
   return { a: `P${core}A`.slice(0, 20), b: `P${core}B`.slice(0, 20) };
 }
 
+/** BUG-QA243-3 (#29953717): per-run namespaced callsign for a
+ *  SINGLE-peer prod-Kubo leg (the Safari/HTTPS/WebKit/WSS legs).
+ *  The multi-peer legs got `prodMeshNames` (#29953714) but the seven
+ *  single-peer legs still joined the SHARED Kubo forwarder with
+ *  FIXED callsigns (`BootAlpha`, `WssAlpha`, `SafariAlpha`, …) — QA
+ *  @243d33e observed exactly those names accumulating as stale
+ *  roster tenants (`Pmxodx…`, `BootAlpha`, `WssAlpha`,
+ *  `SafariAlpha`, …) in every parallel slot's scoreboard. A fixed
+ *  name is a shared identity across runs/slots: two concurrent
+ *  `BootAlpha` peers are indistinguishable in a roster, and a
+ *  leftover `BootAlpha` from a dead slot reads as a live tenant.
+ *  Suffixing the leg's readable prefix with the run tag (same
+ *  sanitisation + 20-char HomeScreen cap as `prodMeshNames`) keeps
+ *  the name recognisable in traces while making every run's peer
+ *  unique — foreign-tenancy noise can no longer be confused with
+ *  (or collide with) this run's peer. Pure + unit-pinned. */
+export function prodRunName(prefix: string | null | undefined, runTag: string | null | undefined): string {
+  const p = typeof prefix === 'string' ? prefix.replace(/[^A-Za-z0-9]/g, '') : '';
+  const core = (typeof runTag === 'string' ? runTag : '').replace(/[^A-Za-z0-9]/g, '');
+  const room = Math.max(0, 20 - p.length);
+  return `${p}${core.slice(0, room)}`.slice(0, 20);
+}
+
 /** How many of `names` appear in a scoreboard text snapshot
  *  (`innerText` of the `data-testid="scoreboard"` div, whose rows
  *  carry each fighter's callsign). BUG-QA686-2: the prod-Kubo

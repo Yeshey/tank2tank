@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
-import { bitswapAbortStalled, normalizeKuboGateway } from '../src/lib/bitswapProbe';
+import { bitswapAbortStalled, normalizeKuboGateway, prodMeshNames, rosterContainsNames } from '../src/lib/bitswapProbe';
 import type { Page } from '@playwright/test';
 
 // BUG-2 live proof (QA @b425b33 P0 #2: `served>0` still unproven): two
@@ -108,6 +108,16 @@ async function join(p: Page, name: string): Promise<string[]> {
   return pageErrors;
 }
 
+// BUG-QA243-3 (#29953717): namespaced callsigns + roster-membership
+// mesh assert (was: fixed 'SeedAlpha'/'SeedBravo' + remote-count==='1'
+// — the QA @243d33e parallel-slot pollution shape; see prod-kubo.spec
+// header). This spec's bootstrap is the LOCAL hermetic relay, so the
+// relay never forwards foreign tenants — but B runs from the Kubo
+// GATEWAY origin and its dynamic ./bootstrap.json merge can still
+// learn gateway peers, and fixed names collide across parallel bitswap
+// slots exactly as in prod-kubo. Membership is the honest invariant.
+const runTag = () => `${Date.now().toString(36)}${Math.floor(Math.random() * 36 ** 4).toString(36)}`;
+
 test('peer B adopts game blocks from peer A over Bitswap (A blocksServed>0, B seeded)', async ({ browser }) => {
   test.setTimeout(900_000);
   if ((!cid || !gatewayUp) && REQUIRE_KUBO) {
@@ -124,7 +134,8 @@ test('peer B adopts game blocks from peer A over Bitswap (A blocksServed>0, B se
   const ctxA = await browser.newContext();
   const pageA = await ctxA.newPage();
   pageA.on('console', (m) => { const t = m.text(); if (t.includes('[ipfsSeed]') || m.type() === 'error') logsA.push(`[${m.type()}] ${t.slice(0, 180)}`); });
-  const errsA = await join(pageA, 'SeedAlpha');
+  const names = prodMeshNames(runTag());
+  const errsA = await join(pageA, names.a);
   await waitFor('A never seeded (p2p-status seeded flag stayed 0)',
     async () => fields(await statusOf(pageA))[7] === '1',
     async () => `A=${await statusOf(pageA)} logsA: ${tail(logsA)}`, 180_000);
@@ -151,13 +162,15 @@ test('peer B adopts game blocks from peer A over Bitswap (A blocksServed>0, B se
   const pageB = await ctxB.newPage();
   pageB.on('console', (m) => { const t = m.text(); if (t.includes('[ipfsSeed]') || m.type() === 'error') logsB.push(`[${m.type()}] ${t.slice(0, 180)}`); });
   const bJoinedAt = Date.now();
-  const errsB = await join(pageB, 'SeedBravo');
+  const errsB = await join(pageB, names.b);
   const bothTrace = async () =>
     `t+${Math.round((Date.now() - bJoinedAt) / 1000)}s B=${await statusOf(pageB)} | A=${await statusOf(pageA)} | Bremote=${await pageB.getByTestId('remote-count').innerText().catch(() => '?')} | aborted=${abortedBlocks} seen=${seenIpfs} sample=${sampleUrls.join(',')} | logsB(${logsB.length}): ${tail(logsB, 10)} | logsA(${logsA.length}): ${tail(logsA, 6)}`;
 
   // B must mesh with A (Bitswap runs over the relayed connection)...
-  await waitFor('B never saw A (remote-count stayed 0)',
-    async () => (await pageB.getByTestId('remote-count').innerText()) === '1',
+  // BUG-QA243-3: roster MEMBERSHIP of A's namespaced callsign, not
+  // remote-count==='1' (foreign tenants / stale rows inflate size).
+  await waitFor(`B never rostered A (${names.a})`,
+    async () => rosterContainsNames(await pageB.getByTestId('scoreboard').innerText().catch(() => ''), [names.a]) === 1,
     bothTrace, 180_000);
   // ...and complete its DAG walk to seeded=1 with the gateway cut off.
   // Fail-fast (QA @002970d): if the abort route never engaged 120s after

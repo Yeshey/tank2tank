@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { gap1VerdictPaired, hasDirectWebrtcTransport, prodMeshNames, realE2eErrors, rosterContainsNames } from '../src/lib/bitswapProbe';
+import { gap1VerdictPaired, hasDirectWebrtcTransport, prodMeshNames, prodRunName, realE2eErrors, rosterContainsNames } from '../src/lib/bitswapProbe';
 
 // BUG-QA686-2 (#29953714): parallel QA/builder slots announce into
 // the SHARED skyloft Kubo pubsub forwarder, so each slot's roster
@@ -350,7 +350,7 @@ test('bootstrap.json ships in the build — joined peer has zero console errors 
     page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
     page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
     await page.goto(`${base}/ipfs/bafybeife6ilqyshmcvp5qezsopz4hwyye3g52zuxgl5bnm3yksguwba4fe/`);
-    await page.getByPlaceholder('Tank Commander').fill('BootAlpha');
+    await page.getByPlaceholder('Tank Commander').fill(prodRunName('Boot', runTag()));
     await page.getByRole('button', { name: 'Start Game' }).click();
     await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
     await expect.poll(async () => {
@@ -389,7 +389,7 @@ test('browser comes online via :8453 WSS-only bootstrap (zero-expiry fallback)',
   page.on('pageerror', (e) => errs.push(`pageerror: ${e.message} :: ${(e.stack ?? '').split('\n')[1]?.trim().slice(0,200) ?? ''}`));
   page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
   await page.goto(`/?bootstrap=${encodeURIComponent(WSS_ONLY)}`);
-  await page.getByPlaceholder('Tank Commander').fill('WssAlpha');
+  await page.getByPlaceholder('Tank Commander').fill(prodRunName('Wss', runTag()));
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
   await expect.poll(async () => {
@@ -437,7 +437,7 @@ test('Safari-class browser (no WebTransport global) comes online via :8453 WSS a
   await page.goto(`/?bootstrap=${bootstrap}`);
   // Sanity: the capability deletion actually landed before app code.
   expect(await page.evaluate(() => typeof (globalThis as { WebTransport?: unknown }).WebTransport)).toBe('undefined');
-  await page.getByPlaceholder('Tank Commander').fill('SafariAlpha');
+  await page.getByPlaceholder('Tank Commander').fill(prodRunName('Safari', runTag()));
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
   await expect.poll(async () => {
@@ -496,7 +496,7 @@ test('RTC-less + WT-less browser comes online via :8453 WSS alone (no stillborn 
   // Sanity: both capability deletions landed before app code.
   expect(await page.evaluate(() => typeof (globalThis as { WebTransport?: unknown }).WebTransport)).toBe('undefined');
   expect(await page.evaluate(() => typeof (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection)).toBe('undefined');
-  await page.getByPlaceholder('Tank Commander').fill('RtcLessAlpha');
+  await page.getByPlaceholder('Tank Commander').fill(prodRunName('RtcLess', runTag()));
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
   await expect.poll(async () => {
@@ -575,7 +575,7 @@ test('Safari-class browser on HTTPS origin comes online via :8453 WSS alone', as
     await page.goto(`${base}/`);
     expect(await page.evaluate(() => typeof (globalThis as { WebTransport?: unknown }).WebTransport)).toBe('undefined');
     expect(await page.evaluate(() => window.location.protocol)).toBe('https:');
-    await page.getByPlaceholder('Tank Commander').fill('SafariHttps');
+    await page.getByPlaceholder('Tank Commander').fill(prodRunName('SafariHttps', runTag()));
     await page.getByRole('button', { name: 'Start Game' }).click();
     await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
     await expect.poll(async () => {
@@ -686,7 +686,7 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
     // future WebKit ships WT, this leg stops proving the WT-less
     // surface and must say so instead of silently passing.
     expect(caps.webTransport, `WebKit WT surface changed: ${JSON.stringify(caps)}`).toBe('undefined');
-    await page.getByPlaceholder('Tank Commander').fill('WebKitAlpha');
+    await page.getByPlaceholder('Tank Commander').fill(prodRunName('WebKit', runTag()));
     await page.getByRole('button', { name: 'Start Game' }).click();
     await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
     await expect.poll(async () => {
@@ -931,7 +931,7 @@ test('Safari <16 surface (no WebTransport, no AbortSignal.timeout/any) comes onl
   expect(await page.evaluate(() => typeof (globalThis as { queueMicrotask?: unknown }).queueMicrotask)).toBe('undefined'); // #29953710 bare queueMicrotask
   expect(await page.evaluate(() => typeof (Object as unknown as { fromEntries?: unknown }).fromEntries)).toBe('undefined'); // #29953710 Object.fromEntries
   expect(await page.evaluate(() => typeof (Symbol as unknown as { dispose?: unknown }).dispose)).toBe('symbol'); // #29953713 choke-point twin resurrects the well-known after boot
-  await page.getByPlaceholder('Tank Commander').fill('Safari15Alpha');
+  await page.getByPlaceholder('Tank Commander').fill(prodRunName('Safari15', runTag()));
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
   // #29953711: the page PAINTED (canvas visible above) with

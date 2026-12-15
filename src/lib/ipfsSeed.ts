@@ -2178,11 +2178,28 @@ export interface SeedWalkOptions {
   deadlineMs?: number;
   /** Called as each CID lands (netClient refreshes HUD counters). */
   onProgress?: () => void;
+  /** #29953725: absolute bound for one walk attempt incl. in-flight
+   *  nodes (default `deadlineMs + WALK_HARD_GRACE_MS`). */
+  hardDeadlineMs?: number;
 }
 
 const PER_NODE_TIMEOUT_MS = 30_000;
 const DEFAULT_WALK_DEADLINE_MS = 60_000;
 const WALK_CONCURRENCY = 4;
+/** #29953725: hard bound on one walk attempt. The soft `deadlineMs`
+ *  only gates STARTING new node fetches ("in-flight nodes settle on
+ *  their own per-node timeout") — but a node fetch that ignores its
+ *  30s signal (a hung gateway/Bitswap retrieval racing a wedged
+ *  broker) never settles, so `while (queue.length || active>0)`
+ *  waited forever: seedWithRetries never reached attempt 2, the HTTP
+ *  broker was never dropped, seeded stayed 0 with zero errors —
+ *  the silent half-dead class one layer below the mount deadline
+ *  (#29953724). The drain loop now races a hard deadline
+ *  (`deadlineMs + WALK_HARD_GRACE_MS` by default): on expiry the
+ *  walk resolves `walkIncomplete` with whatever landed, late nodes
+ *  settle into the shared landed set harmlessly, and the retry
+ *  wrapper gets its next attempt. */
+export const WALK_HARD_GRACE_MS = PER_NODE_TIMEOUT_MS;
 
 /** Pull the current page CID DAG into the local blockstore (via the
  *  same-origin Kubo gateway HTTP broker), pin it, and announce every
@@ -2287,6 +2304,8 @@ export async function seedCurrentPage(
     const waiters: Array<() => void> = [];
     const wake = () => { for (const w of waiters.splice(0)) w(); };
     const pastDeadline = () => Date.now() - startedAt > deadlineMs;
+    const hardDeadlineMs = Math.max(deadlineMs, opts.hardDeadlineMs ?? deadlineMs + WALK_HARD_GRACE_MS);
+    const pastHardDeadline = () => Date.now() - startedAt > hardDeadlineMs;
     const walkNode = async (cid: InstanceType<typeof CID>, depth: number): Promise<void> => {
       if (depth > 8 || seen.has(cid.toString())) return;
       seen.add(cid.toString());
@@ -2363,7 +2382,25 @@ export async function seedCurrentPage(
     pump();
     while (queue.length > 0 || active > 0) {
       if (pastDeadline() && queue.length > 0) { incomplete = true; queue.length = 0; }
-      await new Promise<void>((res) => waiters.push(res));
+      // #29953725: race the waiter against the hard deadline — a
+      // hung in-flight node never wakes us, so an unraced wait here
+      // strands the walk (and every seedWithRetries retry behind it)
+      // forever. On expiry: resolve incomplete with the partial
+      // landed set; late-settling nodes only grow `landed` (shared
+      // ref), which the next retry attempt re-reads anyway.
+      if (pastHardDeadline()) { incomplete = true; queue.length = 0; break; }
+      let hardTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          new Promise<void>((res) => waiters.push(res)),
+          new Promise<void>((res) => {
+            hardTimer = setTimeout(res, Math.max(1, hardDeadlineMs - (Date.now() - startedAt)));
+            (hardTimer as { unref?: () => void }).unref?.();
+          }),
+        ]);
+      } finally {
+        if (hardTimer !== undefined) clearTimeout(hardTimer);
+      }
     }
     const walked = landed;
     stats.walkIncomplete = incomplete || !landedSet.has(root.toString());

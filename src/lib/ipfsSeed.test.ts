@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, mountHeliaWithDeadline, HELIA_MOUNT_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, fetchBlockDag, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, mountHeliaWithDeadline, HELIA_MOUNT_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, WALK_HARD_GRACE_MS, fetchBlockDag, seedCurrentPage, seedWithRetries, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -262,6 +262,41 @@ describe('seedCurrentPage (BUG-2)', () => {
     expect(catCalls.length).toBeLessThan(6); // queued remainder never started
   });
 
+  it('#29953725: hung in-flight node cannot strand the walk — hard deadline resolves partial + incomplete', async () => {
+    // Root lands fast; one file's cat NEVER settles (signal ignored,
+    // like a wedged gateway/Bitswap retrieval). The soft deadline only
+    // gates NEW fetches, so pre-fix the drain loop waited on `active`
+    // forever and seedWithRetries never retried. Hard deadline must
+    // resolve the attempt with the partial landed set, promptly.
+    const root = cid(71); const hung = cid(72); const ok = cid(73);
+    const { helia } = fakeHelia({
+      tree: new Map([[root.toString(), [
+        { type: 'file', cid: hung },
+        { type: 'file', cid: ok },
+      ]]]),
+      catCids: new Set([hung.toString(), ok.toString()]),
+    });
+    (helia as unknown as { __unixfs: { cat: unknown } }).__unixfs.cat = async function* (c: InstanceType<typeof CID>) {
+      if (c.toString() === hung.toString()) await new Promise(() => { /* never settles */ });
+      yield new Uint8Array([1]);
+    };
+    const stats = freshStats();
+    const t0 = Date.now();
+    await seedCurrentPage(helia, stats, root.toString(), { deadlineMs: 30, hardDeadlineMs: 120 });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(stats.walkIncomplete).toBe(true);
+    expect(stats.seeded).toBe(true); // root landed
+    expect(stats.blocksSeeded).toBeGreaterThanOrEqual(2); // root + settled file; hung file excluded
+    expect(stats.blocksSeeded).toBeLessThan(3);
+  });
+  it('source guard: walk drain races the hard deadline (never an unraced waiter wait)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
+    expect(WALK_HARD_GRACE_MS).toBe(30_000);
+    expect(seed).toContain('pastHardDeadline');
+    expect(seed).toContain('hardDeadlineMs - (Date.now() - startedAt)');
+    expect(seed).not.toContain('await new Promise<void>((res) => waiters.push(res));\n    }');
+  });
   it('is a no-op without a CID or helia', async () => {
     const stats = freshStats();
     await seedCurrentPage({}, stats, null);

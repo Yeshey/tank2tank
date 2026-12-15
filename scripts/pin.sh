@@ -70,4 +70,9 @@ if [ -n "${IPFS_GATEWAY:-}" ] && [ -z "${PIN_SKIP_VERIFY:-}" ]; then
   node "$(dirname "$0")/verify-pin.mjs" --gateway "$IPFS_GATEWAY" "$CID"
 fi
 echo "pinned $DIR -> $CID"
+# BUG-38 follow-up (P3): after the dashboard republishes bootstrap.json
+# for this CID, prove the advertised commit names the pinned tree.
+# (Host-side publish step can't run inside pin.sh; this is the exact
+# check — run it as the last publish step, refuse on mismatch.)
+echo "pin.sh: after republishing bootstrap.json run: node scripts/verify-published.mjs --url <bootstrap.json URL> --commit $(git rev-parse --short HEAD 2>/dev/null || echo '<short-head>')" >&2
 echo "$CID"

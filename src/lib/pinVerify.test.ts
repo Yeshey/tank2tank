@@ -5,6 +5,7 @@ import {
   PIN_BANNED_PATTERNS,
   PIN_REQUIRED_MARKERS,
   pinAssetNames,
+  publishedBootstrapFailures,
   verifyPinChunks,
   verifyPinHtml,
 } from './pinVerify';
@@ -92,5 +93,39 @@ describe('pinVerify marker contract (BUG-38 publish gate)', () => {
     expect(sh).toContain('--gateway');
     // pre-pin gate must sit BEFORE the ipfs add (fail before publish)
     expect(sh.indexOf('verify-pin.mjs')).toBeLessThan(sh.indexOf('ipfs --api'));
+    // published-commit leg: pin.sh prints the exact follow-up command
+    expect(sh).toContain('verify-published.mjs');
+  });
+
+  // BUG-38 follow-up (P3): the dashboard publish step advertises
+  // {commit, latestCid} — the commit must name the pinned tree.
+  const LIVE_SHAPE = { commit: 'f2e9080', latestCid: 'bafybeifzjhm6xaxvlxhdxktknmut67l6ogz47dumcyaym2bnrlkz3kzuge' };
+
+  it('publishedBootstrapFailures: matching commit + CID passes', () => {
+    expect(publishedBootstrapFailures(LIVE_SHAPE, 'f2e9080')).toEqual([]);
+    expect(publishedBootstrapFailures(LIVE_SHAPE, '')).toEqual([]); // commit unchecked
+  });
+
+  it('publishedBootstrapFailures: stale commit (BUG-38 shape) refuses loudly', () => {
+    const failures = publishedBootstrapFailures({ ...LIVE_SHAPE, commit: 'e7a5561' }, 'f2e9080');
+    expect(failures.length).toBe(1);
+    expect(failures[0]).toContain('e7a5561');
+    expect(failures[0]).toContain('f2e9080');
+  });
+
+  it('publishedBootstrapFailures: missing/misshapen CID and non-object payloads fail closed', () => {
+    expect(publishedBootstrapFailures({ commit: 'f2e9080' }, 'f2e9080').length).toBe(1);
+    expect(publishedBootstrapFailures({ commit: 'f2e9080', latestCid: 'not-a-cid' }, 'f2e9080').length).toBe(1);
+    expect(publishedBootstrapFailures(null, 'f2e9080').length).toBe(1);
+    expect(publishedBootstrapFailures(['x'], 'f2e9080').length).toBe(1);
+    expect(publishedBootstrapFailures('str', 'f2e9080').length).toBe(1);
+  });
+
+  it('shell twin scripts/verify-published.mjs carries the identical rules (no drift)', () => {
+    const mjs = readFileSync(resolve(process.cwd(), 'scripts/verify-published.mjs'), 'utf8');
+    expect(mjs).toContain('/^bafy[a-z0-9]+$/i');
+    expect(mjs).toContain('cid.length < 46');
+    expect(mjs).toContain('published commit');
+    expect(mjs).toContain('latestCid');
   });
 });

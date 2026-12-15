@@ -108,3 +108,36 @@ export function verifyPinHtml(indexHtml: string, chunksByName: Readonly<Record<s
   }
   return verifyPinChunks(names.map((n) => ({ name: n, text: chunksByName[n] })));
 }
+
+/**
+ * QA BUG-38 follow-up (P3, @e216088): `scripts/pin.sh` verifies the
+ * chunk bytes, but the DASHBOARD publish step (`:8451/bootstrap.json`)
+ * is a separate host-side write — it once advertised commit X while
+ * pinning the chunk of commit Y. This classifier checks the published
+ * payload against the commit that was actually pinned: `commit` must
+ * equal the expected short hash (when one is supplied) and
+ * `latestCid` must be a present, CID-shaped string. Fail-closed on
+ * missing/misshapen fields. `scripts/verify-published.mjs` is the
+ * no-deps twin (lockstep unit-pinned, same rule as the marker lists).
+ */
+export function publishedBootstrapFailures(
+  payload: unknown,
+  expectedCommit: string,
+): string[] {
+  const failures: string[] = [];
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    return ['published bootstrap payload is not a JSON object'];
+  }
+  const p = payload as Record<string, unknown>;
+  const commit = typeof p.commit === 'string' ? p.commit : '';
+  if (expectedCommit && commit !== expectedCommit) {
+    failures.push(
+      `published commit ${JSON.stringify(commit)} != pinned commit ${JSON.stringify(expectedCommit)} — dashboard advertises a tree whose chunk was not pinned (BUG-38 shape)`,
+    );
+  }
+  const cid = typeof p.latestCid === 'string' ? p.latestCid : '';
+  if (!/^bafy[a-z0-9]+$/i.test(cid) || cid.length < 46) {
+    failures.push(`published latestCid ${JSON.stringify(cid)} is missing or not CID-shaped (bafy…)`);
+  }
+  return failures;
+}

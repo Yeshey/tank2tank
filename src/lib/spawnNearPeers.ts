@@ -186,6 +186,15 @@ export interface SpawnNearResult {
   radius: number | null;
   /** True when no legal ring spot existed and the default spawn won. */
   fallback: boolean;
+  /** BUG-QA-19-1 (QA @19ce341 live dist 14.00/11.74 > 11 at the pre-
+   *  one-mover code): this peer is the DESIGNATED mover for this
+   *  join and the other peer is not — computed once on the
+   *  (smallerPeerId, largerPeerId) pair (see
+   *  `shouldPlaceNearAnchor`) so BOTH sides agree even when a stalled
+   *  mesh made one side's received seq stale. False on the solo
+   *  fallback and on the designated stander — the stander records
+   *  its verdict for the probe but never teleports. */
+  placed: boolean;
   /** Placement-time anchor pose (the newest received snapshot the
    *  ring was centred on; BUG-QA-963-1). The live envelope law is
    *  dist(result, anchorPose) ∈ [5, maxRadius] at THIS instant; the
@@ -210,11 +219,32 @@ export interface SpawnNearResult {
  *  the newcomer's seq exceeds the veteran's by construction (the
  *  veteran accumulated every seq since its own join). Junk seqs
  *  (non-finite / negative) fail closed to "do not move" — staying
- *  put is always safe; the peer with a real higher seq still moves. */
-export function shouldPlaceNearAnchor(selfSeq: number, anchorSeq: number): boolean {
-  if (!Number.isFinite(selfSeq) || !Number.isFinite(anchorSeq)) return false;
-  if (selfSeq < 0 || anchorSeq < 0) return false;
-  return selfSeq > anchorSeq;
+ *  put is always safe; the peer with a real higher seq still moves.
+ *
+ *  BUG-QA-19-1 refinement (QA @19ce341, still 11.74/14.00 live): the
+ *  seq comparison is NOT consensus-safe — the veteran computes
+ *  `selfSeq > newcomerSeq` against the newcomer's newest RECEIVED
+ *  snapshot, but under mesh publish lag (floodPublish:false) that
+ *  belief can be a handful of ticks old while the veteran's own
+ *  counter races ahead at 12 Hz (~1 tick/85 ms), so the veteran can
+ *  wrongly conclude IT is the newcomer (its stale-belief seq < its
+ *  own seq trivially) and the newcomer concludes the same — both
+ *  move, the original uncontrolled composition. The tie-break that
+ *  cannot disagree is the one both sides can compute identically
+ *  from facts neither controls: the canonical peer-id order.
+ *  Designated mover = the LARGER canonical peer id of the pair;
+ *  exactly one side of the pair satisfies it, on every peer, with
+ *  no timing window. It need not agree with wall-clock join order
+ *  to be safe — it only needs to be agreed. Junk/equal ids fail
+ *  closed (no move). */
+export function shouldPlaceNearAnchor(
+  selfPeerId: string | null | undefined,
+  anchorPeerId: string | null | undefined,
+): boolean {
+  const self = typeof selfPeerId === 'string' ? canonicalPeerId(selfPeerId) : '';
+  const anchor = typeof anchorPeerId === 'string' ? canonicalPeerId(anchorPeerId) : '';
+  if (!self || !anchor || self === anchor) return false;
+  return self > anchor;
 }
 
 /**
@@ -276,6 +306,7 @@ export function spawnNearClosestPeer(opts: {
     anchorRttMs: a?.rttMs ?? null,
     radius: null,
     fallback: true,
+    placed: false,
     anchorPose: null,
   });
   if (!anchor) return fallbackTo(null);
@@ -308,7 +339,7 @@ export function spawnNearClosestPeer(opts: {
       if (dx * dx + dz * dz < minDist * minDist) { clear2 = false; break; }
     }
     if (!clear2) continue;
-    return { x: clamped.x, z: clamped.z, anchorPeerId: anchor.peerId, anchorRttMs: anchor.rttMs, radius: cand.radius, fallback: false, anchorPose: { x: anchor.x, z: anchor.z } };
+    return { x: clamped.x, z: clamped.z, anchorPeerId: anchor.peerId, anchorRttMs: anchor.rttMs, radius: cand.radius, fallback: false, placed: shouldPlaceNearAnchor(opts.selfPeerId, anchor.peerId), anchorPose: { x: anchor.x, z: anchor.z } };
   }
   return fallbackTo(anchor);
 }

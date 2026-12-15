@@ -4476,14 +4476,19 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     // offline-chosen players must NOT be measured/placed (their
     // candidates are nobody), and retry must re-arm the leg.
     expect(gs).toContain("stage === 'offline'");
-    // BUG-QA-963-1 (QA @9638425): exactly ONE peer moves — the newcomer
-    // (higher state seq) places; the veteran stands. Both clients fire
-    // this effect, so without the gate each teleports onto a ring
-    // around the other's belief pose and the final distance escapes
-    // [5,11] on either bound (4.79 / 15.83). Pin the gate + its inputs.
-    expect(gs).toContain('shouldPlaceNearAnchor(seqRef.current, bestSelfSeq)');
-    expect(gs).toContain('if (!isMover) return; // veteran stands');
+    // BUG-QA-963-1 (QA @9638425): exactly ONE peer moves; the veteran
+    // stands. BUG-QA-19-1 (QA @19ce341) refinement: the designation
+    // must be consensus-safe — the old seq comparison let the
+    // veteran (racing ahead at 12 Hz against a stale-belief
+    // newcomer seq) conclude IT was the newcomer, so BOTH moved.
+    // Pin the peer-id gate + its stander terminal + prune evidence.
+    expect(gs).toContain('shouldPlaceNearAnchor(localPeerIdRef.current, res.anchorPeerId)');
+    expect(gs).toContain('if (!isMover) { spawnNearPlacedRef.current = true; return; }');
     expect(gs).toContain('const anchorSeq = rt.buffer.latest?.seq ?? Number.NaN;');
+    // BUG-QA-19-2: prune consults transport live evidence and the
+    // verdict probe is exposed for QA's cross-host hold.
+    expect(gs).toContain('netRef.current?.connectedPlayerPeerIds()');
+    expect(gs).toContain('__tank2tankRemotePrune');
     expect(gs).toContain('spawnNearPlacedRef.current = false');
     const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
     expect(tank).toContain('holdControls');

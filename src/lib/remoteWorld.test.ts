@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { REMOTE_TIMEOUT_MS, RemoteWorld } from './remoteWorld';
+import { REMOTE_CONNECTED_GRACE_MS, REMOTE_TIMEOUT_MS, RemoteWorld, decidePrune } from './remoteWorld';
 import type { StateMessage } from './protocol';
 
 const state = (over: Partial<StateMessage>): StateMessage => ({
@@ -58,6 +58,33 @@ describe('RemoteWorld', () => {
     expect(gone).toEqual(['old']);
     expect(w.size).toBe(1);
     expect(w.get('fresh')).toBeDefined();
+  });
+
+  it('BUG-QA-19-2: connected-but-silent peer defers, then prunes after the grace', () => {
+    expect(REMOTE_CONNECTED_GRACE_MS).toBe(60000);
+    expect(decidePrune(5000, true)).toBe('connected-deferred');
+    expect(decidePrune(REMOTE_TIMEOUT_MS + 1000, true)).toBe('connected-deferred');
+    expect(decidePrune(REMOTE_TIMEOUT_MS + REMOTE_CONNECTED_GRACE_MS + 1, true)).toBe('connected-grace-expired');
+    expect(decidePrune(REMOTE_TIMEOUT_MS + 1000, false)).toBe('timeout');
+    // live prune: connected peer survives past timeout inside grace
+    let now = 0;
+    const w = new RemoteWorld(() => now);
+    w.applyState(state({ peerId: 'peer-a', seq: 1, t: 0 }));
+    now = REMOTE_TIMEOUT_MS + 1000;
+    expect(w.prune(undefined, ['peer-a'])).toEqual([]);
+    expect(w.lastPruneDecisions).toEqual([{ peerId: 'peer-a', removed: false, reason: 'connected-deferred', silentMs: REMOTE_TIMEOUT_MS + 1000 }]);
+    now = REMOTE_TIMEOUT_MS + REMOTE_CONNECTED_GRACE_MS + 1;
+    expect(w.prune(undefined, ['peer-a'])).toEqual(['peer-a']);
+    expect(w.lastPruneDecisions[0].reason).toBe('connected-grace-expired');
+  });
+
+  it('BUG-QA-19-2: disconnected silent peer prunes at the plain timeout (no evidence, no grace)', () => {
+    let now = 0;
+    const w = new RemoteWorld(() => now);
+    w.applyState(state({ peerId: 'peer-a', seq: 1, t: 0 }));
+    now = REMOTE_TIMEOUT_MS + 1;
+    expect(w.prune(undefined, [])).toEqual(['peer-a']);
+    expect(w.lastPruneDecisions[0]).toMatchObject({ removed: true, reason: 'timeout' });
   });
 
   it('BUG-QA-963-2: default prune timeout is 20s (mesh-publish starvation tolerance)', () => {

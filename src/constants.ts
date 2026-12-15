@@ -23,7 +23,7 @@ export const RAYCAST_PLANE_SIDE_LENGTH = 10000; // e.g., 10km, can be same or la
 // pins the 8-tiles-per-cell relationship against maze.CELL directly.
 export const GRID_MINOR_SIZE = 0.75; // 8 per 6u cell — 0.5u aliased below 1px at overview (#29953690)
 export const GRID_MAJOR_SIZE = 6; // world units between major lines (= one maze cell)
-export const GRID_COLOR = 0xa7b4c2; // measured vs ref line lum 0.67 / fill 0.95 (#29953690)
+export const GRID_COLOR = 0xb9c0c6; // #29953697 neutral-warm step (see SCENE_CLEAR_COLOR census): lum 0.749 (gap 0.198 vs ref fill 0.947, still >0.18 pinned) at B-R 13 vs #a7b4c2 lum 0.699 B-R 27
 export const GRID_FADE_DISTANCE = 140; // shader fade-to-transparent range
 
 // =====================================================================
@@ -218,7 +218,7 @@ export const STATUS_ERROR_TEXT_COLOR = '#c0392b';
  *  (deliberately same hex as NAME_TAG_TEXT_COLOR, kept independent so
  *  either can restyle), and the FIRE button text. Byte-identical to
  *  the retired literals (zero visual change). */
-export const SCENE_CLEAR_COLOR = '#ffffff';
+export const SCENE_CLEAR_COLOR = '#eef1f4'; // #29953697: ref floor fill median (238,240,245) lum 0.94 — pure white clipped 42% of pixels at 255 and flattened tile shading
 export const HUD_PILL_TEXT_COLOR = '#2b3440';
 export const HUD_HP_TRACK_COLOR = '#e4e8ee';
 export const HUD_RELOAD_TRACK_COLOR = '#eef1f5';
@@ -1741,7 +1741,7 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // (contrast pinned by unit test, so a silent regress dark is caught).
 // Earlier pale-wash QA (@ca83ceb/#d9dde2) was at the old tight camera;
 // at the shipped 45° overview the reference proportion is the pale slab.
-export const WALL_COLOR = '#9fb0c0'; // #29953697 measured steps down from #bfc7d5 (faces clipped 254-255 vs ref ~240; see WALL_ENVMAP_INTENSITY)
+export const WALL_COLOR = '#a9b0b4'; // #29953697 (cont.): neutral-warm at SAME 0.68 luminance as #9fb0c0 (B-R 11 vs 33, ref wall B-R ~8) — de-blues the slab without re-clipping tops (earlier #bcc5cf clipped 58-60%)
 
 /** RENDERED wall thickness (world units) — the visual-slim split
  *  (#29953679 Lane 1 follow-up, side-by-side vs arena-view.jpg): every

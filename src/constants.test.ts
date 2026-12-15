@@ -140,6 +140,7 @@ import {
   WHEEL_THICKNESS,
   WHEEL_X_OFFSET,
   TREAD_HEIGHT,
+  TREAD_LENGTH,
   GRID_COLOR,
   GRID_FADE_DISTANCE,
   SUN_OFFSET,
@@ -1905,9 +1906,9 @@ describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
     }
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
-    expect(WHEEL_ZS).toEqual([-0.88, -0.44, 0, 0.44, 0.88]); // #29953686: 0.44u separated-disc pitch family
+    expect(WHEEL_ZS).toEqual([-1.02, -0.51, 0, 0.51, 1.02]); // #29953691: 0.51u big-disc pitch family on the 2.6u pod
     const pitch = WHEEL_ZS[1] - WHEEL_ZS[0];
-    expect(pitch).toBeCloseTo(0.44);
+    expect(pitch).toBeCloseTo(0.51);
     expect(WHEEL_ZS[4] - WHEEL_ZS[3]).toBeCloseTo(pitch);
   });
   it('deleted dead exports stay deleted (no resurrection)', () => {
@@ -2590,7 +2591,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.8);
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(1.4 / 2);
     // visual-slim split (#29953679 Lane 1): rendered thin axis is the slim
-    // presentation thickness (0.9u), radius clamps to half of it (0.45) so
+    // presentation thickness (0.72u, #29953691), radius clamps to half of it (0.36) so
     // the ends read fully pillowed like the reference bullnose slabs.
     expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS]);
     expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(WALL_PRESENTATION_THICKNESS / 2);
@@ -2622,10 +2623,16 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(BARREL_Z_OFFSET).toBeCloseTo(-(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH), 12);
     // Wheels: small pale discs whose rim stays INSIDE the charcoal pod
     // silhouette (pod height TREAD_HEIGHT, centres on WHEEL_Y_OFFSET).
-    expect(WHEEL_RADIUS).toBe(0.205); // separated discs (#29953686; was 0.215 overlapping)
+    expect(WHEEL_RADIUS).toBe(0.23); // big pale reference discs (#29953691; was 0.205 tiny at spawn zoom)
     expect(WHEEL_RADIUS * 2).toBeLessThan(TREAD_HEIGHT); // disc < pod height
     expect(WHEEL_SPIN_PER_SPEED).toBeCloseTo(1 / WHEEL_RADIUS, 12); // spin derives
     expect(WHEEL_HUB_RADIUS).toBeCloseTo(WHEEL_RADIUS * 0.38, 12); // #29953689 (was 0.45)
+    // #29953691 reference proportions: discs >=45% of pitch diameter,
+    // pods lengthened so the whole family stays inside the pod run.
+    expect(WHEEL_PITCH - WHEEL_RADIUS * 2).toBeGreaterThanOrEqual(0.04); // 0.05u charcoal gap
+    expect(TREAD_LENGTH).toBe(2.6);
+    expect(TREAD_HEIGHT).toBe(0.62);
+    expect(Math.max(...WHEEL_ZS) + WHEEL_RADIUS).toBeLessThan(TREAD_LENGTH / 2);
   });
   it('road wheels are SEPARATED discs + pale muzzle rim frames the bore (#29953686, QA @e216088 P3)', () => {
     // QA: "5 road wheels/side + hollow muzzle still not discernible at
@@ -2637,7 +2644,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // barrel tip flare framing the pure-black bore.
     expect(WHEEL_RADIUS * 2).toBeLessThan(WHEEL_PITCH); // discs never overlap
     expect(WHEEL_PITCH - WHEEL_RADIUS * 2).toBeGreaterThan(0.02); // charcoal gap reads at zoom
-    expect(Math.max(...WHEEL_ZS) + WHEEL_RADIUS).toBeLessThan(2.2 / 2); // family inside pod (TREAD_LENGTH 2.2)
+    expect(Math.max(...WHEEL_ZS) + WHEEL_RADIUS).toBeLessThan(2.6 / 2); // family inside pod (TREAD_LENGTH 2.6, #29953691)
     expect(MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_END_RADIUS_FACTOR); // lip proud of tip flare
     expect(MUZZLE_RIM_THICKNESS).toBeGreaterThan(0);
     expect(MUZZLE_RIM_SEGMENTS).toBeGreaterThanOrEqual(BARREL_SEGMENTS); // round lip matching barrel
@@ -2655,7 +2662,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // #e8ecf0 to mid-grey under the studio rig; disc+hub are also
     // rotationally symmetric, so the ground-speed spin (rotation.x in
     // Tank/RemoteTanks) was invisible on a moving tank.
-    expect(WHEEL_THICKNESS).toBe(0.23); // #29953689 (was 0.17 flush-set)
+    expect(WHEEL_THICKNESS).toBe(0.26); // #29953691 (was 0.23; poke 0.13u)
     // Outer disc face vs pod outer face (both centred at
     // WHEEL_X_OFFSET+TREAD_THICKNESS inset on the same centreline):
     // disc face = TREAD_THICKNESS/2 + WHEEL_THICKNESS/2 from centre,
@@ -2966,17 +2973,17 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
 });
 
 describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright slabs, presentation only)', () => {
-  it('canonical walls slim the thin axis to 0.9u in BOTH orientations; long axis + centreline length preserved; height unchanged', () => {
-    expect(WALL_PRESENTATION_THICKNESS).toBe(0.9);
-    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.9]); // horiz run
-    expect(wallPresentationSize([1.4, 2.2, 6])).toEqual([0.9, WALL_PRESENTATION_HEIGHT, 6]); // vert run
-    // slim share of the 1.4u collider footprint: ~64%, inside the collider on both sides (0.25u inset/side) so nothing pokes through the visible face
-    expect(WALL_PRESENTATION_THICKNESS / 1.4).toBeCloseTo(0.9 / 1.4);
+  it('canonical walls slim the thin axis to 0.72u in BOTH orientations; long axis + centreline length preserved; height unchanged', () => {
+    expect(WALL_PRESENTATION_THICKNESS).toBe(0.72); // #29953691 (was 0.9 fat bar at 45°)
+    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.72]); // horiz run
+    expect(wallPresentationSize([1.4, 2.2, 6])).toEqual([0.72, WALL_PRESENTATION_HEIGHT, 6]); // vert run
+    // slim share of the 1.4u collider footprint: ~51%, inside the collider on both sides (0.34u inset/side) so nothing pokes through the visible face
+    expect(WALL_PRESENTATION_THICKNESS / 1.4).toBeCloseTo(0.72 / 1.4);
     expect(WALL_PRESENTATION_THICKNESS).toBeLessThan(1.4);
-    expect((1.4 - WALL_PRESENTATION_THICKNESS) / 2).toBeCloseTo(0.25);
+    expect((1.4 - WALL_PRESENTATION_THICKNESS) / 2).toBeCloseTo(0.34); // #29953691
     // bullnose clamps to exactly half the slim face -> ends fully pillowed
-    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(0.45);
-    expect(wallCornerRadius(wallPresentationSize([1.4, 2.2, 6]))).toBeCloseTo(0.45);
+    expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(0.36); // half of 0.72
+    expect(wallCornerRadius(wallPresentationSize([1.4, 2.2, 6]))).toBeCloseTo(0.36);
   });
   it('never fattens a thinner wall and never propagates NaN: degenerate axes fall back to the presentation thickness', () => {
     expect(wallPresentationSize([6, 2.2, 0.6])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.6]); // thinner stays thinner
@@ -2990,8 +2997,8 @@ describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright sla
     const horiz = wallGeometryBucketKey([6, 2.2, 1.4]);
     const vert = wallGeometryBucketKey([1.4, 2.2, 6]);
     expect(horiz).not.toBe(vert); // orientation in the key
-    expect(horiz).toContain('6x1.65x0.9r0.45'); // long run + presentation height + slim thickness + clamped radius
-    expect(vert).toContain('0.9x1.65x6');
+    expect(horiz).toContain('6x1.65x0.72r0.36'); // long run + presentation height + slim thickness + clamped radius
+    expect(vert).toContain('0.72x1.65x6');
     expect(wallGeometryBucketKey([6, 2.2, 1.41])).toBe(horiz); // generator thickness never leaks into the rendered bucket
   });
   it('colliders + radar keep the full generator box: MazeField collides on w.size, MiniMap draws w.size — slimming is presentation-only', () => {
@@ -3141,9 +3148,9 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(rw).not.toContain('pooledRoundedBoxGeometry');
     expect(rw).not.toContain('WALL_SMOOTHNESS');
     expect(rw).toContain("__tank2tankWallInstances");
-    // wheels ride the 0.41u pitch family (5/side over the tread run)
-    expect(WHEEL_PITCH).toBe(0.44);
-    expect(WHEEL_ZS).toEqual([-2 * 0.44, -0.44, 0, 0.44, 2 * 0.44]);
+    // wheels ride the 0.51u pitch family (5/side over the tread run)
+    expect(WHEEL_PITCH).toBe(0.51);
+    expect(WHEEL_ZS).toEqual([-2 * 0.51, -0.51, 0, 0.51, 2 * 0.51]);
     // turret dome cupola constants + TankModel wiring (reference silhouette)
     expect(TURRET_DOME_FACTOR).toBeGreaterThan(1);
     expect(TURRET_DOME_SQUASH).toBeLessThan(1);
@@ -3293,11 +3300,11 @@ describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => 
     const podOuterFace = BODY_WIDTH / 2 + TREAD_THICKNESS - TREAD_CENTER_INSET;
     const wheelPoke = wheelCentre + WHEEL_THICKNESS / 2 - podOuterFace;
     const hubPoke = wheelCentre + WHEEL_HUB_THICKNESS / 2 - podOuterFace;
-    expect(wheelPoke).toBeCloseTo(0.115, 9); // #29953689 measured (was 0.075 @0.17 disc)
+    expect(wheelPoke).toBeCloseTo(0.13, 9); // #29953691 measured (was 0.115 @0.23 disc)
     expect(wheelPoke).toBeGreaterThan(0.1); // disc face resolves past the pod face at zoom
     expect(wheelPoke).toBeLessThan(0.2);
     expect(hubPoke).toBeGreaterThan(wheelPoke);
-    expect(hubPoke).toBeCloseTo(0.145, 9); // #29953689 measured (was 0.095)
+    expect(hubPoke).toBeCloseTo(0.16, 9); // #29953691 measured (was 0.145)
     expect(hubPoke).toBeLessThan(0.2);
     // and vertically the wheel disc is inside the pod slab's span
     expect(WHEEL_RADIUS).toBeLessThan(TREAD_HEIGHT / 2 + 0.02);

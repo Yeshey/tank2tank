@@ -40,8 +40,15 @@ export const BODY_WIDTH = 1.62;
  *  between rims) + radius 0.215->0.205 (diameter 0.41 < pitch, charcoal
  *  gap visible between discs); family span ±2*0.44=±0.88 still inside
  *  ±TREAD_LENGTH/2=±1.1 (rim at 1.085 < pod end). Visual only — spin
- *  derives from radius, collider/hull untouched. */
-export const WHEEL_PITCH = 0.44;
+ *  derives from radius, collider/hull untouched.
+ *  #29953691 Lane 1 (TOP MISSION A side-by-side vs arena-view.jpg):
+ *  pitch 0.44 + r0.205 still merged at spawn zoom — the reference
+ *  wheels are LARGE pale discs (~35% of pod run each, charcoal gap
+ *  ~15% of a pitch). Pitch 0.44->0.51 + radius 0.205->0.23 (gap
+ *  0.05u, disc 0.46 vs pod height 0.62 = 74%) on a lengthened pod
+ *  (TREAD_LENGTH 2.2->2.6, family rim 1.25 < 1.3 half-run). Visual
+ *  only — collider keeps BODY_DEPTH, spin derives from radius. */
+export const WHEEL_PITCH = 0.51;
 export const BODY_HEIGHT = 0.68; // chunkier hull (#29953680 reference remodel; collider half-height derives)
 export const BODY_DEPTH = 2.05;
 export const BODY_EDGE_RADIUS = 0.27; // chunky toy fillet (reference hull, #29953680)
@@ -103,7 +110,7 @@ export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBE
  *  silhouette and read as rollers. 0.24->0.19 (≈40% of the 0.52u pod
  *  height — rim stays inside the pod face). WHEEL_Y_OFFSET /
  *  WHEEL_HUB_RADIUS / WHEEL_SPIN_PER_SPEED all derive from this. */
-export const WHEEL_RADIUS = 0.205; // pale discs with a charcoal gap between rims (#29953686; was 0.215 overlapping at pitch 0.41)
+export const WHEEL_RADIUS = 0.23; // pale discs with a charcoal gap between rims (#29953691; was 0.205 tiny at spawn zoom)
 // #29953689 Lane 1 (QA @e7a5561 P3 residual + side-by-side vs arena-view.jpg):
 // the discs merged into the charcoal pod even after the pitch split —
 // thickness 0.17 centred on TREAD_CENTER_INSET put the outer face FLUSH
@@ -113,17 +120,19 @@ export const WHEEL_RADIUS = 0.205; // pale discs with a charcoal gap between rim
 // 0.23 thickness + 0.06 hub protrusion puts the disc face ~flush-proud of
 // the pod face while the rim stays inside the pod silhouette (radius
 // unchanged); matte (metalness 0) keeps the pale read at overview zoom.
+// #29953691: 0.23->0.26 (poke 0.13u) — the bigger #29953691 discs need
+// the face further proud of the charcoal pod to read at spawn zoom.
 // Geometry is pooled by full params, so the thicker disc is one new
 // process-lifetime entry per param set, zero per-frame allocation.
-export const WHEEL_THICKNESS = 0.23; // proud of the pod face so the pale disc reads at overview zoom (#29953689; was 0.17)
+export const WHEEL_THICKNESS = 0.26; // proud of the pod face so the pale disc reads at overview zoom (#29953691; was 0.23)
 // 5 road wheels per side; z positions are ±2×/±1×/0 of the 0.41u pitch
 // (the old unused spacing export was deleted — the array is the
 // geometry source TankModel consumes, #29953622 Lane 1).
 export const WHEEL_ZS = [-2 * WHEEL_PITCH, -WHEEL_PITCH, 0, WHEEL_PITCH, 2 * WHEEL_PITCH];
 export const WHEEL_Y_OFFSET = -(BODY_HEIGHT / 2) + WHEEL_RADIUS * 0.8; // Position wheels slightly below the body center
 export const WHEEL_X_OFFSET = BODY_WIDTH / 2; // Position wheels at the edge of the body width
-export const TREAD_LENGTH = 2.2; // pods run slightly proud of the hull like the reference (#29953680)
-export const TREAD_HEIGHT = 0.56;
+export const TREAD_LENGTH = 2.6; // pods run proud of the hull like the reference (#29953691; was 2.2 — the 5 big discs need the run)
+export const TREAD_HEIGHT = 0.62; // taller pod face so the r0.23 discs (0.46) sit inside it (#29953691; was 0.56)
 export const TREAD_THICKNESS = 0.4;
 export const TREAD_CENTER_INSET = 0.04; // tread/wheel centre sits this far in from the hull-half edge
 // Road-wheel legibility (QA P3 @0c27431: "charcoal treads read as solid
@@ -1696,7 +1705,11 @@ export const WALL_COLOR = '#bfc7d5'; // paler neutral slab (#29953680; reference
  *  effective) still leaves straight flank runs. The thin axis is the
  *  SMALLER of sx/sz (walls are always axis-aligned runs), so the
  *  centreline and the long run length are preserved exactly — the
- *  visual sits centred on the collider centreline. PRESENTATION ONLY:
+ *  visual sits centred on the collider centreline. #29953691:
+ *  0.9->0.72u (51% of the 1.4u collider, 0.34u inset/side) — at the
+ *  45° overview the 0.9u face (top+side projected) still read as a
+ *  fat bar vs the reference's narrow upright slabs; 0.72 keeps the
+ *  bullnose clamp (radius 0.36 = half-face, ends pillowed). PRESENTATION ONLY:
  *  colliders (MazeField RigidBody/CuboidCollider from the full
  *  generator box), shells and the radar all keep the 1.4u box
  *  (maze.ts is Lane-0 owned; radar reads WallBox directly), and the
@@ -1706,7 +1719,7 @@ export const WALL_COLOR = '#bfc7d5'; // paler neutral slab (#29953680; reference
  *  A degenerate/zero thin axis stays degenerate (falls back to the
  *  sharp-box path in wallPresentationSize), never grows a wall.
  *  Single-sourced here like WALL_COLOR so the look is unit-pinnable. */
-export const WALL_PRESENTATION_THICKNESS = 0.9;
+export const WALL_PRESENTATION_THICKNESS = 0.72;
 
 /** Footprint corner radius of maze walls (world units). Side-by-side vs
  *  `docs/reference/arena-view.jpg` (#29953670 follow-up, Lane 1): the

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, WALL_EMIT_RATE, WORLD_SEED, cellCenter, getChunkWalls, getChunksAround, isOpenBetween,
+  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WALL_EMIT_RATE, WORLD_SEED, cellCenter, getChunkWalls, getChunksAround, isOpenBetween,
 } from './maze';
 
 describe('deterministic maze', () => {
@@ -86,7 +86,12 @@ describe('deterministic maze', () => {
   // (7.4u) isolated slabs, nearest centre 12.4u (none in the 10u disc),
   // no void pose, no hedge pose. Floor grid follows CELL (major 6,
   // minor 1.5 = CELL/4, constants.ts).
-  it('open-plaza geometry (#29953731): 6u cells, 85% braid, >=3 boundary openings, 0.34 per-edge emission, short isolated slabs', () => {
+  // #29953732 follow-up (walls STILL too close at spawn): CELL>=9 re-swept
+  // to voids/bars, so dials are density + plaza: WALL_EMIT_RATE 0.34->0.20
+  // + SPAWN_CLEAR_RADIUS 10->14 (live 13-pose sweep: spawn 4 runs/30u
+  // intersecting, nearest centre 15u; generic 2-5 runs, no voids; 3x3 len
+  // ~277u, longest run 13.4u).
+  it('open-plaza geometry (#29953732): 6u cells, 85% braid, >=3 boundary openings, 0.20 per-edge emission, 14u spawn plaza, short isolated slabs', () => {
     expect(CELL).toBe(6);
     expect(CHUNK_CELLS).toBe(8); // 48u chunks (was 5x12u=60u)
     expect(BRAID_REMOVAL_RATE).toBe(0.85);
@@ -94,6 +99,8 @@ describe('deterministic maze', () => {
     expect(BOUNDARY_OPENINGS_MIN).toBeGreaterThanOrEqual(2); // connectivity margin kept
     expect(WALL_EMIT_RATE).toBeGreaterThan(0);
     expect(WALL_EMIT_RATE).toBeLessThan(0.5); // the scatter dial — >=0.5 creeps back to hedge (sweep)
+    expect(WALL_EMIT_RATE).toBeLessThanOrEqual(0.22); // #29953732: 0.34 read hedge at spawn; 0.20 sits in the sweep band
+    expect(SPAWN_CLEAR_RADIUS).toBe(14); // #29953732: 10->14 — nearest spawn slab centre 12.4u->15u
     // geo-deduped wall length over the streamed 3x3 chunks around origin
     const seen = new Map<string, { len: number; x: number; z: number }>();
     for (const [cx, cz] of getChunksAround(0, 0, 1))
@@ -114,17 +121,17 @@ describe('deterministic maze', () => {
     // 7.4-13.4u slabs scattered per-edge instead of 13.4-27u merged bars;
     // the old dense CELL6 maze was 3588u). Kept in a band: sparse, but
     // chunks still stream real walls (never an empty void world).
-    expect(totalLen).toBeGreaterThan(300);
-    expect(totalLen).toBeLessThan(700);
+    expect(totalLen).toBeGreaterThan(200); // #29953732 measured ~277u (was ~466u at emit 0.34)
+    expect(totalLen).toBeLessThan(400);
     // No long bars in the streamed window: the human complaint shape
     // was 13-27u merged walls. Per-edge emission keeps runs short —
     // measured live over these 3x3 chunks: 20x 7.4u (one cell), 3x 13.4u
     // (two), 1x 19.4u (three, the rare tail). Pin the tail, not a fantasy.
-    for (const p of seen.values()) expect(p.len).toBeLessThanOrEqual(21);
+    for (const p of seen.values()) expect(p.len).toBeLessThanOrEqual(15); // #29953732 measured worst 13.4u
     // spawn disc (R10) stays wall-free (plaza override), nearest slab
     // centre is 12.4u out (measured live) — no ring hugging the tank.
     const near18 = [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 18);
-    expect(near18.length).toBeLessThanOrEqual(6);
+    expect(near18.length).toBeLessThanOrEqual(4); // #29953732 measured 2 centres within 18u (both at 15u)
     for (const p of seen.values()) {
       if (Math.hypot(p.x, p.z) < 18) expect(Math.hypot(p.x, p.z)).toBeGreaterThan(10);
     }
@@ -136,9 +143,9 @@ describe('deterministic maze', () => {
       .filter((p) => Math.hypot(p.x, p.z) < 27)
       .map((p) => p.len);
     const segs27 = runs27.reduce((s, len) => s + segCount(len), 0);
-    expect(runs27.length).toBeGreaterThanOrEqual(3);
-    expect(runs27.length).toBeLessThanOrEqual(10);
-    expect(segs27).toBeLessThanOrEqual(21);
+    expect(runs27.length).toBeGreaterThanOrEqual(2); // #29953732 measured 3 runs / 6 segs centred at spawn
+    expect(runs27.length).toBeLessThanOrEqual(6);
+    expect(segs27).toBeLessThanOrEqual(10);
     for (const p of [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 27)) {
       expect(Math.hypot(p.x, p.z)).toBeGreaterThan(10);
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, hasDirectWebrtcTransport, normalizeKuboGateway, prodMeshNames, rosterContainsNames } from './bitswapProbe';
+import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, gap1VerdictPaired, hasDirectWebrtcTransport, latestHopEvidence, normalizeKuboGateway, prodMeshNames, rosterContainsNames } from './bitswapProbe';
 
 describe('bitswapAbortStalled (BUG-2 fail-fast classifier)', () => {
   it('fires only past the window with zero aborts', () => {
@@ -159,7 +159,10 @@ describe('gap1Verdict (GAP-1 host-state classifier, #29953688)', () => {
     const { readFileSync } = await import('node:fs');
     const { resolve } = await import('node:path');
     const prod = readFileSync(resolve(process.cwd(), 'tests/prod-kubo.spec.ts'), 'utf8');
-    expect(prod).toContain('gap1Verdict([...traceA, ...traceB], upgraded)');
+    // #29953715: paired per-peer-latest verdict superseded the flat
+    // pooled call — pin the paired wiring (and that the flat call is gone).
+    expect(prod).toContain('gap1VerdictPaired(traceA, traceB, upgraded)');
+    expect(prod).not.toContain('gap1Verdict([...traceA');
     expect(prod).toContain('TANK2TANK_REQUIRE_HOP');
     expect(prod).toContain('[GAP-1] host-no-hop');
   });
@@ -178,6 +181,45 @@ describe('BUG-39: hasDirectWebrtcTransport/gap1Verdict tolerate undefined', () =
     expect(gap1Verdict(undefined as unknown as string[], false)).toBe('keep-polling');
     expect(gap1Verdict(undefined as unknown as string[], true)).toBe('upgraded');
     expect(gap1Verdict([undefined as unknown as string, 'x specific circuit listens deferred until relay identify: no', 'y specific circuit listens deferred until relay identify: no'], false)).toBe('host-no-hop');
+  });
+});
+
+// #29953715: Kubo /hop flips with AutoNAT mid-run — the flat pooled
+// verdict let ONE stale early `yes` mask a settled `no` on both
+// peers for the whole 120s poll (and let stale `no`+fresh `no`
+// fake host-no-hop while hop was back). Paired verdict: per-peer
+// LATEST settled evidence decides; a flap reclassifies next poll.
+describe('gap1VerdictPaired + latestHopEvidence (#29953715 per-peer latest)', () => {
+  const YES = '[netClient] specific circuit listens deferred until relay identify: yes';
+  const NO = '[netClient] specific circuit listens deferred until relay identify: no';
+  it('latestHopEvidence takes the LAST settled line per peer; unsettled = null', () => {
+    expect(latestHopEvidence([])).toBeNull();
+    expect(latestHopEvidence(undefined)).toBeNull();
+    expect(latestHopEvidence(['noise', 'specific circuit listens deferred until relay identify: unknown'])).toBeNull();
+    expect(latestHopEvidence([YES])).toBe('yes');
+    expect(latestHopEvidence([YES, NO])).toBe('no'); // flap yes->no: latest wins
+    expect(latestHopEvidence([NO, YES])).toBe('yes'); // flap no->yes: latest wins
+    expect(latestHopEvidence([YES, 'noise'])).toBe('yes');
+    expect(latestHopEvidence([undefined as unknown as string, NO])).toBe('no');
+  });
+  it('both-latest-no => host-no-hop even when an early yes line exists (flat verdict masked this)', () => {
+    expect(gap1VerdictPaired([YES, NO], [NO], false)).toBe('host-no-hop');
+    expect(gap1VerdictPaired([NO, YES, NO], [YES, NO], false)).toBe('host-no-hop');
+    // control: the legacy flat helper still misclassifies that shape
+    expect(gap1Verdict([YES, NO, NO], false)).toBe('hop-yes-no-upgrade');
+  });
+  it('any latest-yes => strict; flap back to yes reclassifies within the poll', () => {
+    expect(gap1VerdictPaired([YES], [NO], false)).toBe('hop-yes-no-upgrade');
+    expect(gap1VerdictPaired([NO], [NO, YES], false)).toBe('hop-yes-no-upgrade');
+    expect(gap1VerdictPaired([NO], [YES, NO], false)).toBe('host-no-hop'); // B flapped back to no: both latest no
+  });
+  it('missing/mixed latest => keep-polling (absence is never a pass); upgraded short-circuits', () => {
+    expect(gap1VerdictPaired([], [], false)).toBe('keep-polling');
+    expect(gap1VerdictPaired([NO], [], false)).toBe('keep-polling');
+    expect(gap1VerdictPaired(undefined, undefined, false)).toBe('keep-polling');
+    expect(gap1VerdictPaired([NO], [NO], true)).toBe('upgraded');
+    expect(gap1VerdictPaired([], [], true)).toBe('upgraded');
+    expect(gap1VerdictPaired([NO, YES], [YES, NO], false)).toBe('hop-yes-no-upgrade'); // A latest yes dominates
   });
 });
 

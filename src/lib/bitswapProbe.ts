@@ -154,6 +154,26 @@ export function hasDirectWebrtcTransport(transportsField: string | null | undefi
 }
 
 export type Gap1Verdict = 'upgraded' | 'host-no-hop' | 'keep-polling' | 'hop-yes-no-upgrade';
+/** Latest settled hop evidence in ONE peer's trace (its LAST
+ *  `deferred …: yes|no` line), or null when none settled yet.
+ *  Kubo's `/hop` FLIPS with AutoNAT, so a peer that first identifies
+ *  hop=yes can later identify hop=no (and the reverse) — pooling
+ *  every line ever seen (the pre-#29953715 flat `includes('yes')`)
+ *  lets ONE stale early `yes` mask a settled `no` on both peers
+ *  forever (the whole 120s poll then burns as a fake client
+ *  failure), and one stale `no` + one fresh `no` faked host-no-hop
+ *  while hop was actually back. Per-peer LATEST is the current
+ *  host state. Pure + unit-pinned. */
+export function latestHopEvidence(lines: readonly string[] | null | undefined): 'yes' | 'no' | null {
+  let latest: 'yes' | 'no' | null = null;
+  for (const l of lines ?? []) {
+    if (typeof l !== 'string') continue;
+    const m = /specific circuit listens deferred until relay identify: (yes|no)\b/.exec(l)?.[1];
+    if (m === 'yes' || m === 'no') latest = m;
+  }
+  return latest;
+}
+
 export function gap1Verdict(lines: readonly string[] | null | undefined, upgraded: boolean): Gap1Verdict {
   if (upgraded) return 'upgraded';
   const evidences = (lines ?? []).filter((l) => typeof l === 'string')
@@ -161,6 +181,23 @@ export function gap1Verdict(lines: readonly string[] | null | undefined, upgrade
     .filter((v): v is string => v === 'yes' || v === 'no');
   if (evidences.includes('yes')) return 'hop-yes-no-upgrade';
   if (evidences.length >= 2 && evidences.every((v) => v === 'no')) return 'host-no-hop';
+  return 'keep-polling';
+}
+
+/** GAP-1 per-peer verdict (#29953715): `gap1Verdict` over PAIRED
+ *  traces, classifying each peer by its LATEST settled evidence
+ *  (`latestHopEvidence`). Both-latest-`no` → host-no-hop (fast
+ *  classify, mesh already asserted by the caller); any
+ *  latest-`yes` → strict (hop-yes-no-upgrade); anything else
+ *  (no settled evidence on some peer, mixed latest) → keep
+ *  polling — absence/disagreement is never a pass. A relay flap
+ *  mid-poll therefore reclassifies within one poll interval
+ *  instead of being masked by the first line each peer logged. */
+export function gap1VerdictPaired(linesA: readonly string[] | null | undefined, linesB: readonly string[] | null | undefined, upgraded: boolean): Gap1Verdict {
+  if (upgraded) return 'upgraded';
+  const latest = [latestHopEvidence(linesA), latestHopEvidence(linesB)];
+  if (latest.includes('yes')) return 'hop-yes-no-upgrade';
+  if (latest[0] === 'no' && latest[1] === 'no') return 'host-no-hop';
   return 'keep-polling';
 }
 

@@ -1278,14 +1278,22 @@ export function decideTurretAim(args: {
 // roof and hiding the surrounding maze. The reference instead orbits at
 // a 45° azimuth with corridors and chunky rounded walls readable on all
 // four sides, grid lines running diagonally, and the tank only ~8-10% of
-// frame height. Offset (16,22,16): azimuth atan2(16,16)=45°, elevation
-// atan(22/hypot(16,16))≈44°, distance ≈31.6u. At FOV 38 the vertical
-// span at the tank is ≈21.8u (≈3.5 maze cells of 6u vertically, ~6 cells
+// frame height. Offset (19,16,19): azimuth atan2(19,19)=45°, elevation
+// atan(16/hypot(19,19))≈31°, distance ≈31.4u. At FOV 38 the vertical
+// span at the tank is ≈21.6u (≈3.5 maze cells of 6u vertically, ~6 cells
 // horizontally at 16:9) — wide enough to read the maze, tight enough
 // that the 2.2u hull + turret still read at ~8-10% of frame height.
-export const CAMERA_X_OFFSET = 16;
-export const CAMERA_Y_OFFSET = 22;
-export const CAMERA_Z_OFFSET = 16;
+// #29953721 (TOP MISSION A, same-pose measurement): the reference's
+// floor diamonds measure V/H≈0.58 (native-res tile lattice diagonals
+// 76×44px) => elevation ≈30°, NOT the ~44° this rig carried — at 44°
+// our slab faces flatten to planks and wheels squash to ellipses,
+// which is exactly the "fat blobby bar" read QA kept flagging while
+// albedo/geometry steps never moved it. Same distance + FOV + azimuth
+// (tank fraction/span unchanged); only the ray tilts down to the
+// reference elevation so upright slab faces and round wheels read.
+export const CAMERA_X_OFFSET = 19;
+export const CAMERA_Y_OFFSET = 16;
+export const CAMERA_Z_OFFSET = 19;
 /** Design viewport aspect (16:9) the landscape framing was tuned at.
  *  Single source (#29953624 Lane 1): `cameraViewHalfExtents`' default
  *  argument and `sunShadowHalfExtentForAspect`'s invalid-aspect
@@ -1297,7 +1305,7 @@ export const CAMERA_FOV = 38; // narrow-ish: mild perspective, near-iso feel
 export const BASE_CAMERA_OFFSET = new THREE.Vector3(CAMERA_X_OFFSET, CAMERA_Y_OFFSET, CAMERA_Z_OFFSET);
 
 /** Camera geometry derived from BASE_CAMERA_OFFSET + CAMERA_FOV: 45°
- *  azimuth, ~44° elevation, and the ground-plane half-extents of the
+ *  azimuth, ~31° elevation (#29953721 tile-lattice measurement), and the ground-plane half-extents of the
  *  visible frame at a given aspect. The vertical (screen) axis is
  *  foreshortened on the ground by 1/sin(elevation), so the ground
  *  footprint is taller than the perpendicular frustum span — the sun
@@ -1439,7 +1447,7 @@ export const Z_PAN_SCALING_AT_MIN_CZO = 0.5;     // At CZO=0 (or very small), Z-
 
 // (The commented-out MOUSE_PAN_FACTOR was deleted — dead since the
 // cameraPanBasis-based mouse pan replaced it, #29953622 Lane 1.)
-export const MAX_WORLD_PAN_DISTANCE = 3.0; // NEW: Max distance (world units) mouse pan can shift the view center. Scaled up with the pulled-back overview (~14% of the 21.8u vertical span).
+export const MAX_WORLD_PAN_DISTANCE = 3.0; // NEW: Max distance (world units) mouse pan can shift the view center. Scaled up with the pulled-back overview (~14% of the 21.6u vertical span).
 
 // Frame-rate-independent camera damping. The rig used to lerp by a fixed
 // per-frame factor (0.05 / 0.07): identical feel at 60fps, but at 20fps
@@ -1582,7 +1590,7 @@ export const RAYCAST_PLANE_Y = -0.05;
 /** Grid-helper vertical offset in `SceneSetup` — just under the
  *  physics top face so the fine tile lines never z-fight the floor. */
 export const GRID_HELPER_Y = -0.01;
-export const SUN_SHADOW_HALF_EXTENT = 30; // covers the pulled-back 45° overview: ground footprint half-extents ≈19.5u (horiz @16:9) / ≈15.7u (vertical) + pan + wall-shadow throw + margin (see cameraViewHalfExtents)
+export const SUN_SHADOW_HALF_EXTENT = 30; // covers the pulled-back 45° overview: ground footprint half-extents ≈19.2u (horiz @16:9) / ≈21.0u (vertical, 31° elevation #29953721) + pan + wall-shadow throw + margin (see cameraViewHalfExtents)
 /** On-demand shadow-map refresh (#29953683 Lane 1, TOP MISSION B tail):
  *  three re-renders the 2048px sun shadow map EVERY frame by default
  *  (`shadowMap.autoUpdate`), even with the scene frozen — the brief's

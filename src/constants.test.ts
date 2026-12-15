@@ -297,9 +297,9 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
   });
 
   it('shadow box covers the pulled-back 45° diagonal play view with room for mouse pan', () => {
-    // (16,22,16) @ FOV 38 => ~21.8u vertical span at the tank (~44°
-    // elevation): ground footprint half-extents ~19.5u horizontal /
-    // ~15.7u vertical at 16:9. The ±extent box must exceed both plus
+    // (19,16,19) @ FOV 38 => ~21.6u vertical span at the tank (~31°
+    // elevation, #29953721): ground footprint half-extents ~19.2u horizontal /
+    // ~21.0u vertical at 16:9. The ±extent box must exceed both plus
     // pan margin (and the old fixed ±15u origin box).
     expect(SUN_SHADOW_HALF_EXTENT).toBeGreaterThan(15);
     expect(SUN_SHADOW_FAR).toBeGreaterThan(
@@ -330,13 +330,16 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
   });
 
   it('camera is a spacious 45° diagonal isometric overview (reference framing)', () => {
-    expect(CAMERA_X_OFFSET).toBe(16);
-    expect(CAMERA_Y_OFFSET).toBe(22);
-    expect(CAMERA_Z_OFFSET).toBe(16);
+    expect(CAMERA_X_OFFSET).toBe(19);
+    expect(CAMERA_Y_OFFSET).toBe(16);
+    expect(CAMERA_Z_OFFSET).toBe(19);
     const m = cameraViewMetrics();
     expect(Math.abs(m.azimuthDegrees - 45)).toBeLessThan(1);
-    expect(m.elevationDegrees).toBeGreaterThan(40);
-    expect(m.elevationDegrees).toBeLessThan(48);
+    // #29953721: reference tile lattices measure elevation ≈30°
+    // (diamond diagonals 76×44px, V/H≈0.58); at the old ~44° the slab
+    // faces flattened to planks and wheels squashed to ellipses.
+    expect(m.elevationDegrees).toBeGreaterThan(28);
+    expect(m.elevationDegrees).toBeLessThan(34);
     expect(m.distance).toBeGreaterThan(28);
     // Tank (~2.2u hull + ~1.1u turret) reads ~8-10% of frame height at
     // the ~21.8u span instead of filling the frame at the old framing.
@@ -345,7 +348,7 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     const tankFraction = (2.2 + 1.1) / m.verticalSpanAtTank;
     expect(tankFraction).toBeGreaterThan(0.06);
     expect(tankFraction).toBeLessThan(0.18);
-    expect(BASE_CAMERA_OFFSET.toArray()).toEqual([16, 22, 16]);
+    expect(BASE_CAMERA_OFFSET.toArray()).toEqual([19, 16, 19]);
   });
 
   it('portrait pull-back restores a readable horizontal span without touching landscape (#29953605)', () => {
@@ -1086,7 +1089,7 @@ describe('touchStickVector', () => {
 
 describe('touchAimDirection', () => {
   it('aim direction is ON-SCREEN at the 45° camera: up aims away (screenUp basis), right aims screen-right', () => {
-    const basis = cameraPanBasis(); // live (16,22,16): right=[~.707,-.707], screenUp=[-.707,-.707]
+    const basis = cameraPanBasis(); // live (19,16,19): right=[~.707,-.707], screenUp=[-.707,-.707]
     const up = touchAimDirection({ x: 0, y: -1 }, basis)!;
     expect(up.x).toBeCloseTo(basis.screenUp[0], 6);
     expect(up.z).toBeCloseTo(basis.screenUp[1], 6);
@@ -2426,7 +2429,7 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     expect(legacy[1]).toBeLessThan(0);
     expect(Math.hypot(legacy[0], legacy[1])).toBeCloseTo(SUN_HORIZONTAL_MAGNITUDE, 9);
     // Opposite azimuth flips the sun with it (screen-relative, not world-fixed).
-    const flipped = sunHorizontalForCamera(new THREE.Vector3(-16, 22, -16));
+    const flipped = sunHorizontalForCamera(new THREE.Vector3(-19, 16, -19));
     const live = sunHorizontalForCamera();
     expect(flipped[0]).toBeCloseTo(-live[0], 9);
     expect(flipped[1]).toBeCloseTo(-live[1], 9);

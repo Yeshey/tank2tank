@@ -105,9 +105,9 @@ export const MUZZLE_RIM_SEGMENTS = 16;
  *  ours read as a long thin stick at overview zoom. Radius 0.16->0.19,
  *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
  *  muzzle world pos moves with the mesh, shell spawn math is separate. */
-export const BARREL_RADIUS = 0.2; // stub (#29953692: was 0.215 — fat tapered cone read as a rocket, not the ref parallel charcoal tube)
-export const BARREL_LENGTH = 0.82; // #29953699 measured vs arena-view.jpg ref-tank crop (550+500x550+380 @150% vs juice-idle 440+400x300+270 @200%): 0.68 stub read near-vertical/thin against the cupola, ref charcoal tube protrudes ~1 barrel-width past the dome face lying flatter — 0.68->0.82 (exposed 0.72 > domeR 0.65, L/r 4.1 — the wider flattened dome needs the longer run to clear it; BARREL_Z_OFFSET derives; turret depth 1.1 still bounds it)
-export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box
+export const BARREL_RADIUS = 0.13; // #29953700 Lane 1 pixel-measured (TOP MISSION A.1 correction): ref grid crop (arena-view.jpg 2000x1125, tank crop x800-1150/y380-680 @3x) — barrel shaft ~20px thick vs cupola width ~140px (ratio 0.14) and hull length ~250px; ours at r0.2 read 0.31x the dome (fat stub/cone in crop-xhost vs crop-ref). r 0.2->0.13 gives dia 0.26 = 0.20x dome diam 1.3 (foreshortening of the diagonal tube accounts for the rest); MUZZLE_RIM 1.38x still proud. Visual only.
+export const BARREL_LENGTH = 1.15; // #29953700 measured: exposed run tip(835,520)->dome-face entry(960,565) = 133px = 0.95x cupola width, ~0.53x hull length; ours exposed 0.72u past the turret face but only ~0.15u past the DOME face (domeR 0.65 + turret-group z-0.2 offsets bury the tip). L 0.82->1.15 with EMBED 0.1: tip at barrelZ-L/2 = -(0.5+0.575-0.1)-0.575 = -1.55 rel turret origin; dome front face at -(domeR at barrel height)~-0.65 -> exposed past dome ~0.90u = 0.69x dome diam (ref 0.63 axial after 45deg projection squash). BARREL_Z_OFFSET derives; collider/shell-spawn math untouched (muzzle group follows the mesh).
+export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box (rear at turret-face -TURRET_RADIUS+embed; with L=1.15 the rear stays inside the 1.1-deep slab)
 /** Barrel mantlet collar (#29953699 Lane 1, TOP MISSION A.1 measured):
  *  the ref tank's cannon exits a blue raised collar on the cupola face;
  *  ours pinched straight out of the dome (read as a stub stuck on).
@@ -115,11 +115,18 @@ export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the tu
  *  barrel — radius > barrel so it reads as a collar ring, length spans
  *  the dome-face exit. Visual only; no shadow cast (sub-mm root detail,
  *  same policy as wheels). */
-export const MANTLET_RADIUS = 0.27; // > BARREL_RADIUS 0.2: collar ring proud of the tube
-// barrel root Z (turret front face exits at -TURRET_RADIUS; collar
-// centre sits on the barrel axis half-embedded in the dome face)
-export const MANTLET_LENGTH = 0.16;
-export const MANTLET_Z_OFFSET = -(TURRET_RADIUS + MANTLET_LENGTH / 2 - 0.06); // centre just proud of the turret front face, rear embedded
+export const MANTLET_RADIUS = 0.19; // > BARREL_RADIUS 0.13: collar ring proud of the tube (#29953700: 0.27 scaled with the measured barrel; was buried inside the 1.3-factor dome at the old face offset)
+// Barrel-axis/dome-sphere intersection (#29953700): collar centre sits
+// ON the dome face where the barrel axis (y=BARREL_Y_OFFSET, x=0,
+// inner-squash frame) exits the squashed dome ellipsoid
+// (x^2+z^2)/domeR^2 + ((y-domeY)/squash)^2/domeR^2 = 1, pushed
+// half-length proud so the rear half embeds in the dome and the
+// front half rings the exposed tube. The old face offset
+// -(0.5+L/2-0.06)=-0.52 lay INSIDE domeR 0.65 — the collar never
+// rendered. Derived, no restated literal.
+export const MANTLET_LENGTH = 0.18;
+// MANTLET_Z_OFFSET derives from the dome/barrel constants declared
+// further below (TDZ) — see its definition next to TURRET_DOME_*.
 export const MANTLET_SEGMENTS = 16;
 export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBED_DEPTH);
 
@@ -431,6 +438,14 @@ export const MUZZLE_BORE_INSET = 0.005;
 export const TURRET_DOME_FACTOR = 1.3; // cupola radius x TURRET_RADIUS (#29953699 measured: #29953698's 1.05 egg (diameter 1.05u, squash 0.85) read as a tall narrow dome in the juice-idle crop — ref cupola spans ~80-85% of hull width (1.3-1.4u diam) and is LOW/wide; factor 1.3 gives diam 1.3u = 80% hull, still overhangs the 1.9-factor box half-width 0.475; was 1.05 #29953698)
 export const TURRET_DOME_SQUASH = 0.68; // low wide cupola (#29953699; was 0.85 tall egg #29953698 — ref dome height ~35% of its width, not ~65%)
 export const TURRET_DOME_Y_OFFSET = 0.08; // dome centre above the turret box centre (#29953699; was 0.1 — flatter dome rim tucks into the box slab)
+// Mantlet centre ON the dome face (#29953700): barrel axis
+// (x=0, y=BARREL_Y_OFFSET in the inner-squash frame) exits the
+// squashed dome ellipsoid at |z| = domeR*sqrt(1-((y-domeY)/(squash*domeR))^2);
+// centre pushed half-length proud minus 0.04 embed so the rear half
+// is inside the dome and the front half rings the exposed tube.
+// Defined HERE (after TURRET_DOME_*/BARREL_Y_OFFSET) to respect TDZ;
+// the pre-#29953700 offset (-0.52) lay inside domeR 0.65 — buried.
+export const MANTLET_Z_OFFSET = -Math.sqrt(Math.max(0, (TURRET_RADIUS * TURRET_DOME_FACTOR) ** 2 * (1 - ((BARREL_Y_OFFSET - TURRET_DOME_Y_OFFSET) / (TURRET_DOME_SQUASH * TURRET_RADIUS * TURRET_DOME_FACTOR)) ** 2))) - MANTLET_LENGTH / 2 + 0.04; // dome-face exit, rear embedded, +0.04 proud
 /** Roof hatch (#29953698 Lane 1, TOP MISSION A.1 residual): the reference
  *  cupola carries a small dark hatch disc on its top-rear-left. Charcoal
  *  (colour-agnostic across PLAYER_COLORS), half-embedded in the dome

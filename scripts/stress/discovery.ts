@@ -32,6 +32,52 @@ export function peerHash01(peerId: string): number {
 }
 
 /**
+ * Lane-0 #29953779 (S2 gate attempt #4): shard-aware dial policy for the
+ * SPATIAL generator profile. The #29953778 runs failed on TWO generator
+ * defects this policy + the density-scaled world (worker.ts
+ * `spatialWorldSide`) fix together:
+ *
+ *  1. DENSITY MATH (measured, #29953778 post-mortem): the fixed 5x5-shard
+ *     world puts 36% of ANY cohort in every neighbourhood, so a 300-peer
+ *     spatial run demands ~108 publishers x 12Hz x 180B ~= 228KB/s/client
+ *     downstream — over the 50KB/s gate BY CONSTRUCTION. The world must
+ *     scale with cohort size (≈1 peer/shard) — that lives in worker.ts;
+ *     this helper is the dial half.
+ *  2. TOPIC-BLIND DIALS: `shouldDialDiscovered` dials by peer-id hash +
+ *     connection floor, ignoring shards. In the spatial profile most of
+ *     those dials land on peers sharing NO topic — pure CPU/relay churn
+ *     that saturates workers before gameplay grafts converge (300-spatial:
+ *     worker CPU 83-94%, lag p95 >1s, mesh never formed). The generator
+ *     now learns peer positions from low-rate spatial beacons (worker.ts,
+ *     generator-only stand-in for the product's state-triggered dials)
+ *     and dials SHARD-AWARE:
+ *       - known NEIGHBOUR (peer shard in my 3x3): dial until a healthy
+ *         neighbourhood degree (24 conns) — these are the graft pool.
+ *       - known NON-neighbour: dial ONLY below a tiny safety floor (4
+ *         conns) — keeps a beacon-loss corner from sealing a peer off,
+ *         without rebuilding the dial-everyone flood.
+ *       - UNKNOWN position (beacon not yet heard): legacy hash+floor
+ *         policy (`shouldDialDiscovered` semantics inlined) — mesh
+ *         formation never waits on beacon arrival.
+ *     Pure + exported for unit pins. `knownNeighbour===null` = unknown.
+ *     Invalid numbers fail toward dialling (never toward isolation):
+ *     NaN hash/conns read as "unknown, dial".
+ */
+export function spatialShouldDial(args: {
+  knownNeighbour: boolean | null;
+  currentConnections: number;
+  peerHash01: number;
+  keepFraction: number;
+}): boolean {
+  const conns = Number.isFinite(args.currentConnections) && args.currentConnections > 0 ? args.currentConnections : 0;
+  if (args.knownNeighbour === true) return conns < 24;
+  if (args.knownNeighbour === false) return conns < 4;
+  const keep = Number.isFinite(args.keepFraction) && args.keepFraction > 0 ? Math.min(1, args.keepFraction) : 1;
+  const h = Number.isFinite(args.peerHash01) ? args.peerHash01 : 0;
+  return conns < 12 || h < keep;
+}
+
+/**
  * Lane-0 #29953777: should this worker dial a newly discovered peer?
  *
  * THE BUG this fixes (s2-spatial300, #29953776): the worker dialled EVERY

@@ -9,14 +9,15 @@
 // expectedSpatialNeighbours) against that rule so worker + parent
 // cannot drift, and pin the world shape the gate measured.
 import { describe, it, expect } from 'vitest';
-import { spatialPosFor, expectedSpatialNeighbours } from './worker';
+import { spatialPosFor, expectedSpatialNeighbours, spatialWorldSide, encodeSpatialBeacon, decodeSpatialBeacon } from './worker';
+import { spatialShouldDial } from './discovery';
 import { SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor } from '../../src/lib/netClient';
 
 const isolated = (heardPeers: number, expectedNeighbours: number, profile: string): boolean =>
   heardPeers === 0 && (profile !== 'spatial' || expectedNeighbours > 0);
 
 describe('S2 spatial gate: expectedNeighbours world shape (#29953776)', () => {
-  it('spatialPosFor matches the 5x5x96 seeded world', () => {
+  it('spatialPosFor matches the 5x5x96 seeded world (legacy default)', () => {
     expect(SPATIAL_SHARD_WORLD).toBe(96);
     expect(spatialPosFor(0)).toEqual({ x: 48, z: 48 });
     expect(spatialPosFor(1)).toEqual({ x: 144, z: 48 });
@@ -24,6 +25,39 @@ describe('S2 spatial gate: expectedNeighbours world shape (#29953776)', () => {
     expect(spatialPosFor(24)).toEqual({ x: 432, z: 432 });
     // index wraps z every 25 peers (5x5 world repeats)
     expect(spatialPosFor(25)).toEqual(spatialPosFor(0));
+  });
+  it('density-scaled world (#29953779): side=ceil(sqrt(n)), ~8 publishers/neighbourhood at 300', () => {
+    expect(spatialWorldSide(300)).toBe(18);
+    expect(spatialWorldSide(1000)).toBe(32);
+    expect(spatialWorldSide(25)).toBe(5);
+    expect(spatialWorldSide(0)).toBe(5);
+    expect(spatialWorldSide(-1)).toBe(5);
+    // 300 peers / 18x18 shards: a median neighbourhood (3x3 shards) holds
+    // ~9 publishers -> ~9 x 180B x 12Hz ~= 19KB/s, under the 50KB/s gate.
+    // The pre-#29953779 5x5 world demanded ~228KB/s BY CONSTRUCTION.
+    let sum = 0; let withN = 0; let maxN = 0;
+    for (let i = 0; i < 300; i++) { const n = expectedSpatialNeighbours(i, 300); sum += n; if (n > 0) withN++; if (n > maxN) maxN = n; }
+    const mean = sum / 300;
+    expect(mean).toBeGreaterThan(3);
+    expect(mean).toBeLessThan(15);
+    expect(maxN * 180 * 12).toBeLessThan(50 * 1024); // even the densest peer fits the gate byte budget
+    expect(withN).toBe(300);
+  });
+  it('beacon codec round-trips shards; garbage decodes null (#29953779)', () => {
+    const b = encodeSpatialBeacon(3, -2);
+    expect(decodeSpatialBeacon(b)).toEqual({ shardX: 3, shardZ: -2 });
+    expect(decodeSpatialBeacon(new Uint8Array([0xff, 0, 0, 0, 0]))).toBeNull();
+    expect(decodeSpatialBeacon(new Uint8Array([0x53]))).toBeNull();
+    expect(decodeSpatialBeacon(undefined)).toBeNull();
+  });
+  it('spatialShouldDial: neighbour dial-until-24, non-neighbour floor-4, unknown legacy (#29953779)', () => {
+    expect(spatialShouldDial({ knownNeighbour: true, currentConnections: 10, peerHash01: 0.9, keepFraction: 0.02 })).toBe(true);
+    expect(spatialShouldDial({ knownNeighbour: true, currentConnections: 24, peerHash01: 0.0, keepFraction: 1 })).toBe(false);
+    expect(spatialShouldDial({ knownNeighbour: false, currentConnections: 3, peerHash01: 0.9, keepFraction: 0.02 })).toBe(true);
+    expect(spatialShouldDial({ knownNeighbour: false, currentConnections: 10, peerHash01: 0.0, keepFraction: 1 })).toBe(false);
+    expect(spatialShouldDial({ knownNeighbour: null, currentConnections: 0, peerHash01: 0.9, keepFraction: 0.02 })).toBe(true);
+    expect(spatialShouldDial({ knownNeighbour: null, currentConnections: 50, peerHash01: 0.9, keepFraction: 0.02 })).toBe(false);
+    expect(spatialShouldDial({ knownNeighbour: null, currentConnections: 50, peerHash01: NaN, keepFraction: NaN })).toBe(true);
   });
 
   it('same-shard peers expect each other; far shards expect nobody', () => {

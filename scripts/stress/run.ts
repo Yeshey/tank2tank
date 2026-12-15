@@ -284,7 +284,7 @@ async function main() {
     throw new Error(`preflight: available RAM ${availableRamBytes()} bytes below the 4GB floor — refusing to start (runbook guardrail).`);
   }
   // S2 (#29953770): per-peer measured counters (heard senders + bytes).
-  const peerStats: { heardPeers: number; bytesReceived: number; holdMs: number; expectedNeighbours: number }[] = [];
+  const peerStats: { heardPeers: number; bytesReceived: number; holdMs: number; expectedNeighbours: number; discEmits?: number; dialAttemptsTotal?: number; dialledCount?: number; beaconsLearned?: number; openConns?: number; subsGame?: number; subsMine?: number }[] = [];
   const failures = emptyFailures();
   const firstPeerSamples: number[] = [];
   let joinsCompleted = 0;
@@ -351,13 +351,13 @@ async function main() {
             const line = buf.slice(0, idx);
             buf = buf.slice(idx + 1);
             if (!line.trim()) continue;
-            let m: { type: string; firstPeerMs?: number | null; kind?: string; message?: string; lagP95Ms?: number; cpuPercent?: number; peer?: number; heardPeers?: number; bytesReceived?: number; holdMs?: number; expectedNeighbours?: number };
+            let m: { type: string; firstPeerMs?: number | null; kind?: string; message?: string; lagP95Ms?: number; cpuPercent?: number; peer?: number; heardPeers?: number; bytesReceived?: number; holdMs?: number; expectedNeighbours?: number; discEmits?: number; dialAttemptsTotal?: number; dialledCount?: number; dialOk?: number; dialFail?: number; beaconsLearned?: number; openConns?: number; subsGame?: number; subsMine?: number };
             try { m = JSON.parse(line); } catch { continue; }
             if (m.type === 'peer-up') {
               joinsCompleted++;
               if (typeof m.firstPeerMs === 'number') firstPeerSamples.push(m.firstPeerMs);
             } else if (m.type === 'peer-stats') {
-              peerStats.push({ heardPeers: m.heardPeers ?? 0, bytesReceived: m.bytesReceived ?? 0, holdMs: m.holdMs ?? 0, expectedNeighbours: m.expectedNeighbours ?? 0 });
+              peerStats.push({ heardPeers: m.heardPeers ?? 0, bytesReceived: m.bytesReceived ?? 0, holdMs: m.holdMs ?? 0, expectedNeighbours: m.expectedNeighbours ?? 0, discEmits: m.discEmits, dialAttemptsTotal: m.dialAttemptsTotal, dialledCount: m.dialledCount, dialOk: m.dialOk, dialFail: m.dialFail, beaconsLearned: m.beaconsLearned, openConns: m.openConns, subsGame: m.subsGame, subsMine: m.subsMine });
             } else if (m.type === 'failure' && m.kind && m.kind in failures) {
               failures[m.kind as keyof typeof failures]++;
               if (m.message) console.error(`[s0-worker-failure] peer=${m.peer} kind=${m.kind}: ${m.message}`);
@@ -497,6 +497,17 @@ async function main() {
             isolatedPeers: s2Isolated,
             gate: s2Gate,
             measuredContactPeers: peerStats.filter((p) => p.heardPeers > 0).length,
+            diag: peerStats.length > 0 ? {
+              discEmitsMean: Math.round((peerStats.reduce((a, p) => a + (p.discEmits ?? 0), 0) / peerStats.length) * 10) / 10,
+              dialAttemptsMean: Math.round((peerStats.reduce((a, p) => a + (p.dialAttemptsTotal ?? 0), 0) / peerStats.length) * 10) / 10,
+              dialledMean: Math.round((peerStats.reduce((a, p) => a + (p.dialledCount ?? 0), 0) / peerStats.length) * 10) / 10,
+              dialOkMean: Math.round((peerStats.reduce((a, p) => a + (p.dialOk ?? 0), 0) / peerStats.length) * 10) / 10,
+              dialFailMean: Math.round((peerStats.reduce((a, p) => a + (p.dialFail ?? 0), 0) / peerStats.length) * 10) / 10,
+              beaconsLearnedMean: Math.round((peerStats.reduce((a, p) => a + (p.beaconsLearned ?? 0), 0) / peerStats.length) * 10) / 10,
+              openConnsMean: Math.round((peerStats.reduce((a, p) => a + (p.openConns ?? 0), 0) / peerStats.length) * 10) / 10,
+              subsGameMean: Math.round((peerStats.reduce((a, p) => a + (p.subsGame ?? 0), 0) / peerStats.length) * 10) / 10,
+              subsShardMean: Math.round((peerStats.reduce((a, p) => a + (p.subsMine ?? 0), 0) / peerStats.length) * 10) / 10,
+            } : undefined,
             relayPeak: peak
               ? {
                   connections: peak.connections,

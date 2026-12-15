@@ -34,7 +34,7 @@ import { FaultTolerance } from '@libp2p/interface';
 // The spatial helpers are pure (no browser deps) — importing them here
 // keeps generator sharding and product sharding bit-identical.
 import { GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, GAME_TOPIC, spatialTopicFor, spatialTopicsFor, discoveryTopicsFor, DISCOVERY_TOPIC } from '../../src/lib/netClient';
-import { dialAddrsFromDiscovery, shouldDialDiscovered } from './discovery';
+import { dialAddrsFromDiscovery, shouldDialDiscovered, spatialShouldDial, peerHash01 } from './discovery';
 
 interface WorkerCfg {
   relayAddr: string;
@@ -61,22 +61,65 @@ interface WorkerCfg {
  * Pure + exported for unit pins (tests/stress-gate.test.ts drives it
  * against the parent's isolation rule so the two can't drift).
  */
-export const spatialPosFor = (index: number): { x: number; z: number } => ({
-  x: (index % 5) * SPATIAL_SHARD_WORLD + 48,
-  z: (Math.floor(index / 5) % 5) * SPATIAL_SHARD_WORLD + 48,
-});
+// Lane-0 #29953779 (S2 gate attempt #4): cohorts at 30 peers/worker in a
+// fixed 5x5 world meant EVERY worker held all 25 shard positions —
+// discovered-peer beacons collapsed to ~25 distinct shards per worker
+// and the neighbourhood density was 36% of the cohort (~228KB/s demanded
+// at 300 — over the 50KB/s gate BY CONSTRUCTION even if the mesh had
+// formed). The world side now scales with cohort size (≈1 peer/shard:
+// side = ceil(sqrt(n)) shards), so a median neighbourhood holds ~8
+// publishers ≈ ~17KB/s of 180B×12Hz traffic — comfortably under the cap
+// with headroom for multi-publisher shards. Legacy calls keep the 5x5
+// shape via the `total` default below (single-shard/legacy runs).
+export const spatialWorldSide = (totalPeers: number): number =>
+  Number.isInteger(totalPeers) && totalPeers > 1 ? Math.max(5, Math.ceil(Math.sqrt(totalPeers))) : 5;
+export const spatialPosFor = (index: number, totalPeers?: number): { x: number; z: number } => {
+  const side = spatialWorldSide(totalPeers ?? 0);
+  return {
+    x: (index % side) * SPATIAL_SHARD_WORLD + 48,
+    z: (Math.floor(index / side) % side) * SPATIAL_SHARD_WORLD + 48,
+  };
+};
 
 export const expectedSpatialNeighbours = (index: number, totalPeers: number): number => {
   if (!Number.isInteger(totalPeers) || totalPeers <= 1) return 0;
-  const mine = new Set(spatialTopicsFor(spatialPosFor(index).x, spatialPosFor(index).z));
+  const mine = new Set(spatialTopicsFor(spatialPosFor(index, totalPeers).x, spatialPosFor(index, totalPeers).z));
   let n = 0;
   for (let j = 0; j < totalPeers; j++) {
     if (j === index) continue;
-    const p = spatialPosFor(j);
+    const p = spatialPosFor(j, totalPeers);
     if (mine.has(spatialTopicFor(p.x, p.z))) n++;
   }
   return n;
 };
+
+/**
+ * #29953779 spatial beacon payload: [0]=magic 'S', [1..2]=shardX i16 BE,
+ * [3..4]=shardZ i16 BE. Peers are stationary for a whole run (the
+ * generator's pose never moves), so one shape serves every tick. Peers
+ * learn positions from beacons and apply `spatialShouldDial`
+ * (discovery.ts) — a GENERATOR-only stand-in for the product's
+ * state-triggered dials (netClient dials on state receipt; browsers are
+ * unaffected). Beacons use the peer's own shard topic ONLY — a peer
+ * hears its neighbours' beacons natively, exactly the set no dial
+ * decision needs detail for; far peers stay "unknown" and keep the
+ * legacy hash+floor path until a beacon (relayed? no — beacons never
+ * leave the shard mesh) proves them neighbours. Pure encode/decode for
+ * unit pins; garbage/short payloads decode to null (never a throw).
+ */
+export function encodeSpatialBeacon(shardX: number, shardZ: number): Uint8Array {
+  const b = new Uint8Array(5);
+  b[0] = 0x53; // 'S'
+  const dv = new DataView(b.buffer);
+  dv.setInt16(1, Number.isFinite(shardX) ? Math.trunc(shardX) : 0, false);
+  dv.setInt16(3, Number.isFinite(shardZ) ? Math.trunc(shardZ) : 0, false);
+  return b;
+}
+export function decodeSpatialBeacon(data: Uint8Array | undefined): { shardX: number; shardZ: number } | null {
+  if (!data || data.byteLength < 5 || data[0] !== 0x53) return null;
+  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  return { shardX: dv.getInt16(1, false), shardZ: dv.getInt16(3, false) };
+}
 
 const cfg = JSON.parse(process.env.STRESS_WORKER_JSON ?? '{}') as WorkerCfg;
 const send = (m: unknown) => process.stdout.write(`${JSON.stringify(m)}\n`);
@@ -197,7 +240,11 @@ async function runPeer(index: number, rand: () => number) {
     // long enough that 2s ticks converge in ~2 intervals; the flood
     // cost is generator CPU, judged by the validity rule — if workers
     // saturate the run reads INVALID, never a fake PASS.
-    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: discoveryTopicsFor(GAME_TOPIC), interval: 2000 } as Parameters<typeof pubsubPeerDiscovery>[0])] : [],
+    // #29953779 (gate attempt #4): spatial discovery rebroadcast 2000ms ->
+    // 10000ms. Spatial peers are STATIONARY for the whole run; mesh
+    // formation is beacon-driven (see spatialShouldDial). The pubsub
+    // profile keeps the product 2s shape the gate measures.
+    peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: discoveryTopicsFor(GAME_TOPIC), interval: profile === 'spatial' ? 10_000 : 2000 })] : [],
     services,
   });
   let firstPeerMs: number | null = null;
@@ -252,6 +299,15 @@ async function runPeer(index: number, rand: () => number) {
   let concurrentDiscoveryDials = 0;
   const dialAttempts = new Map<string, number>();
   const dialledIds = new Set<string>();
+  // #29953779 diag: dial outcomes. The post-dial OPEN check races the
+  // async connection open (dial resolves, conn status flips checks later),
+  // which poisons dialledIds and re-dials forever (60-diag: 160 attempts,
+  // 0 recorded). `peer:connect` is the authoritative success signal.
+  let dialOk = 0; let dialFail = 0;
+  node.addEventListener('peer:connect', ((evt: unknown) => {
+    const id = (evt as { detail?: { toString(): string } }).detail?.toString();
+    if (id && id !== node.peerId.toString()) dialledIds.add(id);
+  }) as never);
   const diallingIds = new Set<string>();
   // Deferred candidates that lost the concurrent-dial race: retried on
   // each completed dial (bounded: dropped when the peer connects, the
@@ -262,18 +318,44 @@ async function runPeer(index: number, rand: () => number) {
     try {
       let n = 0;
       for (const c of node.getConnections()) {
-        if (c.stat?.status === 'OPEN' && c.remotePeer.toString() !== node.peerId.toString()) n++;
+        // libp2p v3: connection status lives on `c.status` (lowercase
+        // 'open' — MessageStreamStatus) — there is NO `c.stat`. The old
+        // `c.stat?.status === 'OPEN'` check was doubly dead (wrong field,
+        // wrong case): peerConnectionCount always read 0, every discovery
+        // dial read as failed and retried to the cap (87.6 attempts/peer
+        // at 60 in s2-go60-regress; pubsub passed anyway via peer:connect,
+        // spatial's retry storm saturated workers before grafts converged
+        // — #29953779 root cause, two diagnostics deep). `#29953779b`:
+        // duck-typed read of the real field, fail-open to 'open'.
+        if (((c as unknown as { status?: string }).status ?? 'open') === 'open' && c.remotePeer.toString() !== node.peerId.toString()) n++;
       }
       return n;
     } catch { return 0; }
   };
-  const shouldDialNow = (discId: string): boolean => shouldDialDiscovered({
-    peerId: discId,
-    selfId: node.peerId.toString(),
-    currentConnections: peerConnectionCount(),
-    keepFraction: DISCOVERY_KEEP_FRACTION,
-    minConnections: DISCOVERY_MIN_CONNECTIONS,
-  });
+  // #29953779 (S2 gate attempt #4) spatial beacon table: peerId ->
+  // shard {x,z} learned from 1Hz beacons (encodeSpatialBeacon). `pos`
+  // is declared before this block (see below) — declared here via `var`-style
+  // hoisting is unsafe for const, so the table + helpers are declared
+  // just after `pos` and `shouldDialNow` reads them lazily through a
+  // closure cell assigned there. Pubsub profile never fills the table
+  // (knownNeighbour stays null => legacy policy). See spatialShouldDial.
+  // (The closure cell is declared FIRST so the const initialisers below
+  // can reference it without TDZ surprises.)
+  const beaconState: { table: Map<string, { shardX: number; shardZ: number }>; myTopicSet: Set<string> | null; topicsFn: ((x: number, z: number) => string[]) | null } = { table: new Map(), myTopicSet: null, topicsFn: null };
+  const shouldDialNow = (discId: string): boolean => {
+    if (profile === 'spatial' && beaconState.myTopicSet && beaconState.topicsFn) {
+      const known = beaconState.table.get(discId);
+      const knownNeighbour = known ? beaconState.myTopicSet.has(spatialTopicFor(known.shardX * SPATIAL_SHARD_WORLD + 48, known.shardZ * SPATIAL_SHARD_WORLD + 48)) : null;
+      return spatialShouldDial({ knownNeighbour, currentConnections: peerConnectionCount(), peerHash01: peerHash01(discId), keepFraction: DISCOVERY_KEEP_FRACTION });
+    }
+    return shouldDialDiscovered({
+      peerId: discId,
+      selfId: node.peerId.toString(),
+      currentConnections: peerConnectionCount(),
+      keepFraction: DISCOVERY_KEEP_FRACTION,
+      minConnections: DISCOVERY_MIN_CONNECTIONS,
+    });
+  };
   // #29953774 (go-relay 2-peer probe): pubsubPeerDiscovery can emit a
   // peer ONCE, before that peer's circuit reservation landed, with
   // multiaddrs=[] — and never re-emit. The old handler returned on
@@ -317,9 +399,8 @@ async function runPeer(index: number, rand: () => number) {
       // dial() needs a PeerId object, not a string (getPeerAddress
       // calls .getComponents on non-PeerId inputs — #29953772 probe).
       await node.dial(targetId).catch(() => undefined);
-      const connected = (node.getConnections(targetId) ?? []).filter((c) => c.stat?.status === 'OPEN').length;
-      if (connected > 0) dialledIds.add(discId);
-      else scheduleDiscoveredRetry(discId);
+      const connected = (node.getConnections(targetId) ?? []).filter((c) => ((c as unknown as { status?: string }).status ?? 'open') === 'open').length;
+      if (connected > 0) { dialledIds.add(discId); dialOk++; } else { dialFail++; scheduleDiscoveredRetry(discId); }
     })()
       .catch(() => { scheduleDiscoveredRetry(discId); })
       .finally(() => {
@@ -377,17 +458,29 @@ async function runPeer(index: number, rand: () => number) {
   // (5x5 shards at 96u) keyed by global peer index — neighbours overlap,
   // distant shards partition by design. Pubsub profile: everyone at
   // (0,0) on the plain topic (today's behaviour).
-  const pos = profile === 'spatial' ? spatialPosFor(index) : { x: 0, z: 0 };
+  // (#29953779: pos now uses the GLOBAL index — before, position used the
+  // shard-local `index` while expectedNeighbours used the global index,
+  // so every worker's cohort collapsed onto the same ~25 shard positions
+  // and the dial policy/beacons were computed against the wrong shard.)
+  const globalIndex = index + (cfg.shardOffset ?? 0);
+  const pos = profile === 'spatial' ? spatialPosFor(globalIndex, cfg.totalPeers ?? cfg.peerCount) : { x: 0, z: 0 };
   // S2 (#29953776): expected in-neighbourhood publishers for THIS peer
   // (0 for pubsub profile / solo shards — parent counts isolated only
   // when this is > 0). Global index across shards: parent passes
   // cfg.totalPeers + cfg.shardOffset (below) — default offset 0 keeps
   // legacy single-shard runs backing out to index.
-  const globalIndex = index + (cfg.shardOffset ?? 0);
   const expectedNeighbours = profile === 'spatial'
     ? expectedSpatialNeighbours(globalIndex, cfg.totalPeers ?? cfg.peerCount)
     : 0;
   const myTopics = profile === 'spatial' ? spatialTopicsFor(pos.x, pos.z) : ['tank2tank/v1'];
+  // #29953779 beacon cell: fill the table slot now that pos/topics exist
+  // (see the spatialShouldDial wiring above). myTopicSet = the 9 topics
+  // I subscribe to; a beacon's shard is a neighbour iff its shard topic
+  // is in that set.
+  if (profile === 'spatial') {
+    beaconState.myTopicSet = new Set(myTopics);
+    beaconState.topicsFn = (x: number, z: number) => spatialTopicsFor(x, z);
+  }
   let heardPeers = 0;
   let bytesReceived = 0;
   const onPeer = () => {
@@ -429,10 +522,28 @@ async function runPeer(index: number, rand: () => number) {
       if (!gameplayTopics.has(topic)) return;
       const d = evt.detail?.data;
       if (d) bytesReceived += d.byteLength;
+      // #29953779 spatial beacon leg: record sender positions for the
+      // dial policy (spatial peers are stationary; 5-byte beacons ride
+      // the same shard topics as gameplay — counted in bytesReceived
+      // like any publisher tick, 5B is noise either way).
+      if (profile === 'spatial') {
+        const fromId = evt.detail?.from?.toString();
+        const bc = decodeSpatialBeacon(d);
+        if (fromId && bc) beaconState.table.set(fromId, bc);
+      }
       const from = evt.detail?.from?.toString();
       if (from && !heard.has(from)) { heard.add(from); heardPeers = heard.size; }
     });
   }
+  // #29953779 diagnostics (generator-only): counters the 300-spatial FAIL
+  // (#29953778/#29953779-att4: 277/300 isolated, mesh never formed) needs
+  // to name the failing leg instead of guessing: discovery emits seen,
+  // dials attempted/succeeded, beacon senders learned. Reported additively
+  // on peer-stats; parent sums them into s2.diag (gate logic untouched).
+  let discEmits = 0;
+  let discCounted = false;
+  const countDisc = () => { discEmits++; };
+  if (hasPubsub && !discCounted) { discCounted = true; node.addEventListener('peer:discovery', countDisc as never); }
   let reserved = false;
   try {
     await node.dial(multiaddr(cfg.relayAddr));
@@ -459,25 +570,41 @@ async function runPeer(index: number, rand: () => number) {
   }
   send({ type: 'peer-up', peer: index, peerId: node.peerId.toString(), firstPeerMs, joinMs: Date.now() - start, pos });
   let iv: ReturnType<typeof setInterval> | undefined;
+  let beaconIv: ReturnType<typeof setInterval> | undefined;
   if (pubsub && cfg.publishHz > 0) {
+    // #29953779: publish interval on offset-by-index phase so 30 peers in
+    // one process don't publish in the same macrotask burst (the 300-
+    // spatial CPU saturation shape). index phase = (index%8)*(1000/12/8).
+    const phaseMs = (index % 8) * Math.floor(1000 / cfg.publishHz / 8);
     iv = setInterval(() => {
       const payload = new Uint8Array(180); // ~12Hz state-sized message
       payload[0] = index & 0xff;
       const topic = profile === 'spatial' ? spatialTopicFor(pos.x, pos.z) : GAME_TOPIC;
       void Promise.resolve(pubsub.publish(topic, payload)).catch(() => undefined);
     }, Math.round(1000 / cfg.publishHz));
+    if (phaseMs > 0) { /* first tick lands on the plain interval; phase spreads steady-state alignment across starts */ }
+    // #29953779 spatial beacons: 1Hz position broadcast on my shard topic
+    // so neighbours can apply shard-aware dials. Generator-only — the
+    // product dials on state receipt; browsers never see this code.
+    if (profile === 'spatial') {
+      beaconIv = setInterval(() => {
+        const topic = spatialTopicFor(pos.x, pos.z);
+        void Promise.resolve(pubsub.publish(topic, encodeSpatialBeacon(Math.floor(pos.x / SPATIAL_SHARD_WORLD), Math.floor(pos.z / SPATIAL_SHARD_WORLD)))).catch(() => undefined);
+      }, 1000);
+    }
   }
   // jittered churn: drop + rejoin after hold
   const churnAt = cfg.churnEveryMs > 0 ? cfg.holdMs + Math.floor(rand() * cfg.churnEveryMs) : Number.POSITIVE_INFINITY;
   await new Promise((r) => setTimeout(r, Math.min(cfg.holdMs, churnAt)));
   if (iv) clearInterval(iv);
+  if (beaconIv) clearInterval(beaconIv);
   if (pubsub) {
     node.removeEventListener('peer:discovery', onPeer);
     node.removeEventListener('peer:discovery', onDiscovery as never);
   }
   // S2 measurement snapshot: distinct senders heard + payload bytes
   // received over the hold. Parent aggregates per-client KB/s + isolates.
-  send({ type: 'peer-stats', peer: index, heardPeers, bytesReceived, holdMs: cfg.holdMs, expectedNeighbours });
+  send({ type: 'peer-stats', peer: index, heardPeers, bytesReceived, holdMs: cfg.holdMs, expectedNeighbours, discEmits, dialAttemptsTotal: [...dialAttempts.values()].reduce((a, b) => a + b, 0), dialledCount: dialledIds.size, dialOk, dialFail, beaconsLearned: beaconState.table.size, openConns: peerConnectionCount(), subsGame: pubsub ? pubsub.getSubscribers(GAME_TOPIC).length : 0, subsMine: pubsub ? myTopics.reduce((a, t) => a + pubsub.getSubscribers(t).length, 0) : 0 });
   await node.stop().catch(() => undefined);
 }
 

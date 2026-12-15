@@ -931,7 +931,7 @@ export function pruneBursts<T extends BurstLifetime>(
 // over TREAD_MARK_LIFE_SECONDS and pruned (pure helpers, unit-tested).
 export const TREAD_MARK_SPACING = 0.62; // world units of travel between drops (#29953695: dash pitch — see LENGTH)
 export const TREAD_MARK_MIN_SPEED = 1.5; // below this the tank is effectively parked
-export const TREAD_MARK_LIFE_SECONDS = 8; // fade+expire window (#29953695: was 14 — a 14s full-strength trail read as a long solid ribbon; ref dashes die within ~2-3 tank lengths)
+export const TREAD_MARK_LIFE_SECONDS = 4; // #29953709 Lane 1: was 8 (#29953695) — at ~7u/s cruise that is a ~56u trail holding FULL 0.22 opacity for 4.8s (0.6*life plateau), reading as a solid ribbon down the corridor vs arena-view.jpg where the dotted dashes die to floor colour within ~2-3 tank lengths (~4-6u) behind the hull. 4s + fade from 30% (TREAD_FADE_START_FRACTION) caps visible reach at ~28u hard-prune with the tail below legibility (<10% opacity) past ~3 tank lengths; fresh-dash opacity 0.22 kept (#29953695 census).
 export const TREAD_MARK_MAX = 220; // max live PAIRS (each pair = 2 planes)
 export const TREAD_MARK_OPACITY = 0.22; // #29953695 measured: juice-accel trail pixels (~197 lum) vs clean floor (~223-229) and ref dashes (~150-185 near tank fading to floor by ~2 tank lengths) — 0.38 with the #9aa0a6 grey blended ~0.13-0.26 too dark for its full 8.4s plateau; 0.22 lands the fresh dash in the ref near-tank band and the fade-out carries the rest
 /** Tread-strip grey (Effects.TreadMark; was a private '#9aa0a6' literal
@@ -941,6 +941,11 @@ export const TREAD_MARK_COLOR = '#9aa0a6';
 export const TREAD_MARK_WIDTH = TREAD_THICKNESS; // strip matches the tread it trails
 export const TREAD_MARK_LENGTH = 0.42; // #29953695: was 0.75 > spacing 0.55, so consecutive strips OVERLAPPED into one continuous ribbon — ref tracks are SHORT SEPARATED dashes (dash ~0.6u pitch, gap visible). 0.42 < spacing 0.62 leaves a 0.20u floor gap between dashes, matching the reference dotted trail
 export const TREAD_MARK_Y = 0.02; // just above the floor/grid
+/** Fraction of `TREAD_MARK_LIFE_SECONDS` treadOpacity holds full, then
+ *  linear-fades to 0 at end-of-life (#29953709: was a hardcoded 0.6 —
+ *  a 60%-of-8s full plateau. 0.3 of the 4s life = 1.2s full, then fade;
+ *  invalid values fall back to this default in treadOpacity). */
+export const TREAD_FADE_START_FRACTION = 0.3;
 // (internal-only since #29953634: de-exported — pruneTreads' generic is
 // the only consumer; nothing outside this file ever named it.)
 const TREAD_MARK_LATERAL_OFFSET = BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - TREAD_CENTER_INSET; // tread-box centre (TankModel)
@@ -966,8 +971,8 @@ export function pruneTreads<T extends TreadLifetime>(
   return anyExpired ? treads.filter((t) => nowSeconds - t.bornAt < life) : (treads as T[]);
 }
 
-/** Opacity at `ageSeconds`: full while fresh, linear fade over the last
- *  40% of life, 0 at/past end-of-life. Invalid age (NaN/negative) ->
+/** Opacity at `ageSeconds`: full while fresh (to
+ *  TREAD_FADE_START_FRACTION of life), linear fade to 0 at end-of-life.
  *  full (a mark just dropped by a glitchy clock must not pop in
  *  invisible-or-black); +Infinity age -> 0 (expired — the old guard
  *  returned FULL opacity for Infinity, enshrined by a test, contradicting
@@ -981,7 +986,7 @@ export function treadOpacity(
   if (ageSeconds === Infinity) return 0;
   if (!Number.isFinite(ageSeconds) || ageSeconds < 0) return TREAD_MARK_OPACITY;
   const age = Math.min(ageSeconds, life);
-  const fadeStart = life * 0.6;
+  const fadeStart = life * (Number.isFinite(TREAD_FADE_START_FRACTION) ? Math.min(1, Math.max(0, TREAD_FADE_START_FRACTION)) : 0.3);
   if (age <= fadeStart) return TREAD_MARK_OPACITY;
   return TREAD_MARK_OPACITY * (1 - (age - fadeStart) / (life - fadeStart));
 }

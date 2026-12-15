@@ -199,6 +199,7 @@ import {
   pruneBursts,
   burstVisual,
   TREAD_MARK_LIFE_SECONDS,
+  TREAD_FADE_START_FRACTION,
   TREAD_MARK_MAX,
   TREAD_MARK_OPACITY,
   TREAD_MARK_SPACING,
@@ -511,7 +512,7 @@ describe('tread marks (paired fading tracks, reference trail)', () => {
     expect(pruneTreads(ts, 1000)).toEqual([]);
     expect(pruneTreads([], 10)).toEqual([]);
     expect(TREAD_MARK_MAX).toBeGreaterThan(0);
-    expect(TREAD_MARK_LIFE_SECONDS).toBeGreaterThan(5); // a trail must outlive a corridor traversal
+    expect(TREAD_MARK_LIFE_SECONDS).toBe(4); // #29953709: 8s at ~7u/s cruise reached ~56u behind the hull; ref dashes die within ~2-3 tank lengths
   });
 
   it('reference dashed trail (#29953695 Lane 1): short separated faint dashes, not a long solid ribbon', () => {
@@ -526,12 +527,18 @@ describe('tread marks (paired fading tracks, reference trail)', () => {
     expect(TREAD_MARK_OPACITY).toBeLessThanOrEqual(0.26); // ...but faint like the ref (was 0.38)
     expect(TREAD_MARK_LIFE_SECONDS).toBeLessThanOrEqual(10); // dies within a few tank lengths (was 14)
     // trail reach at cruise (~7u/s): life*tread speed caps the ribbon length
-    expect(TREAD_MARK_LIFE_SECONDS * 7).toBeLessThan(60); // not a corridor-long stain
+    expect(TREAD_MARK_LIFE_SECONDS * 7).toBeLessThan(60); // not a corridor-long stain (was 56u @8s; now 28u hard reach)
+    // #29953709 early-fade: full plateau is only the first 30% of life,
+    // so the visible (>/=10% opacity) tail ends well before hard-prune.
+    expect(TREAD_FADE_START_FRACTION).toBe(0.3);
+    const visLife = TREAD_MARK_LIFE_SECONDS * (TREAD_FADE_START_FRACTION + 0.9 * (1 - TREAD_FADE_START_FRACTION));
+    expect(visLife * 7).toBeLessThan(30); // >10%-opacity reach at cruise < 30u
   });
 
-  it('treadOpacity is full while fresh, fades over the last 40%, zero at end-of-life', () => {
+  it('treadOpacity is full while fresh (to 30% of life, #29953709), fades, zero at end-of-life', () => {
     expect(treadOpacity(0)).toBe(TREAD_MARK_OPACITY);
-    expect(treadOpacity(TREAD_MARK_LIFE_SECONDS * 0.5)).toBe(TREAD_MARK_OPACITY);
+    expect(treadOpacity(TREAD_MARK_LIFE_SECONDS * 0.25)).toBe(TREAD_MARK_OPACITY);
+    expect(treadOpacity(TREAD_MARK_LIFE_SECONDS * 0.5)).toBeLessThan(TREAD_MARK_OPACITY); // already fading (was still full at 50% under the old 0.6 plateau)
     const late = treadOpacity(TREAD_MARK_LIFE_SECONDS * 0.8);
     expect(late).toBeLessThan(TREAD_MARK_OPACITY);
     expect(late).toBeGreaterThan(0);
@@ -3257,7 +3264,7 @@ describe('identity prune — zero throwaway copies on the 60Hz path (#29953666 L
     expect(pruneBursts(bs, 0.45)).not.toBe(bs); // oldest hit EOL -> fresh filtered copy
     expect(pruneBursts(bs, 0.45)).toEqual([bs[1]]);
     const ts = [at(0), at(5)];
-    expect(pruneTreads(ts, 5)).toBe(ts); // all live under the 8s default (#29953695; 10 would expire the 0-born mark)
+    expect(pruneTreads(ts, 3)).toBe(ts); // all live under the 4s default (#29953709; was 8s, so 5 passed then)
     expect(pruneTreads(ts, Number.NaN)).toBe(ts);
     expect(pruneTreads(ts, TREAD_MARK_LIFE_SECONDS)).not.toBe(ts);
     const feed = [

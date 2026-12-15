@@ -42,7 +42,20 @@ const node = await createLibp2p({
     // THIS relay (--external or default); the go daemon remains the
     // reservation-gate relay (S1). Same split as prod: Kubo forwards
     // discovery via kubo-pubsub-forward.sh, gameplay is peer-to-peer.
-    pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false }),
+    // S2 (#29953771): floodPublish:true + runOnLimitedConnection:true
+    // HERE (relay-side regression fix, control plane only). The
+    // 3-peer diag (docs/stress/s2-diag-001.md) proved discovery
+    // broadcasts on tank2tank/v1 deadlock: this relay never joins
+    // the game topic, so every peer's getSubscribers(game) stays 0
+    // and _broadcast skips forever (s2-pubsub60-006/-007). Workers
+    // now broadcast on the discovery topic (product's OTHER channel;
+    // browsers also carry the game-topic channel) and dial circuit
+    // addrs from peer:discovery. The relay floods discovery (bounded:
+    // 2s cadence, ~200B) and accepts gossipsub streams on peers'
+    // limited circuit conns (the receiver-side opt-in js-libp2p
+    // requires). It still holds ZERO gameplay subscriptions — the
+    // worker-side discovery dial, not relay forwarding, forms mesh.
+    pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, floodPublish: true }),
     relay: circuitRelayServer({
       advertise: true,
       reservations: { maxReservations, applyDefaultLimit: false },

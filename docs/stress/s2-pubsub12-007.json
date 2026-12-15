@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "runId": "s2-pubsub12-007",
+  "seed": 42,
+  "scenario": "ramp",
+  "mode": "relay-gossipsub-scale",
+  "startedAt": "2026-12-15T17:51:40.543Z",
+  "durationMs": 21357,
+  "valid": true,
+  "invalidReasons": [],
+  "generator": {
+    "cpuPercent": 6,
+    "eventLoopLagP95Ms": 21,
+    "workers": 2
+  },
+  "relay": {
+    "relayPeerId": "12D3KooWSQW3gECT3pjRieExffG1xSsBwTZ83VufWGzDSgPk1nLx",
+    "cpuPercent": 5.5,
+    "rssBytes": 135778304,
+    "openFds": 35,
+    "fdLimit": 65535,
+    "connsInbound": 12,
+    "reservations": 12,
+    "reservationDenials": 0,
+    "noResourcesDenials": 0,
+    "mbpsIn": 0,
+    "mbpsOut": 0,
+    "gameplayBytes": 0,
+    "peak": {
+      "connections": 12,
+      "inbound": 12,
+      "openFds": 35,
+      "fdPercent": 0.1,
+      "cpuPercent": 5.5,
+      "rssBytes": 135778304,
+      "reservations": 12
+    },
+    "end": {
+      "connections": 0,
+      "inbound": 0,
+      "openFds": 23,
+      "reservations": 12
+    }
+  },
+  "targetPeers": 12,
+  "achievedPeers": 12,
+  "joinsAttempted": 12,
+  "joinsCompleted": 12,
+  "timeToFirstPeerMs": {
+    "p50": null,
+    "p95": null
+  },
+  "timeToDirectMs": {
+    "p50": null,
+    "p95": null
+  },
+  "directUpgradeRate": 0,
+  "frameP95Ms": null,
+  "perClientDownstreamKBs": 0,
+  "failures": {
+    "dialTimeout": 0,
+    "dialRefused": 0,
+    "reservationDenied": 0,
+    "noResources": 0,
+    "noiseHandshake": 0,
+    "yamuxReset": 0,
+    "other": 0
+  },
+  "profile": "pubsub",
+  "s2": {
+    "measuredDownstreamKBs": 0,
+    "isolatedPeers": 12,
+    "gate": "FAIL at 12 peers (0KB/s/client, isolated=12)"
+  }
+}

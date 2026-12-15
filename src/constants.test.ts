@@ -156,6 +156,7 @@ import {
   SUN_SHADOW_SCREEN_DOWN,
   sunHorizontalForCamera,
   ENVIRONMENT_BLUR,
+  HEMISPHERE_SKY_COLOR, HEMISPHERE_GROUND_COLOR, HEMISPHERE_LIGHT_INTENSITY,
   PHYSICS_GROUND_HALF_THICKNESS,
   PHYSICS_GROUND_Y,
   RAYCAST_PLANE_Y,
@@ -2315,11 +2316,11 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     // here; the derivation + screen-direction contract is pinned below.
     expect(SUN_INITIAL_POSITION).toEqual(SUN_OFFSET);
     expect(SUN_OFFSET[1]).toBe(SUN_HEIGHT);
-    expect(SUN_HEIGHT).toBe(24);
+    expect(SUN_HEIGHT).toBe(17); // #29953696: lower sun = longer throw (PCF radius streaked; see constant doc)
     expect(SUN_HORIZONTAL_MAGNITUDE).toBe(12);
-    expect(SUN_SHADOW_RADIUS).toBe(4);
+    expect(SUN_SHADOW_RADIUS).toBe(4); // #29953696 provenance: PCFSoft ignores radius; the PCF+26 cut streaked (measured) — throw lengthened via SUN_HEIGHT instead
     expect(SUN_LIGHT_INTENSITY).toBe(1.6); // softer studio sun (#29953680)
-    expect(AMBIENT_LIGHT_INTENSITY).toBe(0.3);
+    expect(AMBIENT_LIGHT_INTENSITY).toBe(0.12); // #29953696: residual flat floor; hemisphere carries the fill
     expect(SUN_SHADOW_MAP_SIZE).toBe(2048);
     expect(SUN_SHADOW_BIAS).toBe(-0.0004);
     expect(ENVIRONMENT_BLUR).toBe(0.04);
@@ -2334,7 +2335,7 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
   it('SceneSetup consumes the names — no raw literals left (#29953643)', () => {
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     const ss = read('src/components/scene/SceneSetup.tsx');
-    for (const n of ['SUN_INITIAL_POSITION', 'SUN_LIGHT_INTENSITY', 'AMBIENT_LIGHT_INTENSITY', 'SUN_SHADOW_MAP_SIZE', 'SUN_SHADOW_BIAS', 'SUN_SHADOW_RADIUS', 'ENVIRONMENT_BLUR', 'PHYSICS_GROUND_HALF_THICKNESS', 'PHYSICS_GROUND_Y', 'RAYCAST_PLANE_Y', 'GRID_HELPER_Y']) {
+    for (const n of ['SUN_INITIAL_POSITION', 'SUN_LIGHT_INTENSITY', 'AMBIENT_LIGHT_INTENSITY', 'SUN_SHADOW_MAP_SIZE', 'SUN_SHADOW_BIAS', 'SUN_SHADOW_RADIUS', 'ENVIRONMENT_BLUR', 'HEMISPHERE_SKY_COLOR', 'HEMISPHERE_GROUND_COLOR', 'HEMISPHERE_LIGHT_INTENSITY', 'PHYSICS_GROUND_HALF_THICKNESS', 'PHYSICS_GROUND_Y', 'RAYCAST_PLANE_Y', 'GRID_HELPER_Y']) {
       expect(ss, `SceneSetup must consume ${n}`).toContain(n);
     }
     expect(ss).not.toMatch(/position=\{\[10, 18, 6\]\}/);
@@ -2365,8 +2366,10 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     expect(alongRight).toBeGreaterThan(0.5); // screen-right dominant
     expect(alongUp).toBeLessThan(-0.2); // and down-screen (-screenUp)
     expect(Math.abs(alongRight) / Math.abs(alongUp)).toBeCloseTo(SUN_SHADOW_SCREEN_RIGHT / SUN_SHADOW_SCREEN_DOWN, 6);
-    // Shorter throw than the old [12,20,4] sun (1.04u): 1.65 * 12/24.
-    expect((WALL_PRESENTATION_HEIGHT * mag) / SUN_HEIGHT).toBeLessThan(0.9);
+    // Throw for a 1.65u wall: 1.65 * 12/17 ≈ 1.16u (#29953696 reference
+    // long gradient; was 0.83u at height 24 — short hard block).
+    expect((WALL_PRESENTATION_HEIGHT * mag) / SUN_HEIGHT).toBeCloseTo(1.16, 1);
+    expect((WALL_PRESENTATION_HEIGHT * mag) / SUN_HEIGHT).toBeGreaterThan(1.0);
     expect(SUN_OFFSET[1]).toBeGreaterThan(mag); // elevation steep enough the shadow camera stays sane
     // Pure derivation agrees with the exported offset (no hand drift).
     const derived = sunHorizontalForCamera();
@@ -3681,6 +3684,33 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(SUN_LIGHT_INTENSITY).toBeLessThanOrEqual(1.8);
     expect(AMBIENT_LIGHT_INTENSITY).toBeLessThanOrEqual(0.35);
     expect(AMBIENT_LIGHT_INTENSITY).toBeGreaterThan(0); // never a black scene
+  });
+  // #29953696 Lane 1, TOP MISSION A.4: long soft reference throw.
+  // PCF+radius streaked (measured) so PCFSoft stays and the throw is
+  // lengthened geometrically (lower sun); hemisphere carries bounce.
+  it('reference soft throw rig: geometric throw + hemisphere fill (#29953696)', () => {
+    // Rejected-cut provenance pin: radius back to the PCFSoft-era 4
+    // (ignored by PCFSoft) — a future drive-by must not re-ship PCF.
+    expect(SUN_SHADOW_RADIUS).toBe(4);
+    // Geometric throw: 1.65u wall at 12/17 ≈ 1.16u ≈ 0.7× wall height,
+    // the reference gradient length (was 0.83u ≈ 0.5× at height 24).
+    const throwWorld = (WALL_PRESENTATION_HEIGHT * SUN_HORIZONTAL_MAGNITUDE) / SUN_HEIGHT;
+    expect(throwWorld).toBeGreaterThan(WALL_PRESENTATION_HEIGHT * 0.6);
+    expect(throwWorld).toBeLessThan(WALL_PRESENTATION_HEIGHT * 0.85);
+    // Hemisphere palette/intensity pinned; total fill stays bounded.
+    expect(HEMISPHERE_SKY_COLOR).toBe('#ffffff');
+    expect(HEMISPHERE_GROUND_COLOR).toBe('#dfe6ee');
+    expect(HEMISPHERE_LIGHT_INTENSITY).toBe(0.22);
+    expect(HEMISPHERE_LIGHT_INTENSITY + AMBIENT_LIGHT_INTENSITY).toBeLessThanOrEqual(0.4);
+    // Wiring: Canvas keeps the default PCFSoft kernel (shadows prop,
+    // never 'percentage' — the streaking PCF cut) and SceneSetup
+    // renders the hemisphere from the constants.
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).not.toContain("'percentage'");
+    expect(gs).not.toContain('"percentage"');
+    const ss = readFileSync(resolve(process.cwd(), 'src/components/scene/SceneSetup.tsx'), 'utf8');
+    expect(ss).toContain('hemisphereLight');
+    expect(ss).toContain('HEMISPHERE_LIGHT_INTENSITY');
   });
 });
 

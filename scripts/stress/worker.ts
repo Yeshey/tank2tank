@@ -178,25 +178,58 @@ async function runPeer(index: number, rand: () => number) {
   const dialAttempts = new Map<string, number>();
   const dialledIds = new Set<string>();
   const diallingIds = new Set<string>();
+  // #29953774 (go-relay 2-peer probe): pubsubPeerDiscovery can emit a
+  // peer ONCE, before that peer's circuit reservation landed, with
+  // multiaddrs=[] — and never re-emit. The old handler returned on
+  // that emit and the peer stayed isolated forever (probe: every peer
+  // 'discovered=1 candidates=0 errors=[no circuit candidate]' while
+  // discovery pubsub itself meshed fine in ~300ms). Fix: on a
+  // 0-candidate emit, poll the peerstore (identify/dial-queue may
+  // have landed the circuit addr meanwhile) and fall back to the
+  // SYNTHESIZED bare seed `<relay>/p2p-circuit` — legal because the
+  // cohort shares exactly one staging relay by construction — with
+  // bounded retries (same counter as real dial attempts). Browsers
+  // don't need this (they dial on state receipt + upgrade paths).
+  const tryDialDiscovered = (discId: string, seedAddrs: string[]) => {
+    if (dialledIds.has(discId) || diallingIds.has(discId)) return;
+    if ((dialAttempts.get(discId) ?? 0) >= MAX_DISCOVERY_DIALS) return;
+    diallingIds.add(discId);
+    dialAttempts.set(discId, (dialAttempts.get(discId) ?? 0) + 1);
+    void (async () => {
+      const targetId = peerIdFromString(discId);
+      await node.peerStore.merge(targetId, { multiaddrs: seedAddrs.map((s) => multiaddr(s)) }).catch(() => undefined);
+      // dial() needs a PeerId object, not a string (getPeerAddress
+      // calls .getComponents on non-PeerId inputs — #29953772 probe).
+      await node.dial(targetId).catch(() => undefined);
+      const connected = (node.getConnections(targetId) ?? []).filter((c) => c.stat?.status === 'OPEN').length;
+      if (connected > 0) dialledIds.add(discId);
+      else scheduleDiscoveredRetry(discId);
+    })()
+      .catch(() => { scheduleDiscoveredRetry(discId); })
+      .finally(() => { diallingIds.delete(discId); });
+  };
+  const scheduleDiscoveredRetry = (discId: string) => {
+    if (dialledIds.has(discId) || (dialAttempts.get(discId) ?? 0) >= MAX_DISCOVERY_DIALS) return;
+    setTimeout(() => {
+      if (dialledIds.has(discId)) return;
+      const stored = (node.peerStore.get(peerIdFromString(discId))?.multiaddrs ?? []).map((m) => m.toString());
+      const fromStore = dialAddrsFromDiscovery(discId, stored, cfg.relayAddr, node.peerId.toString());
+      tryDialDiscovered(discId, fromStore.length > 0 ? fromStore : [`${cfg.relayAddr}/p2p-circuit`]);
+    }, 2000).unref?.();
+  };
   const onDiscovery = (evt: unknown) => {
     const info = (evt as { detail?: { id?: { toString(): string }; multiaddrs?: readonly { toString(): string }[] } }).detail;
     const discId = info?.id?.toString();
     if (!discId || dialledIds.has(discId) || diallingIds.has(discId)) return;
     if ((dialAttempts.get(discId) ?? 0) >= MAX_DISCOVERY_DIALS) return;
     const addrs = dialAddrsFromDiscovery(discId, (info?.multiaddrs ?? []).map((m) => m.toString()), cfg.relayAddr, node.peerId.toString());
-    if (addrs.length === 0) return;
-    diallingIds.add(discId);
-    dialAttempts.set(discId, (dialAttempts.get(discId) ?? 0) + 1);
-    void (async () => {
-      await node.peerStore.merge(info!.id!, { multiaddrs: addrs.map((s) => multiaddr(s)) }).catch(() => undefined);
-      // dial() needs a PeerId object, not a string (getPeerAddress
-      // calls .getComponents on non-PeerId inputs — #29953772 probe).
-      await node.dial(peerIdFromString(discId)).catch(() => undefined);
-      const connected = (node.getConnections(peerIdFromString(discId)) ?? []).filter((c) => c.stat?.status === 'OPEN').length;
-      if (connected > 0) dialledIds.add(discId);
-    })()
-      .catch(() => { /* next discovery rebroadcast retries (bounded) */ })
-      .finally(() => { diallingIds.delete(discId); });
+    if (addrs.length === 0) {
+      // 0-addr emit: don't burn the attempt on a doomed dial; re-read
+      // the peerstore shortly (reservation may land), then synthesize.
+      scheduleDiscoveredRetry(discId);
+      return;
+    }
+    tryDialDiscovered(discId, addrs);
   };
   if (hasPubsub) node.addEventListener('peer:discovery', onDiscovery as never);
   // Duck-typed like netClient (node.services is ServiceMap-generic; the

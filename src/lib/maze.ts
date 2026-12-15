@@ -1,7 +1,7 @@
 // Deterministic infinite procedural maze — pure, dependency-free, unit-tested.
 // World = grid of cells (CELL units). World is partitioned into blocks of
 // CHUNK_CELLS x CHUNK_CELLS cells; each block holds a perfect maze (recursive
-// backtracker, seeded per block) with ~60% extra walls removed (braid), so
+// backtracker, seeded per block) with ~85% extra walls removed (braid), so
 // the result reads as isolated short slabs scattered in a big open plaza
 // (human directive 2026-12-15: walls too close together / dense hedge maze
 // — open it up like docs/reference/arena-view.jpg), not a tight hedge maze.
@@ -13,8 +13,23 @@
 // as merged runs (one box per collinear run); presentation segments them
 // into <=3u blocks in constants.ts. This changes the world layout for
 // everyone identically (deterministic per shared seed) — intended.
-// Block boundaries always have >=3 openings, computed from the shared
+// Block boundaries always have >=5 openings, computed from the shared
 // boundary id so both neighbours agree.
+// #29953729 (human directive 2026-12-15 ~14:3x CET, WALLS STILL TOO CLOSE
+// after #29953727): spawn/generic views still read as a hedge ring — the
+// 0.60 braid + >=3 boundary openings left most CELL edges walled, and at
+// CELL=9 runs centre only ~9-18u apart (9-16 presentation segments crowd
+// the R27 spawn frame). Offline geo-deduped sim (R27 ≈ shipped 45° camera
+// window, runs intersecting): braid .60/bnd3 = 11 runs/45 segs/150u at
+// spawn and 9-16 runs/36-66 segs generic — a maze. braid .85/bnd4 halves
+// it (4 runs/15 segs spawn) but generic windows still reach 10 runs/39
+// segs; braid .85/bnd5 lands in the reference band everywhere sampled:
+// spawn R27 = 3 runs/12 segs/40u in 3 isolated slabs, generic R27 =
+// 2-10 runs (12-113u, median ~60u), min distinct-slab surface gap
+// >=7.6u (3.7 tank lengths) at every sampled pose. CELL stays 9 (12u
+// cells overshoot: generic windows hit 0-1 runs — an empty void, not
+// the reference ~6 slabs in frame); chunk stays 54u. Presentation
+// unchanged (0.9u segmented slabs; colliders keep full runs).
 export const WORLD_SEED = 1337;
 export const CELL = 9; // world units per maze cell (#29953727: 6->9, slab-to-slab gaps reach the ref plaza scale)
 export const CHUNK_CELLS = 6; // cells per chunk/block (chunk = 54 units; was 8x6u=48u)
@@ -22,11 +37,11 @@ export const WALL_HEIGHT = 2.2;
 export const WALL_THICKNESS = 1.4;
 export const SPAWN_CLEAR_RADIUS = 10;
 /** Braid: fraction of remaining internal walls knocked out after the spanning
- *  tree (#29953727: 0.22->0.60 — most internal walls vanish; see header). */
-export const BRAID_REMOVAL_RATE = 0.6;
-/** Minimum openings on every block boundary (was 2): shared, both neighbours
- *  agree; the connectivity guarantee needs only >=1, we keep >=3. */
-export const BOUNDARY_OPENINGS_MIN = 3;
+ *  tree (#29953727: 0.22->0.60; #29953729: 0.60->0.85 — most internal walls vanish; see header). */
+export const BRAID_REMOVAL_RATE = 0.85;
+/** Minimum openings on every block boundary (was 2, then 3): shared, both neighbours
+ *  agree; the connectivity guarantee needs only >=1, we keep >=5 (#29953729). */
+export const BOUNDARY_OPENINGS_MIN = 5;
 
 export interface WallBox {
   id: string;
@@ -120,7 +135,7 @@ function genBlock(bx: number, bz: number, seed: number): BlockMaze {
     visited.add(`${lx + dx},${lz + dz}`);
     stack.push([lx + dx, lz + dz]);
   }
-  // Braid: knock out ~60% of remaining internal walls (#29953727 — was 22%;
+  // Braid: knock out ~85% of remaining internal walls (#29953729 — was 60%;
   // the spanning tree above already guarantees connectivity, removals only
   // open the arena up further).
   for (let lz = 0; lz < n; lz++)

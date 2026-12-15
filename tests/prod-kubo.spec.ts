@@ -362,7 +362,7 @@ test('Safari-class browser (no WebTransport global) comes online via :8453 WSS a
   const errs: string[] = [];
   const startLines: string[] = [];
   page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
-  page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); });
+  page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred')) startLines.push(m.text()); });
   await page.goto(`/?bootstrap=${bootstrap}`);
   // Sanity: the capability deletion actually landed before app code.
   expect(await page.evaluate(() => typeof (globalThis as { WebTransport?: unknown }).WebTransport)).toBe('undefined');
@@ -373,10 +373,14 @@ test('Safari-class browser (no WebTransport global) comes online via :8453 WSS a
     const t = await page.getByTestId('p2p-status').innerText();
     return /^online:/.test(t) && t.includes('wss');
   }, { timeout: 90_000, message: 'Safari-class peer (no WebTransport) never came online via :8453 WSS' }).toBe(true);
-  // #29953676: pin the resolved listen set — a dial-only rebuild (the
-  // UnsupportedListenAddressesError fallback) would come online via wss
-  // yet drop every circuit listen; `online` alone cannot see that.
-  expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('wssCircuit=yes'))).toBe(true);
+  // #29953676/#29953679: pin the resolved listen set — a dial-only
+  // rebuild would come online via wss yet drop every circuit listen;
+  // `online` alone cannot see that. Specifics are now DEFERRED
+  // (identify-gated), so the boot line reads specificCircuit=0
+  // dialOnly=no, and prod Kubo (no hop) logs the deferred:no line —
+  // the startup reservation that would poison it never fires.
+  expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0'))).toBe(true);
+  expect(startLines.some((l) => l.includes('specific circuit listens deferred until relay identify: no'))).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
   const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
   expect(real, real.join('\n')).toEqual([]);
@@ -438,7 +442,7 @@ test('Safari-class browser on HTTPS origin comes online via :8453 WSS alone', as
     const errs: string[] = [];
     const startLines: string[] = [];
     page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
-    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); });
+    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred')) startLines.push(m.text()); });
     // NO ?bootstrap= override: the real https user path (defaults +
     // in-CID ./bootstrap.json dynamic merge, both WT-first).
     await page.goto(`${base}/`);
@@ -451,8 +455,9 @@ test('Safari-class browser on HTTPS origin comes online via :8453 WSS alone', as
       const t = await page.getByTestId('p2p-status').innerText();
       return /^online:/.test(t) && t.includes('wss');
     }, { timeout: 90_000, message: 'HTTPS Safari-class peer (no WebTransport) never came online via :8453 WSS' }).toBe(true);
-    // #29953676: pin the resolved listen set (see http twin above).
-    expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('wssCircuit=yes'))).toBe(true);
+    // #29953676/#29953679: pin the resolved listen set (see http twin).
+    expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0'))).toBe(true);
+    expect(startLines.some((l) => l.includes('specific circuit listens deferred until relay identify: no'))).toBe(true);
     expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
     expect(errs.filter((e) => /Mixed Content|insecure.*[Ww]ebSocket|ws:\/\//i.test(e)), errs.join('\n')).toEqual([]);
     const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
@@ -527,7 +532,7 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
     const page = await ctx.newPage();
     const startLines: string[] = [];
     page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
-    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); });
+    page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); if (m.text().includes('[netClient] start')) startLines.push(m.text()); if (m.text().includes('specific circuit listens deferred')) startLines.push(m.text()); });
     await page.goto(`/?bootstrap=${encodeURIComponent(WSS_ONLY)}`);
     const caps = await page.evaluate(() => ({
       webTransport: typeof (globalThis as { WebTransport?: unknown }).WebTransport,
@@ -542,8 +547,9 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
       const t = await page.getByTestId('p2p-status').innerText();
       return /^online:/.test(t) && t.includes('wss');
     }, { timeout: 120_000, message: `WebKit-engine peer never came online via :8453 WSS alone (caps=${JSON.stringify(caps)})` }).toBe(true);
-    // #29953676: pin the resolved listen set (see http twin above).
-    expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('wssCircuit=yes'))).toBe(true);
+    // #29953676/#29953679: pin the resolved listen set (see http twin).
+    expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0'))).toBe(true);
+    expect(startLines.some((l) => l.includes('specific circuit listens deferred until relay identify: no'))).toBe(true);
     expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
     const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
     expect(real, real.join('\n')).toEqual([]);

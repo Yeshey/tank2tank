@@ -114,6 +114,39 @@ export function realE2eErrors(errors: readonly string[], extraFilters: readonly 
  *  Tokens are comma-separated (`transportLabel` emits exact labels);
  *  only the exact `webrtc` token counts. Pure (string in, boolean
  *  out) + unit-pinned; both net specs consume it. */
+/** BUG-QA686-2 (#29953714): per-run namespaced callsigns for the
+ *  prod-Kubo multi-peer legs. QA ran parallel slots against the
+ *  SHARED skyloft Kubo pubsub forwarder — each slot's peers
+ *  announced into every other slot's roster, so the old exact
+ *  `remote-count === '1'` asserts timed out at remote=3–5 through
+ *  no fault of the client under test. Pairing a unique run tag
+ *  into both callsigns of one test and then asserting roster
+ *  MEMBERSHIP (below) instead of roster SIZE makes the legs
+ *  immune to foreign peers: a test only ever looks for its own
+ *  two names, and foreign tenants are simply not its business.
+ *  Names respect the HomeScreen 20-char input cap; the run tag is
+ *  sanitised to alphanumerics and truncated so the A/B suffix
+ *  always survives (distinct peers ⇒ distinct names). */
+export function prodMeshNames(runTag: string | null | undefined): { a: string; b: string } {
+  const core = (typeof runTag === 'string' ? runTag : '').replace(/[^A-Za-z0-9]/g, '').slice(0, 17);
+  return { a: `P${core}A`.slice(0, 20), b: `P${core}B`.slice(0, 20) };
+}
+
+/** How many of `names` appear in a scoreboard text snapshot
+ *  (`innerText` of the `data-testid="scoreboard"` div, whose rows
+ *  carry each fighter's callsign). BUG-QA686-2: the prod-Kubo
+ *  multi-peer legs assert THIS (===1 for the partner name, on
+ *  each peer) instead of `remote-count === '1'`, which foreign
+ *  tenants on the shared Kubo forwarder break at 3–5. Counting
+ *  distinct requested names (not occurrences) so a duplicated
+ *  row cannot inflate the result; missing/non-string text = 0 —
+ *  never a throw, never a false pass. */
+export function rosterContainsNames(scoreboardText: unknown, names: readonly string[] | null | undefined): number {
+  if (typeof scoreboardText !== 'string' || !scoreboardText) return 0;
+  const wanted = [...new Set((names ?? []).filter((n) => typeof n === 'string' && n.length > 0))];
+  return wanted.filter((n) => scoreboardText.includes(n)).length;
+}
+
 export function hasDirectWebrtcTransport(transportsField: string | null | undefined): boolean {
   // BUG-39 (#29953694): a status read before first emit hands back
   // undefined; missing field = no direct transport proven, never a throw.

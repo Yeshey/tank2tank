@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
 import { useTurretAiming } from '../../hooks/useTurretAiming';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, type SpringState } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, type SpringState } from '../../constants';
 
 export interface TankRef {
   rigidBody: RapierRigidBody | null;
@@ -108,7 +108,16 @@ export const Tank = forwardRef<TankRef, TankProps>(
         return true;
       },
       getHullYaw: () => {
-        // Juice-free wrapper: physics yaw, not the tilted visual yaw.
+        // BUG-QAD0-1 (#29953720 Lane 1): read the AUTHORITATIVE Rapier
+        // body, not the juice-group world quaternion. The render sync
+        // copies body→object per frame, so the group read served a
+        // stale pre-teleport yaw after respawn (QA trace: body readback
+        // 1.466 vs pose −1.571 ≥5s) — every consumer (12Hz publish,
+        // __tank2tankPlayerPose diagnostic, tread yaw) inherits the lag.
+        // The juice step below already derives yawNow this way. Falls
+        // back to the juice group only before the body mounts.
+        const rb = rigidBodyRef.current;
+        if (rb) return hullYawFromQuaternion(rb.rotation());
         if (!juiceGroupRef.current) return 0;
         juiceGroupRef.current.getWorldQuaternion(_q);
         _v.set(0, 0, -1).applyQuaternion(_q);
@@ -187,9 +196,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
       const vel = rb.linvel();
       const dt = Math.min(Math.max(delta, 0), 0.05);
       // Yaw from the physics quaternion (juice-free): forward (sinφ,cosφ).
-      _q.copy(rb.rotation());
-      _v.set(0, 0, -1).applyQuaternion(_q);
-      const yawNow = Math.atan2(_v.x, _v.z);
+      const yawNow = hullYawFromQuaternion(_q.copy(rb.rotation()));
       if (!j.seeded) { j.prevVx = vel.x; j.prevVz = vel.z; j.prevYaw = yawNow; j.seeded = true; }
       let fwdAcc = 0; let latAcc = 0; let speed = 0; let fwdSpeed = 0; let yawRate = 0;
       if (!dead && dt > 0) {

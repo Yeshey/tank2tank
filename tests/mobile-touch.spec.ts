@@ -1714,9 +1714,17 @@ test('mobile 390x844 stick-up drives up-screen from arbitrary heading (yaw~pi/2)
   };
   await steerToTarget();
   let before = await poseOf();
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // QA @90e9cf8 P3 hardening: the old 3-attempt loop exited regardless
+  // of settle state, then asserted <0.25 on ONE read — under batch load
+  // the hull was still settling (observed 0.274, isolated re-run PASS).
+  // Poll until in-tolerance instead (strict 0.25 kept): a stable-but-out
+  // reading breaks early to a correction steer rather than burning the
+  // whole settle window, and attempts continue until a genuinely
+  // settled <0.2 reading lands (or the increased budget honestly fails).
+  let settledAtTarget = false;
+  for (let attempt = 0; attempt < 6 && !settledAtTarget; attempt++) {
     let prevYaw = before.p?.hullYaw ?? 0;
-    let settled = false;
+    let stableOutReads = 0;
     const settleDeadline = Date.now() + 8_000;
     while (Date.now() < settleDeadline) {
       await page.waitForTimeout(500);
@@ -1726,16 +1734,27 @@ test('mobile 390x844 stick-up drives up-screen from arbitrary heading (yaw~pi/2)
       const dyaw = Math.abs(wrap(cur.p.hullYaw - prevYaw));
       prevYaw = cur.p.hullYaw;
       before = cur;
-      if (errNow < 0.2 && dyaw < 0.02) { settled = true; break; }
+      if (errNow < 0.2 && dyaw < 0.02) { settledAtTarget = true; break; }
       if (errNow >= 0.35) break; // drifted out: re-steer below
+      // Stable (>1s of ~no motion) but out of band: coast will not fix
+      // it — re-steer now instead of waiting out the deadline.
+      if (dyaw < 0.02 && ++stableOutReads >= 2) break;
+      if (dyaw >= 0.02) stableOutReads = 0;
     }
-    if (settled) break;
+    if (settledAtTarget) break;
     await steerToTarget();
     before = await poseOf();
   }
+  // Wait-until-within-tolerance backstop (QA P3): poll the live pose
+  // until <0.25 with timeout rather than trusting the last loop read;
+  // passes immediately when the settle above already landed in-band.
+  await expect.poll(async () => {
+    const cur = await poseOf();
+    return cur.p ? Math.abs(wrap(TARGET_YAW - cur.p.hullYaw)) : Infinity;
+  }, { timeout: 15_000, intervals: [250, 500, 1000] }).toBeLessThan(0.25);
+  before = await poseOf();
   expect(before.p && before.off, 'pose/camera missing at target yaw').toBeTruthy();
   const yawAtPush = before.p!.hullYaw;
-  expect(Math.abs(wrap(TARGET_YAW - yawAtPush)), `push must start near target yaw=pi/2 (yaw=${yawAtPush.toFixed(2)})`).toBeLessThan(0.25);
   const drive = await boxWhenReady(page, 'drive-stick');
   const dcx = drive!.x + drive!.width / 2, dcy = drive!.y + drive!.height / 2;
   const cdp = await page.context().newCDPSession(page);

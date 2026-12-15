@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, hasDirectWebrtcTransport, normalizeKuboGateway } from './bitswapProbe';
+import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, hasDirectWebrtcTransport, normalizeKuboGateway, prodMeshNames, rosterContainsNames } from './bitswapProbe';
 
 describe('bitswapAbortStalled (BUG-2 fail-fast classifier)', () => {
   it('fires only past the window with zero aborts', () => {
@@ -178,5 +178,62 @@ describe('BUG-39: hasDirectWebrtcTransport/gap1Verdict tolerate undefined', () =
     expect(gap1Verdict(undefined as unknown as string[], false)).toBe('keep-polling');
     expect(gap1Verdict(undefined as unknown as string[], true)).toBe('upgraded');
     expect(gap1Verdict([undefined as unknown as string, 'x specific circuit listens deferred until relay identify: no', 'y specific circuit listens deferred until relay identify: no'], false)).toBe('host-no-hop');
+  });
+});
+
+// BUG-QA686-2 (#29953714): prod-Kubo roster asserts must be
+// namespaced per run — parallel QA slots on the shared Kubo
+// forwarder inflate remote-count to 3–5.
+describe('BUG-QA686-2: prodMeshNames + rosterContainsNames', () => {
+  it('namespaces A/B under the run tag, sanitised and within the 20-char input cap', () => {
+    expect(prodMeshNames('abc123')).toEqual({ a: 'Pabc123A', b: 'Pabc123B' });
+    expect(prodMeshNames('a-b_c!!def')).toEqual({ a: 'PabcdefA', b: 'PabcdefB' });
+    expect(prodMeshNames('123456789012345678901234')).toEqual({ a: 'P12345678901234567A', b: 'P12345678901234567B' });
+    expect(prodMeshNames(undefined)).toEqual({ a: 'PA', b: 'PB' });
+    expect(prodMeshNames(null)).toEqual({ a: 'PA', b: 'PB' });
+  });
+
+  it('distinct run tags never collide; A and B always differ', () => {
+    const x = prodMeshNames('run111');
+    const y = prodMeshNames('run222');
+    expect(x.a).not.toBe(y.a);
+    expect(x.b).not.toBe(y.b);
+    expect(x.a).not.toBe(x.b);
+  });
+
+  it('counts distinct requested names present in the scoreboard text', () => {
+    const board = 'SCOREBOARD\nPabc123A 0💥\nPabc123B 1💥\nForeignTank 2💥';
+    expect(rosterContainsNames(board, ['Pabc123B'])).toBe(1);
+    expect(rosterContainsNames(board, ['Pabc123A', 'Pabc123B'])).toBe(2);
+    expect(rosterContainsNames(board, ['NoSuchTank'])).toBe(0);
+    expect(rosterContainsNames(board, ['Pabc123B', 'Pabc123B'])).toBe(1);
+  });
+
+  it('foreign tenants inflating the roster never break membership (the BUG-QA686-2 shape)', () => {
+    const { a, b } = prodMeshNames('qa686x');
+    // A sees itself + its partner + three foreign slot peers.
+    const boardA = `SCOREBOARD ${a} 0💥 ${b} 0💥 OtherSlot1 0💥 OtherSlot2 1💥 QA699Tank 3💥`;
+    expect(rosterContainsNames(boardA, [b])).toBe(1);
+    // Partner not yet arrived: 0, never a throw.
+    expect(rosterContainsNames(`SCOREBOARD ${a} 0💥`, [b])).toBe(0);
+  });
+
+  it('missing/non-string scoreboard text reads 0 — never a pass, never a throw', () => {
+    expect(rosterContainsNames(undefined, ['PA'])).toBe(0);
+    expect(rosterContainsNames(null, ['PA'])).toBe(0);
+    expect(rosterContainsNames('', ['PA'])).toBe(0);
+    expect(rosterContainsNames('SCOREBOARD PA', undefined)).toBe(0);
+  });
+
+  it('both prod-Kubo multi-peer legs consume the namespaced roster assert', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const prod = readFileSync(resolve(process.cwd(), 'tests/prod-kubo.spec.ts'), 'utf8');
+    expect(prod).toContain('prodMeshNames(');
+    expect(prod).toContain('rosterContainsNames(');
+    // The BUG-QA686-2 shape must not come back: exact remote-count=1
+    // asserts in the SHARED-Kubo legs (test 1 + HTTPS leg). Hermetic
+    // local-relay p2p.spec keeps its exact-1.
+    expect(prod).not.toContain("toHaveText('1'");
   });
 });

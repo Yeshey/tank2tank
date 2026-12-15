@@ -1,5 +1,29 @@
 import { expect, test } from '@playwright/test';
-import { gap1Verdict, hasDirectWebrtcTransport, realE2eErrors } from '../src/lib/bitswapProbe';
+import { gap1Verdict, hasDirectWebrtcTransport, prodMeshNames, realE2eErrors, rosterContainsNames } from '../src/lib/bitswapProbe';
+
+// BUG-QA686-2 (#29953714): parallel QA/builder slots announce into
+// the SHARED skyloft Kubo pubsub forwarder, so each slot's roster
+// legitimately grows past its own pair (QA observed remote=3–5 and
+// the strict GAP-1 leg timed out on `remote-count === '1'`). The
+// two multi-peer legs below therefore (a) join with per-run
+// NAMESPACED callsigns (`prodMeshNames`, pure + unit-pinned) and
+// (b) assert roster MEMBERSHIP — each peer's scoreboard lists the
+// other's namespaced name (`rosterContainsNames`) — instead of
+// roster SIZE. Foreign tenants are not this test's business.
+// The hermetic local-relay p2p.spec keeps its exact-1 assert.
+const runTag = () => `${Date.now().toString(36)}${Math.floor(Math.random() * 36 ** 4).toString(36)}`;
+// Poll until `page`'s scoreboard lists `name` (membership, not
+// size). Returns the last scoreboard text for failure traces.
+const waitForRosterName = async (page: import('@playwright/test').Page, name: string, timeoutMs: number): Promise<string> => {
+  const deadline = Date.now() + timeoutMs;
+  let last = '';
+  while (Date.now() < deadline) {
+    last = await page.getByTestId('scoreboard').innerText().catch(() => '');
+    if (rosterContainsNames(last, [name]) === 1) return last;
+    await new Promise((r) => setTimeout(r, 3_000));
+  }
+  return last;
+};
 
 // PRODUCTION-topology P2P test (QA BUG-1 regression): two headless browsers,
 // DEFAULT bootstrap (skyloft Kubo IPv6 WS swarm), no local test relay.
@@ -43,8 +67,9 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
     await p.getByRole('button', { name: 'Start Game' }).click();
     await expect(p.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
   };
-  await join(pageA, 'ProdAlpha');
-  await join(pageB, 'ProdBravo');
+  const names1 = prodMeshNames(runTag());
+  await join(pageA, names1.a);
+  await join(pageB, names1.b);
 
   // both reach online with the Kubo relay counted separately (relayPeers>=1).
   // NOTE format: state:totalPeers:transports:peerId:relayPeers:playerPeers —
@@ -57,9 +82,17 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
     const t = await pageB.getByTestId('p2p-status').innerText();
     return /^online:/.test(t) && t.split(':')[4] === '1';
   }, { timeout: 60_000, message: 'B never connected to Kubo relay' }).toBe(true);
-  // THE regression assertion: peers actually discover each other via Kubo
-  await expect(pageA.getByTestId('remote-count')).toHaveText('1', { timeout: 90_000 });
-  await expect(pageB.getByTestId('remote-count')).toHaveText('1', { timeout: 90_000 });
+  // THE regression assertion: peers actually discover each other via Kubo.
+  // BUG-QA686-2: membership by namespaced callsign, NOT remote-count===1
+  // (foreign slots on the shared forwarder inflate the count).
+  {
+    const [boardA, boardB] = await Promise.all([
+      waitForRosterName(pageA, names1.b, 90_000),
+      waitForRosterName(pageB, names1.a, 90_000),
+    ]);
+    expect(rosterContainsNames(boardA, [names1.b]), `A never rostered ${names1.b} via Kubo. Scoreboard: ${boardA.slice(0, 400)}`).toBe(1);
+    expect(rosterContainsNames(boardB, [names1.a]), `B never rostered ${names1.a} via Kubo. Scoreboard: ${boardB.slice(0, 400)}`).toBe(1);
+  }
   // GAP-1 (QA @7138a09 P1): direct browser<->browser WebRTC
   // DataChannel upgrade THROUGH production Kubo, not just via the
   // test relay (p2p.spec proves that leg). Kubo signals SDP over
@@ -187,8 +220,9 @@ test('two HTTPS-origin browsers mesh through real Kubo (secure transport)', asyn
     await p.getByRole('button', { name: 'Start Game' }).click();
     await expect(p.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
   };
-  await join(pageA, 'HttpsAlpha');
-  await join(pageB, 'HttpsBravo');
+  const names2 = prodMeshNames(runTag());
+  await join(pageA, names2.a);
+  await join(pageB, names2.b);
 
   // BUG-36 (#29953677): harvest start lines + raw WT dial health so every
   // failure trace classifies the transport: `wtHealth=down` (Opening
@@ -204,9 +238,16 @@ test('two HTTPS-origin browsers mesh through real Kubo (secure transport)', asyn
       return /^online:/.test(t) && (fields[2].includes('webtransport') || fields[2].includes('wss'));
     }, { timeout: 90_000, message: `${n} never came online via a secure transport on HTTPS origin wtHealth=${wtLogs.length ? 'down' : 'unknown'} wtErr=${wtLogs[0] ?? ''}` }).toBe(true);
   }
-  // mesh both ways through real Kubo
-  await expect(pageA.getByTestId('remote-count')).toHaveText('1', { timeout: 90_000 });
-  await expect(pageB.getByTestId('remote-count')).toHaveText('1', { timeout: 90_000 });
+  // mesh both ways through real Kubo (BUG-QA686-2: namespaced
+  // membership, not remote-count size — see file header).
+  {
+    const [boardA, boardB] = await Promise.all([
+      waitForRosterName(pageA, names2.b, 90_000),
+      waitForRosterName(pageB, names2.a, 90_000),
+    ]);
+    expect(rosterContainsNames(boardA, [names2.b]), `A never rostered ${names2.b} via Kubo (HTTPS). Scoreboard: ${boardA.slice(0, 400)}`).toBe(1);
+    expect(rosterContainsNames(boardB, [names2.a]), `B never rostered ${names2.a} via Kubo (HTTPS). Scoreboard: ${boardB.slice(0, 400)}`).toBe(1);
+  }
   // QA BUG-8/BUG-28: pill player count (p2p-status field 5) must agree
   // with remote-count (the roster). #29953652 made the roster the
   // floor in the product, so this is now a strict per-peer agree

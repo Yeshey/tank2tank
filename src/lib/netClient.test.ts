@@ -686,7 +686,24 @@ describe('isUnsupportedListenError (#29953669 start-failure fallback predicate)'
     expect(startupListenAddrs(DEFAULT_BOOTSTRAP, 'https:', FULL)).toEqual(['/webrtc', '/p2p-circuit']);
     expect(startupListenAddrs([WSS, WT_DEFAULT], undefined, FULL)).toEqual(['/webrtc', '/p2p-circuit']);
     expect(startupListenAddrs([], 'http:', NO_WT)).toEqual(['/webrtc', '/p2p-circuit']);
-    // the deferred specifics remain circuitListenAddrs (unchanged matrix)
+  });
+  // #29953682: the PRIMARY boot set is RTC-gated too — an RTC-less
+  // browser must never be handed a stillborn `/webrtc` listen (the
+  // gate previously existed only on the dial-only RETRY path). The
+  // bare `/p2p-circuit` discovery leg stays unconditional.
+  it('startupListenAddrs: RTC-absent → bare /p2p-circuit only, never a stillborn /webrtc (#29953682)', () => {
+    const NO_RTC = { webTransport: true, rtcPeerConnection: false };
+    const NO_BOTH = { webTransport: false, rtcPeerConnection: false };
+    expect(startupListenAddrs(DEFAULT_BOOTSTRAP, 'https:', NO_RTC)).toEqual(['/p2p-circuit']);
+    expect(startupListenAddrs(DEFAULT_BOOTSTRAP, 'https:', NO_BOTH)).toEqual(['/p2p-circuit']); // Safari-class × RTC-less
+    expect(startupListenAddrs([], undefined, NO_BOTH)).toEqual(['/p2p-circuit']);
+    // omitted caps = real globals (Node is RTC-less) → same floor
+    expect(startupListenAddrs(DEFAULT_BOOTSTRAP, 'https:')).toEqual(['/p2p-circuit']);
+  });
+  it('startupListenAddrs deferral: the deferred specifics remain circuitListenAddrs (unchanged matrix)', () => {
+    const RELAY_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const WSS = `/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/${RELAY_ID}`;
+    const FULL = { webTransport: true, rtcPeerConnection: true };
     expect(circuitListenAddrs([WSS], 'https:', FULL)).toEqual([`${WSS}/p2p-circuit`]);
   });
   it('source guard: upgrade-wait bail reads relay identify protocols (hop classify, fail-open)', () => {
@@ -986,6 +1003,16 @@ describe('nodeListenAddrs (the full createLibp2p listen set, #29953671)', () => 
     expect(listens.some((a) => a.includes('/webtransport/'))).toBe(false);
     expect(listens.some((a) => a.includes('/4002/ws'))).toBe(false); // https drops insecure ws too
   });
+  // #29953682: RTC-absent (and WT-absent) → the bare `/webrtc` leg
+  // is dropped on the full-set builder too; the WSS circuit listen
+  // (a ws/wss-underlay reservation, never an RTC leg) stays.
+  it('#29953682: https × WT absent × RTC absent → [/p2p-circuit, WSS/p2p-circuit] — no /webrtc anywhere', () => {
+    const NO_BOTH = { webTransport: false, rtcPeerConnection: false };
+    const listens = nodeListenAddrs(DEFAULT_BOOTSTRAP, 'https:', NO_BOTH);
+    expect(listens).toEqual(['/p2p-circuit', `${WSS}/p2p-circuit`]);
+    expect(listens).not.toContain('/webrtc');
+    expect(listens.some((a) => a.includes('/webtransport/'))).toBe(false);
+  });
   it('#29953673: https × WT present (desktop default): WT circuit listen NEVER emitted — :8453 WSS is the only specific reservation (live GAP-1 trace: WT-underlay listen never landed, upgrade gate never opened)', () => {
     const listens = nodeListenAddrs(DEFAULT_BOOTSTRAP, 'https:', FULL);
     expect(listens).toEqual(['/webrtc', '/p2p-circuit', `${WSS}/p2p-circuit`]);
@@ -998,8 +1025,8 @@ describe('nodeListenAddrs (the full createLibp2p listen set, #29953671)', () => 
     expect(nodeListenAddrs([], 'https:', NO_WT)).toEqual(['/webrtc', '/p2p-circuit']);
     expect(nodeListenAddrs(['garbage', '/ip4/127.0.0.1/tcp/4001/p2p/' + RELAY_ID], 'https:', FULL)).toEqual(['/webrtc', '/p2p-circuit']);
   });
-  it('omitted caps default to real globals (Node: WT-less, like Safari)', () => {
-    expect(nodeListenAddrs([WT_DEFAULT, WSS], 'https:')).toEqual(['/webrtc', '/p2p-circuit', `${WSS}/p2p-circuit`]);
+  it('omitted caps default to real globals (Node: WT-less AND RTC-less → no bare /webrtc leg, #29953682)', () => {
+    expect(nodeListenAddrs([WT_DEFAULT, WSS], 'https:')).toEqual(['/p2p-circuit', `${WSS}/p2p-circuit`]);
   });
 });
 
@@ -1012,13 +1039,17 @@ describe('browserTransports (capability-gated registration)', () => {
     circuitRelay: () => 'circuit' as const,
   };
   it('full-capability browser registers every transport', () => {
-    expect(browserTransports(factories, { webTransport: true, rtcPeerConnection: true })).toEqual(['ws', 'webrtc', 'circuit', 'direct', 'wt']);
+    // #29953682 order: ws, webrtc+direct (RTC pair), circuit, wt.
+    expect(browserTransports(factories, { webTransport: true, rtcPeerConnection: true })).toEqual(['ws', 'webrtc', 'direct', 'circuit', 'wt']);
   });
   it('Safari-class (no WebTransport, RTC present): no WT transport, direct kept', () => {
-    expect(browserTransports(factories, { webTransport: false, rtcPeerConnection: true })).toEqual(['ws', 'webrtc', 'circuit', 'direct']);
+    expect(browserTransports(factories, { webTransport: false, rtcPeerConnection: true })).toEqual(['ws', 'webrtc', 'direct', 'circuit']);
   });
-  it('no RTCPeerConnection: neither WT nor webrtc-direct registered', () => {
-    expect(browserTransports(factories, { webTransport: false, rtcPeerConnection: false })).toEqual(['ws', 'webrtc', 'circuit']);
+  it('no RTCPeerConnection (× no WebTransport): ws + circuit only — webrtc AND webrtc-direct both withheld (#29953682)', () => {
+    expect(browserTransports(factories, { webTransport: false, rtcPeerConnection: false })).toEqual(['ws', 'circuit']);
+  });
+  it('#29953682: RTC absent × WT present → direct/webrtc withheld, WT kept', () => {
+    expect(browserTransports(factories, { webTransport: true, rtcPeerConnection: false })).toEqual(['ws', 'circuit', 'wt']);
   });
 });
 

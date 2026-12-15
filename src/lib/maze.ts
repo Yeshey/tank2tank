@@ -13,7 +13,7 @@
 // as merged runs (one box per collinear run); presentation segments them
 // into <=3u blocks in constants.ts. This changes the world layout for
 // everyone identically (deterministic per shared seed) — intended.
-// Block boundaries always have >=5 openings, computed from the shared
+// Block boundaries always have >=4 openings, computed from the shared
 // boundary id so both neighbours agree.
 // #29953729 (human directive 2026-12-15 ~14:3x CET, WALLS STILL TOO CLOSE
 // after #29953727): spawn/generic views still read as a hedge ring — the
@@ -26,22 +26,48 @@
 // segs; braid .85/bnd5 lands in the reference band everywhere sampled:
 // spawn R27 = 3 runs/12 segs/40u in 3 isolated slabs, generic R27 =
 // 2-10 runs (12-113u, median ~60u), min distinct-slab surface gap
-// >=7.6u (3.7 tank lengths) at every sampled pose. CELL stays 9 (12u
-// cells overshoot: generic windows hit 0-1 runs — an empty void, not
-// the reference ~6 slabs in frame); chunk stays 54u. Presentation
+// >=7.6u (3.7 tank lengths) at every sampled pose. CELL stayed 9 then
+// (12u cells overshoot: generic windows hit 0-1 runs — an empty void, not
+// the reference ~6 slabs in frame); chunk stayed 54u. Presentation
 // unchanged (0.9u segmented slabs; colliders keep full runs).
+// #29953730 (human directive follow-up, same day: the shipped spawn view
+// STILL read as slabs "too close together" — the 40u of wall centre-in
+// ~9u of spawn, plus merged runs arriving at 9u centres, reads as a ring
+// hugging the tank even at the geo-deduped counts above): the error in
+// #29953727/#29953729 was measuring against generic poses only — the
+// spawn frame is THE judged frame, and its nearest slabs sat one CELL
+// edge away. Fix geometry, not presentation: CELL 9->12 + CHUNK_CELLS
+// 6->5 (chunk 54u->60u) at braid 0.85 / boundary >=4. Authoritative JS
+// variant sweep (live generator, geo-deduped, R27 intersecting-run counts
+// at 8 poses incl. spawn): braid .85/bnd6 and .92/* at CELL 9 overshoot
+// to 0-run voids at some poses (bnd6 at CC=6 opens every boundary edge
+// in 1-of-6 cells, braid 1.0 deletes everything) — discarded. CELL 12
+// tiles whole cells into single presentation runs; 3x3-chunk wall length
+// is ~560u (was 517u) but spread over 60u chunks (3x3 area 32400u2 vs
+// 26244u2 — wall density per u2 down ~25-45% and, crucially, every
+// remaining run centres >=12u apart instead of 9u), spawn R27 = 2 runs /
+// 8 segs / 27u (2 isolated slabs, none in the 10u disc), generic R27 =
+// 1-6 runs / 4-24 segs / 13-80u — no void pose, no hedge pose, at every
+// sampled pose. Spanning-tree connectivity, >=4 symmetric boundary
+// openings and the spawn plaza/avenue overrides are preserved verbatim
+// (braid/boundary only ADD openings; the avenue box below is CELL-scaled
+// so the p2p/combat lanes stay clear). Floor grid follows CELL
+// (constants.ts: GRID_MAJOR 12, GRID_MINOR 3 = CELL/4) so majors still
+// sit on cell edges.
 export const WORLD_SEED = 1337;
-export const CELL = 9; // world units per maze cell (#29953727: 6->9, slab-to-slab gaps reach the ref plaza scale)
-export const CHUNK_CELLS = 6; // cells per chunk/block (chunk = 54 units; was 8x6u=48u)
+export const CELL = 12; // world units per maze cell (#29953727: 6->9; #29953730: 9->12 — slab centres a full tank-plaza apart, see header)
+export const CHUNK_CELLS = 5; // cells per chunk/block (chunk = 60 units; was 6x9u=54u, #29953730)
 export const WALL_HEIGHT = 2.2;
 export const WALL_THICKNESS = 1.4;
 export const SPAWN_CLEAR_RADIUS = 10;
 /** Braid: fraction of remaining internal walls knocked out after the spanning
- *  tree (#29953727: 0.22->0.60; #29953729: 0.60->0.85 — most internal walls vanish; see header). */
+ *  tree (#29953727: 0.22->0.60; #29953729: 0.60->0.85; #29953730: stays 0.85 —
+ *  the spacing now comes from CELL 12, see header). */
 export const BRAID_REMOVAL_RATE = 0.85;
-/** Minimum openings on every block boundary (was 2, then 3): shared, both neighbours
- *  agree; the connectivity guarantee needs only >=1, we keep >=5 (#29953729). */
-export const BOUNDARY_OPENINGS_MIN = 5;
+/** Minimum openings on every block boundary (was 2, then 3, then 5): shared, both
+ *  neighbours agree; the connectivity guarantee needs only >=1, we keep >=4
+ *  (#29953730: >=5 at CC=5 empties whole boundaries — the reference band is >=4). */
+export const BOUNDARY_OPENINGS_MIN = 4;
 
 export interface WallBox {
   id: string;
@@ -84,7 +110,7 @@ export const chunkOfWorld = (x: number, z: number): [number, number] => [
 ];
 
 /** Spawn plaza + east training avenue: always open, point = wall-edge midpoint.
- *  Avenue box is CELL-scaled (#29953727): with CELL=9 the z band (-1, 9+1) is
+ *  Avenue box is CELL-scaled (#29953727): with CELL=12 the z band (-1, 12+1) is
  *  exactly cell row 0's span; x runs to ~4 cells east (46u) so the p2p/
  *  combat-loop lanes (dummy at (18,3), drive to (8,3)) stay wall-free. */
 export function isSpawnClear(x: number, z: number): boolean {

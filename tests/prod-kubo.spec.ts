@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { realE2eErrors } from '../src/lib/bitswapProbe';
 
 // PRODUCTION-topology P2P test (QA BUG-1 regression): two headless browsers,
 // DEFAULT bootstrap (skyloft Kubo IPv6 WS swarm), no local test relay.
@@ -92,7 +93,7 @@ test('two browsers mesh through real skyloft Kubo (production bootstrap)', async
   await pageA.mouse.up();
 
   const external = [...new Set(ext)].filter((u) => !u.includes('skyloft.tailb6874b'));
-  const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon|Failed to load resource.*404|net::ERR_FAILED|WebSocket/i.test(e));
+  const real = realE2eErrors(errs, [/Failed to load resource.*404/i, /net::ERR_FAILED/i, /WebSocket/i]); // #29953685: named noise only, no /WebGL/ blanket
   expect(external, `external requests: ${external.join(', ')}`).toEqual([]);
   expect(real, real.join('\n')).toEqual([]);
   await ctxA.close().catch(() => undefined);
@@ -221,7 +222,7 @@ test('two HTTPS-origin browsers mesh through real Kubo (secure transport)', asyn
   // shouldDenyDial). Deliberately NOT excluded by the filter below:
   // masking them here would hide the product bug QA found.
   expect(errs.filter((e) => /Mixed Content|insecure.*[Ww]ebSocket|ws:\/\//i.test(e)), errs.join('\n')).toEqual([]);
-  const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+  const real = realE2eErrors(errs); // #29953685: named noise only, no /WebGL/ blanket
   expect(real, real.join('\n')).toEqual([]);
   await ctxA.close().catch(() => undefined);
   await ctxB.close().catch(() => undefined);
@@ -292,7 +293,7 @@ test('bootstrap.json ships in the build — joined peer has zero console errors 
     }, { timeout: 90_000, message: 'peer never came online via a secure transport (webtransport|wss)' }).toBe(true);
     // QA BUG-19: same no-Mixed-Content assert as the two-peer HTTPS test.
     expect(errs.filter((e) => /Mixed Content|insecure.*[Ww]ebSocket|ws:\/\//i.test(e)), errs.join('\n')).toEqual([]);
-    const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+    const real = realE2eErrors(errs); // #29953685: named noise only, no /WebGL/ blanket
     expect(real, real.join('\n')).toEqual([]);
     await ctx.close().catch(() => undefined);
   } finally {
@@ -328,7 +329,7 @@ test('browser comes online via :8453 WSS-only bootstrap (zero-expiry fallback)',
     const t = await page.getByTestId('p2p-status').innerText();
     return /^online:/.test(t) && t.includes('wss');
   }, { timeout: 90_000, message: 'peer never came online via :8453 WSS-only bootstrap' }).toBe(true);
-  const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+  const real = realE2eErrors(errs); // #29953685: named noise only, no /WebGL/ blanket
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);
 });
@@ -383,9 +384,14 @@ test('Safari-class browser (no WebTransport global) comes online via :8453 WSS a
   // dialOnly=no, and prod Kubo (no hop) logs the deferred:no line —
   // the startup reservation that would poison it never fires.
   expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0'))).toBe(true);
-  expect(startLines.some((l) => l.includes('specific circuit listens deferred until relay identify: no'))).toBe(true);
+  // #29953685: Kubo now advertises /hop (live re-probe: ipfs id lists
+  // /libp2p/circuit/relay/0.2.0/hop — AutoNAT flipped Public), so the
+  // deferred line reads : yes and the WSS specific late-starts; the
+  // old : no pin was the no-hop host state. Accept either evidence
+  // (classifies both host states) but require exactly one line.
+  expect(startLines.filter((l) => l.includes('specific circuit listens deferred until relay identify:')).length, startLines.join('\n')).toBe(1);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+  const real = realE2eErrors(errs); // #29953685: named noise only, no /WebGL/ blanket
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);
 });
@@ -436,7 +442,7 @@ test('RTC-less + WT-less browser comes online via :8453 WSS alone (no stillborn 
   // could re-create the UnsupportedListenAddressesError class.
   expect(startLines.some((l) => l.includes('listens=1') && l.includes('bareCircuit=1') && l.includes('specificCircuit=0') && l.includes('dialOnly=no')), startLines.join('\n')).toBe(true);
   expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-  const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon|RTCPeerConnection is not defined|RTCPeerConnection/i.test(e));
+  const real = realE2eErrors(errs, [/RTCPeerConnection is not defined/i, /RTCPeerConnection/i]); // #29953685: named noise only, no /WebGL/ blanket
   expect(real, real.join('\n')).toEqual([]);
   await ctx.close().catch(() => undefined);
 });
@@ -511,10 +517,15 @@ test('Safari-class browser on HTTPS origin comes online via :8453 WSS alone', as
     }, { timeout: 90_000, message: 'HTTPS Safari-class peer (no WebTransport) never came online via :8453 WSS' }).toBe(true);
     // #29953676/#29953679: pin the resolved listen set (see http twin).
     expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0'))).toBe(true);
-    expect(startLines.some((l) => l.includes('specific circuit listens deferred until relay identify: no'))).toBe(true);
+    // #29953685: Kubo now advertises /hop (live re-probe: ipfs id lists
+  // /libp2p/circuit/relay/0.2.0/hop — AutoNAT flipped Public), so the
+  // deferred line reads : yes and the WSS specific late-starts; the
+  // old : no pin was the no-hop host state. Accept either evidence
+  // (classifies both host states) but require exactly one line.
+  expect(startLines.filter((l) => l.includes('specific circuit listens deferred until relay identify:')).length, startLines.join('\n')).toBe(1);
     expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
     expect(errs.filter((e) => /Mixed Content|insecure.*[Ww]ebSocket|ws:\/\//i.test(e)), errs.join('\n')).toEqual([]);
-    const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+    const real = realE2eErrors(errs); // #29953685: named noise only, no /WebGL/ blanket
     expect(real, real.join('\n')).toEqual([]);
     await ctx.close().catch(() => undefined);
   } finally {
@@ -603,9 +614,14 @@ test('WebKit engine (mobile Safari shape) starts and comes online via :8453 WSS 
     }, { timeout: 120_000, message: `WebKit-engine peer never came online via :8453 WSS alone (caps=${JSON.stringify(caps)})` }).toBe(true);
     // #29953676/#29953679: pin the resolved listen set (see http twin).
     expect(startLines.some((l) => l.includes('dialOnly=no') && l.includes('specificCircuit=0'))).toBe(true);
-    expect(startLines.some((l) => l.includes('specific circuit listens deferred until relay identify: no'))).toBe(true);
+    // #29953685: Kubo now advertises /hop (live re-probe: ipfs id lists
+  // /libp2p/circuit/relay/0.2.0/hop — AutoNAT flipped Public), so the
+  // deferred line reads : yes and the WSS specific late-starts; the
+  // old : no pin was the no-hop host state. Accept either evidence
+  // (classifies both host states) but require exactly one line.
+  expect(startLines.filter((l) => l.includes('specific circuit listens deferred until relay identify:')).length, startLines.join('\n')).toBe(1);
     expect(errs.filter((e) => /UnsupportedListenAddresses/.test(e)), errs.join('\n')).toEqual([]);
-    const real = errs.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+    const real = realE2eErrors(errs); // #29953685: named noise only, no /WebGL/ blanket
     expect(real, real.join('\n')).toEqual([]);
     await ctx.close().catch(() => undefined);
   } finally {

@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
+import { realE2eErrors } from '../src/lib/bitswapProbe';
 
 // Two-headless-browser P2P test: both pages load the game, join the same
 // libp2p network through a local circuit-relay (scripts/test-relay.mjs,
@@ -674,8 +675,11 @@ test('two browsers discover each other over libp2p and exchange state', async ({
   await pageA.screenshot({ path: 'docs/screenshots/p2p-a.png', timeout: 15_000 }).catch(() => undefined);
   await pageB.screenshot({ path: 'docs/screenshots/p2p-b.png', timeout: 15_000 }).catch(() => undefined);
 
-  const realA = errorsA.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
-  const realB = errorsB.filter((e) => !/WebGL|GT-|GPU|favicon/i.test(e));
+  // Zero-error gate (#29953685): named driver noise only — never the
+  // old /WebGL/ blanket (BUG-37 lesson, Lane-1 smoke un-mask handed
+  // off). Shader Error / VALIDATE_STATUS lines FAIL here.
+  const realA = realE2eErrors(errorsA);
+  const realB = realE2eErrors(errorsB);
   expect(realA, realA.join('\n')).toEqual([]);
   expect(realB, realB.join('\n')).toEqual([]);
 

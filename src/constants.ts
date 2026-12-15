@@ -3082,6 +3082,142 @@ export const JOIN_DEADLINE_MS = 20_000;
  *  chatty node can never churn React at frame rate on a phone. */
 export const JOIN_DIAGNOSTICS_REFRESH_MS = 250;
 
+/** ---- Sandbox pen (human 2026-12-15 ~16:35 CET, 0a2 slice 2):
+ *  while the join gate is locked the player is NOT frozen — they
+ *  spawn inside a sealed pen at the arena spawn (4 destructible
+ *  walls, standard crack/HP progression), can drive/aim/fire at the
+ *  parked training dummies, and earn/spend points on the SAME
+ *  upgrade tracks used later. Per the slice-1 ADR, sandbox
+ *  points/upgrades CARRY INTO the real arena unchanged — this is
+ *  one continuous local economy: the pen is the waiting room, not a
+ *  separate currency. On ready the pen dissolves (fade via the
+ *  overlay unmount + a short notice); on failure it becomes the
+ *  labelled offline mode. Pure geometry/economy below is unit-
+ *  pinned (sealed ring, breakout budget, crack quartiles). */
+/** Pen half-size: the ring sits this far from spawn on each axis, so
+ *  the pen interior is ~(2*half)^2 with the spawn plaza's clear disc
+ *  (SPAWN_CLEAR_RADIUS 12) inside it — no maze wall interferes. */
+export const SANDBOX_PEN_HALF = 9;
+/** Pen/ext walls share the shipped presentation thickness. */
+export const SANDBOX_WALL_THICKNESS = 0.9;
+/** Hidden HP per pen wall segment: at stock SHELL_DAMAGE 34 a pen
+ *  wall takes SANDBOX_WALL_HP/34 ≈ 6 hits; the upgraded gun
+ *  (damage level 1, 51) takes 4 — breakout is a deliberate grind,
+ *  telegraphed by cracks, not a one-shot. */
+export const SANDBOX_WALL_HP = 204;
+export const SANDBOX_WALL_DAMAGE_PER_HIT = SHELL_DAMAGE;
+/** Points earned per sandbox kill / per wall hit / per wall break
+ *  (wallHit/wallDown are LOCAL economy here — sandbox-scoped knock-
+ *  on: the same points are the real-arena points per the ADR). */
+export const SANDBOX_POINTS_PER_KILL = 100;
+export const SANDBOX_POINTS_PER_WALL_HIT = 5;
+export const SANDBOX_POINTS_PER_WALL_BREAK = 50;
+/** Upgrade track caps + costs (damage track exists today; heavy-slug
+ *  is a points sink that multiplies damage — see sandboxGunDamage). */
+export const SANDBOX_MAX_DAMAGE_LEVEL = 2;
+export const SANDBOX_DAMAGE_UPGRADE_COST = 150;
+export const SANDBOX_MAX_HEAVY_LEVEL = 1;
+export const SANDBOX_HEAVY_UPGRADE_COST = 400;
+/** Damage multiplier per damage level (+50% each) and heavy slug
+ *  (x3 total, charged like the shipped cooldown). */
+export const SANDBOX_DAMAGE_PER_LEVEL = 1.5;
+export const SANDBOX_HEAVY_MULTIPLIER = 2;
+
+export interface SandboxWallDef {
+  id: string;
+  /** centre x/z of the segment (y derives from WALL height) */
+  x: number;
+  z: number;
+  /** long axis: 'x' for N/S walls, 'z' for E/W walls */
+  axis: 'x' | 'z';
+  /** full segment length along the axis */
+  len: number;
+  hp: number;
+}
+
+/** The sealed pen + one extension chamber east of it (the breakout
+ *  reward): 4 pen walls ring spawn at SANDBOX_PEN_HALF; the east
+ *  chamber adds 3 more walls (E wall of the chamber + its N/S
+ *  returns) leaving its west side open where the pen's east wall was
+ *  — blast the pen east wall and you can drive into the chamber.
+ *  Segment length = 2*HALF + thickness so corners seal with no gaps.
+ *  Deterministic pure geometry (no RNG): same boxes on every peer. */
+export function sandboxWalls(): SandboxWallDef[] {
+  const h = SANDBOX_PEN_HALF;
+  const t = SANDBOX_WALL_THICKNESS;
+  const len = 2 * h + t;
+  const hp = SANDBOX_WALL_HP;
+  const walls: SandboxWallDef[] = [
+    { id: 'pen-north', x: 0, z: -h, axis: 'x', len, hp },
+    { id: 'pen-south', x: 0, z: h, axis: 'x', len, hp },
+    { id: 'pen-west', x: -h, z: 0, axis: 'z', len, hp },
+    { id: 'pen-east', x: h, z: 0, axis: 'z', len, hp },
+    // Extension chamber east of the pen (breakout reward): its east
+    // wall + N/S returns; west side is the (destructible) pen-east.
+    { id: 'ext-east', x: 3 * h, z: 0, axis: 'z', len, hp },
+    { id: 'ext-north', x: 2 * h, z: -h, axis: 'x', len: 2 * h + t, hp },
+    { id: 'ext-south', x: 2 * h, z: h, axis: 'x', len: 2 * h + t, hp },
+  ];
+  return walls;
+}
+
+/** Crack quartile 0..3 for a wall at `hpLeft` of `hpMax` (0 = pristine,
+ *  3 = about to break). Invalid inputs read as pristine (0) so a
+ *  poisoned stamp can never render a phantom-cracked wall. */
+export function sandboxCrackLevel(hpLeft: number, hpMax: number): number {
+  if (!Number.isFinite(hpLeft) || !Number.isFinite(hpMax) || hpMax <= 0) return 0;
+  const frac = Math.max(0, Math.min(1, hpLeft / hpMax));
+  if (frac >= 0.999) return 0;
+  if (frac > 0.66) return 1;
+  if (frac > 0.33) return 2;
+  return 3;
+}
+
+/** Effective shell damage for the sandbox economy: stock damage
+ *  scaled by the damage track (+50%/level) and the heavy-slug
+ *  multiplier. Sanitized: negative/NaN levels read as 0 (stock). */
+export function sandboxGunDamage(damageLevel: number, heavyLevel: number): number {
+  const lvl = (v: number) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+  const d = Math.min(SANDBOX_MAX_DAMAGE_LEVEL, lvl(damageLevel));
+  const hv = Math.min(SANDBOX_MAX_HEAVY_LEVEL, lvl(heavyLevel));
+  let dmg = SHELL_DAMAGE * Math.pow(SANDBOX_DAMAGE_PER_LEVEL, d);
+  if (hv > 0) dmg *= SANDBOX_HEAVY_MULTIPLIER;
+  return Math.round(dmg);
+}
+
+/** Hits to break one pen wall with the given loadout (ceil). */
+export function sandboxWallHitsToBreak(damageLevel: number, heavyLevel: number): number {
+  const dmg = sandboxGunDamage(damageLevel, heavyLevel);
+  return dmg > 0 ? Math.ceil(SANDBOX_WALL_HP / dmg) : Infinity;
+}
+
+/** Apply one wall hit to a wall's hp (floored at 0). Pure. */
+export function sandboxDamageWall(hpLeft: number, damage: number): number {
+  const hp = Number.isFinite(hpLeft) ? hpLeft : 0;
+  const dmg = Number.isFinite(damage) && damage > 0 ? damage : 0;
+  return Math.max(0, hp - dmg);
+}
+
+/** Can the player afford + apply an upgrade purchase? Pure result
+ *  (new points/levels or unchanged when unaffordable/maxed). */
+export interface SandboxEconomy {
+  points: number;
+  damageLevel: number;
+  heavyLevel: number;
+}
+export function sandboxBuyUpgrade(eco: SandboxEconomy, track: 'damage' | 'heavy'): SandboxEconomy {
+  const pts = Number.isFinite(eco.points) && eco.points > 0 ? Math.floor(eco.points) : 0;
+  const dl = Number.isFinite(eco.damageLevel) && eco.damageLevel > 0 ? Math.floor(eco.damageLevel) : 0;
+  const hv = Number.isFinite(eco.heavyLevel) && eco.heavyLevel > 0 ? Math.floor(eco.heavyLevel) : 0;
+  if (track === 'damage') {
+    if (dl >= SANDBOX_MAX_DAMAGE_LEVEL || pts < SANDBOX_DAMAGE_UPGRADE_COST) return { points: pts, damageLevel: dl, heavyLevel: hv };
+    return { points: pts - SANDBOX_DAMAGE_UPGRADE_COST, damageLevel: dl + 1, heavyLevel: hv };
+  }
+  if (hv >= SANDBOX_MAX_HEAVY_LEVEL || pts < SANDBOX_HEAVY_UPGRADE_COST) return { points: pts, damageLevel: dl, heavyLevel: hv };
+  return { points: pts - SANDBOX_HEAVY_UPGRADE_COST, damageLevel: dl, heavyLevel: hv + 1 };
+}
+
+
 export interface JoinStatusLike {
   state?: string;
   peerId?: string;

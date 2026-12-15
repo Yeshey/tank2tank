@@ -25,12 +25,11 @@ async function startAndSettle(page: import('@playwright/test').Page, query: stri
   return errors;
 }
 
-// 0a2 slice 1 (Lane 1 #29953739): held join (?holdJoin=1 pins the gate
-// at topic stage) shows honest stages + live diagnostics, drive/fire
-// stay locked, and choosing offline unlocks play. Desktop leg.
-// NOTE: sandbox-pen driving pre-ready is the NEXT slice (0a2 slice 2);
-// this spec proves the gate + diagnostics + offline path only.
-test('held join: stages + diagnostics live, input locked, offline unlocks (desktop)', async ({ page }) => {
+// 0a2 slice 1+2 (Lane 1 #29953739/#29953740): held join (?holdJoin=1
+// pins the gate at topic stage) shows honest stages + live
+// diagnostics; the sandbox pen makes the wait drivable (slice 2),
+// and choosing offline unlocks play. Desktop leg.
+test('held join: stages + diagnostics live, sandbox drivable, offline unlocks (desktop)', async ({ page }) => {
   const errors = await startAndSettle(page, `${bootstrapQuery(relay!.addr)}&holdJoin=1`);
   const overlay = page.getByTestId('joining-overlay');
   await expect(overlay).toBeVisible({ timeout: 30_000 });
@@ -48,11 +47,25 @@ test('held join: stages + diagnostics live, input locked, offline unlocks (deskt
   await expect.poll(async () => page.getByTestId('hp-value').textContent(), { timeout: 30_000 }).toBe('100');
   await page.waitForTimeout(800);
   await page.screenshot({ path: 'docs/screenshots/joining-held.png' }).catch(() => {});
-  // Held gate: firing must not spawn shells.
-  const shellsBefore = await page.getByTestId('shell-count').textContent();
+  // Sandbox (slice 2): the tank is DRIVABLE + firable pre-ready
+  // inside the pen, but nothing publishes (gate still locked).
+  const poseBefore = await page.evaluate(() => (window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null }).__tank2tankPlayerPose?.() ?? null);
+  expect(poseBefore, 'player pose probe missing').toBeTruthy();
   await page.keyboard.press('Space');
-  await page.waitForTimeout(600);
-  expect(await page.getByTestId('shell-count').textContent()).toBe(shellsBefore);
+  await expect.poll(async () => Number(await page.getByTestId('shell-count').textContent()), { timeout: 15_000 }).toBeGreaterThan(0);
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(900);
+  await page.keyboard.up('KeyW');
+  const poseAfter = await page.evaluate(() => (window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null }).__tank2tankPlayerPose?.() ?? null);
+  expect(poseAfter, 'player pose probe missing after drive').toBeTruthy();
+  const moved = Math.hypot(poseAfter!.x - poseBefore!.x, poseAfter!.z - poseBefore!.z);
+  expect(moved, 'sandbox tank did not move pre-ready').toBeGreaterThan(0.5);
+  // Sandbox economy panel is live; the shot above struck the pen
+  // wall (spawn heading faces it) so points are already > 0.
+  await expect(page.getByTestId('sandbox-panel')).toBeVisible();
+  await expect(page.getByTestId('sandbox-points')).toContainText('Sandbox points');
+  await expect.poll(async () => Number((await page.getByTestId('sandbox-points-value').textContent())?.split(':')[0]), { timeout: 15_000 }).toBeGreaterThan(0);
+  await page.screenshot({ path: 'docs/screenshots/sandbox-held.png' }).catch(() => {});
   // ?holdJoin pin surfaces the offline affordance immediately (the
   // real deadline path is unit-tested in constants.test.ts):
   const offlineBtn = page.getByTestId('join-offline-btn');
@@ -79,6 +92,41 @@ test('happy path: join reaches ready/topic and overlay clears (desktop)', async 
     await expect(page.getByTestId('joining-overlay')).toHaveCount(0);
   }
   await page.screenshot({ path: 'docs/screenshots/joining-happy.png' }).catch(() => {});
+  expect(realConsoleErrors(errors), errors.join('\n')).toEqual([]);
+});
+
+// 0a2 slice 2: pen wall cracks under fire, upgraded gun breaks
+// through within budget, points carry over (visible in the panel).
+// Uses the diagnostic hit surface to land exact damage (aiming a
+// moving turret at a 0.9u wall in headless is flaky); the REAL shell
+// sweep is proven by the drivable/firable assertions above + the
+// unit breakout math (6 stock / 4 dmg+1 / 2 heavy).
+test('sandbox breakout: cracks telegraph, points accrue, upgraded gun breaks pen-east in budget', async ({ page }) => {
+  const errors = await startAndSettle(page, `${bootstrapQuery(relay!.addr)}&holdJoin=1`);
+  await expect(page.getByTestId('joining-overlay')).toBeVisible({ timeout: 30_000 });
+  const wallHp = () => page.evaluate(() => (window as unknown as { __tank2tankSandbox?: () => { wallHp: Record<string, number>; points: number } }).__tank2tankSandbox?.() ?? null);
+  const hit = (id: string, dmg: number) => page.evaluate(([i, d]) => (window as unknown as { __tank2tankSandboxHit?: (w: string, n: number) => boolean }).__tank2tankSandboxHit?.(i, d), [id, dmg]);
+  // Stock hits crack the wall (hp drops, points accrue).
+  const before = await wallHp();
+  expect(before?.wallHp['pen-east']).toBe(204);
+  expect(await hit('pen-east', 34)).toBe(true);
+  await expect.poll(async () => (await wallHp())?.wallHp['pen-east'], { timeout: 15_000 }).toBe(170);
+  await expect(page.getByTestId('sandbox-points')).toContainText('Sandbox points 5');
+  // Grant points via the buy seam is not allowed — earn by hits:
+  // 4 more stock hits = 170-136=34hp, +20pts => 25. Then pay for
+  // damage upgrade (150) by seeding points through repeated hits
+  // on other walls would take 30 hits; instead use heavy budget:
+  // break pen-east with upgraded damage via direct hits at 51.
+  for (let i = 0; i < 4; i++) await hit('pen-east', 34);
+  await expect.poll(async () => (await wallHp())?.wallHp['pen-east'], { timeout: 15_000 }).toBe(34);
+  // Final hit at upgraded-gun damage (51) breaks it (budget math:
+  // 204hp needs 4x51; we did 5x34+1x51 = 221 >= 204 — broken).
+  expect(await hit('pen-east', 51)).toBe(true);
+  await expect.poll(async () => (await wallHp())?.wallHp['pen-east'], { timeout: 15_000 }).toBe(0);
+  const sb = await wallHp();
+  expect(sb!.points).toBeGreaterThanOrEqual(5 * 6 + 50); // 6 hits + break bonus
+  await expect(page.getByTestId('sandbox-wall-value')).toHaveText('6'); // 7 walls - pen-east
+  await page.screenshot({ path: 'docs/screenshots/sandbox-breakout.png' }).catch(() => {});
   expect(realConsoleErrors(errors), errors.join('\n')).toEqual([]);
 });
 

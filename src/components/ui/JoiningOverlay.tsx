@@ -19,6 +19,12 @@ import {
   JOIN_STAGE_ORDER,
   JOIN_DEADLINE_MS,
   JOIN_DIAGNOSTICS_REFRESH_MS,
+  SANDBOX_DAMAGE_UPGRADE_COST,
+  SANDBOX_HEAVY_UPGRADE_COST,
+  SANDBOX_MAX_DAMAGE_LEVEL,
+  SANDBOX_MAX_HEAVY_LEVEL,
+  sandboxGunDamage,
+  type SandboxEconomy,
   STATUS_ERROR_COLOR,
   STATUS_ERROR_TEXT_COLOR,
   STATUS_OK_COLOR,
@@ -34,13 +40,17 @@ interface JoiningOverlayProps {
   gate: JoinGateState;
   status: JoinStatusLike | null;
   startedAtMs: number;
+  /** sandbox economy (points carry into the arena — slice-1 ADR) */
+  economy?: SandboxEconomy;
+  onBuyDamage?: () => void;
+  onBuyHeavy?: () => void;
   onPlayOffline: () => void;
   onRetry: () => void;
   /** ?holdJoin E2E pin: show the timeout affordance immediately. */
   held?: boolean;
 }
 
-export function JoiningOverlay({ gate, status, startedAtMs, held = false, onPlayOffline, onRetry }: JoiningOverlayProps) {
+export function JoiningOverlay({ gate, status, startedAtMs, held = false, economy, onBuyDamage, onBuyHeavy, onPlayOffline, onRetry }: JoiningOverlayProps) {
   const statusRef = useRef(status);
   statusRef.current = status;
   const gateRef = useRef(gate);
@@ -73,7 +83,10 @@ export function JoiningOverlay({ gate, status, startedAtMs, held = false, onPlay
       data-testid="joining-overlay"
       style={{
         position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
-        pointerEvents: 'none', fontFamily: 'system-ui, sans-serif', color: HUD_PILL_TEXT_COLOR, zIndex: 30,
+        // Above TouchControls (z 110/111): the sandbox mounts the
+        // sticks while joining, and their floating zones must never
+        // intercept the overlay card's buttons (E2E-proven).
+        pointerEvents: 'none', fontFamily: 'system-ui, sans-serif', color: HUD_PILL_TEXT_COLOR, zIndex: 120,
       }}
     >
       <div style={{
@@ -84,7 +97,7 @@ export function JoiningOverlay({ gate, status, startedAtMs, held = false, onPlay
         <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 4 }} data-testid="joining-title">
           {gate.stage === 'error' ? 'Connection failed' : gate.stage === 'offline' ? 'Offline mode' : 'Joining arena…'}
         </div>
-        <div style={{ fontSize: 12, opacity: 0.75, marginBottom: 10 }} data-testid="joining-stage">
+        <div style={{ fontSize: 12, opacity: 0.75, marginBottom: 10 }} data-testid="joining-stage" data-sandbox-active={economy ? 'true' : undefined}>
           {JOIN_STAGE_LABELS[gate.stage]}
           {gate.timedOut ? ' — still waiting…' : gate.stage !== 'ready' && gate.stage !== 'error' && gate.stage !== 'offline' ? ` · offline option in ${secsLeft}s` : ''}
         </div>
@@ -103,6 +116,19 @@ export function JoiningOverlay({ gate, status, startedAtMs, held = false, onPlay
         {gate.stage === 'error' && gate.errorText && (
           <div data-testid="joining-error" style={{ fontSize: 12, color: STATUS_ERROR_TEXT_COLOR, marginBottom: 10, overflowWrap: 'anywhere' }}>
             {gate.errorText}
+          </div>
+        )}
+        {economy && (
+          <div data-testid="sandbox-panel" style={{ fontSize: 12, lineHeight: 1.5, opacity: 0.95, marginBottom: 10 }}>
+            <div data-testid="sandbox-points">Sandbox points {economy.points} · gun damage {sandboxGunDamage(economy.damageLevel, economy.heavyLevel)} (points carry into the arena)</div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+              <button type="button" data-testid="sandbox-buy-damage" disabled={economy.damageLevel >= SANDBOX_MAX_DAMAGE_LEVEL || economy.points < SANDBOX_DAMAGE_UPGRADE_COST} onClick={onBuyDamage} style={{ fontSize: 12, fontWeight: 700, padding: '6px 10px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: '#fff', color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}>
+                Damage + {economy.damageLevel >= SANDBOX_MAX_DAMAGE_LEVEL ? 'MAX' : `${SANDBOX_DAMAGE_UPGRADE_COST} pts`}
+              </button>
+              <button type="button" data-testid="sandbox-buy-heavy" disabled={economy.heavyLevel >= SANDBOX_MAX_HEAVY_LEVEL || economy.points < SANDBOX_HEAVY_UPGRADE_COST} onClick={onBuyHeavy} style={{ fontSize: 12, fontWeight: 700, padding: '6px 10px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: '#fff', color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}>
+                Heavy slug {economy.heavyLevel >= SANDBOX_MAX_HEAVY_LEVEL ? 'MAX' : `${SANDBOX_HEAVY_UPGRADE_COST} pts`}
+              </button>
+            </div>
           </div>
         )}
         <div data-testid="join-diagnostics" style={{ fontSize: 12, lineHeight: 1.5, opacity: 0.85, marginBottom: 10 }}>

@@ -21,9 +21,9 @@ export const RAYCAST_PLANE_SIDE_LENGTH = 10000; // e.g., 10km, can be same or la
 // screenshot, hence 8. Kept as literals here (not an
 // import of CELL) so constants stays dependency-free; the unit test
 // pins the 8-tiles-per-cell relationship against maze.CELL directly.
-export const GRID_MINOR_SIZE = 0.5; // world units between fine floor-tile lines (12 per 6u cell — reference diamond tiles)
+export const GRID_MINOR_SIZE = 0.75; // 8 per 6u cell — 0.5u aliased below 1px at overview (#29953690)
 export const GRID_MAJOR_SIZE = 6; // world units between major lines (= one maze cell)
-export const GRID_COLOR = 0xc9d1db; // thin mid-light-grey tile lines (reference diamond grid)
+export const GRID_COLOR = 0xa7b4c2; // measured vs ref line lum 0.67 / fill 0.95 (#29953690)
 export const GRID_FADE_DISTANCE = 140; // shader fade-to-transparent range
 
 // =====================================================================

@@ -1,6 +1,7 @@
 // src/constants.ts
 import * as THREE from 'three';
 import { getChunkWalls, getChunksAround, type WallBox } from './lib/maze';
+import { formatJoinDiagLines, type JoinDiag } from './lib/joinDiag';
 
 export const SHOW_FPS_STATS = false; // drei Stats overlay — OFF in production (QA BUG-5); set true locally to profile
 export const USE_ASPECT_RATIO_FOR_PAN = true; // NEW: Set to false to ignore aspect ratio for panning reach
@@ -3236,6 +3237,10 @@ export interface JoinStatusLike {
   bytesFetched?: number;
   blocksServed?: number;
   bytesServed?: number;
+  /** Lane-0 #29953767 rich diagnostics snapshot (per-bootstrap states,
+   *  reservation/hop, gateway-vs-Bitswap split). Display-only: never
+   *  gates joins. Absent on old literals => flat fallback lines. */
+  joinDiag?: JoinDiag | null;
 }
 
 export interface JoinGateInput {
@@ -3316,6 +3321,9 @@ export interface JoinDiagnostics {
   bytesFetched: number;
   bytesServed: number;
   lines: string[];
+  /** lines rendered from status.joinDiag via formatJoinDiagLines when
+   *  a well-formed snapshot rides the status, else null (flat lines). */
+  joinDiagLines: string[] | null;
 }
 
 /** `12D3KooW…xYz9` style short id; '' when unknown (never invents one). */
@@ -3352,7 +3360,7 @@ export function joinDiagnostics(status: JoinStatusLike | null | undefined): Join
     ? 'reserved (relay connected)'
     : 'no reservation yet';
   const shortId = shortPeerId(s.peerId);
-  const lines = [
+  const flatLines = [
     `Peer ${shortId || '—'}`,
     `Transports ${transports.join(' + ') || 'none yet'}`,
     `Relay peers ${relayPeers} · ${relayState}`,
@@ -3362,5 +3370,19 @@ export function joinDiagnostics(status: JoinStatusLike | null | undefined): Join
     `IPFS ${ipfs.text}`,
     `Blocks fetched ${ipfs.fetched} (${formatBytes(bytesFetched)}) · served ${ipfs.served} (${formatBytes(bytesServed)})`,
   ];
-  return { shortPeerId: shortId, transports: transports.join(' + '), relayPeers, playerPeers, topicPeers, hasWebRtc, relayState, ipfs, bytesFetched, bytesServed, lines };
+  // Lane-0 #29953767 handoff (#29953743): when the status carries a
+  // well-formed joinDiag snapshot, the panel renders Lane-0's pinned
+  // formatJoinDiagLines (per-bootstrap rows, reservation/hop,
+  // gateway-vs-Bitswap split) instead of the flat fallback above.
+  // Malformed snapshots fail closed to the flat lines — a diag must
+  // never crash or gate the joining screen. Display-only by
+  // construction: no field here feeds joinStageFor.
+  let joinDiagLines: string[] | null = null;
+  const jd = s.joinDiag;
+  if (jd && typeof jd === 'object' && Array.isArray(jd.bootstraps)
+    && jd.reservation && typeof jd.reservation === 'object'
+    && jd.ipfs && typeof jd.ipfs === 'object') {
+    try { joinDiagLines = formatJoinDiagLines(jd); } catch { joinDiagLines = null; }
+  }
+  return { shortPeerId: shortId, transports: transports.join(' + '), relayPeers, playerPeers, topicPeers, hasWebRtc, relayState, ipfs, bytesFetched, bytesServed, lines: joinDiagLines ?? flatLines, joinDiagLines };
 }

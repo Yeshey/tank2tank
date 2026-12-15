@@ -1734,17 +1734,18 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
     // reference ordering floor(white) > grid > walls with a wide gap.
     const wall = luminance(WALL_COLOR);
     const grid = luminance('#c9d1db');
-    // #29953670 Lane 1 side-by-side vs arena-view.jpg: the reference walls
-    // are PALE slabs (near-white tops, light-grey sides), separated from
-    // the floor by soft shadows rather than a dark fill — the old #8b95a3
-    // read as heavy mid-grey bars in the latest screenshot. Keep a safe
-    // gap below the grid lines (the flat top still reads via sun+shadow),
-    // but stop pinning the dark bar grey.
+    // #29953670/#29953677 Lane 1 side-by-side vs arena-view.jpg: the
+    // reference walls are PALE slabs (near-white tops, light-grey sides),
+    // separated from the floor by soft shadows rather than a dark fill —
+    // #8b95a3 read as heavy mid-grey bars and #a9b2bd still rendered
+    // distinctly blue-grey in the fps-probe frame. Keep a safe gap below
+    // the grid lines (the flat top still reads via sun+shadow) but stop
+    // pinning the darker greys.
     expect(1 - wall).toBeGreaterThan(0.2); // vs white clear colour
     expect(grid - wall).toBeGreaterThan(0.05); // walls still below grid lines
-    expect(WALL_COLOR).toBe('#a9b2bd');
+    expect(WALL_COLOR).toBe('#bcc5cf');
     expect(wall).toBeLessThan(luminance('#d9dde2')); // below the old washed-out pale
-    expect(wall).toBeGreaterThan(luminance('#8b95a3')); // paler than the blobby-bar grey
+    expect(wall).toBeGreaterThan(luminance('#a9b2bd')); // paler than the prior blue-grey slab
   });
 });
 

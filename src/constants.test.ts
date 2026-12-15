@@ -1613,6 +1613,23 @@ describe('netErrorTouchText (tight touch cap, measured 844x390 overlap at 80 #29
   });
 });
 
+describe('touch HUD pill truncation (QA @82d815a P3: name + P2P pills clipped mid-word at 390x844)', () => {
+  it('source guard: identity pill caps/truncates on touch, desktop keeps LVL suffix; P2P pill renders compact touch wording, desktop full wording', () => {
+    const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
+    // identity: 38vw cap + ellipsis name with full name in title; LV.1 suffix yields in portrait only
+    expect(hud).toContain("maxWidth: '38vw'");
+    expect(hud).toContain('data-testid="player-name"');
+    expect(hud).toContain('title={playerName}');
+    expect(hud).toContain("(!touchLayout || css.landscape)");
+    // P2P: touch short state words + compact count, full wording in pill title; desktop branches untouched
+    expect(hud).toContain("touchLayout ? 'ONLINE' : 'P2P ONLINE'");
+    expect(hud).toContain("touchLayout ? 'RELAY ONLY' : 'P2P RELAY ONLY'");
+    expect(hud).toContain('data-testid="p2p-count"');
+    expect(hud).toContain("title={`${netStatus.playerPeers} player");
+    expect(hud).not.toContain("{touchLayout ? '' : ` · ${netStatus.relayPeers}");
+  });
+});
+
 describe('netErrorHintText (BUG-34 node-start capability hint, Lane-1 half)', () => {
   const START_WT =
     'UnsupportedListenAddressesError: Some configured addresses failed to be listened on: [/ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiBAbidjW3wXQjK7ih4wZ7bKcl/src/components/ui/Hud.tsx, /ip6/2603::1/udp/4001/quic-v1/webtransport/certhash/uEiBAbidjW3wXQjK7ih4wZ7bKcl/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ/p2p-circuit]';

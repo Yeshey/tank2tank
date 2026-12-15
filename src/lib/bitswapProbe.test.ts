@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, normalizeKuboGateway } from './bitswapProbe';
+import { BITSWAP_ABORT_FAILFAST_MS, bitswapAbortStalled, gap1Verdict, normalizeKuboGateway } from './bitswapProbe';
 
 describe('bitswapAbortStalled (BUG-2 fail-fast classifier)', () => {
   it('fires only past the window with zero aborts', () => {
@@ -104,5 +104,40 @@ describe('realE2eErrors (BUG-37 un-mask: no /WebGL/ blanket)', () => {
     expect(p2p).toContain('realE2eErrors(errorsA)');
     expect(p2p).toContain('realE2eErrors(errorsB)');
     expect(prod).toContain('realE2eErrors(errs)');
+  });
+});
+
+describe('gap1Verdict (GAP-1 host-state classifier, #29953688)', () => {
+  const YES = '[netClient] specific circuit listens deferred until relay identify: yes';
+  const NO = '[netClient] specific circuit listens deferred until relay identify: no';
+  it('upgraded short-circuits regardless of evidence', () => {
+    expect(gap1Verdict([], true)).toBe('upgraded');
+    expect(gap1Verdict([NO, NO], true)).toBe('upgraded');
+    expect(gap1Verdict([YES], true)).toBe('upgraded');
+  });
+  it('both peers no-hop (mesh held by caller) => host-no-hop, fast', () => {
+    expect(gap1Verdict([NO], false)).toBe('keep-polling'); // one peer only: not yet provable
+    expect(gap1Verdict([NO, NO], false)).toBe('host-no-hop');
+    expect(gap1Verdict(['noise', NO, 'x', NO], false)).toBe('host-no-hop');
+    expect(gap1Verdict([NO, NO, NO], false)).toBe('host-no-hop');
+  });
+  it('any hop=yes => strict leg (hop-yes-no-upgrade, never a pass)', () => {
+    expect(gap1Verdict([YES], false)).toBe('hop-yes-no-upgrade');
+    expect(gap1Verdict([YES, NO], false)).toBe('hop-yes-no-upgrade');
+    expect(gap1Verdict([NO, YES, NO], false)).toBe('hop-yes-no-upgrade');
+  });
+  it('no/malformed evidence => keep-polling (absence is never a pass)', () => {
+    expect(gap1Verdict([], false)).toBe('keep-polling');
+    expect(gap1Verdict(['[netClient] start listens=2 dialOnly=no'], false)).toBe('keep-polling');
+    expect(gap1Verdict(['specific circuit listens deferred until relay identify: unknown'], false)).toBe('keep-polling');
+    expect(gap1Verdict(['specific circuit listens deferred until relay identify: nope'], false)).toBe('keep-polling');
+  });
+  it('prod-kubo test 1 consumes the verdict (host-no-hop never silent)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const prod = readFileSync(resolve(process.cwd(), 'tests/prod-kubo.spec.ts'), 'utf8');
+    expect(prod).toContain('gap1Verdict([...traceA, ...traceB], upgraded)');
+    expect(prod).toContain('TANK2TANK_REQUIRE_HOP');
+    expect(prod).toContain('[GAP-1] host-no-hop');
   });
 });

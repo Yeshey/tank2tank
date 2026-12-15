@@ -83,3 +83,37 @@ export function isFilteredE2eError(error: string, extraFilters: readonly RegExp[
 export function realE2eErrors(errors: readonly string[], extraFilters: readonly RegExp[] = []): string[] {
   return errors.filter((e) => !isFilteredE2eError(e, extraFilters));
 }
+
+/** GAP-1 / BUG-35 (#29953688): host-state-aware verdict for the
+ *  prod-Kubo direct-WebRTC leg of `tests/prod-kubo.spec.ts` test 1.
+ *  Skyloft Kubo's `/libp2p/circuit/relay/0.2.0/hop` registration
+ *  FLIPS with AutoNAT reachability (live-probed: present in
+ *  #29953685, `/stop`-only again in #29953686/#29953688) — on a
+ *  no-hop relay NO browser client can obtain a reservation or
+ *  DCUtR-signal, so the old unconditional 120s `webrtc`-label poll
+ *  burned its full budget then failed with a look-alike
+ *  client-bug message. This pure classifier reads the harvested
+ *  `[netClient] specific circuit listens deferred …: yes|no`
+ *  identify-evidence lines (both peers):
+ *  - either peer says `yes` → hop is proven → the strict
+ *    direct-webrtc assertion applies (pass requires the label);
+ *  - BOTH peers say `no` AND mesh held (`remote-count=1` both
+ *    ways, asserted before this verdict) → host-no-hop: the leg
+ *    is classified host-blocked INSTEAD of failing (the caller
+ *    logs it loudly + REQUIRES `TANK2TANK_REQUIRE_HOP=1` to force
+ *    the strict failure, so CI/QA can still demand hop).
+ *  - anything else (no evidence yet, mixed/missing lines) → keep
+ *    polling: evidence absence is never a pass.
+ *  Pure (log lines in, verdict out) + unit-pinned; the spec feeds
+ *  it the trace arrays it already harvests. */
+export type Gap1Verdict = 'upgraded' | 'host-no-hop' | 'keep-polling' | 'hop-yes-no-upgrade';
+export function gap1Verdict(lines: readonly string[], upgraded: boolean): Gap1Verdict {
+  if (upgraded) return 'upgraded';
+  const evidences = lines
+    .map((l) => /specific circuit listens deferred until relay identify: (yes|no)\b/.exec(l)?.[1])
+    .filter((v): v is string => v === 'yes' || v === 'no');
+  if (evidences.includes('yes')) return 'hop-yes-no-upgrade';
+  if (evidences.length >= 2 && evidences.every((v) => v === 'no')) return 'host-no-hop';
+  return 'keep-polling';
+}
+

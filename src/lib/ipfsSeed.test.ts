@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, dropHttpBlockBrokers, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, domExceptionAvailable, dropHttpBlockBrokers, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectHasOwnShim, installPromiseAnyShim, installPromiseWithResolversShim, kickBitswapPeers, lastSeededCids, objectHasOwnAvailable, pageCidFromLocation, promiseAnyAvailable, promiseWithResolversAvailable, seedCurrentPage, seedWithRetries, timeoutSignal, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -962,6 +962,59 @@ describe('timeoutSignal (Safari <16: no AbortSignal.timeout static)', () => {
       expect(promiseAnyAvailable()).toBe(true);
       expect(broadcastChannelAvailable()).toBe(true);
     } finally { P.any = origAny; (globalThis as { AggregateError?: unknown }).AggregateError = origAgg; g.BroadcastChannel = origBc; }
+  });
+
+  // #29953703: unguarded `new DOMException(..., 'AbortError')` ×3 in
+  // the built bundle (two already-aborted-signal helpers + one
+  // pushable abort path; 0 instanceof/extends sites) — absent before
+  // Safari 16, and the bundle's `.name === 'AbortError'` catches make
+  // a name-carrying Error subclass behaviour-identical.
+  it('installDomExceptionShim: AbortError/TimeoutError name+code+message; defaults; idempotent; no-op when native', () => {
+    const g = globalThis as { DOMException?: unknown };
+    const orig = g.DOMException;
+    expect(domExceptionAvailable()).toBe(true);
+    expect(installDomExceptionShim()).toBe(true);
+    expect(g.DOMException).toBe(orig);
+    g.DOMException = undefined;
+    try {
+      expect(domExceptionAvailable()).toBe(false);
+      expect(installDomExceptionShim()).toBe(true);
+      expect(domExceptionAvailable()).toBe(true);
+      const DE = (globalThis as unknown as { DOMException: new (m?: string, n?: string) => Error & { name: string; code: number } }).DOMException;
+      const a = new DE('This operation was aborted.', 'AbortError');
+      expect(a).toBeInstanceOf(Error);
+      expect(a.name).toBe('AbortError');
+      expect(a.message).toBe('This operation was aborted.');
+      expect(a.code).toBe(20);
+      const t = new DE('The operation timed out.', 'TimeoutError');
+      expect(t.name).toBe('TimeoutError');
+      expect(t.code).toBe(23);
+      // The bundle's catch idiom: name-string compare must rethrow the same error.
+      expect(a.name === 'AbortError' ? a : a).toBe(a);
+      // Defaults per native constructor: empty message, name 'Error', code 0.
+      const d0 = new DE();
+      expect(d0.message).toBe('');
+      expect(d0.name).toBe('Error');
+      expect(d0.code).toBe(0);
+      // Unknown name keeps code 0 but carries the name verbatim.
+      const u = new DE('x', 'CustomBoom');
+      expect(u.name).toBe('CustomBoom');
+      expect(u.code).toBe(0);
+      const installed = g.DOMException;
+      expect(installDomExceptionShim()).toBe(true);
+      expect(g.DOMException).toBe(installed);
+    } finally { g.DOMException = orig; }
+  });
+
+  it('installAbortSignalTimeoutShim also installs DOMException (one choke point, #29953703)', () => {
+    const g = globalThis as { DOMException?: unknown };
+    const orig = g.DOMException;
+    g.DOMException = undefined;
+    try {
+      expect(domExceptionAvailable()).toBe(false);
+      expect(installAbortSignalTimeoutShim()).toBe(true);
+      expect(domExceptionAvailable()).toBe(true);
+    } finally { g.DOMException = orig; }
   });
 
   it('installAbortSignalTimeoutShim also installs findLast/toSorted (one choke point, #29953698)', () => {

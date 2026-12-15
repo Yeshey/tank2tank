@@ -31,7 +31,28 @@ export interface IpfsSeedStats {
   bytesServed: number;
 }
 
-/** `AbortSignal.timeout` is absent on Safari <16 (15.4–15.x have
+/** `DOMException` is absent on Safari <16 (WebKit shipped the
+ *  constructor in Safari 16.0; Safari 15.x has AbortController/fetch
+ *  but evaluating `DOMException` throws ReferenceError). The built
+ *  bundle constructs it UNGUARDED ×3 (hyrulecastle dist audit this run:
+ *  two `signal.reason ?? new DOMException(..., 'AbortError')`
+ *  already-aborted-signal helpers and one pushable-stream
+ *  `e.error || new DOMException('AbortError','AbortError')` abort
+ *  path), and the codebase's own `.timeout` shim constructs it
+ *  inside a `typeof` guard — so on a pre-16 engine every aborted
+ *  dial/verify/fetch helper that falls into those sites throws
+ *  `DOMException is not defined` instead of rejecting with the
+ *  reason: the same silent class as every shim here. Audit notes:
+ *  `instanceof DOMException` ×0 and `extends DOMException` ×0 in the
+ *  bundle (safe to install at `start()` — unlike AggregateError,
+ *  which module load extends), and every name-sensitive site compares
+ *  `.name === 'AbortError'` by STRING (noble sign catch), so an Error
+ *  subclass carrying `name` + `code` 20/9 reads identically.
+ *  Same shape: feature-detect + install a two-arg-constructor Error
+ *  subclass at the one pre-createLibp2p choke point, no-op where
+ *  native (every default browser ≥2022).
+ *  The `AbortSignal.timeout` static below needs the same treatment
+ *  (absent on Safari <16, 15.4–15.x have
  *  `fetch` + `AbortController` but no static helper; shipped Safari 16 /
  *  Chrome 103 / Firefox 100). Calling it unguarded throws synchronously
  *  (`AbortSignal.timeout is not a function`) — in the Bitswap walk that
@@ -188,6 +209,37 @@ export function installPromiseAnyShim(): boolean {
  *  native channel to talk to anyway — peers in other tabs on the same
  *  ancient engine share via the libp2p node, not the lock); the lock's
  *  own timeouts still bound contention. */
+export function domExceptionAvailable(): boolean {
+  return typeof (globalThis as { DOMException?: unknown }).DOMException === 'function';
+}
+
+export function installDomExceptionShim(): boolean {
+  if (domExceptionAvailable()) return true;
+  try {
+    const codes: Record<string, number> = {
+      IndexSizeError: 1, DOMStringSizeError: 2, HierarchyRequestError: 3, WrongDocumentError: 4,
+      InvalidCharacterError: 5, NoDataAllowedError: 6, NoModificationAllowedError: 7,
+      NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11,
+      SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15,
+      ValidationError: 16, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19,
+      AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23,
+      InvalidNodeTypeError: 24, DataCloneError: 25,
+    };
+    const ShimDomException = class ShimDomExceptionImpl extends Error {
+      code: number;
+      constructor(message = '', name = 'Error') {
+        super(message);
+        this.name = name;
+        this.code = codes[name] ?? 0;
+      }
+    };
+    Object.defineProperty(globalThis, 'DOMException', { value: ShimDomException, configurable: true, writable: true });
+    return domExceptionAvailable();
+  } catch {
+    return false;
+  }
+}
+
 export function broadcastChannelAvailable(): boolean {
   return typeof (globalThis as { BroadcastChannel?: unknown }).BroadcastChannel === 'function';
 }
@@ -575,6 +627,11 @@ export function installAbortSignalTimeoutShim(): boolean {
   // Safari 14 / 15.4 — below the <16 surface floor.
   installPromiseAnyShim();
   installBroadcastChannelShim();
+  // #29953703: unguarded `new DOMException('AbortError'/'TimeoutError')`
+  // ×3 in the bundle (+ our own shim's guarded construction), absent
+  // before Safari 16 — installed before the `.timeout` leg below so
+  // that leg's TimeoutError reason resolves even on a pre-16 engine.
+  installDomExceptionShim();
   if (typeof AbortSignal === 'undefined') return false;
   if (abortSignalTimeoutAvailable()) return true;
   try {

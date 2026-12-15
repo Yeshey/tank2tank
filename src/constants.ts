@@ -132,9 +132,9 @@ export const MUZZLE_RIM_SEGMENTS = 16;
  *  ours read as a long thin stick at overview zoom. Radius 0.16->0.19,
  *  length 0.78->0.62 (BARREL_Z_OFFSET derives from both). Visual only —
  *  muzzle world pos moves with the mesh, shell spawn math is separate. */
-export const BARREL_RADIUS = 0.25; // #29953741 Lane 1 QA @a324115 BUG-QA-A324-1: r0.26/L0.80 stub's tip sat ~hull-front BEHIND the forward hull face — 'barrel invisible in spawn pose'. Length restored below (r0.25 kept chunky, dia 0.43x the smaller dome). Visual only, muzzle-world math untouched. Was 0.26 (#29953738).
-export const BARREL_LENGTH = 1.05; // #29953741: 0.80->1.05 (L/r 4.2) — tip now ~0.77x dome diam past the dome face and clears the hull nose, matching ref screen-left cannon run; the #29953738 stub buried the tip behind the hull. BARREL_Z_OFFSET derives; collider/shell-spawn untouched.
-export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the turret box (rear at turret-face -TURRET_RADIUS+embed; with L=0.82 the rear stays inside the 1.1-deep slab)
+export const BARREL_RADIUS = 0.29; // #29953744 Lane 1 QA @b1c3194 BUG-QA-B1C-1 residual: r0.25/L1.05 still read 'barrel invisible in spawn pose' in the fps-probe crop — the same-blue tube (r0.25) crossing the same-blue hull flank has no silhouette edge, so only its run past the hull nose showed, as a thin stick. Radius 0.25->0.29 (dia 0.50x dome diam, ref cannon is a SHORT THICK tube) so the shaft reads against hull AND floor alike. Was 0.25 (#29953741).
+export const BARREL_LENGTH = 1.18; // #29953744: 1.05->1.18 with embed 0.24 below (L/r 4.07, exposed run past dome face 0.87u = 0.76x dome diam — preserves the #29953741 0.77x run/clearance while thickening; BARREL_Z_OFFSET+tip derive). Visual only, muzzle-world math untouched.
+export const BARREL_EMBED_DEPTH = 0.24; // #29953744: 0.1->0.24 — with L1.18 the rear stays embedded in the 1.0-deep turret slab (rear at face-embed+... rear z = -(TURRET_RADIUS-embed) = -0.26, inside slab half-depth 0.50) while the exposed run holds at 0.94u; embed 0.1 would push the tip 0.14u further (run 0.83x dome, stick read returns).
 /** Barrel mantlet collar (#29953699 Lane 1, TOP MISSION A.1 measured):
  *  the ref tank's cannon exits a blue raised collar on the cupola face;
  *  ours pinched straight out of the dome (read as a stub stuck on).
@@ -142,7 +142,8 @@ export const BARREL_EMBED_DEPTH = 0.1; // barrel rear sinks this far into the tu
  *  barrel — radius > barrel so it reads as a collar ring, length spans
  *  the dome-face exit. Visual only; no shadow cast (sub-mm root detail,
  *  same policy as wheels). */
-export const MANTLET_RADIUS = 0.34; // #29953738 scaled with the stub barrel (1.31x r0.26); was 0.31 (#29953737, 1.35x r0.23) // #29953702: scaled with stub barrel (1.37x r0.19); was 0.19 for the r0.13 tube, would be swallowed by it
+export const MANTLET_RADIUS = 0.38; // #29953744 scaled with r0.29 barrel (1.31x, the historical collar step); was 0.34 for r0.25 (1.36x)
+// (was 0.34 #29953738 for r0.26; 0.31 #29953737 for r0.23) // #29953702: scaled with stub barrel (1.37x r0.19); was 0.19 for the r0.13 tube, would be swallowed by it
 // Barrel-axis/dome-sphere intersection (#29953700): collar centre sits
 // ON the dome face where the barrel axis (y=BARREL_Y_OFFSET, x=0,
 // inner-squash frame) exits the squashed dome ellipsoid
@@ -164,7 +165,7 @@ export const BARREL_Z_OFFSET = -(TURRET_RADIUS + BARREL_LENGTH / 2 - BARREL_EMBE
  *  silhouette and read as rollers. 0.24->0.19 (≈40% of the 0.52u pod
  *  height — rim stays inside the pod face). WHEEL_Y_OFFSET /
  *  WHEEL_HUB_RADIUS / WHEEL_SPIN_PER_SPEED all derive from this. */
-export const WHEEL_RADIUS = 0.16; // #29953741 Lane 1 QA @a324115: middles 0.20->0.16 at FIXED corner factor below (corner r0.32 unchanged, loop geometry bit-identical) — 'corner wheels not visibly taller' (1.6x at spawn zoom read equal). Factor 2.0 now. Was 0.20 (#29953728).
+export const WHEEL_RADIUS = 0.20; // #29953744 Lane 1 QA @b1c3194 BUG-QA-B1C-1: the #29953741 middle shrink (0.20->0.16 dia 0.32u = ~13px @720p) made the three middles read as small DOTS in the fps crop ('white side panel with small equal dots') — below the ref-visible size. Restored to r0.20 (dia 0.40 vs loop height 1.08 = 37%, the ref road-wheel fraction); corner FACTOR drops to 1.6 below so corner r0.32 + loop geometry are bit-identical. Was 0.16 (#29953741).
 // #29953689 Lane 1 (QA @e7a5561 P3 residual + side-by-side vs arena-view.jpg):
 // the discs merged into the charcoal pod even after the pitch split —
 // thickness 0.17 centred on TREAD_CENTER_INSET put the outer face FLUSH
@@ -199,7 +200,7 @@ export const WHEEL_THICKNESS = 0.64; // #29953741: 0.56->0.64 — disc face 0.04
 // BODY_WIDTH pads in Tank.tsx), muzzle math and wire are untouched;
 // per-wheel spin divides track speed by each wheel's own radius.
 export const WHEEL_ZS = [-2 * WHEEL_PITCH, -WHEEL_PITCH, 0, WHEEL_PITCH, 2 * WHEEL_PITCH];
-export const WHEEL_CORNER_RADIUS_FACTOR = 2.0; // #29953741: 1.6->2.0 via smaller middles (corner r0.32 + loop dims derive unchanged); human directive band was 1.4-1.7x at r0.20 middles — the STEP, not the absolute, is what read equal. Visual only.
+export const WHEEL_CORNER_RADIUS_FACTOR = 1.6; // #29953744: 2.0->1.6 back inside the human 1.4-1.7x band, via middles restored to r0.20 (corner r0.32 + loop dims derive bit-identical). The #29953741 2.0 step was bought by shrinking middles below visibility — QA @b1c3194 still read 'corner wheels not visibly taller' because the middles no longer resolved as wheels at all. Visual only.
 export const WHEEL_CORNER_RADIUS = WHEEL_RADIUS * WHEEL_CORNER_RADIUS_FACTOR;
 // 0.22u (was 0.11): at overview zoom the loop must read as a continuous
 // charcoal BAND first (human directive 2026-12-15) — 0.11u rendered as
@@ -247,7 +248,7 @@ export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION;
 // glance — five dotted pale discs vs one dark pod slab. Basic material
 // (unlit dark) so the dot reads at any sun angle; pooled like the bore.
 export const WHEEL_BOLT_COLOR = '#2b2f36'; // = TREAD_COLOR family (dark dot on pale disc)
-export const WHEEL_BOLT_RADIUS = 0.045; // #29953741: 0.055->0.045 — middles shrank to r0.16 (hub 0.061 + bolt offset 0.109): bolt must stay outside hub+rim containment (0.061+0.045=0.106<0.109 ✓, 0.109+0.045=0.154<0.16 ✓) and still resolves ~3.4px @720p.
+export const WHEEL_BOLT_RADIUS = 0.05; // #29953744: 0.045->0.05 scaled back up with middles r0.20 (hub 0.076 + bolt 0.05 = 0.126 < offset 0.136 ✓, offset+bolt 0.186 < rim 0.20 ✓; corner bolt containment looser still). Was 0.045 (#29953741, sized for r0.16 middles).
 export const WHEEL_BOLT_THICKNESS = 0.02;
 export const WHEEL_BOLT_SEGMENTS = 10;
 /** Radial offset of the bolt dot from the wheel centre (world units):
@@ -645,6 +646,31 @@ export function spawnClearHeading(
   }
   return { yaw: bestYaw, blockedDistance: bestDist };
 }
+
+/** Initial hull yaw for a FRESH local spawn (#29953744 Lane 1, QA
+ *  @b1c3194 BUG-QA-B1C-1 'barrel invisible in spawn pose'). The Rapier
+ *  body mounts at identity rotation (hullYaw 0, forward world -Z) and
+ *  only the dead->alive un-park leg re-heads it via spawnClearHeading;
+ *  a fresh mount never runs that leg, so the FIRST frame a player (and
+ *  every spawn screenshot) sees is hull-forward -Z = straight
+ *  up-screen at the shipped 45deg camera — the cannon lies along the
+ *  hull's projected long axis and merges into the hull silhouette,
+ *  while the reference tank sits broadside with its cannon pointing
+ *  screen-LEFT, fully silhouetted against the floor. Mount the local
+ *  hull at hullYaw -PI/4 instead: forward (sin,cos) = (-0.707,+0.707)
+ *  in xz, which at the 45deg camera offset (19,16,19)-family is the
+ *  screen-left ground direction (cameraPanBasis right is
+ *  (0.707,0,-0.707)). No turret seed is needed: turret-local 0 is
+ *  hull-forward by nesting, so hull+cannon both read broadside/
+ *  screen-left in frame 1, before any mouse move (the mouse slew
+ *  then owns the turret exactly as before). Safety: clearance from
+ *  spawn along -PI/4 is pinned by unit test against the real
+ *  generator walls (hull nose + margin) — the first W press drives
+ *  screen down-left into open floor, never nose-first into the -Z
+ *  wall run #29953671 documents. Dummies keep authored yaw 0 (Tank
+ *  passes this rotation only for the local player); respawns
+ *  unchanged (spawnClearHeading's east avenue still wins there). */
+export const INITIAL_SPAWN_HULL_YAW = -Math.PI / 4;
 
 /** Rapier quaternion for a hullYaw (forward = (sin yaw, cos yaw)):
  *  THREE rotation.y θ = yaw + π (rotY(θ)·(0,0,−1) = (−sinθ, −cosθ)).

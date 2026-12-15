@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
 import { useTurretAiming } from '../../hooks/useTurretAiming';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, type SpringState } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, INITIAL_SPAWN_HULL_YAW, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, type SpringState } from '../../constants';
 
 export interface TankRef {
   rigidBody: RapierRigidBody | null;
@@ -85,6 +85,13 @@ export const Tank = forwardRef<TankRef, TankProps>(
       // once with the ref, never re-minted per frame.
       acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, trk: { left: 0, right: 0 },
     });
+    // Stable mount rotation (THREE rotation.y = hullYaw + PI per the
+    // hullYawQuaternion derivation in constants.ts) — allocated once,
+    // never per render; dummies pass undefined (authored yaw 0).
+    const initialRotation = useMemo(
+      () => (dummy ? undefined : [0, INITIAL_SPAWN_HULL_YAW + Math.PI, 0] as [number, number, number]),
+      [dummy],
+    );
     const controlsEnabled = !dummy && !dead && !holdControls;
     const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled);
     // Aim inversion must use the JUICE-FREE wrapper (the juice group sits
@@ -333,6 +340,12 @@ export const Tank = forwardRef<TankRef, TankProps>(
         ref={rigidBodyRef}
         colliders={false}
         position={position}
+        // Fresh-mount heading (#29953744, QA BUG-QA-B1C-1): local player
+        // only — dummies keep authored yaw 0 + their sweep. Turret-local
+        // 0 is hull-forward by nesting, so this alone puts hull+cannon
+        // broadside/screen-left in frame 1 (no turret seed, no per-frame
+        // cost); the mouse slew owns the turret from the first move.
+        rotation={initialRotation}
         mass={TANK_BODY_MASS}
         linearDamping={TANK_LINEAR_DAMPING}
         angularDamping={TANK_ANGULAR_DAMPING}

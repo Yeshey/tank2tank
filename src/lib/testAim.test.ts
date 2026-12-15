@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AIM_ALIGN_THRESHOLD_RAD, AIM_SUSTAINED_SAMPLES, SustainedAligner, isSustainedAligned } from './testAim';
+import { AIM_ALIGN_THRESHOLD_RAD, AIM_SUSTAINED_SAMPLES, SustainedAligner, TurretStallDetector, isSustainedAligned } from './testAim';
 
 describe('SustainedAligner (p2p remote-hit aim gate, QA BUG-QA243-2)', () => {
   it('defaults match the shipped constants', () => {
@@ -88,6 +88,65 @@ describe('SustainedAligner (p2p remote-hit aim gate, QA BUG-QA243-2)', () => {
     expect(() => new SustainedAligner(Infinity)).toThrow(RangeError);
     expect(() => new SustainedAligner(0.06, 0)).toThrow(RangeError);
     expect(() => new SustainedAligner(0.06, 2.5)).toThrow(RangeError);
+  });
+
+  it('TurretStallDetector flags a bit-frozen misaligned turret (QA BUG-QA70-1 signature)', () => {
+    // QA @70ff76c: turretYaw === -1.845631015725959 bit-frozen across
+    // 10 attempts at alignErr 0.071 — converged on a stale aim pixel.
+    const d = new TurretStallDetector();
+    expect(d.push(-1.845631015725959, 0.071)).toBe(false);
+    expect(d.count).toBe(1);
+    expect(d.push(-1.845631015725959, 0.071)).toBe(false);
+    expect(d.push(-1.845631015725959, 0.071)).toBe(true);
+    expect(d.yaw).toBe(-1.845631015725959);
+    // A moved sample restarts the run.
+    expect(d.push(-1.8, 0.07)).toBe(false);
+    expect(d.count).toBe(1);
+  });
+
+  it('TurretStallDetector never flags slewing, aligned, or missing samples', () => {
+    const d = new TurretStallDetector();
+    // Slewing: err above threshold but the yaw keeps moving.
+    for (const yaw of [0, 0.05, 0.1, 0.15, 0.2]) expect(d.push(yaw, 0.2)).toBe(false);
+    expect(d.count).toBe(1); // only the last yaw started a run
+    // Aligned (err <= threshold): frozen is converged, not stalled.
+    const e = new TurretStallDetector();
+    for (let i = 0; i < 5; i++) expect(e.push(1.23, 0.01)).toBe(false);
+    expect(e.count).toBe(0);
+    expect(e.yaw).toBeNull();
+    // Missing/non-finite evidence resets — never reads as a stall.
+    const f = new TurretStallDetector();
+    f.push(2.0, 0.5); f.push(2.0, 0.5);
+    expect(f.push(null, 0.5)).toBe(false);
+    expect(f.count).toBe(0);
+    f.push(2.0, 0.5);
+    expect(f.push(2.0, NaN)).toBe(false);
+    expect(f.count).toBe(0);
+    f.push(2.0, 0.5);
+    expect(f.push(undefined, 0.5)).toBe(false);
+    expect(f.count).toBe(0);
+  });
+
+  it('TurretStallDetector epsilon band and reset()', () => {
+    const d = new TurretStallDetector(1e-3, 2);
+    expect(d.push(1.0, 0.5)).toBe(false);
+    expect(d.push(1.0005, 0.5)).toBe(true); // inside the band: still frozen
+    d.reset();
+    expect(d.count).toBe(0);
+    expect(d.yaw).toBeNull();
+    // Outside the band restarts instead of accruing.
+    d.push(1.0, 0.5);
+    expect(d.push(1.01, 0.5)).toBe(false);
+    expect(d.yaw).toBe(1.01);
+    expect(d.count).toBe(1);
+  });
+
+  it('TurretStallDetector rejects invalid constructor args', () => {
+    expect(() => new TurretStallDetector(-1)).toThrow(RangeError);
+    expect(() => new TurretStallDetector(NaN)).toThrow(RangeError);
+    expect(() => new TurretStallDetector(1e-6, 0)).toThrow(RangeError);
+    expect(() => new TurretStallDetector(1e-6, 1.5)).toThrow(RangeError);
+    expect(() => new TurretStallDetector(1e-6, 3, 0)).toThrow(RangeError);
   });
 
   it('isSustainedAligned batch form agrees with the class', () => {

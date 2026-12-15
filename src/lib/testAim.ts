@@ -64,6 +64,84 @@ export class SustainedAligner {
   }
 }
 
+/** Max |ΔturretYaw| between samples that still counts as frozen. */
+interface StallRun {
+  yaw: number;
+  count: number;
+}
+
+/**
+ * Frozen-turret detector for the p2p remote-hit loop (QA BUG-QA70-1,
+ * #29953741 lane 0 — QA asked for `identical turretYaw ×3 → fail fast
+ * with diag`). A converged turret is bit-frozen, and so is a turret
+ * pointed at a STALE mouse ray (the 0.07 rad class: the test projected
+ * B at y=0.5 while the game aims at ray ∩ plane y=−0.05, so the
+ * turret converged cleanly 0.07 rad off the geometric bearing and no
+ * amount of re-aiming to the same wrong pixel ever closed the gap).
+ * Pure state machine, callers sample at ~100ms cadence:
+ * `push(yaw, err)` returns true once `needed` consecutive samples show
+ * |Δyaw| <= epsilonRad AND err still above the align threshold — a
+ * converged-but-mispointed turret, distinguishable in one trace from
+ * a slewing one. A null/non-finite yaw resets (missing evidence must
+ * never read as a stall); err <= threshold resets (aligned is not
+ * stalled). Resets on the first moved sample.
+ */
+export class TurretStallDetector {
+  private run: StallRun | null = null;
+
+  constructor(
+    readonly epsilonRad: number = 1e-6,
+    readonly needed: number = 3,
+    readonly thresholdRad: number = AIM_ALIGN_THRESHOLD_RAD,
+  ) {
+    if (!Number.isFinite(epsilonRad) || epsilonRad < 0) {
+      throw new RangeError(`epsilonRad must be finite and >= 0 (got ${epsilonRad})`);
+    }
+    if (!Number.isInteger(needed) || needed < 1) {
+      throw new RangeError(`needed must be an integer >= 1 (got ${needed})`);
+    }
+    if (!Number.isFinite(thresholdRad) || thresholdRad <= 0) {
+      throw new RangeError(`thresholdRad must be finite and > 0 (got ${thresholdRad})`);
+    }
+  }
+
+  /** Consecutive frozen-and-misaligned samples this run (0 after a reset). */
+  get count(): number {
+    return this.run?.count ?? 0;
+  }
+
+  /** Yaw the run is frozen at (null until the first finite sample). */
+  get yaw(): number | null {
+    return this.run?.yaw ?? null;
+  }
+
+  /**
+   * Feed one (turretYaw, |desired − turretYaw|) sample. Returns true
+   * once `needed` consecutive samples were frozen (dyaw <= epsilon)
+   * while err stayed above threshold.
+   */
+  push(turretYaw: number | null | undefined, err: number | null | undefined): boolean {
+    if (typeof turretYaw !== 'number' || !Number.isFinite(turretYaw)) {
+      this.run = null;
+      return false;
+    }
+    if (typeof err !== 'number' || !Number.isFinite(err) || err <= this.thresholdRad) {
+      this.run = null;
+      return false;
+    }
+    if (this.run && Math.abs(turretYaw - this.run.yaw) <= this.epsilonRad) {
+      this.run.count++;
+    } else {
+      this.run = { yaw: turretYaw, count: 1 };
+    }
+    return this.run.count >= this.needed;
+  }
+
+  reset(): void {
+    this.run = null;
+  }
+}
+
 /** Batch form of {@link SustainedAligner}: is the tail sustained-aligned? */
 export function isSustainedAligned(
   errors: readonly (number | null | undefined)[],

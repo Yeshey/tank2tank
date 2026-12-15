@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
 import { hasDirectWebrtcTransport, realE2eErrors } from '../src/lib/bitswapProbe';
-import { SustainedAligner } from '../src/lib/testAim';
+import { SustainedAligner, TurretStallDetector } from '../src/lib/testAim';
 
 // Two-headless-browser P2P test: both pages load the game, join the same
 // libp2p network through a local circuit-relay (scripts/test-relay.mjs,
@@ -429,7 +429,18 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       // project a stored point (see window.__p2pVictimPos set by caller).
       const ww = window as unknown as { __p2pVictimPos?: { x: number; z: number } };
       const pos = ww.__p2pVictimPos;
-      return pos ? (w.__tank2tankProject?.(pos.x, 0.5, pos.z) ?? null) : null;
+      // QA BUG-QA70-1 (#29953741, Lane 0): project at the GAME's aim
+      // plane y=-0.05 (constants RAYCAST_PLANE_Y — useTurretAiming
+      // raycasts the mouse onto that plane), NOT y=0.5. The old 0.5
+      // put the mouse pixel on the ray through B's hull centre; the
+      // ray CONTINUES past B to y=-0.05, landing ~0.9u beyond B along
+      // the view azimuth, so the turret converged bit-frozen ~0.07 rad
+      // short of the geometric bearing (QA's frozen alignErr
+      // 0.071-0.078 signature @70ff76c: the GAME was right, the test's
+      // expected bearing was stale). y=-0.05 here makes the mouse ray
+      // land exactly on B's ground point, the point the geometric
+      // desired = atan2(dx,dz) measures.
+      return pos ? (w.__tank2tankProject?.(pos.x, -0.05, pos.z) ?? null) : null;
     });
     // Install the same shell observer Early on A (the earlier fire
     // phase already proved A's own click->shell locally, but the
@@ -474,24 +485,33 @@ test('two browsers discover each other over libp2p and exchange state', async ({
     // sample re-projects B's fresh pose and moves the mouse there,
     // so camera settling/hull drift during the slew cannot strand
     // the aim at a stale projection. Receipt asserts unchanged.
-    type AimResult = { aligned: boolean; err: number };
+    type AimResult = { aligned: boolean; err: number; stalledYaw: number | null };
+    // QA BUG-QA70-1 stall detector (#29953741): a bit-frozen yaw at
+    // err > threshold for 3 samples = the turret converged on a stale
+    // mouse pixel (fail fast with the frozen yaw in the trace instead
+    // of burning the whole 60s hit window on 10 identical SKIPs).
     const waitAligned = async (
       desiredOf: () => number,
       timeoutMs: number,
       refresh?: () => Promise<void>,
     ): Promise<AimResult> => {
       const aligner = new SustainedAligner();
+      const stall = new TurretStallDetector();
       const until = Date.now() + timeoutMs;
       let samples = 0;
       while (Date.now() < until) {
         const y = await turretYawA().catch(() => null);
         const err = y !== null && Number.isFinite(y) ? Math.abs(wrap(y - desiredOf())) : NaN;
-        if (aligner.push(err)) return { aligned: true, err: aligner.lastErr };
+        if (aligner.push(err)) return { aligned: true, err: aligner.lastErr, stalledYaw: null };
+        // BUG-QA70-1: frozen-and-misaligned = converged on a stale
+        // pixel. Stop waiting on THIS aim (the caller re-aims from
+        // fresh poses); the stalledYaw rides into the SKIP trace.
+        if (stall.push(y, err)) return { aligned: false, err: aligner.lastErr, stalledYaw: stall.yaw };
         samples++;
         if (refresh && samples % 5 === 0) await refresh().catch(() => undefined);
         await pageA.waitForTimeout(100);
       }
-      return { aligned: false, err: aligner.lastErr };
+      return { aligned: false, err: aligner.lastErr, stalledYaw: null };
     };
     let victimHp = await hpB();
     expect(Number.isFinite(victimHp), 'B hp-value unreadable before firing').toBe(true);
@@ -549,7 +569,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       aimAttempts++;
       const firstAim = await waitAligned(() => desired, 6_000, refreshAim);
       if (!firstAim.aligned) {
-        console.log(`[p2p remote-hit] SKIP unaligned attempt=${aimAttempts} alignErr=${firstAim.err.toFixed(3)} desired=${desired.toFixed(2)} pa=${pa.x.toFixed(1)},${pa.z.toFixed(1)} hullYaw=${pa.hullYaw.toFixed(2)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
+        console.log(`[p2p remote-hit] SKIP unaligned attempt=${aimAttempts} alignErr=${firstAim.err.toFixed(3)} desired=${desired.toFixed(2)} pa=${pa.x.toFixed(1)},${pa.z.toFixed(1)} hullYaw=${pa.hullYaw.toFixed(2)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)} stalledYaw=${firstAim.stalledYaw}`);
         continue;
       }
       // Re-aim at the fresh projection in case the slew poll's mouse
@@ -559,7 +579,7 @@ test('two browsers discover each other over libp2p and exchange state', async ({
       await refreshAim();
       const ensureAim = await waitAligned(() => desired, 2_000, refreshAim);
       if (!ensureAim.aligned) {
-        console.log(`[p2p remote-hit] SKIP post-reaim-unaligned attempt=${aimAttempts} alignErr=${ensureAim.err.toFixed(3)} desired=${desired.toFixed(2)} pa=${pa.x.toFixed(1)},${pa.z.toFixed(1)} hullYaw=${pa.hullYaw.toFixed(2)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)}`);
+        console.log(`[p2p remote-hit] SKIP post-reaim-unaligned attempt=${aimAttempts} alignErr=${ensureAim.err.toFixed(3)} desired=${desired.toFixed(2)} pa=${pa.x.toFixed(1)},${pa.z.toFixed(1)} hullYaw=${pa.hullYaw.toFixed(2)} pb=${pb.x.toFixed(1)},${pb.z.toFixed(1)} stalledYaw=${ensureAim.stalledYaw}`);
         continue;
       }
       const alignErr = ensureAim.err;

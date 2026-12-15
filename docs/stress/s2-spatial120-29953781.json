@@ -1,0 +1,12 @@
+{
+  "recordedFrom": "stdout of remote hyrulecastle run; slot artifact rsync-pruned before scp (w10 report survives in-tree)",
+  "runId": "s2-spatial120-29953781",
+  "targetPeers": 120,
+  "joinsCompleted": 120,
+  "failures": {"dialTimeout": 0, "dialRefused": 0, "reservationDenied": 0, "noResources": 0, "noiseHandshake": 0, "yamuxReset": 0, "other": 0},
+  "valid": false,
+  "invalidReasons": ["all workers CPU 95-103% > 85%", "all workers event-loop lag p95 266-2546ms > 100ms"],
+  "generator": {"cpuPercent": 101, "eventLoopLagP95Ms": 2545.9, "workers": 6},
+  "relayPeak": {"connections": 120, "inbound": 120, "openFds": 128, "fdPercent": 0.2, "cpuPercent": 56.5, "rssMiB": 41.1, "reservations": 120, "denials": 0},
+  "s2": {"measuredDownstreamKBs": 0.4, "isolatedPeers": 6, "measuredContactPeers": 114, "gate": "FAIL at 120 peers (0.4KB/s/client, isolated=6, joins=120/120)", "diag": {"discEmitsMean": 105, "dialAttemptsMean": 18.8, "dialledMean": 9.6, "dialOkMean": 5.5, "dialFailMean": 12.2, "beaconsLearnedMean": 118, "openConnsMean": 5.4, "subsGameMean": 3.1, "subsShardMean": 8.2}}
+}

@@ -19,8 +19,8 @@
 // 4GB; refuses any non-staging address (allowlist assert).
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { freemem, readFileSync as readOsFileSync } from 'node:os';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { freemem } from 'node:os';
+import { existsSync, mkdirSync, readFileSync as readOsFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { assertStagingOnly } from './allowlist';
 import {
@@ -75,8 +75,10 @@ export const peersPerWorker = (target: number, workers: number): number =>
 /**
  * Lane-0 #29953778 (S2 gate attempt #3, iteration #29953778): the serial-
  * start window the pubsub/spatial generator needs before its mesh can be
- * judged. Workers start peers SERIALLY (600ms settle each, noise-EOF fix
- * #29953770) — at 30 peers/worker the LAST peer joins at ~18s, so a flat
+ * judged. Workers start peers SERIALLY (peer-up awaited per start,
+ * noise-EOF fix #29953770; the fixed 600ms settle was replaced by the
+ * acquisition signal in #29953781) — at 30 peers/worker the LAST peer
+ * joins at ~18s+, so a flat
  * 15s hold (the #29953777 shape) expired BEFORE late peers even existed:
  * early peers stopped publishing before late peers joined, and late peers
  * held only long enough for ~1 discovery tick. The measured 268/300
@@ -85,14 +87,19 @@ export const peersPerWorker = (target: number, workers: number): number =>
  * gate you cannot judge is a gate you have not passed.
  *
  * Fix: the hold must OUTLIVE the serial-start window + mesh-convergence
- * slack. `requiredHoldMs(perWorker)` = perWorker*600ms (serial settles) +
+ * slack. `requiredHoldMs(perWorker)` = perWorker*700ms (awaited serial
+ * peer-ups; budget covers dial+reserve+identify under contention) +
  * 30s (discovery+gossipsub convergence at the product 2s rebroadcast).
  * At the preflight cap (100/worker) that is 90s — comfortably inside the
  * 8-min hard ceiling for a 1000-peer ramp, and the pubsub-60 regression
  * shape (3 workers, 20/worker) gets 42s instead of the old flat 15s.
  * Pure + exported for unit pins (run-guard.test.ts).
  */
-export const SERIAL_START_SETTLE_MS = 600;
+// Lane-0 #29953781: peer-up-driven serial starts (no fixed settle).
+// 700ms/start budgets dial+reserve+identify under contention; start
+// retries (<=3, 500/1000ms backoff) ride inside the per-attempt dial
+// timeouts, and the 30s convergence slack absorbs late cohort joins.
+export const SERIAL_START_SETTLE_MS = 700;
 export const MESH_CONVERGENCE_SLACK_MS = 30_000;
 export function requiredHoldMs(peersPerWorkerCount: number): number {
   const n = Number.isFinite(peersPerWorkerCount) && peersPerWorkerCount > 0 ? peersPerWorkerCount : 1;

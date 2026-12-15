@@ -169,7 +169,7 @@ function failureMessage(e: unknown): string {
   return `${typeof ev?.name === 'string' ? ev.name : typeof e}${typeof ev?.code === 'string' ? `(${ev.code})` : ''} keys=[${keys}]`.slice(0, 300);
 }
 
-async function runPeer(index: number, rand: () => number) {
+async function runPeer(index: number, rand: () => number, opts?: { reportFailures?: boolean; onStarted?: (ok: boolean) => void }): Promise<boolean> {
   const start = Date.now();
   const profile = cfg.profile ?? 'pubsub';
   const circuitListen = `${cfg.relayAddr}/p2p-circuit`;
@@ -624,19 +624,28 @@ async function runPeer(index: number, rand: () => number) {
       new Promise((r) => setTimeout(r, 5000)),
     ]);
   } catch (e) {
-    send({ type: 'failure', worker: process.pid, peer: index, kind: classifyFailure(e), message: failureMessage(e) });
+    // Lane-0 #29953781 (S2 attempt #6, joins leg): failures are reported
+    // ONLY on the final start attempt (opts.reportFailures); intermediate
+    // attempts are retried by the serial-start loop with backoff. The
+    // pre-#29953781 retry wrapper could never fire here — this catch
+    // swallowed the error and returned normally (s2-spatial120-29953780:
+    // 10 dialTimeout/EncryptionFailed losses at joins 110/120, isolated 0).
+    if (opts?.reportFailures !== false) send({ type: 'failure', worker: process.pid, peer: index, kind: classifyFailure(e), message: failureMessage(e) });
     await node.stop().catch(() => undefined);
-    return;
+    if (opts?.reportFailures !== false) opts?.onStarted?.(false);
+    return false;
   }
   if (!reserved) {
     // No circuit listen landed inside the race: the reservation did not
     // take (relay denied / timed out). Counted honestly as a reservation
     // denial, never as a join — joinsCompleted is the S1 gate number.
-    send({ type: 'failure', worker: process.pid, peer: index, kind: 'reservationDenied', message: 'circuit listen did not land within 5s (reservation not taken)' });
+    if (opts?.reportFailures !== false) send({ type: 'failure', worker: process.pid, peer: index, kind: 'reservationDenied', message: 'circuit listen did not land within 5s (reservation not taken)' });
     await node.stop().catch(() => undefined);
-    return;
+    if (opts?.reportFailures !== false) opts?.onStarted?.(false);
+    return false;
   }
   send({ type: 'peer-up', peer: index, peerId: node.peerId.toString(), firstPeerMs, joinMs: Date.now() - start, pos });
+  opts?.onStarted?.(true);
   let iv: ReturnType<typeof setInterval> | undefined;
   let beaconIv: ReturnType<typeof setInterval> | undefined;
   if (pubsub && cfg.publishHz > 0) {
@@ -681,6 +690,7 @@ async function runPeer(index: number, rand: () => number) {
   // received over the hold. Parent aggregates per-client KB/s + isolates.
   send({ type: 'peer-stats', peer: index, heardPeers, bytesReceived, holdMs: cfg.holdMs, expectedNeighbours, discEmits, dialAttemptsTotal: [...dialAttempts.values()].reduce((a, b) => a + b, 0), dialledCount: dialledIds.size, dialOk, dialFail, beaconsLearned: beaconState.table.size, openConns: peerConnectionCount(), subsGame: pubsub ? pubsub.getSubscribers(GAME_TOPIC).length : 0, subsMine: pubsub ? myTopics.reduce((a, t) => a + pubsub.getSubscribers(t).length, 0) : 0, unhandledRejections });
   await node.stop().catch(() => undefined);
+  return true;
 }
 
 async function main() {
@@ -707,31 +717,39 @@ async function main() {
     // Serial START only (each createLibp2p+dial completes before the
     // next starts — the noise-EOF fix); holds overlap via detached
     // runners so the mesh forms while later peers still dial.
+    //
+    // Lane-0 #29953781 (S2 attempt #6, joins leg): the start loop now
+    // AWAITS the acquisition signal instead of a fixed 600ms settle.
+    // The old shape overlapped sibling starts anyway (the async runPeer
+    // dial could still be in flight when the next started), and its
+    // retry-once wrapper was DEAD CODE: runPeer swallowed dial failures
+    // internally and returned normally, so `catch` never fired —
+    // s2-spatial120-29953780 lost 10/120 joins (dialTimeout /
+    // EncryptionFailedError) with isolated=0. runPeer now returns a
+    // boolean + fires onStarted(ok) at peer-up/failure, reports
+    // failures ONLY on the final attempt, and retries the START leg
+    // (≤3 attempts, 500/1000ms backoff). Serial-await keeps the
+    // DIFFERENCE the 600ms settle was approximating: one acquisition
+    // handshake in flight per worker process at a time.
     for (const i of queue) {
+      let started!: (ok: boolean) => void;
+      const startedP = new Promise<boolean>((r) => { started = r; });
       runners.push((async () => {
-        // #29953773 retry-once: p2p12-009 lost 3/12 peers at START to
-        // the known same-process noise-EOF race (identify handshakes
-        // against siblings still starting). One bounded retry with a
-        // 500ms backoff absorbs the transient without masking a
-        // deterministic failure (a second throw still reports). Only
-        // the START leg can throw here — runPeer stops its own node on
-        // dial failure and returns; reserve-denied peers return
-        // without throwing, so this never double-joins a live peer.
-        try { await runPeer(i, rand); } catch {
-          await new Promise((r) => setTimeout(r, 500));
-          try { await runPeer(i, rand); } catch (e2) {
-            send({ type: 'failure', worker: process.pid, peer: i, kind: classifyFailure(e2), message: failureMessage(e2) });
+        let ok = false;
+        for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+          if (attempt > 0) await new Promise((r) => setTimeout(r, 500 * 2 ** (attempt - 1)));
+          const last = attempt === 2;
+          try {
+            ok = await runPeer(i, rand, { reportFailures: last ? true : false, onStarted: started });
+          } catch {
+            ok = false;
+            if (last) send({ type: 'failure', worker: process.pid, peer: i, kind: 'other', message: 'runPeer threw on final start attempt' });
           }
+          if (ok) break;
+          if (last) started(false);
         }
       })());
-      // wait until THIS runner reports peer-up/failure before starting
-      // the next: poll the runners' settled state via a sentinel race
-      // on the peer's own start (createLibp2p network stack) — simplest
-      // robust shape: await the runner's dial leg by racing a short
-      // settle window. runPeer is monolithic; instead we await a
-      // fixed 600ms start settle (dial+reserve completes in <300ms
-      // locally; the S1 ramp proved 250ms stagger clean at 2000).
-      await new Promise((r) => setTimeout(r, 600));
+      await startedP;
     }
     await Promise.allSettled(runners);
   } else {

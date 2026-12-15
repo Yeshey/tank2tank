@@ -219,7 +219,7 @@ export const WHEEL_HUB_THICKNESS = WHEEL_THICKNESS + WHEEL_HUB_PROTRUSION;
 // glance — five dotted pale discs vs one dark pod slab. Basic material
 // (unlit dark) so the dot reads at any sun angle; pooled like the bore.
 export const WHEEL_BOLT_COLOR = '#2b2f36'; // = TREAD_COLOR family (dark dot on pale disc)
-export const WHEEL_BOLT_RADIUS = 0.035;
+export const WHEEL_BOLT_RADIUS = 0.055; // #29953710 census: 0.035 = 2.6px at 720p spawn zoom (sub-legible); QA Nit-3 'wheels merge at overview'. 0.055 = 4.1px, still < disc r 0.23. Hub 0.087 + bolt 0.055 = 0.142 < bolt offset 0.156 ✓ rim 0.211 < 0.23 ✓ (pins below).
 export const WHEEL_BOLT_THICKNESS = 0.02;
 export const WHEEL_BOLT_SEGMENTS = 10;
 /** Radial offset of the bolt dot from the wheel centre (world units):
@@ -1804,7 +1804,7 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // (contrast pinned by unit test, so a silent regress dark is caught).
 // Earlier pale-wash QA (@ca83ceb/#d9dde2) was at the old tight camera;
 // at the shipped 45° overview the reference proportion is the pale slab.
-export const WALL_COLOR = '#a9b0b4'; // #29953697 (cont.): neutral-warm at SAME 0.68 luminance as #9fb0c0 (B-R 11 vs 33, ref wall B-R ~8) — de-blues the slab without re-clipping tops (earlier #bcc5cf clipped 58-60%)
+export const WALL_COLOR = '#a2a8ab'; // #29953710 census step: HEAD fps frame flanks median (210,214,219) B-R+9 vs ref flanks ~203-210 B-R~8; tops median 247 vs ref ~240 (2.4% clipped). One albedo step at same B-R band: #a9b0b4 lum .676 -> #a2a8ab lum .652 (rendered ~ -6 lum: flanks ~206, tops ~241). Prior #29953697: neutral-warm de-blue from #9fb0c0 at SAME 0.68 luminance.
 
 /** RENDERED wall thickness (world units) — the visual-slim split
  *  (#29953679 Lane 1 follow-up, side-by-side vs arena-view.jpg): every

@@ -1782,7 +1782,7 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
     // juice-idle census) vs the reference tops ~240 / flanks 200-235 — the
     // albedo + WALL_ENVMAP_INTENSITY cut is pins' job now. Still paler than
     // the prior #a9b2bd blue-grey read and still below the grid lines.
-    expect(WALL_COLOR).toBe('#a9b0b4'); // #29953697 measured slab grey (two census-driven steps)
+    expect(WALL_COLOR).toBe('#a2a8ab'); // #29953710 census grey (HEAD flanks 210/top 247 vs ref 203-210/240)
     expect(wall).toBeGreaterThan(luminance('#8b95a3')); // #29953697: paler than the heavy #8b95a3 bars, darker than the clipped #bfc7d5
     // #29953697 census (juice-idle vs arena-view.jpg, same-frame): ours wall
     // median (220,222,227) B-R=+7 rendered but albedo B-R was +33 (#9fb0c0) —
@@ -1793,8 +1793,11 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
     const wbr = parseInt(wc.slice(4, 6), 16) - parseInt(wc.slice(0, 2), 16); // raw sRGB channels (THREE.Color would give linear-space)
     expect(wbr).toBeLessThanOrEqual(14);
     expect(wbr).toBeGreaterThanOrEqual(4); // faint cool, not warm-grey
-    expect(wall).toBeGreaterThanOrEqual(luminance('#9fb0c0') - 0.02); // no darker than the clipped-step grey
-    expect(wall).toBeLessThanOrEqual(luminance('#9fb0c0') + 0.02); // ...and no paler (clip guard)
+    // #29953710: ONE census step darker than #29953697's band (HEAD rendered
+    // flanks 210 / tops 247 vs ref 203-210 / ~240; albedo lum .652 renders
+    // ~ -6). Band widened -0.02 -> -0.05 below #9fb0c0; NC: #a9b0b4 fails both.
+    expect(wall).toBeGreaterThanOrEqual(luminance('#9fb0c0') - 0.05);
+    expect(wall).toBeLessThanOrEqual(luminance('#9fb0c0') - 0.005); // darker than #29953697 band floor
   });
 });
 
@@ -2730,6 +2733,10 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // orbits under spin so wheel rotation is visible while driving.
     expect(WHEEL_BOLT_OFFSET).toBeGreaterThan(WHEEL_HUB_RADIUS + WHEEL_BOLT_RADIUS);
     expect(WHEEL_BOLT_OFFSET + WHEEL_BOLT_RADIUS).toBeLessThan(WHEEL_RADIUS);
+    // #29953710 (QA Nit-3 carry): bolt 0.035 = 2.6px at 720p spawn zoom —
+    // measured it merges into the hub at overview. Pin r>=0.05 (>=3.7px)
+    // AND the containment above (0.156+0.055 < 0.23 rim, hub+bolt < offset).
+    expect(WHEEL_BOLT_RADIUS).toBeGreaterThanOrEqual(0.05);
     expect(WHEEL_BOLT_THICKNESS).toBeGreaterThan(0);
     const lum = (hex: string): number => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
     expect(lum(WHEEL_COLOR) - lum(WHEEL_BOLT_COLOR)).toBeGreaterThan(0.4); // dark dot on pale disc

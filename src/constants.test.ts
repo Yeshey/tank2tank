@@ -1684,15 +1684,20 @@ describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () 
 });
 
 describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
-  it('major lines sit on maze cell edges; 8 minor tiles per cell', () => {
+  it('major lines sit on maze cell edges; 16 minor tiles per cell', () => {
     // QA P3 @0c27431: the old (2u, 12u) pairing put majors every TWO
     // cells and the fine grid was near-invisible at gameplay zoom.
     // QA P3 @002970d (screenshot vs arena-view.jpg): even 4 tiles/cell
     // (1.5u) read coarser than the reference's dense fine tiles — the
     // whole frame showed only a handful of crossing lines. 8 tiles.
+    // #29953705 Lane 1 same-pose floor crops (tank-normalised ref-pose
+    // vs arena-view.jpg): 8/cell still read ~2-3x coarser than the
+    // reference's fine diamonds (ref ~0.13-0.17u at tank-width scale),
+    // hence 16/cell = 0.375u; fwidth AA in getGrid keeps sub-pixel
+    // lines stable (fps-probe screenshot verifies, no sparkle gate).
     expect(GRID_MAJOR_SIZE).toBe(CELL);
-    expect(GRID_MINOR_SIZE).toBeCloseTo(CELL / 8); // 0.75u: 0.5u aliased <1px at overview (#29953690)
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(8);
+    expect(GRID_MINOR_SIZE).toBeCloseTo(CELL / 16); // 0.375u (#29953705)
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(16);
     expect(GRID_MINOR_SIZE).toBeLessThan(CELL / 4); // finer than the 1.5u QA nit
   });
   it('InfiniteGridHelper carries the configured sizes/colour/fade', () => {
@@ -2732,8 +2737,8 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     for (const n of ['WHEEL_BOLT_COLOR', 'WHEEL_BOLT_RADIUS', 'WHEEL_BOLT_THICKNESS', 'WHEEL_BOLT_OFFSET']) expect(tm3, `TankModel must consume ${n}`).toContain(n);
     expect(tm3).toContain('geos.bolt'); // dot mesh present in the spin group
   });
-  it('fine diamond grid: 8 minor tiles per 6u maze cell (#29953690)', () => {
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(8);
+  it('fine diamond grid: 16 minor tiles per 6u maze cell (#29953705)', () => {
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(16);
     // Line colour measured vs reference (arena-view.jpg floor crop): fill lum ~0.947,
     // line pixels ~0.67. Previous #c9d1db (lum 0.816) blended to gap 0.16 vs ref 0.24
     // and read near-white at overview; #a7b4c2 (lum ~0.70) restores the ref gap.

@@ -10,7 +10,7 @@
 // cannot drift, and pin the world shape the gate measured.
 import { describe, it, expect } from 'vitest';
 import { spatialPosFor, expectedSpatialNeighbours, spatialWorldSide, encodeSpatialBeacon, decodeSpatialBeacon } from './worker';
-import { spatialShouldDial } from './discovery';
+import { spatialShouldDial, neighbourDialGrantForBeacon, NEIGHBOUR_BEACON_DIAL_GRANT } from './discovery';
 import { SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor } from '../../src/lib/netClient';
 
 const isolated = (heardPeers: number, expectedNeighbours: number, profile: string): boolean =>
@@ -58,6 +58,21 @@ describe('S2 spatial gate: expectedNeighbours world shape (#29953776)', () => {
     expect(spatialShouldDial({ knownNeighbour: null, currentConnections: 0, peerHash01: 0.9, keepFraction: 0.02 })).toBe(true);
     expect(spatialShouldDial({ knownNeighbour: null, currentConnections: 50, peerHash01: 0.9, keepFraction: 0.02 })).toBe(false);
     expect(spatialShouldDial({ knownNeighbour: null, currentConnections: 50, peerHash01: NaN, keepFraction: NaN })).toBe(true);
+  });
+
+  it('neighbourDialGrantForBeacon: fresh budget only on the transition into neighbour (#29953780)', () => {
+    // First beacon proving a neighbour (was unknown): fresh attempts.
+    expect(neighbourDialGrantForBeacon(null, true)).toBe(NEIGHBOUR_BEACON_DIAL_GRANT);
+    expect(NEIGHBOUR_BEACON_DIAL_GRANT).toBeGreaterThan(0);
+    expect(NEIGHBOUR_BEACON_DIAL_GRANT).toBeLessThanOrEqual(5);
+    // Was known non-neighbour, now neighbour (peer moved shard): granted.
+    expect(neighbourDialGrantForBeacon(false, true)).toBe(NEIGHBOUR_BEACON_DIAL_GRANT);
+    // Repeat beacon from an already-known neighbour: NO inflation.
+    expect(neighbourDialGrantForBeacon(true, true)).toBe(0);
+    // Non-neighbour / unknown / garbage readings never grant.
+    expect(neighbourDialGrantForBeacon(null, false)).toBe(0);
+    expect(neighbourDialGrantForBeacon(false, false)).toBe(0);
+    expect(neighbourDialGrantForBeacon(true, false)).toBe(0);
   });
 
   it('same-shard peers expect each other; far shards expect nobody', () => {

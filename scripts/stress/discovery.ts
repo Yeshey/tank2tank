@@ -78,6 +78,36 @@ export function spatialShouldDial(args: {
 }
 
 /**
+ * Lane-0 #29953780 (S2 gate attempt #5): fresh dial budget granted when a
+ * spatial beacon first proves a peer is a shard NEIGHBOUR. The
+ * #29953779 runs proved the two failure legs this fixes:
+ *  (1) beacons rode ONLY the sender's shard topic — a peer hears a shard
+ *      beacon only after the mesh it is supposed to guide already exists
+ *      (beaconsLearned 0.4/peer at 120), so `spatialShouldDial` almost
+ *      never saw knownNeighbour=true;
+ *  (2) a peer's 5-attempt discovery-dial budget was typically spent on
+ *      unknown/hash dials BEFORE any beacon could arrive, so even a
+ *      learned neighbour often had no budget left to dial.
+ * The worker now ALSO publishes beacons on the global discovery topic
+ * (which meshes via the relay regardless of shard topology) and, on the
+ * transition unknown/non-neighbour -> known neighbour, grants a small
+ * fresh budget (`NEIGHBOUR_BEACON_DIAL_GRANT` attempts beyond the
+ * per-peer cap) and immediately queue-dials that peer. Repeat beacons
+ * from an already-known neighbour grant nothing (no inflation); the
+ * transition unknown->neighbour grants exactly once per learning.
+ * Pure + exported for unit pins. `previouslyKnownNeighbour===null`
+ * means unknown (no beacon seen yet).
+ */
+export const NEIGHBOUR_BEACON_DIAL_GRANT = 3;
+export function neighbourDialGrantForBeacon(
+  previouslyKnownNeighbour: boolean | null,
+  nowNeighbour: boolean,
+): number {
+  if (nowNeighbour !== true) return 0;
+  return previouslyKnownNeighbour === true ? 0 : NEIGHBOUR_BEACON_DIAL_GRANT;
+}
+
+/**
  * Lane-0 #29953777: should this worker dial a newly discovered peer?
  *
  * THE BUG this fixes (s2-spatial300, #29953776): the worker dialled EVERY

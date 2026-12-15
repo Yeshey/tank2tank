@@ -305,7 +305,7 @@ async function main() {
   let joinsCompleted = 0;
   const perWorkerMetrics: { cpuPercent: number; eventLoopLagP95Ms: number }[] = [];
   // #29953784 profiler: per-shard phase splits (additive, below).
-  const workerProfiles: Record<number, { rampCpuPercent?: number | null; rampLagP95Ms?: number | null; holdCpuPercent?: number | null; holdLagP95Ms?: number | null; rampWallMs?: number | null; holdWallMs?: number | null; msgDiscovery?: number; msgGameplay?: number; msgOther?: number; pubGame?: number; pubBeaconDiscovery?: number; pubBeaconShard?: number }> = {};
+  const workerProfiles: Record<number, { rampCpuPercent?: number | null; rampLagP95Ms?: number | null; holdCpuPercent?: number | null; holdLagP95Ms?: number | null; rampWallMs?: number | null; holdWallMs?: number | null; msgDiscovery?: number; msgGameplay?: number; msgOther?: number; pubGame?: number; pubBeaconDiscovery?: number; pubBeaconShard?: number; pubDiscGate?: number; pubDiscReal?: number }> = {};
   const reportedDone: boolean[] = [];
 
   // #29953778: pubsub/spatial hold must outlive the serial-start window
@@ -543,8 +543,8 @@ async function main() {
               if (arr.length === 0) return undefined;
               const mean = (k: 'rampCpuPercent' | 'holdCpuPercent' | 'rampWallMs' | 'holdWallMs') => { const v = arr.map((x) => x[k]).filter((n): n is number => typeof n === 'number' && Number.isFinite(n)); return v.length ? Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 10) / 10 : null; };
               const max = (k: 'rampLagP95Ms' | 'holdLagP95Ms') => { const v = arr.map((x) => x[k]).filter((n): n is number => typeof n === 'number' && Number.isFinite(n)); return v.length ? Math.max(...v) : null; };
-              const perPeer = (k: 'msgDiscovery' | 'msgGameplay' | 'msgOther' | 'pubGame' | 'pubBeaconDiscovery' | 'pubBeaconShard') => Math.round((arr.reduce((a, x) => a + (x[k] ?? 0), 0) / Math.max(1, targetPeers)) * 10) / 10;
-              return { rampCpuPercentMean: mean('rampCpuPercent'), rampLagP95MsMax: max('rampLagP95Ms'), holdCpuPercentMean: mean('holdCpuPercent'), holdLagP95MsMax: max('holdLagP95Ms'), rampWallMsMean: mean('rampWallMs'), holdWallMsMean: mean('holdWallMs'), msgDiscoveryPerPeer: perPeer('msgDiscovery'), msgGameplayPerPeer: perPeer('msgGameplay'), msgOtherPerPeer: perPeer('msgOther'), pubGamePerPeer: perPeer('pubGame'), pubBeaconDiscoveryPerPeer: perPeer('pubBeaconDiscovery'), pubBeaconShardPerPeer: perPeer('pubBeaconShard') };
+              const perPeer = (k: 'msgDiscovery' | 'msgGameplay' | 'msgOther' | 'pubGame' | 'pubBeaconDiscovery' | 'pubBeaconShard' | 'pubDiscGate' | 'pubDiscReal') => Math.round((arr.reduce((a, x) => a + (x[k] ?? 0), 0) / Math.max(1, targetPeers)) * 10) / 10;
+              return { rampCpuPercentMean: mean('rampCpuPercent'), rampLagP95MsMax: max('rampLagP95Ms'), holdCpuPercentMean: mean('holdCpuPercent'), holdLagP95MsMax: max('holdLagP95Ms'), rampWallMsMean: mean('rampWallMs'), holdWallMsMean: mean('holdWallMs'), msgDiscoveryPerPeer: perPeer('msgDiscovery'), msgGameplayPerPeer: perPeer('msgGameplay'), msgOtherPerPeer: perPeer('msgOther'), pubGamePerPeer: perPeer('pubGame'), pubBeaconDiscoveryPerPeer: perPeer('pubBeaconDiscovery'), pubBeaconShardPerPeer: perPeer('pubBeaconShard'), pubDiscGatePerPeer: perPeer('pubDiscGate'), pubDiscRealPerPeer: perPeer('pubDiscReal') };
             })(),
             relayPeak: peak
               ? {

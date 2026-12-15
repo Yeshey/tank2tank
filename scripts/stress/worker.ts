@@ -34,7 +34,7 @@ import { FaultTolerance } from '@libp2p/interface';
 // The spatial helpers are pure (no browser deps) — importing them here
 // keeps generator sharding and product sharding bit-identical.
 import { GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, GAME_TOPIC, spatialTopicFor, spatialTopicsFor, discoveryTopicsFor, DISCOVERY_TOPIC } from '../../src/lib/netClient';
-import { dialAddrsFromDiscovery, shouldDialDiscovered, spatialShouldDial, shouldDialUnknownPreBarrier, peerHash01, neighbourDialGrantForBeacon, shouldThrottleDiscoveryBeacon, BEACON_THROTTLE_INTERVAL_MS } from './discovery';
+import { dialAddrsFromDiscovery, shouldDialDiscovered, spatialShouldDial, shouldDialUnknownPreBarrier, peerHash01, neighbourDialGrantForBeacon, shouldThrottleDiscoveryBeacon, shouldBroadcastPubDisc, BEACON_THROTTLE_INTERVAL_MS } from './discovery';
 
 interface WorkerCfg {
   relayAddr: string;
@@ -160,7 +160,7 @@ let rampCpuUs = 0; let rampWallMs = 0; let rampLagP95Ms: number | null = null;
 let phaseCpuT0 = process.cpuUsage(); let phaseWallT0 = Date.now();
 let profileClosed = false;
 const msgCounts: Record<MessageBucket, number> = { discovery: 0, gameplay: 0, other: 0 };
-const pubCounts = { game: 0, beaconDiscovery: 0, beaconShard: 0 };
+const pubCounts = { game: 0, beaconDiscovery: 0, beaconShard: 0, pubDiscGate: 0, pubDiscReal: 0 };
 function closeRampPhase(): void {
   if (profileClosed) return; profileClosed = true;
   const now = Date.now(); const c = process.cpuUsage(phaseCpuT0);
@@ -344,6 +344,47 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
     peerDiscovery: hasPubsub ? [pubsubPeerDiscovery({ topics: profile === 'spatial' ? [DISCOVERY_TOPIC] : discoveryTopicsFor(GAME_TOPIC), interval: profile === 'spatial' ? 10_000 : 2000 })] : [],
     services,
   });
+  // Lane-0 #29953786 (S2 attempt #11): capture the spatial profile's
+  // pubsubPeerDiscovery instance so the worker can table-gate its
+  // `_broadcast` (upstream `isStarted()`-style gate — the instance has
+  // no public throttle knob; `interval`/`topics` are private readonly
+  // and `_broadcast` skips only on zero subscribers, which never holds
+  // in a meshed cohort). The wrap below replaces `_broadcast` on the
+  // INSTANCE (`node.peerDiscovery` is libp2p's own bag of discovery
+  // instances). Non-spatial profiles and nodes where the discovery
+  // instance is absent keep stock upstream behaviour untouched.
+  // instance ref kept only to mark the wrap as applied (diagnosed via
+  // pubCounts at worker-done — lint wants it consumed if assigned).
+  let pubDiscInstance: { _broadcast: () => void; _t3GateBroadcasts: number; _t3RealBroadcasts: number } | undefined;
+  void pubDiscInstance;
+  if (profile === 'spatial' && hasPubsub) {
+    const bag = (node as unknown as { peerDiscovery?: unknown[] }).peerDiscovery ?? [];
+    const found = bag.find((d) => d && typeof (d as { _broadcast?: unknown })._broadcast === 'function') as { _broadcast: () => void; _t3GateBroadcasts: number; _t3RealBroadcasts: number } | undefined;
+    if (found) {
+      pubDiscInstance = found; // consumed below via `void pubDiscInstance` (lint)
+      found._t3GateBroadcasts = 0; found._t3RealBroadcasts = 0;
+      const origBroadcast = found._broadcast.bind(found);
+      let lastPubDiscAt = Date.now();
+      found._broadcast = () => {
+        // #29953786: once the beacon table saturates (same signal as the
+        // #29953785 beacon throttle), stretch to the 30s trickle. Below
+        // saturation this is a pass-through — mesh formation rate
+        // unchanged. `beaconState`/`cohortSizeForGate` are defined BELOW
+        // this point (TDZ-safe: the closure only runs on later ticks,
+        // after both consts exist — upstream's immediate broadcast in
+        // afterStart fires during createLibp2p, before this wrap, so
+        // the first broadcast is never gated).
+        pubCounts.pubDiscGate++;
+        found._t3GateBroadcasts++;
+        if (shouldBroadcastPubDisc({ tableSize: beaconState.table.size, cohortSize: cohortSizeForGate, msSinceLastBroadcast: Date.now() - lastPubDiscAt })) {
+          lastPubDiscAt = Date.now();
+          pubCounts.pubDiscReal++;
+          found._t3RealBroadcasts++;
+          origBroadcast();
+        }
+      };
+    }
+  }
   let firstPeerMs: number | null = null;
   // S2 (#29953771): dial discovered peers by ID via their CIRCUIT
   // seed through the staging relay — the mesh-formation leg the
@@ -946,7 +987,11 @@ async function main() {
       holdCpuPercent: hold ? phaseCpuPercent(hold) : null, holdWallMs: hold ? hold.wallMs : null,
       holdLagP95Ms: profileClosed ? Math.round((lag.percentile(95) / 1e6) * 10) / 10 : null,
       msgDiscovery: msgCounts.discovery, msgGameplay: msgCounts.gameplay, msgOther: msgCounts.other,
-      pubGame: pubCounts.game, pubBeaconDiscovery: pubCounts.beaconDiscovery, pubBeaconShard: pubCounts.beaconShard } });
+      pubGame: pubCounts.game, pubBeaconDiscovery: pubCounts.beaconDiscovery, pubBeaconShard: pubCounts.beaconShard,
+      // #29953786 additive profiler fields: upstream pubdisc gate fires
+      // (ticks seen) vs real broadcasts allowed through. pubDiscGate=0
+      // in pubsub/reserve profiles (wrap is spatial-only).
+      pubDiscGate: pubCounts.pubDiscGate, pubDiscReal: pubCounts.pubDiscReal } });
   lag.disable();
 }
 

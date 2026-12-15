@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { dialAddrsFromDiscovery, peerHash01, peerIdOfAddr, shouldDialDiscovered, neighbourDialGrantForBeacon, NEIGHBOUR_BEACON_DIAL_GRANT, shouldThrottleDiscoveryBeacon, BEACON_THROTTLE_INTERVAL_MS, BEACON_THROTTLE_MIN_TABLE, BEACON_THROTTLE_FRACTION } from './discovery';
+import { dialAddrsFromDiscovery, peerHash01, peerIdOfAddr, shouldDialDiscovered, neighbourDialGrantForBeacon, NEIGHBOUR_BEACON_DIAL_GRANT, shouldThrottleDiscoveryBeacon, BEACON_THROTTLE_INTERVAL_MS, BEACON_THROTTLE_MIN_TABLE, BEACON_THROTTLE_FRACTION, shouldBroadcastPubDisc, shouldThrottlePubDisc, PUBDISC_THROTTLE_INTERVAL_MS } from './discovery';
 
 const RELAY = '/ip4/127.0.0.1/tcp/4001/ws/p2p/12D3KooWRelay';
 const SELF = '12D3KooWSelf';
@@ -103,6 +103,39 @@ describe('shouldThrottleDiscoveryBeacon (#29953785 S2 attempt #10 discovery-topi
     expect(src).toContain('BEACON_THROTTLE_INTERVAL_MS');
     // shard leg must stay 1Hz while the discovery leg throttles
     expect(src).toContain('publish(spatialTopicFor(pos.x, pos.z), bc)');
+  });
+});
+
+describe('shouldBroadcastPubDisc (#29953786 S2 attempt #11 pubsubPeerDiscovery throttle)', () => {
+  it('below saturation: always broadcast (mesh formation rate unchanged)', () => {
+    expect(shouldBroadcastPubDisc({ tableSize: 71, cohortSize: 120, msSinceLastBroadcast: 0 })).toBe(true);
+    expect(shouldBroadcastPubDisc({ tableSize: 0, cohortSize: 120, msSinceLastBroadcast: 0 })).toBe(true);
+    expect(shouldBroadcastPubDisc({ tableSize: 9, cohortSize: 10, msSinceLastBroadcast: 0 })).toBe(true);
+  });
+  it('at/above saturation: only after the 30s trickle window elapses', () => {
+    expect(shouldBroadcastPubDisc({ tableSize: 72, cohortSize: 120, msSinceLastBroadcast: 0 })).toBe(false);
+    expect(shouldBroadcastPubDisc({ tableSize: 118, cohortSize: 120, msSinceLastBroadcast: 29_999 })).toBe(false);
+    expect(shouldBroadcastPubDisc({ tableSize: 118, cohortSize: 120, msSinceLastBroadcast: 30_000 })).toBe(true);
+    expect(shouldBroadcastPubDisc({ tableSize: 118, cohortSize: 120, msSinceLastBroadcast: 120_000 })).toBe(true);
+    // garbage elapsed reads as 0 ⇒ throttled when saturated (fail toward quiet, never toward flood).
+    expect(shouldBroadcastPubDisc({ tableSize: 118, cohortSize: 120, msSinceLastBroadcast: Number.NaN })).toBe(false);
+    expect(shouldBroadcastPubDisc({ tableSize: 118, cohortSize: 120, msSinceLastBroadcast: -5 })).toBe(false);
+  });
+  it('garbage table/cohort fails OPEN toward broadcasting (discovery separation preserved)', () => {
+    expect(shouldBroadcastPubDisc({ tableSize: Number.NaN, cohortSize: 120, msSinceLastBroadcast: 0 })).toBe(true);
+    expect(shouldBroadcastPubDisc({ tableSize: 100, cohortSize: 0, msSinceLastBroadcast: 0 })).toBe(true);
+    expect(shouldBroadcastPubDisc({ tableSize: Infinity, cohortSize: 120, msSinceLastBroadcast: 0 })).toBe(true);
+  });
+  it('shares the beacon-throttle signal + a real 30s cut; worker wraps the upstream _broadcast (#29953786 source pin)', () => {
+    expect(shouldThrottlePubDisc({ tableSize: 72, cohortSize: 120 })).toBe(shouldThrottleDiscoveryBeacon({ tableSize: 72, cohortSize: 120 }));
+    expect(shouldThrottlePubDisc({ tableSize: 71, cohortSize: 120 })).toBe(false);
+    expect(PUBDISC_THROTTLE_INTERVAL_MS).toBeGreaterThanOrEqual(30_000);
+    const src = readFileSync(resolve(process.cwd(), 'scripts/stress/worker.ts'), 'utf8');
+    expect(src).toContain('shouldBroadcastPubDisc');
+    expect(src).toContain('found._broadcast = () =>');
+    expect(src).toContain('origBroadcast();');
+    // profiler counter wired through to the report path
+    expect(src).toContain('pubDiscGate: pubCounts.pubDiscGate');
   });
 });
 

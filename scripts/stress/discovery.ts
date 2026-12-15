@@ -171,6 +171,62 @@ export function shouldThrottleDiscoveryBeacon(args: {
   return table >= Math.max(BEACON_THROTTLE_MIN_TABLE, Math.ceil(cohort * BEACON_THROTTLE_FRACTION));
 }
 
+/**
+ * Lane-0 #29953786 (S2 gate attempt #11): throttle the spatial profile's
+ * `pubsubPeerDiscovery` rebroadcast the SAME way #29953785 throttled the
+ * beacon leg. Attempt #10 halved the discovery bucket (1460→825/peer)
+ * but left the upstream module's fixed 10s rebroadcast untouched — its
+ * remainder is what still rides DISCOVERY_TOPIC after the table
+ * saturates. Throttling BOTH legs on the identical saturation signal
+ * (reuse `shouldThrottleDiscoveryBeacon`) attacks the residual 825
+ * without a new threshold to tune: below saturation the leg stays at
+ * the configured 10s interval, so a late joiner of an unsaturated
+ * cohort sees zero behaviour change. Once saturated, the worker may
+ * stretch this leg's effective interval to
+ * `PUBDISC_THROTTLE_INTERVAL_MS` (30s) AND gate it on observed traffic
+ * (see `shouldBroadcastPubDisc`): the upstream `_broadcast` skips only
+ * when subscribers==0, so in a meshed cohort every tick is fanned out
+ * to every subscriber for zero new information.
+ * Receiver side (worker): discovery messages on DISCOVERY_TOPIC are
+ * still processed identically — throttling is sender-side only, and a
+ * throttled peer's candidates still arrive (≤1/30s/cohort-mate instead
+ * of ≤1/10s) plus its 0.1Hz discovery beacon. Pure + exported for
+ * unit pins; garbage table/cohort → false (fail open toward mesh
+ * formation, same policy as the beacon throttle).
+ */
+export const PUBDISC_THROTTLE_INTERVAL_MS = 30_000;
+export function shouldThrottlePubDisc(args: {
+  tableSize: number;
+  cohortSize: number;
+}): boolean {
+  return shouldThrottleDiscoveryBeacon(args);
+}
+/**
+ * Lane-0 #29953786: `pubsubPeerDiscovery` should broadcast pubdisc info
+ * now iff ALL of: (1) the beacon table is NOT yet saturated (below the
+ * throttle floor the leg broadcasts at its configured interval — mesh
+ * formation still needs candidate flow), (2) OR at least
+ * `PUBDISC_THROTTLE_INTERVAL_MS` elapsed since the last broadcast.
+ * When saturated AND inside the throttle window, skip (return false):
+ * the cohort learned this peer from beacons/earlier broadcasts, and
+ * the 30s trickle keeps late-joiner discovery alive. A saturated peer
+ * whose last broadcast is ancient (clock skew, long idle setInterval
+ * starvation) still broadcasts — fail-open toward discovery.
+ * Pure + deterministic in its three inputs (no clock reads), so the
+ * worker's `Date.now()` stays the only impure input at the call site.
+ */
+export function shouldBroadcastPubDisc(args: {
+  tableSize: number;
+  cohortSize: number;
+  msSinceLastBroadcast: number;
+}): boolean {
+  if (!shouldThrottlePubDisc({ tableSize: args.tableSize, cohortSize: args.cohortSize })) return true;
+  const elapsed = Number.isFinite(args.msSinceLastBroadcast) && args.msSinceLastBroadcast > 0
+    ? args.msSinceLastBroadcast
+    : 0;
+  return elapsed >= PUBDISC_THROTTLE_INTERVAL_MS;
+}
+
 export const NEIGHBOUR_BEACON_DIAL_GRANT = 3;
 export function neighbourDialGrantForBeacon(
   previouslyKnownNeighbour: boolean | null,

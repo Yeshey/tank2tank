@@ -70,9 +70,24 @@ export const TURRET_RADIUS = 0.5;
 export const TURRET_HEIGHT = 0.55;
 
 // --- Barrel Changes ---
-/** Dark barrel steel + near-black muzzle bore (TankModel; was private
- *  literals bypassing constants — single-sourced #29953623 Lane 1). */
-export const BARREL_COLOR = '#22262d'; // charcoal like the reference cannon (#29953680; was blue-grey steel)
+/** Barrel paint (#29953701 Lane 1, TOP MISSION A.1 same-pose correction):
+ *  pixel census of the reference cannon shaft (arena-view.jpg tank crop
+ *  x855-960/y545-585, lum<150 px) gives median (46,98,166) — SHADED HULL
+ *  BLUE, not charcoal. The #29953680 '#22262d' charcoal read came from
+ *  mis-aimed crops (the dark pixels sampled were the tread pods). So the
+ *  barrel tube, muzzle rim lip and roof hatch are painted from the
+ *  tank's own hull `color` in TankModel (local blue, orange/green
+ *  dummies alike) — exactly like the mantlet collar already is — and only
+ *  the muzzle bore disc stays near-black, reading as the hollow hole.
+ *  These constants stay exported for compat but TankModel no longer
+ *  consumes the charcoal values; BARREL_* paint pins below guard the
+ *  retired colours so a silent revert re-charcoals the cannon.
+ *  (Was: charcoal like the reference cannon (#29953680).) */
+export const BARREL_COLOR = '#22262d'; // RETIRED charcoal (#29953701: ref shaft median (46,98,166) is hull blue; TankModel paints barrel/rim/hatch from the tank colour)
+/** Near-black hollow muzzle bore (#29953686 Lane 1): the bore disc
+ *  must read as a HOLE against the (now hull-blue) barrel — pure black
+ *  against blue reads at overview zoom where black-on-charcoal did not.
+ *  (Was: read against the #22262d charcoal barrel.) */
 /** Near-black hollow muzzle bore (#29953686 Lane 1): the bore disc
  *  must read as a HOLE against the charcoal barrel (#22262d, lum ~0.03)
  *  — #0b0d10 (lum ~0.005) was a 0.025 gap, invisible at spawn zoom
@@ -86,7 +101,7 @@ export const MUZZLE_BORE_COLOR = '#000000';
  *  cut at overview zoom. Radius factor >1 sits proud of the barrel;
  *  thickness is the lip length along the barrel axis. Visual only,
  *  no shadow cast (sub-mm tip detail, same policy as wheels). */
-export const MUZZLE_RIM_COLOR = '#c8cfd8';
+export const MUZZLE_RIM_COLOR = '#c8cfd8'; // RETIRED pale-steel lip (#29953701: ref tip is hull blue around the black bore — TankModel paints the rim from the tank colour; was #c8cfd8 vs charcoal barrel)
 // vs BARREL_RADIUS (not the tip): the barrel tip itself is
 // BARREL_END_RADIUS_FACTOR (1.25) x BARREL_RADIUS, so the rim factor
 // must clear that — 1.38 sits ~0.03u proud of the tip flare.
@@ -414,8 +429,8 @@ export const TURRET_ROUGHNESS = 0.6;
 export const TURRET_ENVMAP_INTENSITY = 0.12; // dome catches most env (#29953682/#29953688)
 export const BARREL_END_RADIUS_FACTOR = 1.0; // parallel tube (#29953692; was 1.25 flared cone)
 export const BARREL_SEGMENTS = 16;
-export const BARREL_METALNESS = 0.3; // dark charcoal cannon, low sheen (#29953680)
-export const BARREL_ROUGHNESS = 0.45;
+export const BARREL_METALNESS = 0; // matte toy paint like the hull (#29953701: was 0.3 charcoal sheen — the blue cannon must read as painted metal, not dark steel)
+export const BARREL_ROUGHNESS = 0.6; // matches TURRET_ROUGHNESS toy paint (#29953701; was 0.45 charcoal)
 export const BARREL_Y_OFFSET = 0.03;
 export const MUZZLE_BORE_RADIUS_FACTOR = 0.62;
 export const MUZZLE_BORE_THICKNESS = 0.02;
@@ -455,7 +470,7 @@ export const MANTLET_Z_OFFSET = -Math.sqrt(Math.max(0, (TURRET_RADIUS * TURRET_D
 export const TURRET_HATCH_RADIUS = 0.13;
 export const TURRET_HATCH_THICKNESS = 0.04;
 export const TURRET_HATCH_SEGMENTS = 16;
-export const TURRET_HATCH_COLOR = '#232830';
+export const TURRET_HATCH_COLOR = '#232830'; // RETIRED charcoal hatch (#29953701: ref dome-top hatch pixels are hull blue (darkest (7,74,152)) — TankModel paints the hatch from the tank colour; was #232830)
 export const TURRET_HATCH_X_OFFSET = -0.18;
 export const TURRET_HATCH_Z_OFFSET = 0.15;
 export const TURRET_HATCH_Y_OFFSET = TURRET_DOME_Y_OFFSET + TURRET_DOME_SQUASH * Math.sqrt(Math.max(0, (TURRET_RADIUS * TURRET_DOME_FACTOR) ** 2 - TURRET_HATCH_X_OFFSET ** 2 - TURRET_HATCH_Z_OFFSET ** 2)) - 0.015;

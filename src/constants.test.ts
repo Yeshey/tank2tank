@@ -2032,16 +2032,16 @@ describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
     expect(AMBER_COLOR).toBe('#f5c542');
     expect(SHELL_COLOR).toBe(AMBER_COLOR);
     expect(SHELL_EMISSIVE_COLOR).toBe('#f39c12');
-    expect(BARREL_COLOR).toBe('#22262d'); // charcoal cannon (#29953680)
-    expect(MUZZLE_BORE_COLOR).toBe('#000000'); // pure-black bore inside the pale rim (#29953686)
-    expect(MUZZLE_RIM_COLOR).toBe('#c8cfd8');
+    expect(BARREL_COLOR).toBe('#22262d'); // RETIRED charcoal hex pin (#29953701: TankModel must NOT consume it — hull-blue barrel, guarded below)
+    expect(MUZZLE_BORE_COLOR).toBe('#000000'); // pure-black bore in the hull-blue tip (#29953701; was pale rim #29953686)
+    expect(MUZZLE_RIM_COLOR).toBe('#c8cfd8'); // RETIRED pale-steel hex pin (#29953701: rim is hull-painted, guarded below)
     expect(TREAD_MARK_COLOR).toBe('#9aa0a6');
   });
   it('consumers read the constants, never private literals (drift guard)', () => {
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     const guards: [string, string[], string[]][] = [
       ['src/components/game/Shells.tsx', ['SHELL_COLOR', 'SHELL_EMISSIVE_COLOR'], ["'#f5c542'", '"#f5c542"', '"#f39c12"']],
-      ['src/components/game/TankModel.tsx', ['BARREL_COLOR', 'MUZZLE_BORE_COLOR'], ["'#22262d'", '"#22262d"', '"#0b0d10"']],
+      ['src/components/game/TankModel.tsx', ['MUZZLE_BORE_COLOR'], ["'#22262d'", '"#22262d"', '"#0b0d10"', 'BARREL_COLOR', 'MUZZLE_RIM_COLOR', 'TURRET_HATCH_COLOR']], // #29953701: charcoal/pale barrel paints retired — TankModel must not consume them (hull-blue barrel/rim/hatch)
       ['src/components/game/Effects.tsx', ['TREAD_MARK_COLOR'], ["'#9aa0a6'", '"#9aa0a6"']],
       ['src/components/ui/Hud.tsx', ['AMBER_COLOR', 'STATUS_ERROR_COLOR', 'STATUS_OK_COLOR', 'STATUS_ERROR_TEXT_COLOR'], ["'#f5c542'", '"#f5c542"', "'#e74c3c'", "'#2ecc71'", "'#c0392b'"]],
     ];
@@ -2287,8 +2287,8 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(TURRET_ROUGHNESS).toBe(0.6);
     expect(BARREL_END_RADIUS_FACTOR).toBe(1); // #29953692 parallel tube (was 1.25 flared cone)
     expect(BARREL_SEGMENTS).toBe(16);
-    expect(BARREL_METALNESS).toBe(0.3); // charcoal cannon (#29953680)
-    expect(BARREL_ROUGHNESS).toBe(0.45);
+    expect(BARREL_METALNESS).toBe(0); // matte hull paint (#29953701; was 0.3 charcoal)
+    expect(BARREL_ROUGHNESS).toBe(0.6); // = TURRET_ROUGHNESS (#29953701; was 0.45)
     expect(BARREL_Y_OFFSET).toBe(0.03);
     expect(MUZZLE_BORE_RADIUS_FACTOR).toBe(0.62);
     expect(MUZZLE_BORE_THICKNESS).toBe(0.02);
@@ -2658,9 +2658,11 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(BARREL_LENGTH).toBe(1.15); // #29953700 measured exposed run (was 0.82)
     expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(7); // long tube (1.15/0.13=8.8)
     expect(BARREL_RADIUS * 2).toBeLessThan((TURRET_RADIUS * TURRET_DOME_FACTOR * 2) * 0.25); // shaft <25% dome diameter (ref ~0.14-0.20)
-    // #29953680 reference remodel: barrel reads charcoal + stubby, not steel-blue
-    expect(BARREL_COLOR).toBe('#22262d');
-    expect(BARREL_METALNESS).toBeLessThanOrEqual(0.3);
+    // #29953701 same-pose correction: ref shaft median (46,98,166) is
+    // shaded hull blue — barrel painted from tank colour, charcoal retired.
+    expect(BARREL_COLOR).toBe('#22262d'); // retired hex pin only (TankModel must not consume — source guard above)
+    expect(BARREL_METALNESS).toBe(0); // matte toy paint (#29953701; was 0.3 charcoal sheen)
+    expect(BARREL_ROUGHNESS).toBe(TURRET_ROUGHNESS); // barrel matches turret paint (#29953701)
     const turretDepth = TURRET_RADIUS * TURRET_DEPTH_FACTOR;
     const exposed = BARREL_LENGTH - BARREL_EMBED_DEPTH;
     expect(exposed).toBeGreaterThanOrEqual(turretDepth * 0.9); // #29953700: ref tube ~ slab depth (1.05 vs 1.1 — measured, not a nub; tip clears the DOME face by 0.9u, pinned below)
@@ -2693,10 +2695,11 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(MUZZLE_RIM_THICKNESS).toBeGreaterThan(0);
     expect(MUZZLE_RIM_SEGMENTS).toBeGreaterThanOrEqual(BARREL_SEGMENTS); // round lip matching barrel
     const lum = (hex: string): number => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
-    expect(lum(MUZZLE_RIM_COLOR) - lum(BARREL_COLOR)).toBeGreaterThan(0.35); // pale lip vs charcoal barrel
-    expect(lum(MUZZLE_RIM_COLOR) - lum(MUZZLE_BORE_COLOR)).toBeGreaterThan(0.4); // hole framed
+    expect(lum(BARREL_COLOR)).toBeLessThan(0.1); // retired charcoal stays dark — a revert cannot silently re-read as blue paint
+    expect(lum(MUZZLE_BORE_COLOR)).toBeLessThan(lum(TANK_HULL_COLOR)); // black bore reads as the hole in the blue tip (#29953701)
     const tm2 = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
-    for (const n of ['MUZZLE_RIM_COLOR', 'MUZZLE_RIM_RADIUS_FACTOR', 'MUZZLE_RIM_THICKNESS', 'MUZZLE_RIM_SEGMENTS']) expect(tm2, `TankModel must consume ${n}`).toContain(n);
+    for (const n of ['MUZZLE_RIM_RADIUS_FACTOR', 'MUZZLE_RIM_THICKNESS', 'MUZZLE_RIM_SEGMENTS']) expect(tm2, `TankModel must consume ${n}`).toContain(n);
+    expect(tm2, 'TankModel must not consume the retired pale rim paint (#29953701)').not.toContain('MUZZLE_RIM_COLOR');
   });
   it('road wheels resolve at overview zoom: proud matte discs + orbiting bolt dot (#29953689, QA @e7a5561 P3)', () => {
     // QA @e7a5561 P3: "5 road wheels/side still do not resolve at spawn
@@ -3688,7 +3691,7 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(TURRET_HATCH_Y_OFFSET).toBeCloseTo(TURRET_DOME_Y_OFFSET + TURRET_DOME_SQUASH * Math.sqrt(Math.max(0, (TURRET_RADIUS * TURRET_DOME_FACTOR) ** 2 - TURRET_HATCH_X_OFFSET ** 2 - TURRET_HATCH_Z_OFFSET ** 2)) - 0.015, 12);
     expect(TURRET_HATCH_THICKNESS).toBe(0.04);
     expect(TURRET_HATCH_RADIUS).toBeLessThan(TURRET_RADIUS * TURRET_DOME_FACTOR * 0.5);
-    expect(TURRET_HATCH_COLOR).toBe('#232830');
+    expect(TURRET_HATCH_COLOR).toBe('#232830'); // RETIRED charcoal hatch hex pin (#29953701: ref hatch is hull blue — TankModel must not consume, source guard above)
     const tmHatch = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
     for (const n of ['TURRET_HATCH_RADIUS', 'TURRET_HATCH_THICKNESS', 'TURRET_HATCH_Y_OFFSET', 'geos.hatch']) expect(tmHatch, `TankModel must consume ${n}`).toContain(n);
     expect(BARREL_END_RADIUS_FACTOR).toBe(1); // parallel tube, no flare
@@ -3721,12 +3724,12 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(c.b).toBeGreaterThan(c.g); // blue-dominant, not cyan-washed
     expect(c.g).toBeGreaterThan(c.r);
   });
-  it('domed hemisphere turret + charcoal stub barrel + chunky pods', () => {
+  it('domed hemisphere turret + hull-blue barrel + chunky pods (#29953701)', () => {
     expect(TURRET_DOME_THETA_FACTOR).toBeGreaterThan(0.5); // past equator, rim tucks in
     expect(TURRET_DOME_THETA_FACTOR).toBeLessThan(0.75);
     expect(TURRET_DOME_FACTOR).toBeLessThanOrEqual(1.4); // dome-led cupola #29953692/#29953698; dominance pinned above
     expect(TURRET_DOME_SQUASH).toBeGreaterThan(0.6); // #29953699: 0.68 low cupola, still <1, >0.6 floor
-    expect(BARREL_COLOR).toBe('#22262d');
+    expect(BARREL_COLOR).toBe('#22262d'); // retired hex pin (#29953701)
     expect(BARREL_RADIUS).toBeGreaterThanOrEqual(0.12); // #29953700 measured thin tube (was >=0.2 stub)
     expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(7); // long cannon (#29953700: 8.8)
     expect(TREAD_HEIGHT).toBeGreaterThanOrEqual(0.55); // pods read as track slabs

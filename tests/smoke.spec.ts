@@ -230,6 +230,56 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     expect(Math.abs(idle!.pitch), `juice pitch not idle at rest (pitch=${idle!.pitch.toFixed(3)})`).toBeLessThan(0.01);
     expect(Math.abs(idle!.bob), `juice bob not idle at rest (bob=${idle!.bob.toFixed(3)})`).toBeLessThan(0.01);
     await page.screenshot({ path: 'docs/screenshots/juice-idle.png' });
+    // Reference-pose shot (TOP MISSION A side-by-side proof): the idle
+    // frame above catches the tank mid-heading from the BUG-29 phase
+    // (hull yaw ~pi/2, turret wherever the mouse last was), so crop
+    // comparisons vs docs/reference/arena-view.jpg compared different
+    // headings. Aim the barrel screen-LEFT of the tank (the reference
+    // cannon points screen-left) via the same project+mirror surface
+    // as the mouse-slew phase below, poll the turret yaw onto that
+    // ground direction, then shoot the reference-pose frame. The
+    // heading itself is asserted (screen-left, not just arrival) by
+    // projecting a point 3u along the barrel forward and requiring it
+    // to land left of the tank centre on screen.
+    {
+      const yawOfRef = () => page.evaluate(() => {
+        const w = window as unknown as { __tank2tankTurretYaw?: () => number | null };
+        return w.__tank2tankTurretYaw?.() ?? null;
+      });
+      const projectRef = () => page.evaluate(() => {
+        const w = window as unknown as {
+          __tank2tankProject?: (x: number, y: number, z: number) => { x: number; y: number; z: number };
+          __tank2tankPlayerPose?: () => { x: number; z: number } | null;
+        };
+        const p = w.__tank2tankPlayerPose?.();
+        return p && w.__tank2tankProject ? w.__tank2tankProject(p.x, 0.5, p.z) : null;
+      });
+      await expect.poll(yawOfRef, { timeout: 30_000, message: 'turret yaw surface never went live (ref-pose)' }).not.toBeNull();
+      const centreRef = await projectRef();
+      expect(centreRef, 'project surface missing for ref-pose phase').not.toBeNull();
+      await page.mouse.move(Math.max(20, centreRef!.x - 300), centreRef!.y);
+      // Poll until the barrel has slewed onto the screen-left ground
+      // direction: project 3u along the live barrel forward (turret yaw
+      // atan2 convention: forward = (sin yaw, cos yaw)) and require the
+      // projection left of the tank centre by >40px. Timeout-tolerant
+      // bool return so the assert below carries the failure message.
+      const leftOk = await page.waitForFunction(() => {
+        const w = window as unknown as {
+          __tank2tankTurretYaw?: () => number | null;
+          __tank2tankProject?: (x: number, y: number, z: number) => { x: number; y: number; z: number };
+          __tank2tankPlayerPose?: () => { x: number; z: number } | null;
+        };
+        const yaw = w.__tank2tankTurretYaw?.() ?? null;
+        const p = w.__tank2tankPlayerPose?.() ?? null;
+        if (yaw === null || !p || !w.__tank2tankProject) return false;
+        const c = w.__tank2tankProject(p.x, 0.5, p.z);
+        const f = w.__tank2tankProject(p.x + Math.sin(yaw) * 3, 0.5, p.z + Math.cos(yaw) * 3);
+        return f.x < c.x - 40;
+      }, undefined, { timeout: 8000, polling: 100 }).then(() => true).catch(() => false);
+      expect(leftOk, 'turret never slewed screen-left for the ref-pose shot').toBe(true);
+      await page.waitForTimeout(400); // let juice settle at the new heading
+      await page.screenshot({ path: 'docs/screenshots/ref-pose.png' });
+    }
     await page.keyboard.down('w');
     // Poll until the springs visibly deflect (accel pitch or speed bob) —
     // under SwiftShader load the accel ramp is slow, so wait for the

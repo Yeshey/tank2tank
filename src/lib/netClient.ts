@@ -674,6 +674,35 @@ export function isUnclaimableWebTransportAddr(v: unknown): boolean {
   return !/\/quic-v1\/webtransport(\/|$)/.test(v);
 }
 
+/** Lane 0 #29956395 (QUICK CHECK #1 downstream audit #6): is this a
+ *  webrtc-direct addr NO upstream transport can claim? The pinned
+ *  `@libp2p/webrtc@8.0.2` browser `dialFilter` (transport.browser.js:116-118)
+ *  = `multiaddrs.filter(WebRTCDirect.exactMatch)`, and the matcher
+ *  `_WebRTCDirect = and(_UDP, code(CODE_WEBRTC_DIRECT), optional(certhash),
+ *  optional(certhash), optional(p2p))` has NO quic segment (live-probed
+ *  installed matcher: Kubo's live `/udp/4001/webrtc-direct/certhash/…`
+ *  exact-matches true; the `/udp/4001/quic-v1/webrtc-direct/certhash/…`
+ *  form false — the #29956394 WT rule mirrored onto the wrong transport
+ *  in two of our own test fixtures, which admission/gater nonetheless
+ *  admitted: stillborn dials). The mirror-image over-drop is also
+ *  real: >2 `/certhash/` segments fail upstream `exactMatch` (each
+ *  matcher allows at most 2) while our `[^/]+` pin scan admitted them.
+ *  Rule: WRD dies iff it carries `/quic-v1/` or `/quic-v0/` immediately
+ *  before `/webrtc-direct/` (the unclaimable-segment twin) OR more
+ *  than two `/certhash/<v>/` segments. The plain pinned forms — Kubo
+ *  WRD@4001, relay WRD@4101 ip4+ip6 (DEPLOY_TONIGHT Step 2), 1–2
+ *  certhashes — stay admitted; the no-pin drop stays in
+ *  `isBrowserDialableBootstrapAddr`/`shouldDenyDial` (upstream claims
+ *  unpinned WRD then `sdp.certhash` throws, #29956392). Single
+ *  predicate shared by admission + gater like the WT/Kubo predicates.
+ *  Pure. Exported for tests. */
+export function isUnclaimableWebRtcDirectAddr(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  if (!/\/webrtc-direct(\/|$)/.test(v)) return false;
+  if (/\/quic-v[01]\/webrtc-direct(\/|$)/.test(v)) return true;
+  return (v.match(/\/certhash\/[^/]+/g) ?? []).length > 2;
+}
+
 /** Pure: is this addr something a BROWSER libp2p node can actually dial?
  *  Only WebTransport / WebRTC-Direct / WSS carry a browser transport
  *  (@libp2p/webtransport, webrtc-direct, websockets-wss); plain `ws://`
@@ -739,6 +768,11 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   // (see the predicate doc). Behavior for every live form
   // (…/quic-v1/webtransport/certhash/…) is unchanged.
   if (isUnclaimableWebTransportAddr(v)) return false;
+  // #29956395 (audit #6): the WRD mirror of the #29956394 WT rule —
+  // `/quic-v1/webrtc-direct/…` (and 3+-certhash) forms exact-match NO
+  // upstream transport (`_WebRTCDirect` has no quic segment, ≤2
+  // certhashes; live-probed). Shared predicate, both gates.
+  if (isUnclaimableWebRtcDirectAddr(v)) return false;
   if (v.includes('/webrtc-direct/') && !/\/certhash\/[^/]+/.test(v)) return false;
   // #29953750 (public-fleet directive): the `/dnsaddr/<host>/p2p/<id>`
   // Amino forms are admitted here TOO — not as concrete dialled addrs
@@ -1102,6 +1136,11 @@ export function shouldDenyDial(
   // too (shared `isUnclaimableWebTransportAddr` — peerstore/identify
   // forms never burn a dial round on a transport-claim-less addr).
   if (isUnclaimableWebTransportAddr(addr)) return true;
+  // #29956395 (audit #6): WRD mirror — quic-segmented / 3+-certhash
+  // webrtc-direct forms are exact-match-less upstream; deny at the
+  // gater too (peerstore/identify-resolved forms). Plain pinned WRD
+  // (Kubo @4001, relay @4101) untouched.
+  if (isUnclaimableWebRtcDirectAddr(addr)) return true;
   return false;
 }
 

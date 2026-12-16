@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isUnclaimableWebTransportAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isUnclaimableWebTransportAddr, isUnclaimableWebRtcDirectAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -441,7 +441,7 @@ describe('usableBootstrap', () => {
     const KUBO_WT4_OTHER_PEER = '/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
     const RELAY_WT4 = '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
     const RELAY_WT4_RELAYED = `${RELAY_WT4}/p2p-circuit/webrtc/p2p/12D3KooWpeer`;
-    const KUBO_WRD4 = '/ip4/143.47.53.175/udp/4001/quic-v1/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const KUBO_WRD4 = '/ip4/143.47.53.175/udp/4001/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ'; // live Kubo form (no quic segment — #29956395 audit #6)
     const TLS_WS4 = '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
     const TLS_WS6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
     const OTHER_HOST_WT4_4001 = '/ip4/203.0.113.7/udp/4001/quic-v1/webtransport/certhash/uEiOtherHash/p2p/12D3KooWOtherPeerIdGoesHere000000000';
@@ -530,6 +530,48 @@ describe('usableBootstrap', () => {
       expect(isInsecureWsAddr(a), a).toBe(true);
       expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
     }
+  });
+  // #29956395 (QUICK CHECK #1 downstream audit #6): the WRD mirror of
+  // the #29956394 WT rule — upstream `_WebRTCDirect = and(_UDP,
+  // webrtc-direct, optional(certhash) x2, optional(p2p))` has NO quic
+  // segment (live-probed installed matcher + live Kubo `id` payload:
+  // `/udp/4001/webrtc-direct/certhash/…` true, the quic-v1-segmented
+  // twin false). Two of our own #29956393/#29953673 fixtures used the
+  // quic-v1 form and admission admitted it — stillborn at the pinned
+  // `@libp2p/webrtc@8.0.2` browser dialFilter (`WebRTCDirect.exactMatch`).
+  // Shared predicate now drops quic-segmented WRD + 3+-certhash forms
+  // at admission AND gater; plain pinned Kubo/relay WRD survives.
+  it('quic-segmented / 3+-certhash WRD dies at admission+gater; plain pinned WRD survives (#29956395)', () => {
+    const P = '/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const WRD_QUIC4 = `/ip4/143.47.53.175/udp/4001/quic-v1/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg${P}`; // the #29956393 fixture shape
+    const WRD_QUIC6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webrtc-direct/certhash/uEiRelayHash${P}`;
+    const WRD_QUIC0 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v0/webrtc-direct/certhash/uEiRelayHash${P}`;
+    const WRD_3HASH = `/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/a/certhash/b/certhash/c${P}`;
+    const KUBO_WRD4 = `/ip4/143.47.53.175/udp/4001/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg${P}`; // live Kubo form
+    const RELAY_WRD4 = `/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiRelayHash${P}`;
+    const RELAY_WRD6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/webrtc-direct/certhash/uEiRelayHash${P}`;
+    const WRD_2HASH = `/ip4/143.47.53.175/udp/4001/webrtc-direct/certhash/a/certhash/b${P}`;
+    for (const a of [WRD_QUIC4, WRD_QUIC6, WRD_QUIC0, WRD_3HASH]) {
+      expect(isUnclaimableWebRtcDirectAddr(a), a).toBe(true);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(usableBootstrap([a], 'http:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(shouldDenyDial(a, 'http:', FULL), a).toBe(true);
+    }
+    for (const a of [KUBO_WRD4, RELAY_WRD4, RELAY_WRD6, WRD_2HASH]) {
+      expect(isUnclaimableWebRtcDirectAddr(a), a).toBe(false);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    expect(isUnclaimableWebRtcDirectAddr(null)).toBe(false);
+    expect(isUnclaimableWebRtcDirectAddr(42)).toBe(false);
+    expect(isUnclaimableWebRtcDirectAddr('/ip4/1.2.3.4/tcp/443/tls/ws/p2p/X')).toBe(false);
+    // capability leg unchanged: RTC-less still denies plain pinned WRD,
+    // WRD pinned still survives WT-less caps (Safari-class)
+    expect(shouldDenyDial(RELAY_WRD4, 'https:', { webTransport: true, rtcPeerConnection: false })).toBe(true);
+    expect(usableBootstrap([RELAY_WRD4], 'https:', NO_WT)).toEqual([RELAY_WRD4]);
   });
   it('drops swarm-only addrs on every source (raw TCP / plain QUIC / no destination) — browser transports kept', () => {
     const TCP = '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
@@ -1440,7 +1482,7 @@ describe('circuitListenAddrs (GAP-1/BUG-31: specific relay reservations)', () =>
     expect(circuitListenAddrs([WT_DEFAULT], 'https:', FULL)).toEqual([]);
   });
   it('#29953673: webrtc-direct underlay NEVER a circuit listen in-browser (listenFilter=[] by design — dial-only transport); ws/wss always dialable', () => {
-    const WRTCD = `/ip4/143.47.53.175/udp/4001/quic-v1/webrtc-direct/certhash/uEiX/p2p/${RELAY_ID}`;
+    const WRTCD = `/ip4/143.47.53.175/udp/4001/webrtc-direct/certhash/uEiX/p2p/${RELAY_ID}`; // live Kubo form (no quic segment — #29956395 audit #6)
     expect(circuitListenAddrs([WRTCD], 'https:', FULL)).toEqual([]);
     expect(circuitListenAddrs([WRTCD], 'https:', NO_RTC)).toEqual([]);
     expect(isCircuitListenUnderlayDialable(WSS, BARE)).toBe(true);

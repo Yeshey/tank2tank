@@ -733,6 +733,82 @@ describe('usableBootstrap', () => {
     expect(shouldDenyDial(`${WRD_TCP}/p2p-circuit/webrtc/p2p/QmPlayer`, 'https:', FULL)).toBe(true);
     expect(shouldDenyDial(`/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}/p2p-circuit/webrtc/p2p/QmPlayer`, 'https:', FULL)).toBe(false);
   });
+  // #29956399 (QUICK CHECK #1 downstream audit #10): the upstream
+  // `_IP4`/`_IP6` matchers carry an OPTIONAL `/ipcidr/<v>` after the
+  // IP host (installed @multiformats/multiaddr-matcher@3.0.2 `_IP4 =
+  // and(ip4, optional(ipcidr))`, `_IP6 = and(optional(ip6zone), ip6,
+  // optional(ipcidr))`; the `_IP_OR_DOMAIN` dns legs carry none) —
+  // live-probed installed exactMatch: ip4+ipcidr, ip6+ipcidr,
+  // ip6zone-prefixed WT/WRD forms TRUE; dns4+ipcidr FALSE. The
+  // #29956398 host-run regex required `/udp/` immediately after the
+  // host value, so ipcidr-annotated ip4/ip6 forms were dropped as
+  // unclaimable though upstream claims them (peerstore/identify
+  // forms — the QUICK CHECK #1 mirror-image). Both shared predicates
+  // now allow the optional ipcidr in the ip4/ip6 branch ONLY
+  // (segment-search already covers a leading `/ip6zone/<z>/`), and
+  // the Kubo-dead predicates gain the same optional segment so a
+  // dead-underlay ipcidr embedding cannot slip the BUG-23 drop.
+  // QUICK CHECK #1 pins unchanged: relay ip4-WT@4101 admitted, Kubo
+  // ip4-WT@4001 dropped, ip4+ip6 /tcp/443/tls/ws admitted, ip4
+  // webrtc-direct pinned kept.
+  it('ipcidr/ip6zone-headed WT/WRD claimed upstream survive; dns+ipcidr + ipcidr-without-udp die; Kubo ipcidr dead still dropped (#29956399)', () => {
+    const P = '/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const RELAY_P = '/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const WT_CIDR4 = `/ip4/143.47.53.175/ipcidr/32/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}`;
+    const WT_CIDR6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/ipcidr/64/udp/4101/quic-v1/webtransport/certhash/uEiA/certhash/uEiB${RELAY_P}`;
+    const WT_ZONE6 = `/ip6zone/eth0/ip6/fe80::1/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}`;
+    const WT_ZONE_CIDR6 = `/ip6zone/eth0/ip6/fe80::1/ipcidr/64/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}`;
+    const WRD_CIDR4 = `/ip4/143.47.53.175/ipcidr/32/udp/4101/webrtc-direct/certhash/uEiRelayHash${RELAY_P}`;
+    const WRD_ZONE6 = `/ip6zone/eth0/ip6/fe80::1/udp/4101/webrtc-direct/certhash/uEiRelayHash${RELAY_P}`;
+    for (const a of [WT_CIDR4, WT_CIDR6, WT_ZONE6, WT_ZONE_CIDR6]) {
+      expect(isUnclaimableWebTransportAddr(a), a).toBe(false);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    for (const a of [WRD_CIDR4, WRD_ZONE6]) {
+      expect(isUnclaimableWebRtcDirectAddr(a), a).toBe(false);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    // dns-host + ipcidr exact-matches NOTHING upstream (no ipcidr leg
+    // on the dns matchers) — stays unclaimable both transports
+    const WT_DNS_CIDR = `/dns4/skyloft.tailb6874b.ts.net/ipcidr/32/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}`;
+    const WRD_DNS_CIDR = `/dns4/skyloft.tailb6874b.ts.net/ipcidr/32/udp/4101/webrtc-direct/certhash/uEiRelayHash${RELAY_P}`;
+    expect(isUnclaimableWebTransportAddr(WT_DNS_CIDR), WT_DNS_CIDR).toBe(true);
+    expect(isUnclaimableWebRtcDirectAddr(WRD_DNS_CIDR), WRD_DNS_CIDR).toBe(true);
+    for (const a of [WT_DNS_CIDR, WRD_DNS_CIDR]) {
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+    }
+    // ipcidr without the udp run (or over tcp) still dies — #29956398
+    const WT_CIDR_NOPORT = `/ip4/143.47.53.175/ipcidr/32/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}`;
+    const WRD_CIDR_TCP = `/ip4/143.47.53.175/ipcidr/32/tcp/4101/webrtc-direct/certhash/uEiRelayHash${RELAY_P}`;
+    expect(isUnclaimableWebTransportAddr(WT_CIDR_NOPORT), WT_CIDR_NOPORT).toBe(true);
+    expect(isUnclaimableWebRtcDirectAddr(WRD_CIDR_TCP), WRD_CIDR_TCP).toBe(true);
+    expect(shouldDenyDial(WT_CIDR_NOPORT, 'https:', FULL)).toBe(true);
+    expect(shouldDenyDial(WRD_CIDR_TCP, 'https:', FULL)).toBe(true);
+    // Kubo dead host+udp/4001 with the cidr embedding still drops at
+    // BOTH gates (prefix + relayed clause) — the #29956397 scope
+    // gains the optional ipcidr segment, peer-id rules unchanged
+    const KUBO_CIDR = `/ip4/143.47.53.175/ipcidr/32/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB${P}`;
+    const KUBO_CIDR_RELAYED = `${KUBO_CIDR}/p2p-circuit/webrtc/p2p/12D3KooWplayerPeerIdGoesHere000000000000`;
+    const KUBO_CIDR_ENCAP = `/webrtc/p2p/12D3KooWplayerPeerIdGoesHere000000000000${KUBO_CIDR}/p2p-circuit/webrtc/p2p/12D3KooWplayerPeerIdGoesHere000000000000`;
+    for (const a of [KUBO_CIDR, KUBO_CIDR_RELAYED, KUBO_CIDR_ENCAP]) {
+      expect(isKuboDeadWebTransportAddr(a), a).toBe(true);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+    }
+    expect(isKuboDeadIp4WebTransportAddr(KUBO_CIDR)).toBe(true);
+    // relay cidr forms (same host, udp/4101) never read Kubo-dead
+    for (const a of [WT_CIDR4, WRD_CIDR4]) {
+      expect(isKuboDeadWebTransportAddr(a), a).toBe(false);
+    }
+    // relayed cidr underlay survives the gater (peerstore form)
+    expect(shouldDenyDial(`${WT_CIDR4}/p2p-circuit/webrtc/p2p/QmPlayer`, 'https:', FULL)).toBe(false);
+  });
   it('drops swarm-only addrs on every source (raw TCP / plain QUIC / no destination) — browser transports kept', () => {
     const TCP = '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
     const QUIC = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';

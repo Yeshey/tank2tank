@@ -652,7 +652,7 @@ const KUBO_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
  *  Exported for tests. */
 export function isKuboDeadIp4WebTransportAddr(v: unknown): boolean {
   return typeof v === 'string'
-    && /^\/ip4\/143\.47\.53\.175\/udp\/4001\//.test(v)
+    && /^\/ip4\/143\.47\.53\.175(?:\/ipcidr\/[^/]+)?\/udp\/4001\//.test(v)
     && /\/webtransport(\/|$)/.test(v);
 }
 
@@ -684,7 +684,7 @@ export function isKuboDeadIp4WebTransportAddr(v: unknown): boolean {
 export function isKuboDeadWebTransportAddr(v: unknown): boolean {
   if (typeof v !== 'string') return false;
   if (isKuboDeadIp4WebTransportAddr(v)) return true;
-  const m = /\/ip4\/143\.47\.53\.175\/udp\/4001\/.*?\/webtransport\/.*?\/p2p\/([^/]+)/.exec(v);
+  const m = /\/ip4\/143\.47\.53\.175(?:\/ipcidr\/[^/]+)?\/udp\/4001\/.*?\/webtransport\/.*?\/p2p\/([^/]+)/.exec(v);
   return !!m && canonicalPeerId(m[1]) === KUBO_PEER_ID;
 }
 
@@ -730,7 +730,22 @@ export function isUnclaimableWebTransportAddr(v: unknown): boolean {
   // `/udp/…`, and tcp-underlay forms exact-match false; every live
   // WT addr — Kubo ip6@4001, relay@4101 ip4/ip6/dns — carries
   // host+udp+port).
-  return !/\/(ip4|ip6|dns4|dns6|dns|dnsaddr)\/[^/]+\/udp\/[^/]+\/quic-v1\/webtransport(\/|$)/.test(v);
+  // #29956399 (audit #10): the upstream `_IP4`/`_IP6` matchers allow an
+  // OPTIONAL `/ipcidr/<v>` directly after the IP host (`_IP4 =
+  // and(ip4, optional(ipcidr))`, `_IP6 = and(optional(ip6zone), ip6,
+  // optional(ipcidr))` in installed @multiformats/multiaddr-matcher
+  // 3.0.2) — live-probed: ip4+ipcidr, ip6+ipcidr and ip6zone WT/WRD
+  // forms all exact-match TRUE, while dns+ipcidr exact-matches FALSE
+  // (the `_IP_OR_DOMAIN` dns legs carry no ipcidr). The #29956398
+  // host-run regex required `/udp/` IMMEDIATELY after the host value,
+  // so an ipcidr-annotated ip4/ip6 WT addr (peerstore/identify form:
+  // `/ip4/<h>/ipcidr/32/udp/4101/quic-v1/webtransport/certhash/…`)
+  // was dropped as unclaimable though upstream claims it — the
+  // QUICK CHECK #1 mirror-image (a claimable relay form drowned by
+  // an over-tight gate). Allow the optional ipcidr ONLY in the
+  // ip4/ip6 branch (segment-search already covers a leading
+  // `/ip6zone/<z>/` prefix); dns+ipcidr stays unclaimable.
+  return !/\/(?:(?:ip4|ip6)\/[^/]+(?:\/ipcidr\/[^/]+)?|(?:dns4|dns6|dns|dnsaddr)\/[^/]+)\/udp\/[^/]+\/quic-v1\/webtransport(\/|$)/.test(v);
 }
 
 /** Lane 0 #29956395 (QUICK CHECK #1 downstream audit #6): is this a
@@ -768,7 +783,11 @@ export function isUnclaimableWebRtcDirectAddr(v: unknown): boolean {
   // addr exact-matches NO transport upstream (live-probed installed
   // matcher) yet passed the quic + certhash-count legs here. Require
   // the contiguous host + `/udp/<port>/webrtc-direct/` run.
-  if (!/\/(ip4|ip6|dns4|dns6|dns|dnsaddr)\/[^/]+\/udp\/[^/]+\/webrtc-direct(\/|$)/.test(v)) return true;
+  // #29956399 (audit #10): same optional-ipcidr head as the WT twin
+  // above (upstream `_IP4`/`_IP6` carry `optional(ipcidr)`, dns legs
+  // do not — live-probed exactMatch true for ip4/ip6+ipcidr WRD,
+  // false for dns+ipcidr; ip6zone prefix already segment-matches).
+  if (!/\/(?:(?:ip4|ip6)\/[^/]+(?:\/ipcidr\/[^/]+)?|(?:dns4|dns6|dns|dnsaddr)\/[^/]+)\/udp\/[^/]+\/webrtc-direct(\/|$)/.test(v)) return true;
   return (v.match(/\/certhash\/[^/]+/g) ?? []).length > 2;
 }
 

@@ -651,6 +651,29 @@ export function isKuboDeadIp4WebTransportAddr(v: unknown): boolean {
     && /\/webtransport(\/|$)/.test(v);
 }
 
+/** Lane 0 #29956394 (QUICK CHECK #1 downstream audit #5): is this a
+ *  WebTransport addr NO upstream transport can claim? The pinned
+ *  `@libp2p/webtransport@6.0.50` `dialFilter` (transport.js:224-234)
+ *  admits iff `WebTransport.exactMatch(ma) && certhashes.length > 0`,
+ *  and the matcher `_WebTransport = and(_QUIC_V1, code(CODE_WEBTRANSPORT),
+ *  optional(certhash)...)` requires the `/quic-v1/` segment BEFORE
+ *  `/webtransport/` (live-probed installed matcher: relay ip4 WT@4101
+ *  pinned WITH quic-v1 true, the same addr WITHOUT quic-v1 false;
+ *  quic-v0 not wired either). The certhash leg alone (#29956391/92)
+ *  therefore admitted `/udp/4101/webtransport/certhash/…` + quic-v0
+ *  forms — stillborn at every dial path, the BUG-23 class one segment
+ *  over. Single predicate shared by admission
+ *  (`isBrowserDialableBootstrapAddr`) and the gater (`shouldDenyDial`)
+ *  like `isKuboDeadIp4WebTransportAddr`. Relay ip4/ip6 WT@4101 WITH
+ *  quic-v1 + pin, Kubo ip6 WT@4001, /tls/ws legs untouched. Pure.
+ *  Exported for tests. */
+export function isUnclaimableWebTransportAddr(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  if (!/\/webtransport(\/|$)/.test(v)) return false;
+  if (!/\/certhash\/[^/]+/.test(v)) return true;
+  return !/\/quic-v1\/webtransport(\/|$)/.test(v);
+}
+
 /** Pure: is this addr something a BROWSER libp2p node can actually dial?
  *  Only WebTransport / WebRTC-Direct / WSS carry a browser transport
  *  (@libp2p/webtransport, webrtc-direct, websockets-wss); plain `ws://`
@@ -710,7 +733,12 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   // peerstore-resolved addrs); the Kubo dead-host drop above stays
   // ip4+udp/4001-scoped and untouched (ip6 WT@4001 + ip4/ip6
   // webrtc-direct pinned forms keep their admission).
-  if (v.includes('/webtransport/') && !/\/certhash\/[^/]+/.test(v)) return false;
+  // #29956394 (audit #5): the pin rule now goes through the shared
+  // `isUnclaimableWebTransportAddr` predicate, which also drops the
+  // pinned-but-quic-v1-less forms upstream `exactMatch` rejects
+  // (see the predicate doc). Behavior for every live form
+  // (…/quic-v1/webtransport/certhash/…) is unchanged.
+  if (isUnclaimableWebTransportAddr(v)) return false;
   if (v.includes('/webrtc-direct/') && !/\/certhash\/[^/]+/.test(v)) return false;
   // #29953750 (public-fleet directive): the `/dnsaddr/<host>/p2p/<id>`
   // Amino forms are admitted here TOO — not as concrete dialled addrs
@@ -910,11 +938,35 @@ export function __resetDynamicBootstrapCacheForTests(): void {
  * insecure. Ancient forms (`/ws`, `/ws/p2p-circuit/...` relayed) stay
  * insecure; `/tls/ws` (incl. relayed forms below it) is secure;
  * `/ws/tls` (TLS after ws — not a real secure form) stays insecure.
+ *
+ * Lane 0 #29956394 (audit #5): the SNI form `/tls/sni/<host>/ws` is
+ * the OTHER upstream WebSocketsSecure shape (matcher
+ * `_WebSocketsSecure = or(and(_WEB, wss), and(_WEB, tls,
+ * optional(sni), ws))` — live-probed installed matcher: both IP
+ * `/tls/sni/…/ws` forms true; `@libp2p/websockets` dialFilter admits
+ * via `WebSocketsSecure.exactMatch`). Caddy shortlived-IP serving
+ * (TLS LOCKED) can present exactly this form (per-IP server blocks
+ * + `default_sni` name in the addr — prep v2.2), but the bare
+ * prev-segment rule read its `/ws` insecure, so every https gate
+ * dropped it (usable filtered, gater denied, no circuit listen) —
+ * the #29956390 class one optional segment over. Rule extension: a
+ * `/ws` segment is secure iff the nearest preceding TLS marker is
+ * `/tls` or `/tls/sni/<value>` (value-less or dangling `/sni/` does
+ * not count — upstream requires the value segment). `/ws/tls` and
+ * stray `/sni/…/ws` without `/tls` stay insecure.
  */
 export function isInsecureWsAddr(addr: string | null | undefined): boolean {
   if (typeof addr !== 'string' || !addr) return false;
   const segs = addr.split('/');
-  return segs.some((seg, i) => seg === 'ws' && segs[i - 1] !== 'tls');
+  return segs.some((seg, i) => seg === 'ws' && !isTlsSecureWsPosition(segs, i));
+}
+
+/** Pure: is the `/ws` segment at index `i` a WebSocketsSecure tail?
+ *  Direct `/tls/ws`, or the upstream SNI form `/tls/sni/<value>/ws`
+ *  (prep v2.2's named-server presentation). Anything else is not. */
+function isTlsSecureWsPosition(segs: readonly string[], i: number): boolean {
+  if (segs[i - 1] === 'tls') return true;
+  return segs[i - 1] !== '' && segs[i - 2] === 'sni' && segs[i - 3] === 'tls';
 }
 
 /**
@@ -1046,6 +1098,10 @@ export function shouldDenyDial(
   // too, so peerstore/identify-resolved forms never burn a dial round.
   // Pinned forms and every other addr class are untouched.
   if (/\/(webtransport|webrtc-direct)(\/|$)/.test(addr) && !/\/certhash\/[^/]+/.test(addr)) return true;
+  // #29956394 (audit #5): pinned-but-quic-v1-less WT forms die here
+  // too (shared `isUnclaimableWebTransportAddr` — peerstore/identify
+  // forms never burn a dial round on a transport-claim-less addr).
+  if (isUnclaimableWebTransportAddr(addr)) return true;
   return false;
 }
 
@@ -1433,7 +1489,7 @@ export const transportLabel = (remoteAddrs: readonly { toString(): string }[] | 
     // (#29956390) — check before bare `/ws` or HTTPS-online reads it
     // as Mixed-Content-dead `ws` and `httpsOnlineTransport` fails a
     // working relay-only mesh.
-    else if (s.includes('/wss') || s.includes('/tls/ws')) labels.add('wss');
+    else if (s.includes('/wss') || /\/tls\/(sni\/[^/]+\/)?ws(\/|$)/.test(s)) labels.add('wss');
     else if (s.includes('/ws')) labels.add('ws');
   }
   return [...labels];
@@ -2259,7 +2315,7 @@ export function isUnsupportedListenError(e: unknown): boolean {
 export function startDiagnosticsLine(listenAddrs: readonly string[], dialOnly: boolean): string {
   const bare = listenAddrs.filter((a) => a === '/p2p-circuit').length;
   const specific = listenAddrs.filter((a) => a !== '/p2p-circuit' && a.endsWith('/p2p-circuit')).length;
-  const wss = listenAddrs.some((a) => (/\/wss\//.test(a) || /\/tls\/ws\//.test(a)) && a.endsWith('/p2p-circuit'));
+  const wss = listenAddrs.some((a) => (/\/wss\//.test(a) || /\/tls\/(sni\/[^/]+\/)?ws\//.test(a)) && a.endsWith('/p2p-circuit'));
   return `[netClient] start listens=${listenAddrs.length} bareCircuit=${bare} specificCircuit=${specific} wssCircuit=${wss ? 'yes' : 'no'} dialOnly=${dialOnly ? 'yes' : 'no'} addrs=${listenAddrs.join(' ')}`;
 }
 

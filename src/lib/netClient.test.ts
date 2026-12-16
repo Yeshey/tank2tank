@@ -5,7 +5,7 @@ import { CID } from 'multiformats/cid';
 import { multiaddr } from '@multiformats/multiaddr';
 import { WebRTCDirect as WebRTCDirectMatcher, WebSockets as WebSocketsMatcher, WebSocketsSecure, WebTransport as WebTransportMatcher } from '@multiformats/multiaddr-matcher';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isKuboDeadWebTransportAddr, isUnclaimableWebTransportAddr, isUnclaimableWebRtcDirectAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isKuboDeadWebTransportAddr, isUnclaimableWebTransportAddr, isUnclaimableWebRtcDirectAddr, isUnclaimableWebSocketAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -931,6 +931,130 @@ describe('usableBootstrap', () => {
     expect(isInsecureWsAddr(relayed)).toBe(false);
     expect(shouldDenyDial(relayed, 'https:', FULL)).toBe(false);
     expect(usableBootstrap([relayed], 'https:', FULL)).toEqual([relayed]);
+  });
+  // Lane 0 #29956402 (QUICK CHECK #1 downstream audit #13): live-
+  // probed installed matcher 3.0.2 (probe-audit13.mjs) — wss-segment
+  // games (`/wss/wss`, `/tls/wss`, `/tls/ws/wss`, `/wss/tls/ws`,
+  // stray-sni-wss, `/ws/wss`, `/wss/ws`), WT/WRD doubled transport/
+  // udp/quic segments, certhash-after-`/p2p/` and double-`/p2p/`
+  // tails ALL exact-match NOTHING upstream, yet passed our gates
+  // (`/wss/wss` + `/tls/wss` even on https — no `/ws` segment for
+  // `isInsecureWsAddr` to catch). Mirrored via multiplicity +
+  // position legs in the three shared predicates (+ the new
+  // `isUnclaimableWebSocketAddr`, wired admission/gater/circuit-
+  // listen). Relayed forms keep their single pre-circuit tail.
+  it('wss-games + doubled-segment/certhash-position WT/WRD forms die at all gates; relayed + live forms stay admitted (#29956402)', () => {
+    const P = '/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const P2 = '/p2p/12D3KooWSecondPeerIdGoesHere00000000';
+    const H4 = '/ip4/143.47.53.175';
+    const H6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f';
+    const deadWs = [
+      `${H4}/tcp/443/wss/wss${P}`,
+      `${H6}/tcp/443/wss/wss${P}`,
+      `${H4}/tcp/443/tls/wss${P}`,
+      `${H4}/tcp/443/tls/ws/wss${P}`,
+      `${H4}/tcp/443/wss/tls/ws${P}`,
+      `${H4}/tcp/443/sni/skyloft.example.com/wss${P}`,
+      `${H4}/tcp/443/tls/sni/skyloft.example.com/wss${P}`,
+      `${H4}/tcp/443/ws/wss${P}`,
+      `${H4}/tcp/443/wss/ws${P}`,
+    ];
+    for (const a of deadWs) {
+      const ma = multiaddr(a);
+      expect(WebSocketsSecure.exactMatch(ma) || WebSocketsMatcher.exactMatch(ma), a).toBe(false);
+      expect(isUnclaimableWebSocketAddr(a), a).toBe(true);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(usableBootstrap([a], 'http:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(shouldDenyDial(a, 'http:', FULL), a).toBe(true);
+      expect(circuitListenAddrs([a], 'https:', FULL), a).toEqual([]);
+    }
+    const deadWt = [
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA${P}/certhash/uEiB`,
+      `${H4}/udp/4101/quic-v1/webtransport${P}/certhash/uEiA`,
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA/webtransport/certhash/uEiB${P}`,
+      `${H4}/udp/4101/quic-v1/quic-v1/webtransport/certhash/uEiA${P}`,
+      `${H4}/udp/4101/udp/4101/quic-v1/webtransport/certhash/uEiA${P}`,
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA${P}${P2}`,
+    ];
+    for (const a of deadWt) {
+      expect(WebTransportMatcher.exactMatch(multiaddr(a)), a).toBe(false);
+      expect(isUnclaimableWebTransportAddr(a), a).toBe(true);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+    }
+    const deadWrd = [
+      `${H4}/udp/4101/webrtc-direct/certhash/uEiA${P}/certhash/uEiB`,
+      `${H4}/udp/4101/webrtc-direct${P}/certhash/uEiA`,
+      `${H4}/udp/4101/webrtc-direct/certhash/uEiA/webrtc-direct/certhash/uEiB${P}`,
+      `${H4}/udp/4101/udp/4101/webrtc-direct/certhash/uEiA${P}`,
+      `${H4}/udp/4101/webrtc-direct/certhash/uEiA${P}${P2}`,
+    ];
+    for (const a of deadWrd) {
+      expect(WebRTCDirectMatcher.exactMatch(multiaddr(a)), a).toBe(false);
+      expect(isUnclaimableWebRtcDirectAddr(a), a).toBe(true);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+    }
+    // bare double-`/p2p/` ws/wss tails die (matcher NONE; the WS
+    // predicate's tail-count leg — admission's trailing-p2p alone
+    // admitted them)
+    for (const a of [`/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss${P}${P2}`, `${H4}/tcp/443/tls/ws${P}${P2}`]) {
+      expect(WebSocketsSecure.exactMatch(multiaddr(a)) || WebSocketsMatcher.exactMatch(multiaddr(a)), a).toBe(false);
+      expect(isUnclaimableWebSocketAddr(a), a).toBe(true);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+    }
+    // alive controls stay admitted everywhere (QUICK CHECK #1 pins
+    // re-verified: relay ip4-WT@4101, 1+2 certhash, ip4 WT, ip6 WRD,
+    // lone wss, /tls/ws, plain http ws) + their upstream claim
+    const alive = [
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA${P}`,
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA/certhash/uEiB${P}`,
+      `${H4}/udp/4101/webrtc-direct/certhash/uEiA${P}`,
+      `${H6}/udp/4101/webrtc-direct/certhash/uEiA${P}`,
+      `${H4}/tcp/443/tls/ws${P}`,
+      `${H4}/tcp/443/wss${P}`,
+    ];
+    for (const a of alive) {
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    expect(WebTransportMatcher.exactMatch(multiaddr(alive[0]))).toBe(true);
+    expect(WebTransportMatcher.exactMatch(multiaddr(alive[1]))).toBe(true);
+    expect(WebRTCDirectMatcher.exactMatch(multiaddr(alive[2]))).toBe(true);
+    expect(WebRTCDirectMatcher.exactMatch(multiaddr(alive[3]))).toBe(true);
+    expect(WebSocketsSecure.exactMatch(multiaddr(alive[4]))).toBe(true);
+    expect(WebSocketsSecure.exactMatch(multiaddr(alive[5]))).toBe(true);
+    const PLAIN_WS = `${H4}/tcp/14001/ws${P}`;
+    expect(isUnclaimableWebSocketAddr(PLAIN_WS)).toBe(false);
+    expect(usableBootstrap([PLAIN_WS], 'http:', FULL)).toEqual([PLAIN_WS]);
+    expect(usableBootstrap([PLAIN_WS], 'https:', FULL)).toEqual([]); // https leg unchanged (Mixed Content)
+    // relayed forms (single pre-circuit underlay tail) stay admitted
+    const relayedWt = `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA${P}/p2p-circuit/webrtc/p2p/QmPlayer`;
+    expect(isUnclaimableWebTransportAddr(relayedWt)).toBe(false);
+    expect(isBrowserDialableBootstrapAddr(relayedWt)).toBe(true);
+    expect(shouldDenyDial(relayedWt, 'https:', FULL)).toBe(false);
+    const relayedWrd = `${H4}/udp/4101/webrtc-direct/certhash/uEiA${P}/p2p-circuit/webrtc/p2p/QmPlayer`;
+    expect(isUnclaimableWebRtcDirectAddr(relayedWrd)).toBe(false);
+    expect(shouldDenyDial(relayedWrd, 'https:', FULL)).toBe(false);
+    const relayedWs = `${H4}/tcp/443/tls/ws${P}/p2p-circuit/webrtc/p2p/QmPlayer`;
+    expect(isUnclaimableWebSocketAddr(relayedWs)).toBe(false);
+    expect(shouldDenyDial(relayedWs, 'https:', FULL)).toBe(false);
+    expect(usableBootstrap([relayedWs], 'https:', FULL)).toEqual([relayedWs]);
+    expect(circuitListenAddrs([relayedWs], 'https:', FULL)).toEqual([`${relayedWs}/p2p-circuit`]);
+    // Kubo ip4-WT@4001 still dropped ONLY by the scoped BUG-23
+    // predicate (claimable shape, dead network leg) — unchanged
+    const KUBO_WT4 = `${H4}/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`;
+    expect(WebTransportMatcher.exactMatch(multiaddr(KUBO_WT4))).toBe(true);
+    expect(isUnclaimableWebTransportAddr(KUBO_WT4)).toBe(false);
+    expect(isKuboDeadWebTransportAddr(KUBO_WT4)).toBe(true);
+    expect(isBrowserDialableBootstrapAddr(KUBO_WT4)).toBe(false);
+    expect(shouldDenyDial(KUBO_WT4, 'https:', FULL)).toBe(true);
   });
   it('drops swarm-only addrs on every source (raw TCP / plain QUIC / no destination) — browser transports kept', () => {
     const TCP = '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';

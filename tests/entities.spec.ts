@@ -22,7 +22,12 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
   await page.getByPlaceholder('Tank Commander').fill('Hunter');
   await page.getByRole('button', { name: 'Start Game' }).click();
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 30_000 });
-  await page.waitForTimeout(6000); // join gate unlocks (solo ready)
+  await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
+  // Unlock deterministically (world-events discipline): during the join
+  // hold the body is parked kinematic and teleports/sim both no-op.
+  const offlineBtn = page.getByTestId('join-offline-btn');
+  if (await offlineBtn.isVisible().catch(() => false)) await offlineBtn.click().catch(() => {});
+  await page.waitForTimeout(1500);
 
   const ai = entityAnchors().find((a) => a.kind === 'ai')!;
   expect(ai).toBeTruthy();

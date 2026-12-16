@@ -15,6 +15,8 @@ import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { Entities } from './game/Entities';
 import { EntityWorld } from '../lib/entityWorld';
 import { damageEntity, entityAnchors, entityAuthority, entityVictimId, initialEntityState, stepEntity, type EntityState } from '../lib/entities';
+import { POINTS_PER_ENTITY_KILL, awardPoints, bankSurvival, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades, initialUpgrades, type UpgradeState, type UpgradeTrack } from '../lib/upgrades';
+import { UpgradeMenu } from './ui/UpgradeMenu';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
 import { TouchControls } from './ui/TouchControls';
@@ -35,7 +37,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
-  pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, joinStageFor, JOIN_DEADLINE_MS, sandboxBuyUpgrade, sandboxDamageWall, sandboxGunDamage, sandboxWalls, SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_TARGET_KILL, SANDBOX_POINTS_PER_WALL_BREAK, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_TARGETS, type KillFeedEntry, type SandboxEconomy,
+  ARENA_WALL_HP, pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, joinStageFor, JOIN_DEADLINE_MS, sandboxDamageWall, sandboxWalls, SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_TARGET_KILL, SANDBOX_POINTS_PER_WALL_BREAK, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_TARGETS, type KillFeedEntry, type SandboxEconomy,
 } from '../constants';
 
 interface GameSceneProps {
@@ -202,6 +204,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       return entityWorld.list().map((m) => ({ entityId: m.entityId, hp: m.hp, alive: m.alive, x: m.x, z: m.z }));
     };
     (w as unknown as { __tank2tankTargetKeys?: () => string[] }).__tank2tankTargetKeys = () => (targetsRef.current ?? []).map((t) => t.key);
+    (w as unknown as { __tank2tankDestroyedWalls?: () => string[] }).__tank2tankDestroyedWalls = () => [...destroyedWallsRef.current];
     w.__tank2tankPlayerPose = () => {
       const tank = tankRef.current;
       if (!tank?.group) return null;
@@ -309,9 +312,26 @@ export function GameScene({ playerName }: GameSceneProps) {
   // Sandbox economy (#29953740 Lane 1, 0a2 slice 2): points/upgrades
   // earned while joining CARRY INTO the real arena (slice-1 ADR).
   // `wallHp` is the pen's destructible-wall state (id -> hpLeft).
-  const [sandboxEco, setSandboxEco] = useState<SandboxEconomy>({ points: 0, damageLevel: 0, heavyLevel: 0 });
+  // Unified arena economy (2026-12-16): UpgradeState is the single
+  // points pool (sandbox pen purchases carry into the arena — slice-1
+  // ADR preserved); sandboxEco below is a derived view for the
+  // JoiningOverlay/probe surface.
+  const [eco, setEco] = useState<UpgradeState>(() => initialUpgrades());
+  const ecoRef = useRef(eco);
+  ecoRef.current = eco;
+  const sandboxEco: SandboxEconomy = { points: eco.points, damageLevel: eco.levels.damage, heavyLevel: eco.levels.heavy };
   const sandboxEcoRef = useRef(sandboxEco);
   sandboxEcoRef.current = sandboxEco;
+  // Shield pool (absorbs before HP; regen in FrameDriver).
+  const shieldRef = useRef(0);
+  const [shieldView, setShieldView] = useState(0);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  // Destructible arena walls (2026-12-16): per-wall accumulated damage
+  // (max-wins merge) + destroyed set; synced via wallHit/wallDown.
+  const wallDamageRef = useRef(new Map<string, number>());
+  const [destroyedWalls, setDestroyedWalls] = useState<ReadonlySet<string>>(new Set());
+  const destroyedWallsRef = useRef(destroyedWalls);
+  destroyedWallsRef.current = destroyedWalls;
   // QA @f36c850 BUG-QA-F36-2: hand-rolled map — Object.fromEntries is
   // deleted on the Safari<16 surface this state initializer runs on
   // BEFORE the netClient shim choke point (render-time throw killed
@@ -439,6 +459,45 @@ export function GameScene({ playerName }: GameSceneProps) {
     }
   }, [remoteWorld]);
 
+  // Destructible arena walls (2026-12-16): local shell hit → accumulate
+  // (max-wins), publish wallHit; crossing WALL_HP destroys locally +
+  // broadcasts wallDown. Remote wallHit/wallDown merge the same way.
+  const applyWallDamage = useCallback((wallId: string, damage: number, broadcast: boolean, at?: { x: number; y: number; z: number }, shellSeq?: number) => {
+    if (destroyedWallsRef.current.has(wallId)) return;
+    const total = (wallDamageRef.current.get(wallId) ?? 0) + Math.max(0, damage);
+    wallDamageRef.current.set(wallId, total);
+    const net = netRef.current;
+    const selfId = localPeerIdRef.current;
+    if (broadcast && net && selfId && at) {
+      net.publish({ kind: 'wallHit', peerId: selfId, wallId, seq: shellSeq ?? 0, t: nowMs(), damage, at });
+    }
+    if (total >= ARENA_WALL_HP) {
+      const next = new Set(destroyedWallsRef.current);
+      next.add(wallId);
+      destroyedWallsRef.current = next;
+      setDestroyedWalls(next);
+      if (broadcast && net && selfId) net.publish({ kind: 'wallDown', peerId: selfId, wallId, seq: shellSeq ?? 0, t: nowMs() });
+      setEco((e) => awardPoints(e, SANDBOX_POINTS_PER_WALL_BREAK));
+    } else if (broadcast) {
+      setEco((e) => awardPoints(e, SANDBOX_POINTS_PER_WALL_HIT));
+    }
+  }, []);
+  const handleMazeWallHit = useCallback((wallId: string, damage: number, at: { x: number; y: number; z: number }, shellId: number) => {
+    applyWallDamage(wallId, damage, true, at, shellId);
+  }, [applyWallDamage]);
+
+
+  /** Shield-first damage split (2026-12-16 upgrades): drains the local
+   *  shield pool before HP. Returns the HP damage that remains. */
+  const shieldSplit = useCallback((damage: number): number => {
+    const shield = shieldRef.current;
+    if (shield <= 0) return damage;
+    const absorbed = Math.min(shield, Math.max(0, damage));
+    shieldRef.current = shield - absorbed;
+    setShieldView(shieldRef.current);
+    return damage - absorbed;
+  }, []);
+
   const handleRemoteMessage = useCallback(
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     (msg: NetMessage, _from: string) => {
@@ -464,6 +523,15 @@ export function GameScene({ playerName }: GameSceneProps) {
         };
         remoteFireCount.current++;
         setShells((s) => [...s, shell]);
+      } else if (msg.kind === 'wallHit') {
+        applyWallDamage(msg.wallId, msg.damage, false);
+      } else if (msg.kind === 'wallDown') {
+        if (!destroyedWallsRef.current.has(msg.wallId)) {
+          const next = new Set(destroyedWallsRef.current);
+          next.add(msg.wallId);
+          destroyedWallsRef.current = next;
+          setDestroyedWalls(next);
+        }
       } else if (msg.kind === 'hit' && msg.victim.startsWith('entity:')) {
         // Entity damage claim: applies ONLY if we are the entity's
         // authority (we simulate it). Others ignore — the authority's
@@ -490,7 +558,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         const cur = fightersRef.current[localKey];
         if (!cur) return;
         const now = nowSeconds();
-        const r = damageFighter(cur, msg.damage, now, RESPAWN_DELAY);
+        const r = damageFighter(cur, shieldSplit(msg.damage), now, RESPAWN_DELAY);
         if (r.state === cur) return; // already dead: duplicate hit claim
         fightersRef.current = { ...fightersRef.current, [localKey]: r.state };
         setFighters((prev) => (prev[localKey] === cur ? { ...prev, [localKey]: r.state } : prev));
@@ -512,7 +580,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         const cur = fightersRef.current[localKey];
         if (!cur) return;
         const now = nowSeconds();
-        const r = damageFighter(cur, msg.damage, now, RESPAWN_DELAY);
+        const r = damageFighter(cur, shieldSplit(msg.damage), now, RESPAWN_DELAY);
         if (r.state === cur) return;
         fightersRef.current = { ...fightersRef.current, [localKey]: r.state };
         setFighters((prev) => (prev[localKey] === cur ? { ...prev, [localKey]: r.state } : prev));
@@ -526,7 +594,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         }
       }
     },
-    [remoteWorld, entityWorld, refreshRoster, showNotice],
+    [remoteWorld, entityWorld, refreshRoster, showNotice, applyWallDamage, shieldSplit],
   );
   const handleRemoteMessageRef = useRef(handleRemoteMessage);
   handleRemoteMessageRef.current = handleRemoteMessage;
@@ -975,11 +1043,11 @@ export function GameScene({ playerName }: GameSceneProps) {
     // pen (local shells only — publish below still waits for the
     // gate). Ready/offline play is unchanged.
     const sandbox = !joinStateRef.current.unlocked;
-    const eco = sandboxEcoRef.current;
-    const gunDamage = sandboxGunDamage(eco.damageLevel, eco.heavyLevel);
+    const derived = deriveUpgrades(ecoRef.current);
+    const gunDamage = gunDamageFromUpgrades(ecoRef.current);
     if (!tank || !me?.alive || cooldownRef.current > 0) return;
     if (!tank.getMuzzleWorld(_mp, _md)) return;
-    cooldownRef.current = FIRE_COOLDOWN;
+    cooldownRef.current = sandbox ? FIRE_COOLDOWN : derived.reloadSeconds;
     setCooldownEndsAt(nowSeconds() + FIRE_COOLDOWN);
     const shell: Shell = {
       id: shellId.current++,
@@ -1088,7 +1156,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         if (rec.shooter?.startsWith('entity:')) {
           const cur = fightersRef.current[localKey];
           if (cur?.alive) {
-            const r = damageFighter(cur, SHELL_DAMAGE, nowSeconds(), RESPAWN_DELAY);
+            const r = damageFighter(cur, shieldSplit(SHELL_DAMAGE), nowSeconds(), RESPAWN_DELAY);
             if (r.state !== cur) {
               fightersRef.current = { ...fightersRef.current, [localKey]: r.state };
               setFighters((prev) => (prev[localKey] === cur ? { ...prev, [localKey]: r.state } : prev));
@@ -1117,7 +1185,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         }
       }
     },
-    [playerName, showNotice],
+    [playerName, showNotice, shieldSplit],
   );
 
   const ramLastClaimRef = useRef(new Map<string, number>());
@@ -1178,8 +1246,8 @@ export function GameScene({ playerName }: GameSceneProps) {
         pushFeed(`🎯 ${playerName} destroyed ${victim?.name ?? victimKey}`);
         // Sandbox economy: a dummy kill pays points (carry into arena).
         // Pen targets pay their own (lower) warm-up rate.
-        const pts = SANDBOX_TARGET_KEYS.has(victimKey) ? SANDBOX_POINTS_PER_TARGET_KILL : SANDBOX_POINTS_PER_KILL;
-        setSandboxEco((e) => ({ ...e, points: e.points + pts }));
+        const pts = SANDBOX_TARGET_KEYS.has(victimKey) ? SANDBOX_POINTS_PER_TARGET_KILL : victimKey.startsWith('entity:') ? POINTS_PER_ENTITY_KILL : SANDBOX_POINTS_PER_KILL;
+        setEco((e) => awardPoints(e, pts));
       }
     },
     [playerName, pushFeed, showNotice],
@@ -1195,10 +1263,7 @@ export function GameScene({ playerName }: GameSceneProps) {
     sandboxWallHpRef.current = { ...sandboxWallHpRef.current, [wallId]: next };
     setSandboxWallHp(sandboxWallHpRef.current);
     const broke = next <= 0 && cur > 0;
-    setSandboxEco((e) => ({
-      ...e,
-      points: e.points + SANDBOX_POINTS_PER_WALL_HIT + (broke ? SANDBOX_POINTS_PER_WALL_BREAK : 0),
-    }));
+    setEco((e) => awardPoints(e, SANDBOX_POINTS_PER_WALL_HIT + (broke ? SANDBOX_POINTS_PER_WALL_BREAK : 0)));
     if (broke) showNotice('🧱 Sandbox wall broken — breakout!', false);
   }, [showNotice]);
 
@@ -1276,7 +1341,10 @@ export function GameScene({ playerName }: GameSceneProps) {
   }, [showNotice]);
 
   const buySandboxUpgrade = useCallback((track: 'damage' | 'heavy') => {
-    setSandboxEco((e) => sandboxBuyUpgrade(e, track));
+    setEco((e) => buyUpgrade(e, track));
+  }, []);
+  const buyArenaUpgrade = useCallback((track: UpgradeTrack) => {
+    setEco((e) => buyUpgrade(e, track));
   }, []);
 
   // E2E/diagnostic surface (same class as __tank2tankInjectHit):
@@ -1418,6 +1486,21 @@ export function GameScene({ playerName }: GameSceneProps) {
         // fire-time stamp via Hud's own timer (#29953661); this counter
         // remains the authoritative fire gate.
         cooldownRef.current = Math.max(0, cooldownRef.current - delta);
+      }
+      // Arena economy (2026-12-16): survival tick points + shield regen.
+      {
+        const cur = fightersRef.current[localKey];
+        if (cur?.alive) {
+          setEco((e) => bankSurvival(e, delta));
+          const maxShield = deriveUpgrades(ecoRef.current).shieldMax;
+          if (shieldRef.current < maxShield) {
+            shieldRef.current = Math.min(maxShield, shieldRef.current + delta * 6);
+            setShieldView(shieldRef.current);
+          } else if (shieldRef.current > maxShield) {
+            shieldRef.current = maxShield;
+            setShieldView(shieldRef.current);
+          }
+        }
       }
       // Centre notice: clear once its kind's life elapses (hits ~2.2s;
       // destroyed covers respawn + a beat). Without this the pill stuck
@@ -1616,7 +1699,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         <Physics gravity={[0, -9.81, 0]}>
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
-            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} hpBarAlways={false} onColliderCollisionEnter={handleRamCollision} />
+            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} hpBarAlways={false} onColliderCollisionEnter={handleRamCollision} speedMultiplier={deriveUpgrades(eco).speedMultiplier} />
             {DUMMIES.map((d) => (
               <Tank
                 key={d.key}
@@ -1634,7 +1717,7 @@ export function GameScene({ playerName }: GameSceneProps) {
                 hpBarAlways
               />
             ))}
-            <MazeField tankRef={tankRef} onWallsChange={setWalls} />
+            <MazeField tankRef={tankRef} onWallsChange={setWalls} destroyedIds={destroyedWalls} />
             <WorldEvents tankRef={tankRef} weakWallHp={stashWallHp} looted={lootedStashes} onStashEntered={handleStashEntered} />
             <SandboxPen wallHp={sandboxWallHp} dissolved={!sandboxActive} />
             {/* Pen targets (slice 3): mounted only while the gate is
@@ -1666,6 +1749,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               targets={targetsRef}
               sandboxWalls={sandboxWallBoxes(sandboxWallHp, !sandboxActive)}
               onSandboxHit={handleSandboxHit}
+              onWallHit={handleMazeWallHit}
               stashWalls={stashTargetRef.current ? stashWeakWallBox(stashTargetRef.current, (stashWallHp[stashTargetRef.current.weakWall.id] ?? stashTargetRef.current.weakWallHp) <= 0) : []}
               onStashHit={handleStashHit}
               onExpire={expireShells}
@@ -1679,6 +1763,8 @@ export function GameScene({ playerName }: GameSceneProps) {
         </Physics>
       </Canvas>
       <Hud playerName={playerName} hp={hp} cooldownEndsAtSeconds={cooldownEndsAt} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} netStatus={netStatus} touchLayout={touchLayout} touchCss={touchCss} />
+      <UpgradeMenu eco={eco} open={upgradeOpen} onToggle={() => setUpgradeOpen((o) => !o)} onBuy={buyArenaUpgrade} />
+      <span data-testid="shield-value" style={{ display: 'none' }}>{Math.round(shieldView)}</span>
       <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} compact={touchLayout} radarSizePx={touchLayout ? touchCss.radarSizePx : undefined} radarBottomPx={touchLayout ? touchCss.radarBottomPx : undefined} radarRightPx={touchLayout ? touchCss.radarRightPx : undefined} />
       {/* key=signature: a portrait<->landscape flip must REMOUNT the
           controls, not just resize them. useTouchLayout already zeroes the

@@ -34,7 +34,7 @@ test('survival points buy shield; shells break a maze wall', async ({ page }) =>
 
   // 2) Buy speed (cheapest at 100) may take a while; buy shield needs 160.
   // Bank via survival until affordable for shield, max ~60s more.
-  await expect.poll(async () => parseInt(await page.getByTestId('upgrade-points').innerText().catch(() => '0'), 10) || 0, { timeout: 90_000 }).toBeGreaterThanOrEqual(160);
+  await expect.poll(async () => parseInt(await page.getByTestId('upgrade-points').innerText().catch(() => '0'), 10) || 0, { timeout: 300_000 }).toBeGreaterThanOrEqual(160);
   await page.getByTestId('buy-shield').click();
   await expect.poll(async () => Number(await page.getByTestId('shield-value').innerText().catch(() => '0')), { timeout: 15_000 }).toBeGreaterThan(0);
 

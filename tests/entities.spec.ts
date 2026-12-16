@@ -51,7 +51,9 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
     throw new Error(`teleport to ${x},${z} never landed (pose verify failed)`);
   };
 
-  // Stand 18u west of the AI anchor, facing east (+x).
+  // Stand 18u west of the AI anchor, facing east (+x). Shell range is
+  // ~64u (speed 32 x life ~2s) — stay well inside it, re-anchoring to
+  // the entity's CURRENT position each iteration.
   await teleportNear(ai.x - 18, ai.z);
   console.log('[entities] after teleport pose=', JSON.stringify(await page.evaluate(() => (window as unknown as { __tank2tankPlayerPose?: () => unknown }).__tank2tankPlayerPose?.() ?? null)));
   await page.waitForTimeout(2500);
@@ -100,10 +102,11 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
   let damaged = false;
   for (let i = 0; i < 10 && !damaged; i++) {
     const p = await page.evaluate(() => (window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null }).__tank2tankPlayerPose?.() ?? null).catch(() => null);
+    const cur = await entityHp();
     const hpNow = Number(await page.getByTestId('hp-value').innerText().catch(() => '100'));
-    if (!p || Math.hypot(p.x - (ai.x - 40), p.z - ai.z) > 120 || hpNow <= 0) {
-      await page.waitForTimeout(3200); // death window / respawn
-      await teleportNear(ai.x - 18, ai.z);
+    if (!p || !cur || Math.hypot(p.x - cur.x, p.z - cur.z) > 40 || hpNow <= 0) {
+      if (hpNow <= 0) await page.waitForTimeout(3200); // death window / respawn
+      await teleportNear((cur?.x ?? ai.x) - 18, cur?.z ?? ai.z);
       await page.waitForTimeout(1200);
     }
     await aimAndFire();

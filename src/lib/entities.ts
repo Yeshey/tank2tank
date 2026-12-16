@@ -41,6 +41,9 @@ export interface EntityState {
   /** wander target (authority-local) */
   wanderX: number;
   wanderZ: number;
+  /** spawn anchor (leash centre — wander never drifts more than ~90u) */
+  anchorX: number;
+  anchorZ: number;
   /** fire cooldown remaining (authority-local) */
   fireInS: number;
 }
@@ -96,7 +99,7 @@ export function initialEntityState(a: { entityId: string; kind: EntityKind; x: n
     name: a.entityId === 'boss-bugcub' ? 'Bug Cube' : a.entityId === 'boss-siege' ? 'Siege Turtle' : a.kind === 'ai' ? `Rogue-${a.level}` : `Polygon ${a.level}`,
     x: a.x, z: a.z, hullYaw: 0, turretYaw: 0, speed: 0,
     hp: base.hp, maxHp: base.hp, alive: true, level: a.level, scale: base.scale, value: base.value,
-    seq: 0, respawnInS: 0, wanderX: a.x, wanderZ: a.z, fireInS: 1 + (a.level % 3),
+    seq: 0, respawnInS: 0, wanderX: a.x, wanderZ: a.z, anchorX: a.x, anchorZ: a.z, fireInS: 1 + (a.level % 3),
   };
 }
 
@@ -158,10 +161,10 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
     const tz = aggro && target ? target.z : e.wanderZ;
     e.speed = moveToward(e, tx, tz, maxSpeed * (aggro ? 1 : 0.5), dt);
     if (!aggro && Math.hypot(e.wanderX - e.x, e.wanderZ - e.z) < 3) {
-      // deterministic retarget ring (no Math.random: authority-local LCG on seq)
+      // deterministic retarget ring around the ANCHOR (leash: no drift)
       const a = ((e.seq * 2654435761) >>> 0) / 4294967296 * Math.PI * 2;
-      e.wanderX = e.x + Math.cos(a) * 30;
-      e.wanderZ = e.z + Math.sin(a) * 30;
+      e.wanderX = e.anchorX + Math.cos(a) * 30;
+      e.wanderZ = e.anchorZ + Math.sin(a) * 30;
     }
   } else {
     // ai / boss: chase with strafe oscillation when in weapons range.
@@ -177,8 +180,8 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
     e.speed = moveToward(e, tx, tz, maxSpeed, dt);
     if (!aggro && Math.hypot(e.wanderX - e.x, e.wanderZ - e.z) < 4) {
       const a = ((e.seq * 40503) >>> 0) / 4294967296 * Math.PI * 2;
-      e.wanderX = e.x + Math.cos(a) * 40;
-      e.wanderZ = e.z + Math.sin(a) * 40;
+      e.wanderX = e.anchorX + Math.cos(a) * 40;
+      e.wanderZ = e.anchorZ + Math.sin(a) * 40;
     }
     // Turret tracks target.
     if (target) {

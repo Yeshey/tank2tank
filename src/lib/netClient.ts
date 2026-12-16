@@ -2690,13 +2690,24 @@ export function createNetClient(
   // discovery fan-in is O(nearby cells), never O(all players).
   const spatialDiscoveryTopics = (() => {
     if (!options.spatialPosition || options.discoveryTopics) return null;
+    // feat/s2-spatial-sharding CORRECTION (cross-cell E2E, 2026-12-16):
+    // regional topics computed ONCE here are anchored at the SPAWN
+    // position — after the tank drives/teleports cells away, its
+    // discovery broadcasts/listeners stay pinned to the birth cells
+    // and newcomers in far cells never hear them (pubsubPeerDiscovery
+    // topics are static per node; there is no live re-topic API).
+    // The global DISCOVERY_TOPIC leg is relay-forwarded at low rate
+    // and remains the discovery carrier; regional topics are kept as
+    // EXTRA receive channels only. Discovery traffic stays O(1) via
+    // the 5 s interval + the S2 beacon throttle in the generator/
+    // product parity path — the game topic is still excluded.
     try {
       const p = options.spatialPosition();
       if (p && Number.isFinite(p.x) && Number.isFinite(p.z)) {
         return [DISCOVERY_TOPIC, ...regionalDiscoveryTopicsFor(p.x, p.z)];
       }
     } catch { /* fall through to the default topic set */ }
-    return [DISCOVERY_TOPIC];
+    return [DISCOVERY_TOPIC, topic];
   })();
   // Lane-0 #29953770 (S2 spatial): opt-in oracle + shard size. Both
   // default OFF (plain single topic, today's behaviour) — GameScene

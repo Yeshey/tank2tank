@@ -187,6 +187,26 @@ export function GameScene({ playerName }: GameSceneProps) {
       const dummies = [...dummyRefs.current.values()].map((d) => d?.getDeadDbg?.() ?? null);
       return { local, dummies };
     };
+    // feat/s2-spatial-sharding E2E surface: teleport the local tank to
+    // an injected world spot (same discipline as respawn: Dynamic +
+    // gravity restore, translation, zeroed velocities, wake). Test-only;
+    // lets the cross-cell spec place tanks across shard boundaries
+    // without driving for minutes. Returns the placed body translation
+    // or null when the body is not ready.
+    (w as unknown as { __tank2tankTeleport?: (x: number, z: number) => { x: number; z: number } | null }).__tank2tankTeleport = (x, z) => {
+      const tank = tankRef.current;
+      const rb = tank?.rigidBody;
+      if (!tank || !rb || !Number.isFinite(x) || !Number.isFinite(z)) return null;
+      rb.setBodyType(0, true);
+      rb.setGravityScale(1, true);
+      rb.setTranslation({ x, y: SPAWN_POSITION[1], z }, true);
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      rb.setRotation(hullYawQuaternion(spawnClearHeading({ x, z }).yaw), true);
+      rb.wakeUp();
+      const t = rb.translation();
+      return { x: t.x, z: t.z };
+    };
     w.__tank2tankPlayerPose = () => {
       const tank = tankRef.current;
       if (!tank?.group) return null;
@@ -198,7 +218,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       _dp2.set(0, 0, -1).applyQuaternion(_dq);
       return { x: _dp.x, z: _dp.z, hullYaw: tank.getHullYaw(), bodyYaw, renderedYaw: Math.atan2(_dp2.x, _dp2.z), bodyQuat: q, bodyPos: rb?.translation() };
     };
-    return () => { delete w.__tank2tankPlayerPose; };
+    return () => { delete w.__tank2tankPlayerPose; delete (w as unknown as { __tank2tankTeleport?: unknown }).__tank2tankTeleport; };
   }, []);
 
   // Same diagnostic class: live turret world yaw (barrel direction as

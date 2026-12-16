@@ -53,6 +53,9 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
 
   // Stand 18u west of the AI anchor, facing east (+x).
   await teleportNear(ai.x - 18, ai.z);
+  console.log('[entities] after teleport pose=', JSON.stringify(await page.evaluate(() => (window as unknown as { __tank2tankPlayerPose?: () => unknown }).__tank2tankPlayerPose?.() ?? null)));
+  await page.waitForTimeout(2500);
+  console.log('[entities] +2.5s pose=', JSON.stringify(await page.evaluate(() => (window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null }).__tank2tankPlayerPose?.() ?? null)));
   await page.waitForTimeout(2500);
 
   // Entity probe: read authority sim HP through the scene surface.

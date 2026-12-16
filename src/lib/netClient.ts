@@ -755,6 +755,34 @@ function p2pCountAfter(after: readonly string[]): number {
   return n;
 }
 
+/** Lane 0 #29956403 (QUICK CHECK #1 downstream audit #14): does the
+ *  pre-circuit `head` carry a `/p2p/<v>` segment BEFORE the transport
+ *  run (the segment at `transportIdx`)? The upstream matchers are
+ *  anchored at the addr START (`_WebTransport = and(_QUIC_V1,
+ *  webtransport, …)` rides `_IP_OR_DOMAIN` = host-first —
+ *  live-probed installed matcher 3.0.2: the plain relay form
+ *  exact-matches TRUE, the same form encapsulated behind
+ *  `/webrtc/p2p/<player>/…` exact-matches FALSE, while our
+ *  segment-search host-run leg admitted it — a peerstore/identify
+ *  encap form (the #29956397 shape) burned a stillborn dial round
+ *  at admission + gater, the audit-#8/#13 class one prefix over,
+ *  on EVERY transport twin: an encap relayed form
+ *  (`<encap>/ip4/…/udp/4101/…/webtransport/…/p2p/<relay>/p2p-circuit/
+ *  webrtc/p2p/<player>`) is claimed by NO direct transport (the
+ *  circuit-relay transport claims only the `/p2p-circuit` split,
+ *  whose underlay here is the encap prefix no transport dials).
+ *  A RELAYED form whose head STARTS with the host run
+ *  (`/ip4/…/webtransport/…/p2p/<relay>/p2p-circuit/…`) is untouched
+ *  — no `/p2p/` precedes the transport there. `head` is the
+ *  pre-`/p2p-circuit` part the callers already scope to. Pure. */
+function hasP2pBeforeTransport(head: string, transportSeg: string): boolean {
+  const segs = head.split('/');
+  const t = segs.indexOf(transportSeg);
+  if (t < 0) return false;
+  for (let i = 0; i + 1 < t; i++) if (segs[i] === 'p2p' && segs[i + 1] !== '') return true;
+  return false;
+}
+
 export function isUnclaimableWebTransportAddr(v: unknown): boolean {
   if (typeof v !== 'string') return false;
   if (!/\/webtransport(\/|$)/.test(v)) return false;
@@ -772,6 +800,11 @@ export function isUnclaimableWebTransportAddr(v: unknown): boolean {
   // p2p/<player>`) keeps its inner-relay p2p as the single tail.
   const head = v.split('/p2p-circuit')[0];
   if (countSeg(head, 'webtransport') !== 1 || countSeg(head, 'quic-v1') !== 1 || countSeg(head, 'udp') !== 1) return true;
+  // #29956403 (audit #14): a `/p2p/<v>` BEFORE the transport run
+  // (`/webrtc/p2p/<peer>/ip4/…/webtransport/…`) exact-matches NOTHING
+  // upstream (matchers anchor host-first) — live-probed false on the
+  // encap relay form while the segment-search legs below admitted it.
+  if (hasP2pBeforeTransport(head, 'webtransport')) return true;
   const afterWt = segsAfter(head, 'webtransport');
   // EVERY valued certhash in the head must sit inside the ≤2-slot
   // run directly after `/webtransport/` (run === total): a hash
@@ -854,6 +887,8 @@ export function isUnclaimableWebRtcDirectAddr(v: unknown): boolean {
   // exact-match NOTHING). Pre-`/p2p-circuit` scoping as above.
   const head = v.split('/p2p-circuit')[0];
   if (countSeg(head, 'webrtc-direct') !== 1 || countSeg(head, 'udp') !== 1) return true;
+  // #29956403 (audit #14): WRD twin of the WT encap leg above.
+  if (hasP2pBeforeTransport(head, 'webrtc-direct')) return true;
   const afterWrd = segsAfter(head, 'webrtc-direct');
   // WRD twin of the WT run===total rule (hash-after-`/p2p/` dies);
   // the no-hash form (total 0, run 0) is NOT unclaimable HERE — the
@@ -896,6 +931,15 @@ export function isUnclaimableWebSocketAddr(v: unknown): boolean {
     if (segs[i] === 'ws' || segs[i] === 'wss') { tail = i; break; }
   }
   if (tail < 0) return false; // not a ws/wss addr at all
+  // #29956403 (audit #14): WS twin of the WT/WRD encap leg — a
+  // `/p2p/<v>` BEFORE the ws/wss tail (`/webrtc/p2p/<peer>/ip4/…/
+  // tcp/443/tls/ws…`) exact-matches NOTHING upstream (the
+  // `_WebSockets`/`WebSocketsSecure` matchers anchor host-first;
+  // live-probed the encap relay form false) while the position
+  // legs below admitted it. A relayed form whose head STARTS with
+  // the host run keeps its single tail after this segment —
+  // untouched.
+  if (hasP2pBeforeTransport(head, segs[tail])) return true;
   const before = segs.slice(0, tail);
   const tailSeg = segs[tail];
   // (`before` reads via indexOf below — a split of this typeof-

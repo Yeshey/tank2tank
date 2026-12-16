@@ -661,9 +661,13 @@ describe('usableBootstrap', () => {
     }
     expect(parseBootstrapJson({ bootstrap: [KUBO_WT4_RELAYED, RELAY_WT4_RELAYED] })).toEqual([RELAY_WT4_RELAYED]);
     // positive controls: QUICK CHECK #1 relay ip4-WT@4101 (plain + -relayed),
-    // dns-host relayed WT pin, lookalike player-id form, /tls/ws pair,
-    // ip4 webrtc-direct — every dial gate admits under FULL caps
-    for (const a of [RELAY_WT4_RELAYED, DNS_RELAYED, LOOKALIKE_PLAYER, TLS_WS4, TLS_WS6, RELAY_WRD4]) {
+    // dns-host relayed WT pin, /tls/ws pair, ip4 webrtc-direct — every
+    // dial gate admits under FULL caps. (The lookalike player-id form
+    // is NOT a positive control any more: #29956403 audit #14 — it is
+    // an encap form no upstream transport claims; it dies at the
+    // shared predicate below. Its BUG-23 scope pin — NOT Kubo-dead —
+    // is unchanged.)
+    for (const a of [RELAY_WT4_RELAYED, DNS_RELAYED, TLS_WS4, TLS_WS6, RELAY_WRD4]) {
       expect(isKuboDeadWebTransportAddr(a), a).toBe(false);
       expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
     }
@@ -671,6 +675,7 @@ describe('usableBootstrap', () => {
       expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
       expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
     }
+    expect(isKuboDeadWebTransportAddr(LOOKALIKE_PLAYER), LOOKALIKE_PLAYER).toBe(false);
     // usable set keeps the relay + dns relayed, drops the Kubo relayed
     expect(usableBootstrap([KUBO_WT4_RELAYED, RELAY_WT4_RELAYED, DNS_RELAYED], 'https:', FULL)).toEqual([RELAY_WT4_RELAYED, DNS_RELAYED]);
     expect(isKuboDeadWebTransportAddr(null)).toBe(false);
@@ -3308,5 +3313,99 @@ describe('S2 discovery separation (#29953772): DISCOVERY_TOPIC + discoveryTopics
     // product gossipsub stays floodPublish:false — discovery separation
     // must not smuggle the flood back in
     expect(GOSSIPSUB_OPTS.floodPublish).toBe(false);
+  });
+});
+
+// #29956403 (QUICK CHECK #1 downstream audit #14): the upstream
+// matchers anchor at the addr START (`_WebTransport`/`_WebRTCDirect`
+// ride host-first `_UDP`; `_WebSockets`/`WebSocketsSecure` ride
+// host-first `_WEB`) — live-probed installed matcher 3.0.2: the plain
+// relay form exact-matches TRUE, the same form encapsulated behind
+// `/webrtc/p2p/<player>/…` exact-matches FALSE. Our segment-search
+// legs (host-run regex, multiplicity counts, position checks) all
+// admitted the encap form — a peerstore/identify encap payload
+// (`<encap>/ip4/143.47.53.175/udp/4101/…/webtransport/…/p2p/<relay>
+// /p2p-circuit/webrtc/p2p/<player>`) burned a stillborn dial round at
+// admission + gater on EVERY transport twin (the #29956397 class, one
+// prefix over, host-relayed twins included). Shared
+// `hasP2pBeforeTransport` leg in all three unclaimable predicates:
+// a `/p2p/<v>` before the transport run dies; a relayed form whose
+// head STARTS with the host run is untouched. QUICK CHECK #1 pins
+// unchanged: relay ip4-WT@4101 admitted, Kubo ip4-WT@4001 still
+// scoped-dropped (BUG-23 predicate, not this one), ip4+ip6
+// /tcp/443/tls/ws admitted, ip4 webrtc-direct admitted. The circuit-
+// relay transport's own `Circuit.exactMatch` claims only the
+// `/<relay>/p2p-circuit[/webrtc]/p2p/<dest>` split (host-first
+// `_Circuit` in matcher 3.0.2) — an encap-prefixed circuit form
+// matches NO transport at all, direct or relayed.
+describe('encap-prefixed WT/WRD/WS forms die at all gates (#29956403 audit #14)', () => {
+  const FULL = { webTransport: true, rtcPeerConnection: true };
+  const P = '/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+  const PL = '/p2p/12D3KooWplayerPeerIdGoesHere000000000000';
+  const H4 = '/ip4/143.47.53.175';
+  const H6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f';
+  const ENC = '/webrtc/p2p/12D3KooWplayerPeerIdGoesHere000000000000';
+  it('encap WT/WRD/WS (plain + circuit-relayed) die at admission+gater+usable+circuit-listen; no upstream claim', () => {
+    const dead = [
+      `${ENC}${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA${P}`,
+      `${ENC}${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA${P}/p2p-circuit/webrtc${PL}`,
+      `${ENC}${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA/certhash/uEiB${P}`,
+      `${ENC}${H6}/udp/4101/quic-v1/webtransport/certhash/uEiA${P}`,
+      `${ENC}${H4}/udp/4101/webrtc-direct/certhash/uEiA${P}`,
+      `${ENC}${H4}/udp/4101/webrtc-direct/certhash/uEiA${P}/p2p-circuit/webrtc${PL}`,
+      `${ENC}${H4}/tcp/443/tls/ws${P}`,
+      `${ENC}${H4}/tcp/443/tls/ws${P}/p2p-circuit/webrtc${PL}`,
+      `${ENC}${H4}/tcp/443/wss${P}`,
+      `${ENC}${H4}/tcp/4002/ws${P}`,
+    ];
+    for (const a of dead) {
+      const ma = multiaddr(a);
+      expect(WebTransportMatcher.exactMatch(ma) || WebRTCDirectMatcher.exactMatch(ma) || WebSocketsSecure.exactMatch(ma) || WebSocketsMatcher.exactMatch(ma), a).toBe(false);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(usableBootstrap([a], 'http:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(shouldDenyDial(a, 'http:', FULL), a).toBe(true);
+      expect(circuitListenAddrs([a], 'https:', FULL), a).toEqual([]);
+    }
+    // shared predicates fire (WT/WRD/WS legs), the third twin stays quiet per-form
+    expect(isUnclaimableWebTransportAddr(dead[1])).toBe(true);
+    expect(isUnclaimableWebRtcDirectAddr(dead[5])).toBe(true);
+    expect(isUnclaimableWebSocketAddr(dead[7])).toBe(true);
+    expect(isUnclaimableWebSocketAddr(dead[9])).toBe(true); // plain-ws encap dies too (https AND http)
+  });
+  it('host-first forms survive every gate (QUICK CHECK #1 pins): relay ip4-WT@4101 + ip4/ip6 /tls/ws + ip4 WRD; Kubo ip4-WT@4001 still scoped-dropped', () => {
+    const alive = [
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${P}`,
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA/certhash/uEiB${P}`,
+      `${H6}/udp/4101/quic-v1/webtransport/certhash/uEiA${P}`,
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA${P}/p2p-circuit/webrtc${PL}`,
+      `${H4}/udp/4101/webrtc-direct/certhash/uEiRelayHash${P}`,
+      `${H4}/udp/4001/webrtc-direct/certhash/uEiA${P}`,
+      `${H4}/udp/4101/webrtc-direct/certhash/uEiA${P}/p2p-circuit/webrtc${PL}`,
+      `${H4}/tcp/443/tls/ws${P}`,
+      `${H6}/tcp/443/tls/ws${P}`,
+      `${H4}/tcp/443/tls/ws${P}/p2p-circuit/webrtc${PL}`,
+      `${H4}/tcp/443/wss${P}`,
+      `/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss${P}`,
+    ];
+    for (const a of alive) {
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    // upstream claims the bare host-first relay primaries (evidence)
+    expect(WebTransportMatcher.exactMatch(multiaddr(alive[0]))).toBe(true);
+    expect(WebSocketsSecure.exactMatch(multiaddr(alive[7]))).toBe(true);
+    expect(WebRTCDirectMatcher.exactMatch(multiaddr(alive[4]))).toBe(true);
+    // relayed host-first /tls/ws keeps its pinned circuit-listen emission
+    expect(circuitListenAddrs([alive[9]], 'https:', FULL)).toEqual([`${alive[9]}/p2p-circuit`]);
+    // Kubo dead leg: still dropped ONLY by the scoped BUG-23 predicate
+    const KUBO_WT4 = `${H4}/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`;
+    expect(WebTransportMatcher.exactMatch(multiaddr(KUBO_WT4))).toBe(true);
+    expect(isUnclaimableWebTransportAddr(KUBO_WT4)).toBe(false);
+    expect(isKuboDeadWebTransportAddr(KUBO_WT4)).toBe(true);
+    expect(isBrowserDialableBootstrapAddr(KUBO_WT4)).toBe(false);
+    expect(shouldDenyDial(KUBO_WT4, 'https:', FULL)).toBe(true);
   });
 });

@@ -109,6 +109,18 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
 
   const handleDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pointerIdRef.current !== null) return; // already owned by another finger
+    // Sandbox upgrade reachability on touch (#29956563 L13): a thumb
+    // landing on a joining-overlay buy button must tap THAT button —
+    // never spawn a floating stick through the card over it. The
+    // overlay is already topmost in paint/hit order (zIndex 120 >
+    // the zone's 110, buttons pointerEvents:auto), so this is a
+    // belt-and-braces yield for the half-zones' full-height capture:
+    // if the same client point resolves to a join-card buy button,
+    // leave pointerIdRef null and return WITHOUT preventDefault so
+    // the button receives its click. A thumb already driving keeps
+    // its capture (ownership check above runs first); sticks spawn
+    // everywhere else in the half exactly as before.
+    if (isJoiningUpgradeButton(document.elementFromPoint(e.clientX, e.clientY))) return;
     pointerIdRef.current = e.pointerId;
     const vw = typeof window !== 'undefined' ? window.innerWidth : e.clientX;
     const vh = typeof window !== 'undefined' ? window.innerHeight : e.clientY;
@@ -259,6 +271,23 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   );
 }
 
+/** Does the joining overlay's sandbox upgrade row sit inside this
+ *  stick zone's half (measured, #29956563 L13)? Probe-portrait puts
+ *  the Damage button at x=39..185 of 390 — deep inside the DRIVING
+ *  half — and probe-landscape at x=235..382 of 844. The joining card
+ *  (zIndex 120) sits above the zones (zIndex 110) and only its
+ *  buttons take pointer-events, so `elementsFromPoint` already
+ *  resolves the button first: its card-ancestry test is the pure
+ *  `contains` walk below. A touch landing ON a buy button must
+ *  reach it, never spawn/steer a floating stick under the card.
+ *  The held-stick `pointerIdRef` ownership is untouched (a finger
+ *  already driving keeps its capture; only NEW spawns yield). */
+function isJoiningUpgradeButton(el: EventTarget | null): boolean {
+  if (!(el instanceof Element)) return false;
+  const btn = el.closest('[data-testid="sandbox-buy-damage"],[data-testid="sandbox-buy-heavy"]');
+  return !!btn && !!btn.closest('[data-testid="joining-overlay"]');
+}
+
 export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = TOUCH_FIRE_BUTTON_PX, floatZonePx = TOUCH_FLOAT_ZONE_PX, hudClearBottomPx, aimHudClearBottomPx }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number; floatZonePx?: number; hudClearBottomPx?: number; aimHudClearBottomPx?: number }) {
   // Held FIRE pointerIds (not a boolean): releasing one finger must
   // never cancel another finger's hold on the button (QA LOW).
@@ -284,6 +313,12 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
   }, []);
 
   const fireDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    // Same joining-card yield as the sticks (above): FIRE is the
+    // centre-bottom button and never overlaps the card at the
+    // measured viewports, but a thumb on a buy button must never
+    // be claimed here first — the point check is the join card's
+    // own hit order, so this is a no-op in normal play.
+    if (isJoiningUpgradeButton(document.elementFromPoint(e.clientX, e.clientY))) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     firePointerIdsRef.current.add(e.pointerId);

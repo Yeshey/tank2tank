@@ -870,7 +870,7 @@ test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on 
   const placedA = (probe as { placed?: boolean }).placed === true;
   // Poll B's verdict too: B may still be mid-measurement when A's
   // probe lands (same 60s budget, independent RTT legs).
-  let probeB: { placed?: boolean; fallback?: boolean; x?: number; z?: number } | null = null;
+  let probeB: { fallback: boolean; x: number; z: number; radius: number | null; anchorPeerId: string | null; placed?: boolean; anchorPose?: { x: number; z: number } | null } | null = null;
   const bDeadline = Date.now() + 60_000;
   while (Date.now() < bDeadline) {
     probeB = await pageB.evaluate(() => {
@@ -882,8 +882,19 @@ test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on 
   }
   const placedB = probeB?.placed === true;
   expect(placedA !== placedB, `exactly one mover (A placed=${placedA}, B placed=${placedB}, probes=${JSON.stringify(probe)}/${JSON.stringify(probeB)})`).toBe(true);
+  // #29956391 (Lane 1): whichever side the peer-id coin flip made
+  // the mover, ITS verdict is the placement under test — verify the
+  // mover's live body sits on its probe spot regardless of side.
+  // (Pre-fix this leg only ran when A moved; a B-mover run never
+  // checked B's teleport fidelity, letting a wrong-spot B teleport
+  // hide behind the A-side would-be verdict.)
+  const moverProbe = (placedA ? probe : probeB) as { fallback: boolean; x: number; z: number; radius: number | null; anchorPeerId: string | null; placed?: boolean; anchorPose?: { x: number; z: number } | null };
   if (placedA) {
     expect(Math.hypot(poseA!.x - probe!.x, poseA!.z - probe!.z), `A tank teleported to the ring spot (dx=${(poseA!.x - probe!.x).toFixed(2)} dz=${(poseA!.z - probe!.z).toFixed(2)})`).toBeLessThan(3);
+  } else {
+    const poseBMover = await pageB.evaluate(() => { const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number; bodyPos?: { x: number; z: number } } | null }; const p = w.__tank2tankPlayerPose?.() ?? null; return p?.bodyPos ? { x: p.bodyPos.x, z: p.bodyPos.z } : p; }).catch(() => null);
+    expect(poseBMover, 'B pose readable after placement').toBeTruthy();
+    expect(Math.hypot(poseBMover!.x - moverProbe!.x, poseBMover!.z - moverProbe!.z), `B tank teleported to the ring spot (dx=${(poseBMover!.x - moverProbe!.x).toFixed(2)} dz=${(poseBMover!.z - moverProbe!.z).toFixed(2)})`).toBeLessThan(3);
   }
   // Live dist vs B's FINAL pose (B may have settled/moved after its
   // own join-leg); the production envelope is the shipped ring max and
@@ -903,21 +914,21 @@ test('spawn-near-closest: real ping RTT + injected RTT flip place the joiner on 
   // anchor may settle/drive after placement, so the spec ceiling
   // (SPAWN_RING_MAX_LIVE=14) is asserted vs the anchor's FINAL pose
   // with both numbers in the failure message (which leg escaped).
-  const anchorPose = (probe as { anchorPose?: { x: number; z: number } | null }).anchorPose ?? null;
+  const anchorPose = moverProbe.anchorPose ?? null;
   expect(anchorPose, 'probe carries placement-time anchorPose (BUG-QA-963-1)').toBeTruthy();
-  const distPlace = Math.hypot(probe!.x - anchorPose!.x, probe!.z - anchorPose!.z);
+  const distPlace = Math.hypot(moverProbe.x - anchorPose!.x, moverProbe.z - anchorPose!.z);
   // The placed tank's LIVE position is its authoritative body
   // (probe.x is the ring spot it teleported to; the rendered group
   // lags by the juice spring). Measure probe-spot vs B-body so a
   // rendered-group spring excursion cannot fail the live envelope.
   const distAB = Number.isFinite(distABBody)
-    ? Math.hypot((poseAFinal?.x ?? probe!.x) - (poseBFinal?.x ?? poseB!.x), (poseAFinal?.z ?? probe!.z) - (poseBFinal?.z ?? poseB!.z))
-    : Math.hypot(probe!.x - (poseBFinal?.x ?? poseB!.x), probe!.z - (poseBFinal?.z ?? poseB!.z));
+    ? Math.hypot((poseAFinal?.x ?? moverProbe.x) - (poseBFinal?.x ?? moverProbe.x), (poseAFinal?.z ?? moverProbe.z) - (poseBFinal?.z ?? moverProbe.z))
+    : Math.hypot(moverProbe.x - (poseBFinal?.x ?? moverProbe.x), moverProbe.z - (poseBFinal?.z ?? moverProbe.z));
   expect(distPlace, `placement-time dist=${distPlace.toFixed(2)} finalDist=${distAB.toFixed(2)}`).toBeGreaterThanOrEqual(5);
   expect(distPlace, `placement dist inside shipped ring max ${Math.max(...SPAWN_RING_RADII)} (final=${distAB.toFixed(2)})`).toBeLessThanOrEqual(Math.max(...SPAWN_RING_RADII) + 1e-9);
   expect(distAB, `live dist inside spec ceiling ${SPAWN_RING_MAX_LIVE} (placement=${distPlace.toFixed(2)} bodyDist=${distABBody.toFixed(2)})`).toBeLessThanOrEqual(SPAWN_RING_MAX_LIVE + 1e-9);
   expect(distAB, `live dist at/above spec floor 5 (placement=${distPlace.toFixed(2)} bodyDist=${distABBody.toFixed(2)})`).toBeGreaterThanOrEqual(5);
-  expect(pointInsideWall(probe!.x, probe!.z, wallsAround), 'produced spawn spot clear of live maze walls').toBe(false);
+  expect(pointInsideWall(moverProbe.x, moverProbe.z, wallsAround), 'produced spawn spot clear of live maze walls').toBe(false);
   const realA = realE2eErrors(errorsA);
   const realB = realE2eErrors(errorsB);
   expect(realA, realA.join('\n')).toEqual([]);

@@ -137,6 +137,19 @@ export function sfxKindForHudTransition(
   return null;
 }
 
+/** Pure decision for the fire SFX: GameScene stamps `cooldownEndsAtSeconds`
+ *  monotonically (`nowSeconds() + FIRE_COOLDOWN`) and never resets it to 0
+ *  between shots. Any finite advance (`next > prev`) means a new shot fired —
+ *  checking `prev === 0` only fired once (e.g. first shot in the sandbox). */
+export function shouldPlayFireSfx(
+  prevCooldownEndsAt: number,
+  nextCooldownEndsAt: number,
+): boolean {
+  if (!Number.isFinite(nextCooldownEndsAt) || nextCooldownEndsAt <= 0) return false;
+  if (!Number.isFinite(prevCooldownEndsAt) || prevCooldownEndsAt <= 0) return true;
+  return nextCooldownEndsAt > prevCooldownEndsAt;
+}
+
 /** Test seam + browser compat: the AudioContext constructor (webkit
  *  prefix for older Safari). Returns null when unavailable. */
 export function resolveAudioContextCtor(

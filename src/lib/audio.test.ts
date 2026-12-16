@@ -8,6 +8,7 @@ import {
   readPersistedMuted,
   resolveAudioContextCtor,
   sfxKindForHudTransition,
+  shouldPlayFireSfx,
   type SfxKind,
 } from './audio';
 
@@ -191,6 +192,18 @@ describe('sfxKindForHudTransition (pure)', () => {
     expect(sfxKindForHudTransition({ hp: 0, alive: false }, { hp: 100, alive: true })).toBe('respawn');
     expect(sfxKindForHudTransition({ hp: NaN, alive: true }, { hp: 10, alive: true })).toBeNull();
     expect(sfxKindForHudTransition({ hp: 100, alive: true }, { hp: Infinity, alive: true })).toBeNull();
+  });
+});
+
+describe('shouldPlayFireSfx (multi-shot monotonic cooldown)', () => {
+  it('fires on shot #1 (0 -> stamp) AND subsequent shots (stamp -> higher stamp) in live arena', () => {
+    expect(shouldPlayFireSfx(0, 12.38)).toBe(true);
+    expect(shouldPlayFireSfx(12.38, 12.38)).toBe(false);
+    expect(shouldPlayFireSfx(12.38, 15.72)).toBe(true);
+    expect(shouldPlayFireSfx(15.72, 18.05)).toBe(true);
+    expect(shouldPlayFireSfx(18.05, 18.05)).toBe(false);
+    expect(shouldPlayFireSfx(18.05, 0)).toBe(false);
+    expect(shouldPlayFireSfx(0, NaN)).toBe(false);
   });
 });
 

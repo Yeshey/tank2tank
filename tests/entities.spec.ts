@@ -139,8 +139,8 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
   if (!damaged) {
     const diag = await page.evaluate(() => {
       const w = window as unknown as { __tank2tankEntities?: () => unknown; __tank2tankPlayerPose?: () => unknown };
-      const ww = window as unknown as { __tank2tankLastImpact?: () => unknown };
-      return { entities: (w.__tank2tankEntities?.() ?? []).filter((e: { entityId: string }) => e.entityId.startsWith('ai')), pose: w.__tank2tankPlayerPose?.() ?? null, notice: document.querySelector('[data-testid="hud-notice"]')?.textContent ?? null, shells: document.querySelector('[data-testid="shell-count"]')?.textContent ?? null, hp: document.querySelector('[data-testid="hp-value"]')?.textContent ?? null, lastImpact: ww.__tank2tankLastImpact?.() ?? null };
+      const ww = window as unknown as { __tank2tankLastImpact?: () => unknown; __tank2tankTargetKeys?: () => string[] };
+      return { targetKeys: ww.__tank2tankTargetKeys?.() ?? null, entities: (w.__tank2tankEntities?.() ?? []).filter((e: { entityId: string }) => e.entityId.startsWith('ai')), pose: w.__tank2tankPlayerPose?.() ?? null, notice: document.querySelector('[data-testid="hud-notice"]')?.textContent ?? null, shells: document.querySelector('[data-testid="shell-count"]')?.textContent ?? null, hp: document.querySelector('[data-testid="hp-value"]')?.textContent ?? null, lastImpact: ww.__tank2tankLastImpact?.() ?? null };
     }).catch(() => null);
     await page.screenshot({ path: 'docs/screenshots/entities-fail.png' }).catch(() => undefined);
     throw new Error(`AI entity took no shell damage after 8 aimed shots; diag=${JSON.stringify(diag)}`);

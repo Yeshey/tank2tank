@@ -228,7 +228,9 @@ const hardTimer = setTimeout(() => {
 // before a single peer joined. Require 2 CONSECUTIVE below-floor
 // samples (10s apart) — a real OOM spiral stays below; a spike recovers.
 let ramBelowStreak = 0;
+let ramGuardArmed = false;
 const ramTimer = setInterval(() => {
+  if (!ramGuardArmed) return;
   if (availableRamBytes() < MIN_FREE_RAM_BYTES) {
     if (++ramBelowStreak >= 2) {
       console.error(`S0: available RAM below 4GB floor (${availableRamBytes()} bytes, 2 consecutive samples) — aborting scenario`);

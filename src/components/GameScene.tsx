@@ -1068,6 +1068,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   );
 
   const ramLastClaimRef = useRef(new Map<string, number>());
+  const ramPrevPoseRef = useRef(new Map<string, { x: number; z: number; t: number }>());
   const ramSeqRef = useRef(1);
   const handleRamCollision = useCallback((payload: { other: { rigidBody?: { userData?: unknown; linvel?: () => { x: number; y: number; z: number }; translation?: () => { x: number; y: number; z: number } } } }) => {
     const cur = fightersRef.current[localKey];
@@ -1082,13 +1083,19 @@ export function GameScene({ playerName }: GameSceneProps) {
     const victimId = canonicalPeerId(ud.peerId);
     if (victimId === canonicalPeerId(selfId)) return;
     // Remote velocity: kinematic bodies report ~0 linvel of their own,
-    // so derive it from the interpolated pose (speed + heading).
+    // and PoseSnapshot carries no speed — derive it from pose delta
+    // against the last contact sample for this peer (rendered motion).
     const rp = remoteWorld.poses().find((p) => canonicalPeerId(p.tank.peerId) === victimId)?.pose;
     const myVel = rb.linvel();
     const myPos = rb.translation();
     const remotePos = rp ?? otherBody?.translation?.() ?? null;
     if (!remotePos) return;
-    const remoteVel = rp ? { x: rp.speed * Math.sin(rp.hullYaw), z: rp.speed * Math.cos(rp.hullYaw) } : { x: 0, z: 0 };
+    const prev = ramPrevPoseRef.current.get(victimId);
+    const nowMsC = nowMs();
+    ramPrevPoseRef.current.set(victimId, { x: remotePos.x, z: remotePos.z, t: nowMsC });
+    const remoteVel = prev && nowMsC > prev.t
+      ? { x: (remotePos.x - prev.x) / ((nowMsC - prev.t) / 1000), z: (remotePos.z - prev.z) / ((nowMsC - prev.t) / 1000) }
+      : { x: 0, z: 0 };
     const closing = closingSpeed({ x: myVel.x, z: myVel.z }, remoteVel, { x: remotePos.x - myPos.x, z: remotePos.z - myPos.z });
     const now = nowSeconds();
     const claim = ramClaimForContact({ victimPeerId: victimId, closingSpeed: closing }, now, ramLastClaimRef.current.get(victimId));

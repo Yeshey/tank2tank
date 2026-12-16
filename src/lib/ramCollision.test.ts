@@ -27,7 +27,7 @@ describe('ramDamageForClosingSpeed', () => {
       prev = d;
     }
     expect(ramDamageForClosingSpeed(Number.NaN)).toBe(0);
-    expect(ramDamageForClosingSpeed(Infinity)).toBe(RAM_MAX_DAMAGE);
+    expect(ramDamageForClosingSpeed(Infinity)).toBe(0); // non-finite reads as tap (junk guard)
     expect(ramDamageForClosingSpeed(-5)).toBe(0);
   });
 });

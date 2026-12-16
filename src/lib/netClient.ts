@@ -1080,7 +1080,26 @@ export function __resetDynamicBootstrapCacheForTests(): void {
 export function isInsecureWsAddr(addr: string | null | undefined): boolean {
   if (typeof addr !== 'string' || !addr) return false;
   const segs = addr.split('/');
-  return segs.some((seg, i) => seg === 'ws' && !isTlsSecureWsPosition(segs, i));
+  // #29956400 (QUICK CHECK #1 downstream audit #11): the matcher
+  // `_WebSocketsSecure = or(and(_WEB, wss), and(_WEB, tls,
+  // optional(sni), ws))` allows exactly ONE sni value segment or
+  // none, and `/ws` must be the FINAL transport segment (only the
+  // optional `/p2p/<id>` may follow). The prev-segment rule admitted
+  // `/tls/ws/ws` (second ws reads secure by position — no transport
+  // claims it, yet https gates passed it as securable) and
+  // `/tls/sni/ws` (value-less sni: `ws` fills the sni slot, the real
+  // tail's ws is then the matcher position — actually exact-matches
+  // NOTHING) — live-probed installed matcher 3.0.2 (both `none`
+  // above). Sharpen both legs in the same predicate (single source
+  // for `usableBootstrap`/`shouldDenyDial`/`circuitListenAddrs`):
+  // secure iff THIS `/ws` is (a) immediately after `/tls`, or a
+  // `/tls/sni/<value>/ws` tail, AND (b) no further `/ws` segment
+  // follows it (a second ws is the unclaimable part; a following
+  // `/p2p-circuit` relayed form stays secure — its underlay ws is
+  // the same single claimed segment). `/ws/tls/ws` stays insecure
+  // (first ws has no tls before it); plain `/ws` unchanged.
+  return segs.some((seg, i) => seg === 'ws'
+    && (!isTlsSecureWsPosition(segs, i) || segs.slice(i + 1).includes('ws')));
 }
 
 /** Pure: is the `/ws` segment at index `i` a WebSocketsSecure tail?

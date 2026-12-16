@@ -850,9 +850,25 @@ export function __resetDynamicBootstrapCacheForTests(): void {
  * from HTTPS origins as Mixed Content and log a console error per
  * attempt, so on HTTPS an insecure-ws addr can never connect and must
  * never be attempted on ANY dial path. Pure + unit-tested.
+ *
+ * Lane 0 #29956390 (relay TLS follow-on to QUICK CHECK #1 `b249486`):
+ * the `/tls/ws` segment pair (upstream `@libp2p/websockets`
+ * WebSocketsSecure — Caddy shortlived-IP `:443` → loopback `:4102`,
+ * TLS choice LOCKED) is SECURE (wss://), so a bare `/ws` segment scan
+ * misclassified it insecure and every downstream https gate dropped
+ * it: `usableBootstrap` filtered it from the dial list,
+ * `shouldDenyDial` denied resolved/peerstore forms at the gater, and
+ * `circuitListenAddrs` never emitted its reservation listen — the
+ * QUICK CHECK #1 dial-admission pin alone did not make it usable.
+ * Rule: ANY `/ws` segment NOT immediately preceded by `/tls` is
+ * insecure. Ancient forms (`/ws`, `/ws/p2p-circuit/...` relayed) stay
+ * insecure; `/tls/ws` (incl. relayed forms below it) is secure;
+ * `/ws/tls` (TLS after ws — not a real secure form) stays insecure.
  */
 export function isInsecureWsAddr(addr: string | null | undefined): boolean {
-  return typeof addr === 'string' && /\/ws(\/|$)/.test(addr);
+  if (typeof addr !== 'string' || !addr) return false;
+  const segs = addr.split('/');
+  return segs.some((seg, i) => seg === 'ws' && segs[i - 1] !== 'tls');
 }
 
 /**
@@ -1349,7 +1365,11 @@ export const transportLabel = (remoteAddrs: readonly { toString(): string }[] | 
     else if (/\/webrtc-direct(\/|$)/.test(s)) labels.add('webrtc-direct');
     else if (isDirectWebrtcConnAddr(s)) labels.add('webrtc');
     else if (s.includes('/webtransport')) labels.add('webtransport');
-    else if (s.includes('/wss')) labels.add('wss');
+    // `/tls/ws` (WebSocketsSecure, Caddy :443) is the secure-wss class
+    // (#29956390) — check before bare `/ws` or HTTPS-online reads it
+    // as Mixed-Content-dead `ws` and `httpsOnlineTransport` fails a
+    // working relay-only mesh.
+    else if (s.includes('/wss') || s.includes('/tls/ws')) labels.add('wss');
     else if (s.includes('/ws')) labels.add('ws');
   }
   return [...labels];
@@ -2138,7 +2158,7 @@ export function isCircuitListenUnderlayDialable(addr: string | null | undefined,
   // unconditionally undialable-in-browser regardless of the global.
   if (/\/webtransport(\/|$)/.test(addr)) return false;
   if (/\/webrtc-direct(\/|$)/.test(addr)) return false;
-  if (/\/(wss|ws)(\/|$)/.test(addr)) return true;
+  if (/\/(wss|ws)(\/|$)/.test(addr)) return true; // incl. `/tls/ws` WebSocketsSecure (#29956390)
   return false;
 }
 
@@ -2175,7 +2195,7 @@ export function isUnsupportedListenError(e: unknown): boolean {
 export function startDiagnosticsLine(listenAddrs: readonly string[], dialOnly: boolean): string {
   const bare = listenAddrs.filter((a) => a === '/p2p-circuit').length;
   const specific = listenAddrs.filter((a) => a !== '/p2p-circuit' && a.endsWith('/p2p-circuit')).length;
-  const wss = listenAddrs.some((a) => /\/wss\//.test(a) && a.endsWith('/p2p-circuit'));
+  const wss = listenAddrs.some((a) => (/\/wss\//.test(a) || /\/tls\/ws\//.test(a)) && a.endsWith('/p2p-circuit'));
   return `[netClient] start listens=${listenAddrs.length} bareCircuit=${bare} specificCircuit=${specific} wssCircuit=${wss ? 'yes' : 'no'} dialOnly=${dialOnly ? 'yes' : 'no'} addrs=${listenAddrs.join(' ')}`;
 }
 

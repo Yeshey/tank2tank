@@ -305,6 +305,17 @@ describe('usableBootstrap', () => {
   it('drops ws:// addrs on https origins, keeps webtransport/wss', () => {
     expect(usableBootstrap([WT, WS, WSS], 'https:', FULL)).toEqual([WT, WSS]);
   });
+  // #29956390 (TLS lock): /ip4|/ip6/tcp/443/tls/ws must survive the
+  // https choke point (all caps sets) — otherwise the relay wiring
+  // slice pasting Caddy addrs into DEFAULT_BOOTSTRAP loses them.
+  it('keeps /ip4 + /ip6 /tcp/443/tls/ws on https under every caps set (#29956390)', () => {
+    const TLS_WS4 = '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const TLS_WS6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    expect(usableBootstrap([TLS_WS4, TLS_WS6], 'https:', FULL)).toEqual([TLS_WS4, TLS_WS6]);
+    expect(usableBootstrap([TLS_WS4, TLS_WS6], 'https:', NO_WT)).toEqual([TLS_WS4, TLS_WS6]);
+    expect(usableBootstrap([TLS_WS4, TLS_WS6], 'https:', NO_RTC)).toEqual([TLS_WS4, TLS_WS6]);
+    expect(usableBootstrap([TLS_WS4, WS], 'https:', FULL)).toEqual([TLS_WS4]); // plain ws still dropped
+  });
   it('keeps ws:// addrs on http origins (loopback/preview)', () => {
     expect(usableBootstrap([WT, WS], 'http:', FULL)).toEqual([WT, WS]);
   });
@@ -389,6 +400,21 @@ describe('isInsecureWsAddr / shouldDenyDial (BUG-19)', () => {
     expect(isInsecureWsAddr('/ip4/1.2.3.4/tcp/4001')).toBe(false);
     expect(isInsecureWsAddr('')).toBe(false);
   });
+  // #29956390: `/tls/ws` is WebSocketsSecure (wss://) — upstream
+  // @libp2p/websockets admits /ip4|/ip6/tcp/443/tls/ws (coordinator-
+  // verified) and the Caddy shortlived-IP relay leg rides it. The old
+  // bare `/ws`-segment scan read it INSECURE, so usableBootstrap +
+  // shouldDenyDial + circuitListenAddrs all dropped it on https despite
+  // QUICK CHECK #1 (b249486) admitting it at isBrowserDialableBootstrapAddr.
+  it('/tls/ws (Caddy :443 WebSocketsSecure) is SECURE on both IP forms; plain/ws-relayed stays insecure (#29956390)', () => {
+    const TLS_WS4 = '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const TLS_WS6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    expect(isInsecureWsAddr(TLS_WS4)).toBe(false);
+    expect(isInsecureWsAddr(TLS_WS6)).toBe(false);
+    expect(isInsecureWsAddr(`${TLS_WS4}/p2p-circuit/webrtc/p2p/12D3KooWpeer`)).toBe(false); // relayed over secure underlay
+    expect(isInsecureWsAddr('/ip4/1.2.3.4/tcp/443/tls')).toBe(false);
+    expect(isInsecureWsAddr('/ip4/1.2.3.4/tcp/4002/ws/tls/p2p/X')).toBe(true); // /ws/tls is not a secure form
+  });
   const FULL = { webTransport: true, rtcPeerConnection: true };
   const NO_WT = { webTransport: false, rtcPeerConnection: true };
   it('shouldDenyDial denies insecure ws ONLY on https origins', () => {
@@ -397,6 +423,9 @@ describe('isInsecureWsAddr / shouldDenyDial (BUG-19)', () => {
     expect(shouldDenyDial(RTC, 'https:', FULL)).toBe(true);
     expect(shouldDenyDial(WSS, 'https:', FULL)).toBe(false);
     expect(shouldDenyDial(WT, 'https:', FULL)).toBe(false);
+    // #29956390: Caddy /tls/ws — admitted at dial gate + gater on https
+    expect(shouldDenyDial('/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWRelay', 'https:', FULL)).toBe(false);
+    expect(shouldDenyDial('/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWRelay', 'https:', FULL)).toBe(false);
   });
   it('shouldDenyDial allows everything on http / unknown origins (preview + tests)', () => {
     expect(shouldDenyDial(RELAY_WS, 'http:', FULL)).toBe(false);
@@ -1174,6 +1203,17 @@ describe('circuitListenAddrs (GAP-1/BUG-31: specific relay reservations)', () =>
     expect(circuitListenAddrs([WT6], 'https:', FULL)).toEqual([]); // #29953673: WT-underlay never a browser circuit listen
     expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws/p2p/' + RELAY_ID], 'http:', FULL)).toEqual([`/ip4/127.0.0.1/tcp/14001/ws/p2p/${RELAY_ID}/p2p-circuit`]);
   });
+  // #29956390: the Caddy relay leg reserves over /tls/ws on https
+  // (both IP forms) — it must emit a specific circuit listen like
+  // the :8453 WSS leg, or the go relay never takes a reservation.
+  it('emits /p2p-circuit reservations for /ip4 + /ip6 /tcp/443/tls/ws on https (#29956390)', () => {
+    const TLS_WS4 = `/ip4/143.47.53.175/tcp/443/tls/ws/p2p/${RELAY_ID}`;
+    const TLS_WS6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/${RELAY_ID}`;
+    expect(circuitListenAddrs([TLS_WS4], 'https:', FULL)).toEqual([`${TLS_WS4}/p2p-circuit`]);
+    expect(circuitListenAddrs([TLS_WS6], 'https:', NO_WT)).toEqual([`${TLS_WS6}/p2p-circuit`]);
+    expect(isCircuitListenUnderlayDialable(TLS_WS4, BARE)).toBe(true);
+    expect(isCircuitListenUnderlayDialable(TLS_WS6, BARE)).toBe(true);
+  });
   it('drops insecure ws:// relays on https: (mixed-content can never reserve there)', () => {
     expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws/p2p/' + RELAY_ID], 'https:', FULL)).toEqual([]);
   });
@@ -1919,6 +1959,14 @@ describe('httpsOnlineTransport + transportLabel (BUG-36: HTTPS secure-transport 
     expect(transportLabel([ma('/ip6/x/tcp/4002/ws/p2p/ABC')])).toEqual(['ws']);
     expect(transportLabel([ma('/dns4/x/tcp/8453/wss/p2p/ABC/p2p-circuit/webrtc/p2p/DEF')])).toEqual(['circuit-relay']);
     expect(transportLabel([])).toEqual([]);
+  });
+  // #29956390: /tls/ws reads as secure `wss` (httpsOnlineTransport
+  // accepts it) — labelling it bare `ws` would fail a relay-only
+  // secure mesh on https pages.
+  it('labels: /tls/ws is `wss`, plain /ws stays `ws` (#29956390)', () => {
+    expect(transportLabel([ma('/ip4/143.47.53.175/tcp/443/tls/ws/p2p/ABC')])).toEqual(['wss']);
+    expect(transportLabel([ma('/ip6/2603::1/tcp/443/tls/ws/p2p/ABC')])).toEqual(['wss']);
+    expect(httpsOnlineTransport('wss')).toBe(true);
   });
   // #29953689: a webrtc-direct conn to Kubo (browser<->relay) carries
   // the full `…/webrtc-direct/certhash/…/p2p/<relay>` addr and contains

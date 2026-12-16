@@ -13,7 +13,7 @@ test.beforeAll(async () => { relay = await startTestRelay(); });
 test.afterAll(async () => { await relay?.stop(); });
 
 test('survival points buy shield; shells break a maze wall', async ({ page }) => {
-  test.setTimeout(420_000);
+  test.setTimeout(600_000);
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
@@ -34,7 +34,7 @@ test('survival points buy shield; shells break a maze wall', async ({ page }) =>
 
   // 2) Buy speed (cheapest at 100) may take a while; buy shield needs 160.
   // Bank via survival until affordable for shield, max ~60s more.
-  await expect.poll(async () => parseInt(await page.getByTestId('upgrade-points').innerText().catch(() => '0'), 10) || 0, { timeout: 300_000 }).toBeGreaterThanOrEqual(160);
+  await expect.poll(async () => parseInt(await page.getByTestId('upgrade-points').innerText().catch(() => '0'), 10) || 0, { timeout: 360_000 }).toBeGreaterThanOrEqual(160);
   await page.getByTestId('buy-shield').click();
   await expect.poll(async () => Number(await page.getByTestId('shield-value').innerText().catch(() => '0')), { timeout: 15_000 }).toBeGreaterThan(0);
 

@@ -764,6 +764,37 @@ function p2pCountAfter(after: readonly string[]): number {
   return n;
 }
 
+/** Lane 0 #29956404 (QUICK CHECK #1 downstream audit #15): the strict
+ *  tail-shape leg for the three unclaimable predicates. The upstream
+ *  matchers are FULL-SEQUENCE token lists — after the transport
+ *  segment (+ its ≤2 `/certhash/<v>` run for WT/WRD) only an optional
+ *  single `/p2p/<id>` may follow, then END. Live-probed installed
+ *  matcher 3.0.2: a valid-but-misplaced segment interposed in that
+ *  tail (`/certhash/A/sni/<v>/p2p/<id>`, `/certhash/A/ws/p2p/<id>`,
+ *  `/ws/certhash/A/p2p/<id>`, `/ws/sni/<v>/p2p/<id>`, a doubled
+ *  `/udp/` after the hash) exact-matches NOTHING on every transport
+ *  twin (WT/WRD/WebSockets/WebSocketsSecure), yet the count/run legs
+ *  of audits #13/#14 admitted them (stillborn dials, the audit-#13
+ *  class one position over). Unknown-protocol garbage never reaches
+ *  the string gates (`multiaddr()` throws at parse — probed), so the
+ *  residual class is exactly these valid-segment interposes + any
+ *  segment trailing the destination `/p2p/<id>`. Rule: `after` must
+ *  be exactly `[certhash-run pairs] [/p2p/<v>]` and nothing else
+ *  (`p2p` absent = destination-less, owned by other legs). Scoped
+ *  to the pre-`/p2p-circuit` head by callers, so a relayed form's
+ *  single underlay tail passes. `allowCerthashRun` is transport-
+ *  exact: WT/WRD matchers carry the optional certhash slots, the
+ *  WS/WSS matchers carry NONE — `/certhash/<v>` after a ws tail is
+ *  itself an interpose (live-probed NONE). Pure. */
+function transportTailUnclaimable(after: readonly string[], allowCerthashRun: boolean): boolean {
+  let i = 0;
+  if (allowCerthashRun) {
+    while (i + 1 < after.length && after[i] === 'certhash' && after[i + 1] !== '') i += 2;
+  }
+  if (after[i] === 'p2p' && after[i + 1] !== '' && after[i + 1] !== undefined) i += 2;
+  return i !== after.length;
+}
+
 /** Lane 0 #29956403 (QUICK CHECK #1 downstream audit #14): does the
  *  pre-circuit `head` carry a `/p2p/<v>` segment BEFORE the transport
  *  run (the segment at `transportIdx`)? The upstream matchers are
@@ -823,6 +854,9 @@ export function isUnclaimableWebTransportAddr(v: unknown): boolean {
   const wtRun = certhashRunAfter(afterWt);
   if (wtRun === 0 || wtRun !== headHashes) return true;
   if (p2pCountAfter(afterWt) > 1) return true;
+  // #29956404 (audit #15): strict tail shape — only the certhash run
+  // + one optional `/p2p/<id>` may follow `/webtransport/`.
+  if (transportTailUnclaimable(afterWt, true)) return true;
   // #29956398 (audit #9): `_QUIC_V1` rides `_UDP` (host + udp/port) —
   // the matcher needs the contiguous
   // host + `/udp/<port>/quic-v1/webtransport/` run (live-probed
@@ -905,6 +939,8 @@ export function isUnclaimableWebRtcDirectAddr(v: unknown): boolean {
   const headHashes = (head.match(/\/certhash\/[^/]+/g) ?? []).length;
   if (certhashRunAfter(afterWrd) !== headHashes) return true;
   if (p2pCountAfter(afterWrd) > 1) return true;
+  // #29956404 (audit #15): strict tail shape (WRD twin).
+  if (transportTailUnclaimable(afterWrd, true)) return true;
   return false;
 }
 
@@ -967,7 +1003,10 @@ export function isUnclaimableWebSocketAddr(v: unknown): boolean {
     const plain = before.indexOf('tls') < 0 && before.indexOf('sni') < 0 && before.indexOf('wss') < 0;
     if (!securePos && !plain) return true;
   }
-  return p2pCountAfter(segs.slice(tail + 1)) > 1;
+  if (p2pCountAfter(segs.slice(tail + 1)) > 1) return true;
+  // #29956404 (audit #15): strict tail shape (WS twin) — only the
+  // optional single `/p2p/<id>` may follow the ws/wss tail segment.
+  return transportTailUnclaimable(segs.slice(tail + 1), false);
 }
 
 /** Pure: is this addr something a BROWSER libp2p node can actually dial?

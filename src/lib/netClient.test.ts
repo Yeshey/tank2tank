@@ -1074,6 +1074,65 @@ describe('usableBootstrap', () => {
     expect(isBrowserDialableBootstrapAddr(KUBO_WT4)).toBe(false);
     expect(shouldDenyDial(KUBO_WT4, 'https:', FULL)).toBe(true);
   });
+  it('interposed-segment tail forms die at all gates; live + relayed tails stay admitted (#29956404)', () => {
+    const P = '/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const H4 = '/ip4/143.47.53.175';
+    const dead = [
+      // valid-segment interposes between transport/hash run and `/p2p/`
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA/sni/x${P}`,
+      `${H4}/udp/4101/webrtc-direct/certhash/uEiA/ws${P}`,
+      `${H4}/tcp/443/tls/ws/certhash/uEiA${P}`,
+      `${H4}/tcp/443/tls/ws/sni/x${P}`,
+      `${H4}/tcp/443/ws/certhash/uEiA${P}`,
+      `${H4}/tcp/443/wss/sni/x${P}`,
+      // segments trailing the destination `/p2p/<id>`
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA${P}/sni/x`,
+      `${H4}/udp/4101/webrtc-direct/certhash/uEiA${P}/ws`,
+      `${H4}/tcp/443/tls/ws${P}/certhash/uEiA`,
+      `${H4}/tcp/443/wss${P}/sni/x`,
+      // doubled `/udp/` after the pin (audit-#13 multiplicity leg scoped
+      // before the transport; the tail leg owns this position)
+      `${H4}/udp/4101/webrtc-direct/certhash/uEiA/udp/4102${P}`,
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA/udp/4102${P}`,
+    ];
+    for (const a of dead) {
+      const ma = multiaddr(a);
+      expect(WebTransportMatcher.exactMatch(ma) || WebRTCDirectMatcher.exactMatch(ma) || WebSocketsSecure.exactMatch(ma) || WebSocketsMatcher.exactMatch(ma), a).toBe(false);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(shouldDenyDial(a, 'http:', FULL), a).toBe(true);
+      expect(circuitListenAddrs([a], 'https:', FULL), a).toEqual([]);
+    }
+    // plain-ws interpose also dies on http (unclaimable on every origin)
+    const plainDead = `${H4}/tcp/443/ws/certhash/uEiA${P}`;
+    expect(usableBootstrap([plainDead], 'http:', FULL)).toEqual([]);
+    // alive tails untouched: bare (destination-less forms keep their
+    // pre-existing admission shape — WT/WRD unpinned drops own those),
+    // 1-hash, 2-hash, relayed single-underlay
+    const alive = [
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA/certhash/uEiB${P}`,
+      `${H4}/udp/4101/webrtc-direct/certhash/uEiA${P}`,
+      `${H4}/tcp/443/tls/ws${P}`,
+      `${H4}/tcp/443/tls/sni/skyloft.example.com/ws${P}`,
+      `${H4}/tcp/443/wss${P}`,
+      `${H4}/udp/4101/quic-v1/webtransport/certhash/uEiA${P}/p2p-circuit/webrtc/p2p/QmPlayer`,
+      `${H4}/tcp/443/tls/ws${P}/p2p-circuit/webrtc/p2p/QmPlayer`,
+    ];
+    for (const a of alive) {
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    const PLAIN_WS = `${H4}/tcp/14001/ws${P}`;
+    expect(usableBootstrap([PLAIN_WS], 'http:', FULL)).toEqual([PLAIN_WS]);
+    // QUICK CHECK #1 pins re-verified at this HEAD: relay ip4-WT@4101
+    // admitted, Kubo ip4-WT@4001 still scoped-dropped (BUG-23), ip4 WRD
+    // pinned admitted
+    const KUBO_WT4 = `${H4}/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`;
+    expect(isBrowserDialableBootstrapAddr(KUBO_WT4)).toBe(false);
+    expect(shouldDenyDial(KUBO_WT4, 'https:', FULL)).toBe(true);
+  });
   it('drops swarm-only addrs on every source (raw TCP / plain QUIC / no destination) — browser transports kept', () => {
     const TCP = '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
     const QUIC = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';

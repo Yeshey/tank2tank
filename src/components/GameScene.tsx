@@ -293,6 +293,8 @@ export function GameScene({ playerName }: GameSceneProps) {
   // Authority-local entity sims (only entities we currently authority).
   const entitySimsRef = useRef(new Map<string, EntityState>());
   const entityPublishAccRef = useRef(0);
+  const [entityEpoch, setEntityEpoch] = useState(0);
+  const entityEpochSizeRef = useRef(0);
   const [remoteRoster, setRemoteRoster] = useState<RemoteRosterEntry[]>([]);
   const [netStatus, setNetStatus] = useState<NetStatus>({ state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 });
   // Join gate (#29953739 Lane 1, 0a2 slice 1): honest stages +
@@ -1392,9 +1394,12 @@ export function GameScene({ playerName }: GameSceneProps) {
       },
     }));
     return [...localAndDummies, ...remoteTargets, ...entityTargets];
-    // remoteRoster intentionally included: rebuild remote targets on roster change
+    // remoteRoster + entityWorld intentionally included: rebuild targets
+    // when rosters change (entityWorld identity is stable; its LIST is
+    // read live — targets rebuild on roster changes and first authority
+    // acquisition rides the remoteRoster change in practice).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remoteWorld, remoteRoster]);
+  }, [remoteWorld, remoteRoster, entityWorld, entityEpoch]);
 
   // per-frame: cooldown, tread marks (distance-spaced, fading, pruned),
   // centre-notice expiry. Treads used to spawn on a 0.22s timer as a single
@@ -1460,12 +1465,21 @@ export function GameScene({ playerName }: GameSceneProps) {
                 },
               });
             }
+            if (sims.size !== entityEpochSizeRef.current) {
+              entityEpochSizeRef.current = sims.size;
+              setEntityEpoch((e) => e + 1); // targets memo rebuild (rare)
+            }
             entityPublishAccRef.current += delta;
             if (entityPublishAccRef.current >= 0.1) {
               entityPublishAccRef.current = 0;
               const net = netRef.current;
-              if (net) for (const sim of sims.values()) {
-                net.publish({ kind: 'entity', peerId: selfId, entityId: sim.entityId, entityKind: sim.kind, name: sim.name, seq: sim.seq, t: nowMs(), x: sim.x, z: sim.z, hullYaw: sim.hullYaw, turretYaw: sim.turretYaw, speed: sim.speed, hp: sim.hp, maxHp: sim.maxHp, alive: sim.alive, level: sim.level, scale: sim.scale, value: sim.value });
+              for (const sim of sims.values()) {
+                const msg = { kind: 'entity' as const, peerId: selfId, entityId: sim.entityId, entityKind: sim.kind, name: sim.name, seq: sim.seq, t: nowMs(), x: sim.x, z: sim.z, hullYaw: sim.hullYaw, turretYaw: sim.turretYaw, speed: sim.speed, hp: sim.hp, maxHp: sim.maxHp, alive: sim.alive, level: sim.level, scale: sim.scale, value: sim.value };
+                // Self-apply: the authority's own renderer/targets read
+                // entityWorld (solo authority never receives its own
+                // snapshots back reliably) — same discipline as remotes.
+                entityWorld.applyEntity(msg);
+                net?.publish(msg);
               }
             }
           }

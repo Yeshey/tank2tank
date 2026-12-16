@@ -219,7 +219,7 @@ describe('RemoteWorld distance prune (spatial mode)', () => {
     mk('far', 400, 0, 1);       // outside 288
     mk('diagFar', 210, 210, 1); // ~297 diagonal — outside
     now += 100; // fresh (timeout would not prune)
-    const gone = w.prune(undefined, undefined, { x: 0, z: 0 });
+    const gone = w.prune(undefined, undefined, undefined, { x: 0, z: 0 });
     expect(gone).toEqual(expect.arrayContaining(['far', 'diagFar']));
     expect(w.get('near')).toBeTruthy();
     expect(w.get('edge')).toBeTruthy();
@@ -234,7 +234,7 @@ describe('RemoteWorld distance prune (spatial mode)', () => {
     w.applyState({ kind: 'state', peerId: 'faraway', seq: 1, t: 0, name: 'F', color: '#fff', x: 5000, z: 0, hullYaw: 0, turretYaw: 0, speed: 0, hp: 100, alive: true } as never);
     now = 100;
     expect(w.prune(undefined, undefined)).toEqual([]);
-    expect(w.prune(undefined, undefined, null)).toEqual([]);
+    expect(w.prune(undefined, undefined, undefined, null)).toEqual([]);
     expect(w.get('faraway')).toBeTruthy();
   });
 });

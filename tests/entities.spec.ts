@@ -94,9 +94,18 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
     await page.mouse.up();
   };
 
-  // Shoot up to ~8 times; HP must drop (authority-local apply).
+  // Shoot up to ~10 times; HP must drop (authority-local apply). If the
+  // AI kills the player mid-loop (it fights back!), respawn puts the
+  // tank at origin — re-teleport and resume.
   let damaged = false;
-  for (let i = 0; i < 8 && !damaged; i++) {
+  for (let i = 0; i < 10 && !damaged; i++) {
+    const p = await page.evaluate(() => (window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null }).__tank2tankPlayerPose?.() ?? null).catch(() => null);
+    const hpNow = Number(await page.getByTestId('hp-value').innerText().catch(() => '100'));
+    if (!p || Math.hypot(p.x - (ai.x - 40), p.z - ai.z) > 120 || hpNow <= 0) {
+      await page.waitForTimeout(3200); // death window / respawn
+      await teleportNear(ai.x - 18, ai.z);
+      await page.waitForTimeout(1200);
+    }
     await aimAndFire();
     await page.waitForTimeout(1200);
     const now = await entityHp();

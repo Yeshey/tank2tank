@@ -54,30 +54,29 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
   const hp0 = (await entityHp())!.hp;
   expect(hp0).toBeGreaterThan(0);
 
-  // Aim east (+x): hull starts byte... use turret probe if present,
-  // else drive-turn: face east via repeated 'd' pulses toward the AI.
-  const pose = () => page.evaluate(() => {
-    const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number; hullYaw: number } | null };
-    return w.__tank2tankPlayerPose?.() ?? null;
-  });
+  // Proven combat-loop pattern: project the target to screen, mouse-aim
+  // with long settles (camera pan + turret slew converge), mouse-down fire.
+  const projectEntity = async (): Promise<{ x: number; y: number } | null> =>
+    page.evaluate((id: string) => {
+      const w = window as unknown as {
+        __tank2tankProject?: (x: number, y: number, z: number) => { x: number; y: number };
+        __tank2tankEntities?: () => { entityId: string; x: number; z: number }[];
+      };
+      const t = (w.__tank2tankEntities?.() ?? []).find((e) => e.entityId === id);
+      return t ? (w.__tank2tankProject?.(t.x, 0.5, t.z) ?? null) : null;
+    }, ai.entityId);
 
   const aimAndFire = async () => {
-    const me = await pose();
-    const target = await entityHp();
-    if (!me || !target) return;
-    const want = Math.atan2(target.x - me.x, target.z - me.z);
-    let diff = want - me.hullYaw;
-    while (diff > Math.PI) diff -= 2 * Math.PI;
-    while (diff < -Math.PI) diff += 2 * Math.PI;
-    if (Math.abs(diff) > 0.12) {
-      await page.keyboard.down(diff > 0 ? 'd' : 'a');
-      await page.waitForTimeout(Math.min(600, Math.abs(diff) * 220));
-      await page.keyboard.up(diff > 0 ? 'd' : 'a');
-      await page.waitForTimeout(150);
-    }
-    // Turret lags hull; brief settle then fire (Space = fire).
-    await page.waitForTimeout(500);
-    await page.keyboard.press('Space');
+    const px = await projectEntity();
+    if (!px) return;
+    await page.mouse.move(px.x, px.y);
+    await page.waitForTimeout(2500); // turret slew converge (proven settles)
+    const steady = await projectEntity();
+    if (steady) await page.mouse.move(steady.x, steady.y);
+    await page.waitForTimeout(800);
+    await page.mouse.down();
+    await page.waitForTimeout(120);
+    await page.mouse.up();
   };
 
   // Shoot up to ~8 times; HP must drop (authority-local apply).

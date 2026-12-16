@@ -630,6 +630,27 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
 
+/** BUG-23 dead leg (live-probed #29953650 + QUICK CHECKS 2026-12-15
+ *  ~23:45 CET): Kubo's IPv4 WebTransport addr on skyloft
+ *  (`/ip4/143.47.53.175/udp/4001/…/webtransport/…`) is browser-dead —
+ *  OCI has no IPv4 ingress on Kubo udp/4001, so every dial dies
+ *  ERR_QUIC_PROTOCOL_ERROR/idle-timeout while the identical-certhash
+ *  IPv6 twin connects. The drop is scoped to that exact host+port
+ *  (NOT an ip4/WebTransport property): the dedicated go-libp2p
+ *  relay's primary rides the SAME host on udp/4101 + certhash
+ *  (`/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/…`,
+ *  prep v2.2 locks udp/4101 v4+v6) and must be admitted; ip6 WT on
+ *  any port (incl. Kubo's live udp/4001) and ip4 webrtc-direct are
+ *  untouched. Single predicate shared by admission
+ *  (`isBrowserDialableBootstrapAddr`) and the dial gater
+ *  (`shouldDenyDial`, #29956393) so the two gates cannot drift.
+ *  Exported for tests. */
+export function isKuboDeadIp4WebTransportAddr(v: unknown): boolean {
+  return typeof v === 'string'
+    && /^\/ip4\/143\.47\.53\.175\/udp\/4001\//.test(v)
+    && /\/webtransport(\/|$)/.test(v);
+}
+
 /** Pure: is this addr something a BROWSER libp2p node can actually dial?
  *  Only WebTransport / WebRTC-Direct / WSS carry a browser transport
  *  (@libp2p/webtransport, webrtc-direct, websockets-wss); plain `ws://`
@@ -672,9 +693,7 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   // one family over. The Kubo drop itself stays scoped to the dead
   // ip4 host+udp/4001 only (ip6 WT on any port, incl. Kubo's live
   // udp/4001, keeps its existing admission via the certhash leg).
-  if ((v.startsWith('/ip4/') || v.startsWith('/ip6/')) && v.includes('/webtransport/')) {
-    if (/^\/ip4\/143\.47\.53\.175\/udp\/4001\//.test(v)) return false;
-  }
+  if (isKuboDeadIp4WebTransportAddr(v)) return false;
   // #29956392 (QUICK CHECK #1 downstream audit #3, relay-bootstrap wiring):
   // the certhash-pin rule is host-agnostic and covers webrtc-direct too.
   // Upstream-verified in the pinned tarballs: `@libp2p/webtransport@6.0.50`
@@ -1009,6 +1028,18 @@ export function shouldDenyDial(
   if (/\/webtransport(\/|$)/.test(addr) && !caps.webTransport) return true;
   if (/\/webrtc-direct(\/|$)/.test(addr) && !caps.rtcPeerConnection) return true;
   if (/\/webrtc(\/|$)/.test(addr) && !caps.rtcPeerConnection) return true;
+  // #29956393 (QUICK CHECK #1 downstream audit #4): mirror the Kubo
+  // dead ip4-WT drop at the gater. Admission (`usableBootstrap`) drops
+  // `/ip4/143.47.53.175/udp/4001/…/webtransport/…`, but peerstore/
+  // identify-resolved forms of that dead addr (Kubo advertises it in
+  // its own `id` payload) reached every dial path unguarded and
+  // burned full dial rounds on a leg OCI never answers — the same
+  // stillborn-dial class as BUG-23, one gate downstream. The shared
+  // predicate keeps this scoped to Kubo host+udp/4001 only: the relay
+  // ip4 WT@4101 (even relayed underlay forms) and ip4 webrtc-direct
+  // pinned forms stay admitted. Denied on EVERY origin (the leg is
+  // network-dead, not Mixed-Content-dead).
+  if (isKuboDeadIp4WebTransportAddr(addr)) return true;
   // #29956392: unpinned WT / webrtc-direct addrs can never be claimed by
   // the upstream transports (WT dialFilter requires certhashes.length>0;
   // webrtc-direct connect throws without a certhash) — deny at the gater

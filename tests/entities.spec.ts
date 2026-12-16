@@ -28,15 +28,22 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
   expect(ai).toBeTruthy();
 
   const teleportNear = async (x: number, z: number) => {
-    for (let i = 0; i < 10; i++) {
-      const ok = await page.evaluate(([tx, tz]) => {
+    // Verify by POSE, not return value: two probe shapes exist on the
+    // page (stash boolean vs spatial translation) and a truthy splash
+    // can hide a body that never moved (seen live: pose stuck at 0,0).
+    for (let i = 0; i < 12; i++) {
+      await page.evaluate(([tx, tz]) => {
         const w = window as unknown as { __tank2tankTeleport?: (x: number, y: number, z: number) => unknown };
-        return w.__tank2tankTeleport?.(tx, 1.2, tz) ?? false;
-      }, [x, z] as const).catch(() => false);
-      if (ok) return;
-      await page.waitForTimeout(700);
+        w.__tank2tankTeleport?.(tx, 0.5, tz);
+      }, [x, z] as const).catch(() => undefined);
+      await page.waitForTimeout(600);
+      const p = await page.evaluate(() => {
+        const w = window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null };
+        return w.__tank2tankPlayerPose?.() ?? null;
+      }).catch(() => null);
+      if (p && Math.hypot(p.x - x, p.z - z) < 6) return;
     }
-    throw new Error('teleport failed');
+    throw new Error(`teleport to ${x},${z} never landed (pose verify failed)`);
   };
 
   // Stand 18u west of the AI anchor, facing east (+x).

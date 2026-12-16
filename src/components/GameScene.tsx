@@ -9,6 +9,7 @@ import { SceneSetup } from './scene/SceneSetup';
 import { MazeField } from './game/MazeField';
 import { Shells, type Shell, type Target } from './game/Shells';
 import { damageFighter, localSimShouldApplyShellHit, type FighterState } from '../lib/combat';
+import { closingSpeed, ramClaimForContact } from '../lib/ramCollision';
 import { TreadTrail } from './game/Effects';
 import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
@@ -466,6 +467,28 @@ export function GameScene({ playerName }: GameSceneProps) {
           showNotice('💀 Destroyed — respawning…', true, now);
         } else if (r.state.hp < cur.hp) {
           showNotice(`💥 Hit by ${msg.shooterName}!`, false, now);
+        }
+      } else if (msg.kind === 'ram') {
+        // Victim-authoritative ram claim (mirror of `hit` above): only
+        // the victim applies it. The attacker computed damage from the
+        // closing speed ITS local sim saw; boundary dedup (claimRamSeq)
+        // already dropped re-deliveries. Sender-binding in netClient
+        // guarantees attacker === publisher.
+        if (msg.victim !== localPeerIdRef.current) return;
+        const cur = fightersRef.current[localKey];
+        if (!cur) return;
+        const now = nowSeconds();
+        const r = damageFighter(cur, msg.damage, now, RESPAWN_DELAY);
+        if (r.state === cur) return;
+        fightersRef.current = { ...fightersRef.current, [localKey]: r.state };
+        setFighters((prev) => (prev[localKey] === cur ? { ...prev, [localKey]: r.state } : prev));
+        tankRef.current?.kickVisual?.('impact');
+        if (r.died) {
+          killsRef.current[msg.attacker] = (killsRef.current[msg.attacker] ?? 0) + 1;
+          pushFeedRef.current(`💥 ${msg.attackerName} rammed ${cur.name} to death`);
+          showNotice('💀 Destroyed — respawning…', true, now);
+        } else if (r.state.hp < cur.hp) {
+          showNotice(`💥 Rammed by ${msg.attackerName}!`, false, now);
         }
       }
     },
@@ -1044,6 +1067,53 @@ export function GameScene({ playerName }: GameSceneProps) {
     [playerName, showNotice],
   );
 
+  const ramLastClaimRef = useRef(new Map<string, number>());
+  const ramPrevPoseRef = useRef(new Map<string, { x: number; z: number; t: number }>());
+  const ramSeqRef = useRef(1);
+  const handleRamCollision = useCallback((payload: { other: { rigidBody?: { userData?: unknown; linvel?: () => { x: number; y: number; z: number }; translation?: () => { x: number; y: number; z: number } } } }) => {
+    const cur = fightersRef.current[localKey];
+    if (!cur?.alive) return;
+    const net = netRef.current;
+    const selfId = localPeerIdRef.current;
+    const rb = tankRef.current?.rigidBody;
+    if (!net || !selfId || !rb) return;
+    const otherBody = payload.other?.rigidBody;
+    const ud = otherBody?.userData as { type?: string; peerId?: string } | undefined;
+    if (!ud || ud.type !== 'remote-tank' || !ud.peerId) return;
+    const victimId = canonicalPeerId(ud.peerId);
+    if (victimId === canonicalPeerId(selfId)) return;
+    // Remote velocity: kinematic bodies report ~0 linvel of their own,
+    // and PoseSnapshot carries no speed — derive it from pose delta
+    // against the last contact sample for this peer (rendered motion).
+    const rp = remoteWorld.poses().find((p) => canonicalPeerId(p.tank.peerId) === victimId)?.pose;
+    const myVel = rb.linvel();
+    const myPos = rb.translation();
+    const remotePos = rp ?? otherBody?.translation?.() ?? null;
+    if (!remotePos) return;
+    const prev = ramPrevPoseRef.current.get(victimId);
+    const nowMsC = nowMs();
+    ramPrevPoseRef.current.set(victimId, { x: remotePos.x, z: remotePos.z, t: nowMsC });
+    const remoteVel = prev && nowMsC > prev.t
+      ? { x: (remotePos.x - prev.x) / ((nowMsC - prev.t) / 1000), z: (remotePos.z - prev.z) / ((nowMsC - prev.t) / 1000) }
+      : { x: 0, z: 0 };
+    const closing = closingSpeed({ x: myVel.x, z: myVel.z }, remoteVel, { x: remotePos.x - myPos.x, z: remotePos.z - myPos.z });
+    const now = nowSeconds();
+    const claim = ramClaimForContact({ victimPeerId: victimId, closingSpeed: closing }, now, ramLastClaimRef.current.get(victimId));
+    if (!claim) return;
+    ramLastClaimRef.current.set(victimId, now);
+    net.publish({
+      kind: 'ram',
+      victim: victimId,
+      attacker: selfId,
+      attackerName: playerName || 'Player',
+      damage: claim.damage,
+      relativeSpeed: claim.relativeSpeed,
+      seq: ramSeqRef.current++,
+      t: nowMs(),
+    });
+    tankRef.current?.kickVisual?.('impact');
+  }, [playerName, remoteWorld]);
+
   const handleKill = useCallback(
     (victimKey: string) => {
       const victim = fightersRef.current[victimKey];
@@ -1411,7 +1481,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         <Physics gravity={[0, -9.81, 0]}>
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
-            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} hpBarAlways={false} />
+            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} hpBarAlways={false} onColliderCollisionEnter={handleRamCollision} />
             {DUMMIES.map((d) => (
               <Tank
                 key={d.key}
@@ -1498,5 +1568,16 @@ export function GameScene({ playerName }: GameSceneProps) {
     </div>
   );
 }
+
+/** Player-vs-player ram arbitration (2026-12-16): Rapier collision
+ *  events between the LOCAL dynamic body and remote KINEMATIC bodies
+ *  (RemoteTanks) arrive via Tank's onColliderCollisionEnter. On a hard
+ *  contact we publish a victim-authoritative `ram` claim (attacker=
+ *  self); the victim applies damage to itself ('ram' leg in
+ *  handleRemoteMessage). Closing speed from both live linvels along
+ *  the contact normal; per-pair cooldown in ramCollision.ts bounds
+ *  claim rate. Separation/push-out is Rapier's — free. The handler is
+ *  a stable useCallback reading refs, so the collider prop identity
+ *  never churns. */
 
 export default GameScene;

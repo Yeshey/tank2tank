@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isUnclaimableWebTransportAddr, isUnclaimableWebRtcDirectAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isKuboDeadWebTransportAddr, isUnclaimableWebTransportAddr, isUnclaimableWebRtcDirectAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -621,6 +621,59 @@ describe('usableBootstrap', () => {
     // relayed-underlay 3-hash form (peerstore-resolved) dies at the gater too
     expect(shouldDenyDial(`${WT4_3}/p2p-circuit/webrtc/p2p/12D3KooWpeer`, 'https:', FULL)).toBe(true);
     expect(shouldDenyDial(`${RELAY_WT4_2}/p2p-circuit/webrtc/p2p/12D3KooWpeer`, 'https:', FULL)).toBe(false);
+  });
+  // #29956397 (QUICK CHECK #1 downstream audit #8): QUICK CHECK #1's
+  // Kubo drop was PREFIX-only (`^/ip4/143.47.53.175/udp/4001/…`) — a
+  // peerstore/identify-resolved RELAYED form burying the dead Kubo
+  // ip4-WT underlay mid-string (`…/p2p-circuit/webrtc/p2p/<player>`
+  // suffix) was admitted at BOTH gates and burned DCUtR redial rounds
+  // on a leg OCI never answers (#29956393 class, one prefix over; its
+  // relayed positive control was relay@4101, the Kubo twin unpinned).
+  // Shared `isKuboDeadWebTransportAddr` adds clause 2: the dead
+  // underlay anywhere in the addr AND the `/p2p/<id>` immediately
+  // following `/webtransport/` must be KUBO's own id (a lookalike
+  // player-id form stays admitted — only the real Kubo relay form
+  // is network-dead). QUICK CHECK #1 pins unchanged: relay ip4-WT
+  // @4101 admitted, Kubo ip4-WT prefix dropped, ip4/ip6
+  // /tcp/443/tls/ws + ip4 webrtc-direct admitted.
+  it('relayed Kubo dead ip4-WT dies at admission+gater; dns relayed WT + lookalike player id survive (#29956397)', () => {
+    const KUBO_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const RELAY_ID = '12D3KooWRelayPeerIdGoesHere00000000000';
+    const PLAYER = '12D3KooWplayerPeerIdGoesHere000000000000';
+    const KUBO_WT4_2 = `/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB/p2p/${KUBO_ID}`;
+    const KUBO_WT4_RELAYED = `${KUBO_WT4_2}/p2p-circuit/webrtc/p2p/${PLAYER}`;
+    const ENCAP_KUBO_WT4_RELAYED = `/webrtc/p2p/${PLAYER}/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB/p2p/${KUBO_ID}/p2p-circuit/webrtc/p2p/${PLAYER}`;
+    const LOOKALIKE_PLAYER = `/webrtc/p2p/${PLAYER}/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB/p2p/${PLAYER}`;
+    const DNS_RELAYED = `/dns4/skyloft.tailb6874b.ts.net/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash/p2p/${RELAY_ID}/p2p-circuit/webrtc/p2p/${PLAYER}`;
+    const RELAY_WT4_RELAYED = `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash/p2p/${RELAY_ID}/p2p-circuit/webrtc/p2p/${PLAYER}`;
+    const TLS_WS4 = `/ip4/143.47.53.175/tcp/443/tls/ws/p2p/${RELAY_ID}`;
+    const TLS_WS6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/${RELAY_ID}`;
+    const RELAY_WRD4 = `/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiRelayHash/p2p/${RELAY_ID}`;
+    // clause 1 (prefix, peer-independent) + clause 2 (relayed/encap, Kubo id) die at admission AND gater
+    for (const a of [KUBO_WT4_2, KUBO_WT4_RELAYED, ENCAP_KUBO_WT4_RELAYED]) {
+      expect(isKuboDeadWebTransportAddr(a), a).toBe(true);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(shouldDenyDial(a, 'http:', FULL), a).toBe(true);
+    }
+    expect(parseBootstrapJson({ bootstrap: [KUBO_WT4_RELAYED, RELAY_WT4_RELAYED] })).toEqual([RELAY_WT4_RELAYED]);
+    // positive controls: QUICK CHECK #1 relay ip4-WT@4101 (plain + -relayed),
+    // dns-host relayed WT pin, lookalike player-id form, /tls/ws pair,
+    // ip4 webrtc-direct — every dial gate admits under FULL caps
+    for (const a of [RELAY_WT4_RELAYED, DNS_RELAYED, LOOKALIKE_PLAYER, TLS_WS4, TLS_WS6, RELAY_WRD4]) {
+      expect(isKuboDeadWebTransportAddr(a), a).toBe(false);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    for (const a of [RELAY_WT4_RELAYED, DNS_RELAYED, TLS_WS4, TLS_WS6, RELAY_WRD4]) {
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
+    }
+    // usable set keeps the relay + dns relayed, drops the Kubo relayed
+    expect(usableBootstrap([KUBO_WT4_RELAYED, RELAY_WT4_RELAYED, DNS_RELAYED], 'https:', FULL)).toEqual([RELAY_WT4_RELAYED, DNS_RELAYED]);
+    expect(isKuboDeadWebTransportAddr(null)).toBe(false);
+    expect(isKuboDeadWebTransportAddr(42)).toBe(false);
+    expect(isKuboDeadWebTransportAddr('')).toBe(false);
   });
   it('drops swarm-only addrs on every source (raw TCP / plain QUIC / no destination) — browser transports kept', () => {
     const TCP = '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';

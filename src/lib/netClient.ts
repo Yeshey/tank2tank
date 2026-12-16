@@ -630,6 +630,11 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
 
+/** Kubo peer id — connections to it are 'relay', everyone else is a player.
+ *  Declared HERE (above the BUG-23 predicates that consume it,
+ *  #29956397) — was mid-file beside `samePeer`, which reads it the same. */
+const KUBO_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+
 /** BUG-23 dead leg (live-probed #29953650 + QUICK CHECKS 2026-12-15
  *  ~23:45 CET): Kubo's IPv4 WebTransport addr on skyloft
  *  (`/ip4/143.47.53.175/udp/4001/…/webtransport/…`) is browser-dead —
@@ -649,6 +654,38 @@ export function isKuboDeadIp4WebTransportAddr(v: unknown): boolean {
   return typeof v === 'string'
     && /^\/ip4\/143\.47\.53\.175\/udp\/4001\//.test(v)
     && /\/webtransport(\/|$)/.test(v);
+}
+
+/** Lane 0 #29956397 (QUICK CHECK #1 downstream audit #8): the Kubo
+ *  dead-WT drop, transport-shape complete. The ip4 predicate above
+ *  fires only at the addr PREFIX (`^/ip4/<host>/udp/4001/…`) — but a
+ *  peerstore/identify-resolved RELAYED form (`<Kubo ip4-WT>/p2p/
+ *  <Kubo>/p2p-circuit/webrtc/p2p/<player>`, the node-leg/joinDiag
+ *  `classifyBootstrapAddr` shape for a relayed Kubo conn) buries the
+ *  dead underlay mid-string, so neither gate dropped it and every
+ *  DCUtR redial burned a round on a leg OCI never answers (the
+ *  #29956393 class, one prefix over — its RELAYED positive control
+ *  used the LIVE relay@4101 underlay, leaving the Kubo-relayed twin
+ *  unpinned). Scoping stays tight, NOT a blanket substring:
+ *  `isKuboDeadIp4WebTransportAddr` anywhere in the addr AND the
+ *  `/p2p/<id>` immediately following the `/webtransport/` segment
+ *  run must be KUBO's own peer id. The prefix form is already
+ *  covered by clause 1 (peer-id independent, #29956393); clause 2
+ *  adds the non-prefix shapes a peerstore/identify payload can
+ *  carry (encapsulated/relayed forms whose dead underlay is not at
+ *  string start — publisher-controlled strings). A non-prefix
+ *  lookalike whose following id is a PLAYER stays admitted (only
+ *  the real Kubo relay form is network-dead). The lazy match stops
+ *  at the FIRST `/p2p/` after `/webtransport/` (Kubo emits exactly
+ *  2 certhash segments there). Single predicate shared by admission
+ *  + gater like `isKuboDeadIp4WebTransportAddr`. Relay @4101 (plain
+ *  + relayed), dns-host WT, ip4 webrtc-direct, ip6 WT, /tls/ws
+ *  untouched. Pure. Exported. */
+export function isKuboDeadWebTransportAddr(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  if (isKuboDeadIp4WebTransportAddr(v)) return true;
+  const m = /\/ip4\/143\.47\.53\.175\/udp\/4001\/.*?\/webtransport\/.*?\/p2p\/([^/]+)/.exec(v);
+  return !!m && canonicalPeerId(m[1]) === KUBO_PEER_ID;
 }
 
 /** Lane 0 #29956394 (QUICK CHECK #1 downstream audit #5): is this a
@@ -754,7 +791,7 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   // one family over. The Kubo drop itself stays scoped to the dead
   // ip4 host+udp/4001 only (ip6 WT on any port, incl. Kubo's live
   // udp/4001, keeps its existing admission via the certhash leg).
-  if (isKuboDeadIp4WebTransportAddr(v)) return false;
+  if (isKuboDeadWebTransportAddr(v)) return false;
   // #29956392 (QUICK CHECK #1 downstream audit #3, relay-bootstrap wiring):
   // the certhash-pin rule is host-agnostic and covers webrtc-direct too.
   // Upstream-verified in the pinned tarballs: `@libp2p/webtransport@6.0.50`
@@ -1134,7 +1171,7 @@ export function shouldDenyDial(
   // ip4 WT@4101 (even relayed underlay forms) and ip4 webrtc-direct
   // pinned forms stay admitted. Denied on EVERY origin (the leg is
   // network-dead, not Mixed-Content-dead).
-  if (isKuboDeadIp4WebTransportAddr(addr)) return true;
+  if (isKuboDeadWebTransportAddr(addr)) return true;
   // #29956392: unpinned WT / webrtc-direct addrs can never be claimed by
   // the upstream transports (WT dialFilter requires certhashes.length>0;
   // webrtc-direct connect throws without a certhash) — deny at the gater
@@ -1159,8 +1196,6 @@ export function shouldDenyDial(
   return false;
 }
 
-/** Kubo peer id — connections to it are 'relay', everyone else is a player. */
-const KUBO_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
 
 /** Same peer? (any spelling — BUG-11). Exported for tests. */
 const samePeer = (a: string, b: string): boolean =>

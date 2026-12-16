@@ -662,7 +662,17 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   // can only fail validation — the same stdlib shape every live WT addr
   // carries). ip4 ws/wss/webrtc-direct stay untouched (already admitted
   // below) — this gate never drops them.
-  if (v.startsWith('/ip4/') && v.includes('/webtransport/')) {
+  // #29956391: the pin rule covers BOTH families (the relay's IPv6
+  // twin rides udp/4101 too — DEPLOY_TONIGHT Step 2). Upstream
+  // `@libp2p/webtransport` dialFilter requires `certhashes.length > 0`
+  // for ip4 AND ip6 (live-probed installed multiaddr-matcher
+  // WebTransport.exactMatch: relay ip4/ip6 WT@4101 both true), so an
+  // ip6 WT addr without a pin was admitted here while no transport
+  // could ever claim it — the same stillborn-dial class as BUG-23,
+  // one family over. The Kubo drop itself stays scoped to the dead
+  // ip4 host+udp/4001 only (ip6 WT on any port, incl. Kubo's live
+  // udp/4001, keeps its existing admission via the certhash leg).
+  if ((v.startsWith('/ip4/') || v.startsWith('/ip6/')) && v.includes('/webtransport/')) {
     if (/^\/ip4\/143\.47\.53\.175\/udp\/4001\//.test(v)) return false;
     if (!/\/certhash\/[^/]+/.test(v)) return false;
   }

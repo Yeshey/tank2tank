@@ -193,6 +193,13 @@ export function GameScene({ playerName }: GameSceneProps) {
       const dummies = [...dummyRefs.current.values()].map((d) => d?.getDeadDbg?.() ?? null);
       return { local, dummies };
     };
+    // Entity probe (2026-12-16 E2E): authority sims first, then the
+    // snapshot world — same shape either way.
+    (w as unknown as { __tank2tankEntities?: () => { entityId: string; hp: number; alive: boolean; x: number; z: number }[] }).__tank2tankEntities = () => {
+      const sims = [...entitySimsRef.current.values()].map((s) => ({ entityId: s.entityId, hp: s.hp, alive: s.alive, x: s.x, z: s.z }));
+      if (sims.length) return sims;
+      return entityWorld.list().map((m) => ({ entityId: m.entityId, hp: m.hp, alive: m.alive, x: m.x, z: m.z }));
+    };
     w.__tank2tankPlayerPose = () => {
       const tank = tankRef.current;
       if (!tank?.group) return null;
@@ -514,7 +521,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         }
       }
     },
-    [remoteWorld, refreshRoster, showNotice],
+    [remoteWorld, entityWorld, refreshRoster, showNotice],
   );
   const handleRemoteMessageRef = useRef(handleRemoteMessage);
   handleRemoteMessageRef.current = handleRemoteMessage;

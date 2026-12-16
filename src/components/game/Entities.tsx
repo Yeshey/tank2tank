@@ -4,7 +4,7 @@ import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import type { RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { TankModel } from './TankModel';
-import type { EntityWorld, EntityPose } from '../../lib/entityWorld';
+import type { EntityWorld } from '../../lib/entityWorld';
 import {
   BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_COLLIDER_HALF_WIDTH_PAD,
   TANK_GROUND_Y, nowSeconds, nowMs, hpBarView, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT,

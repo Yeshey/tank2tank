@@ -212,6 +212,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       return { x: _dp.x, z: _dp.z, hullYaw: tank.getHullYaw(), bodyYaw, renderedYaw: Math.atan2(_dp2.x, _dp2.z), bodyQuat: q, bodyPos: rb?.translation() };
     };
     return () => { delete w.__tank2tankPlayerPose; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Same diagnostic class: live turret world yaw (barrel direction as
@@ -1446,7 +1447,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               if (!sim) {
                 const seen = entityWorld.get(anchor.entityId);
                 sim = seen
-                  ? { entityId: seen.entityId, kind: seen.entityKind, name: seen.name, x: seen.x, z: seen.z, hullYaw: seen.hullYaw, turretYaw: seen.turretYaw, speed: seen.speed, hp: seen.hp, maxHp: seen.maxHp, alive: seen.alive, level: seen.level, scale: seen.scale, value: seen.value, seq: seen.seq, respawnInS: 0, wanderX: seen.x, wanderZ: seen.z, fireInS: 1.5 }
+                  ? { entityId: seen.entityId, kind: seen.entityKind, name: seen.name, x: seen.x, z: seen.z, hullYaw: seen.hullYaw, turretYaw: seen.turretYaw, speed: seen.speed, hp: seen.hp, maxHp: seen.maxHp, alive: seen.alive, level: seen.level, scale: seen.scale, value: seen.value, seq: seen.seq, respawnInS: 0, wanderX: seen.x, wanderZ: seen.z, anchorX: seen.x, anchorZ: seen.z, fireInS: 1.5 }
                   : initialEntityState(anchor);
                 sims.set(anchor.entityId, sim);
               }

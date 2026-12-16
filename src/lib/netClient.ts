@@ -711,13 +711,26 @@ export function isKuboDeadWebTransportAddr(v: unknown): boolean {
  *  (`isBrowserDialableBootstrapAddr`) and the gater (`shouldDenyDial`)
  *  like `isKuboDeadIp4WebTransportAddr`. Relay ip4/ip6 WT@4101 WITH
  *  quic-v1 + pin, Kubo ip6 WT@4001, /tls/ws legs untouched. Pure.
- *  Exported for tests. */
+ *  Exported for tests.
+ *  #29956398 (audit #9): the matcher rides `_QUIC_V1` = `_UDP` +
+ *  quic-v1, so the run must be contiguous
+ *  `/udp/<port>/quic-v1/webtransport/` — a port-less quic-v1 WT
+ *  (or a tcp-underlay WT with the port elsewhere) exact-matches no
+ *  transport (live-probed installed matcher) while the old tail-only
+ *  check admitted it. All live forms carry the udp port. */
 export function isUnclaimableWebTransportAddr(v: unknown): boolean {
   if (typeof v !== 'string') return false;
   if (!/\/webtransport(\/|$)/.test(v)) return false;
   if (!/\/certhash\/[^/]+/.test(v)) return true;
   if ((v.match(/\/certhash\/[^/]+/g) ?? []).length > 2) return true;
-  return !/\/quic-v1\/webtransport(\/|$)/.test(v);
+  // #29956398 (audit #9): `_QUIC_V1` rides `_UDP` (host + udp/port) —
+  // the matcher needs the contiguous
+  // host + `/udp/<port>/quic-v1/webtransport/` run (live-probed
+  // installed matcher: port-less `/quic-v1/webtransport/`, host-less
+  // `/udp/…`, and tcp-underlay forms exact-match false; every live
+  // WT addr — Kubo ip6@4001, relay@4101 ip4/ip6/dns — carries
+  // host+udp+port).
+  return !/\/(ip4|ip6|dns4|dns6|dns|dnsaddr)\/[^/]+\/udp\/[^/]+\/quic-v1\/webtransport(\/|$)/.test(v);
 }
 
 /** Lane 0 #29956395 (QUICK CHECK #1 downstream audit #6): is this a
@@ -741,11 +754,21 @@ export function isUnclaimableWebTransportAddr(v: unknown): boolean {
  *  `isBrowserDialableBootstrapAddr`/`shouldDenyDial` (upstream claims
  *  unpinned WRD then `sdp.certhash` throws, #29956392). Single
  *  predicate shared by admission + gater like the WT/Kubo predicates.
- *  Pure. Exported for tests. */
+ *  Pure. Exported for tests.
+ *  #29956398 (audit #9): `_WebRTCDirect` also starts with `_UDP` —
+ *  require the contiguous `/udp/<port>/webrtc-direct/` run (a
+ *  tcp-underlay or port-less WRD exact-matches no transport
+ *  upstream, live-probed, yet passed the quic/hash legs here). */
 export function isUnclaimableWebRtcDirectAddr(v: unknown): boolean {
   if (typeof v !== 'string') return false;
   if (!/\/webrtc-direct(\/|$)/.test(v)) return false;
   if (/\/quic-v[01]\/webrtc-direct(\/|$)/.test(v)) return true;
+  // #29956398 (audit #9): `_WebRTCDirect` starts with `_UDP`
+  // (host + udp/port) — a tcp-underlay, port-less, or host-less WRD
+  // addr exact-matches NO transport upstream (live-probed installed
+  // matcher) yet passed the quic + certhash-count legs here. Require
+  // the contiguous host + `/udp/<port>/webrtc-direct/` run.
+  if (!/\/(ip4|ip6|dns4|dns6|dns|dnsaddr)\/[^/]+\/udp\/[^/]+\/webrtc-direct(\/|$)/.test(v)) return true;
   return (v.match(/\/certhash\/[^/]+/g) ?? []).length > 2;
 }
 

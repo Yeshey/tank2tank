@@ -662,7 +662,15 @@ export function isKuboDeadIp4WebTransportAddr(v: unknown): boolean {
  *  quic-v0 not wired either). The certhash leg alone (#29956391/92)
  *  therefore admitted `/udp/4101/webtransport/certhash/…` + quic-v0
  *  forms — stillborn at every dial path, the BUG-23 class one segment
- *  over. Single predicate shared by admission
+ *  over. #29956396 (audit #7): >2 certhash segments also fail
+ *  `exactMatch` (the matcher allows at most 2 `optional(certhash)` —
+ *  live-probed: 1-hash true, 2-hash true, 3-hash false) while this
+ *  predicate admitted them; audit #6 left the WT twin as the known
+ *  residual — mirror the #29956395 WRD ≤2 rule here (Kubo emits
+ *  exactly 2, go relay emits ≤2; do not regress the Kubo ip4-WT
+ *  scope: Kubo dead host+4001 still drops FIRST via
+ *  `isKuboDeadIp4WebTransportAddr`).
+ *  Single predicate shared by admission
  *  (`isBrowserDialableBootstrapAddr`) and the gater (`shouldDenyDial`)
  *  like `isKuboDeadIp4WebTransportAddr`. Relay ip4/ip6 WT@4101 WITH
  *  quic-v1 + pin, Kubo ip6 WT@4001, /tls/ws legs untouched. Pure.
@@ -671,6 +679,7 @@ export function isUnclaimableWebTransportAddr(v: unknown): boolean {
   if (typeof v !== 'string') return false;
   if (!/\/webtransport(\/|$)/.test(v)) return false;
   if (!/\/certhash\/[^/]+/.test(v)) return true;
+  if ((v.match(/\/certhash\/[^/]+/g) ?? []).length > 2) return true;
   return !/\/quic-v1\/webtransport(\/|$)/.test(v);
 }
 
@@ -1141,6 +1150,12 @@ export function shouldDenyDial(
   // gater too (peerstore/identify-resolved forms). Plain pinned WRD
   // (Kubo @4001, relay @4101) untouched.
   if (isUnclaimableWebRtcDirectAddr(addr)) return true;
+  // #29956396 (audit #7): WT 3+-certhash twin of the WRD rule above —
+  // `_WebTransport` allows ≤2 certhashes (live-probed installed
+  // matcher), so 3+ pinned WT exact-matches NO transport; the shared
+  // `isUnclaimableWebTransportAddr` leg above now covers it (denied
+  // every origin, peerstore/identify forms incl.). 1–2-certhash WT
+  // (Kubo ip6@4001 ×2, relay @4101) untouched.
   return false;
 }
 

@@ -573,6 +573,55 @@ describe('usableBootstrap', () => {
     expect(shouldDenyDial(RELAY_WRD4, 'https:', { webTransport: true, rtcPeerConnection: false })).toBe(true);
     expect(usableBootstrap([RELAY_WRD4], 'https:', NO_WT)).toEqual([RELAY_WRD4]);
   });
+  // #29956396 (QUICK CHECK #1 downstream audit #7): the WT twin of the
+  // #29956395 WRD ≤2-certhash rule — upstream `_WebTransport` allows
+  // at most 2 `optional(certhash)` (live-probed installed matcher:
+  // 1-hash true, 2-hash true, 3-hash false). Audit #6 left 3+-hash WT
+  // admitted as the known residual; it now dies at admission+gater via
+  // the shared predicate. QUICK CHECK #1 scope must not regress: Kubo
+  // dead ip4-WT host+4001 still dropped (even 2-hash), relay ip4-WT
+  // @4101 1+2-hash admitted, ip4/ip6 /tcp/443/tls/ws admitted, ip4
+  // webrtc-direct pinned admitted (both hashes).
+  it('3+-certhash WT dies at admission+gater; relay ip4-WT@4101 (1+2 hash) + tls/ws + ip4 WRD survive (#29956396)', () => {
+    const P = '/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const RELAY_WT4_1 = `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${P}`;
+    const RELAY_WT4_2 = `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiA/certhash/uEiB${P}`;
+    const RELAY_WT6_2 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiA/certhash/uEiB${P}`;
+    const KUBO_WT6_2 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`;
+    const WT4_3 = `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/a/certhash/b/certhash/c${P}`;
+    const WT6_3 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/a/certhash/b/certhash/c${P}`;
+    const WT4_4 = `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/a/certhash/b/certhash/c/certhash/d${P}`;
+    const KUBO_WT4_2 = `/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`;
+    const TLS_WS4 = `/ip4/143.47.53.175/tcp/443/tls/ws${P}`;
+    const TLS_WS6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws${P}`;
+    const RELAY_WRD4_2 = `/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/a/certhash/b${P}`;
+    // 3+ hash WT: unclaimable-shared-predicate + every dial gate, both families
+    for (const a of [WT4_3, WT6_3, WT4_4]) {
+      expect(isUnclaimableWebTransportAddr(a), a).toBe(true);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(parseBootstrapJson({ bootstrap: [a] }), a).toEqual([]);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(usableBootstrap([a], 'http:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(shouldDenyDial(a, 'http:', FULL), a).toBe(true);
+    }
+    // QUICK CHECK #1 positive pins unchanged: relay ip4-WT@4101 (1+2 hash),
+    // Kubo ip6 WT@4001 (2 hash), both /tcp/443/tls/ws, ip4 WRD pinned
+    for (const a of [RELAY_WT4_1, RELAY_WT4_2, RELAY_WT6_2, KUBO_WT6_2, TLS_WS4, TLS_WS6, RELAY_WRD4_2]) {
+      expect(isUnclaimableWebTransportAddr(a), a).toBe(false);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    // Kubo dead ip4-WT host+4001 still dropped even at 2 hashes (host scope, not hash count)
+    expect(isKuboDeadIp4WebTransportAddr(KUBO_WT4_2)).toBe(true);
+    expect(isBrowserDialableBootstrapAddr(KUBO_WT4_2)).toBe(false);
+    expect(shouldDenyDial(KUBO_WT4_2, 'https:', FULL)).toBe(true);
+    expect(parseBootstrapJson({ kuboMultiaddrs: [KUBO_WT4_2, RELAY_WT4_2] })).toEqual([RELAY_WT4_2]);
+    // relayed-underlay 3-hash form (peerstore-resolved) dies at the gater too
+    expect(shouldDenyDial(`${WT4_3}/p2p-circuit/webrtc/p2p/12D3KooWpeer`, 'https:', FULL)).toBe(true);
+    expect(shouldDenyDial(`${RELAY_WT4_2}/p2p-circuit/webrtc/p2p/12D3KooWpeer`, 'https:', FULL)).toBe(false);
+  });
   it('drops swarm-only addrs on every source (raw TCP / plain QUIC / no destination) — browser transports kept', () => {
     const TCP = '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
     const QUIC = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';

@@ -267,9 +267,8 @@ async function main() {
   if (!relayAddr) {
     if (useGo) {
       const bin = resolve(process.cwd(), 'scripts/stress/relay-daemon/stress-relay');
-      if (!existsSync(bin)) {
-        throw new Error(`--go relay binary missing: ${bin} (build: cd scripts/stress/relay-daemon && go build -o stress-relay .)`);
-      }
+      // (existence is asserted AFTER the fresh rebuild below — the
+      // runner rsync --delete wipes prebuilt binaries between calls.)
       // feat/s2-spatial-sharding (freeze lesson 2026-12-16): the runner
       // rsyncs slots with --delete and a STALE cached binary once made a
       // whole gate run measure a pre-discovery-forwarder daemon
@@ -285,8 +284,8 @@ async function main() {
       const build = goBin === 'go'
         ? spawnSync('go', ['build', '-o', 'stress-relay', '.'], { cwd: daemonDir, encoding: 'utf8', timeout: 180_000 })
         : spawnSync('nix-shell', ['-p', 'go', '--run', 'go build -o stress-relay .'], { cwd: daemonDir, encoding: 'utf8', timeout: 180_000 });
-      if (build.status !== 0) {
-        throw new Error(`--go relay rebuild failed (stale binary refused): ${(build.stderr ?? '').slice(0, 400)}`);
+      if (build.status !== 0 || !existsSync(bin)) {
+        throw new Error(`--go relay rebuild failed (stale binary refused): ${(build.stderr ?? build.stdout ?? '').slice(0, 400)}`);
       }
       const sha256 = createHash('sha256').update(readOsFileSync(bin)).digest('hex');
       console.error(`[s0] go relay binary sha256=${sha256} (fresh build from ${daemonDir})`);

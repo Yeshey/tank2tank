@@ -3442,6 +3442,8 @@ describe('spatial presence cells + regional discovery (#s2-branch)', () => {
     expect(nextHysteresisCell({ cx: 0, cz: 0 }, 54, 24, 48, -5).cx).toBe(1);
     expect(nextHysteresisCell({ cx: 0, cz: 0 }, 47, 24, 48, -5).cx).toBe(0);
     expect(SPAWN_CELL_SOFT_CAP).toBe(30);
+  });
+});
 // #29956403 (QUICK CHECK #1 downstream audit #14): the upstream
 // matchers anchor at the addr START (`_WebTransport`/`_WebRTCDirect`
 // ride host-first `_UDP`; `_WebSockets`/`WebSocketsSecure` ride

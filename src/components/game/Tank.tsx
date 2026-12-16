@@ -2,7 +2,7 @@ import { forwardRef, useImperativeHandle, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
-import type { RapierRigidBody } from '@react-three/rapier';
+import type { RapierRigidBody, CollisionEnterPayload } from '@react-three/rapier';
 import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
@@ -59,6 +59,10 @@ interface TankProps {
   /** Always show the bar even at full hp (dummy/enemy rule); the
    *  local player passes false (bar only when damaged). */
   hpBarAlways?: boolean;
+  /** Rapier collision-enter relay (player ram arbitration, 2026-12-16):
+   *  forwarded to this tank's CuboidCollider. Only the LOCAL tank passes
+   *  it; dummies/remotes omit it. */
+  onColliderCollisionEnter?: (payload: CollisionEnterPayload) => void;
 }
 
 const _v = new THREE.Vector3();
@@ -67,7 +71,7 @@ const _hq = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export const Tank = forwardRef<TankRef, TankProps>(
-  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, hpBarAlways = false }, ref) => {
+  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, hpBarAlways = false, onColliderCollisionEnter }, ref) => {
     const rigidBodyRef = useRef<RapierRigidBody>(null);
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);
@@ -415,6 +419,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         <CuboidCollider
           args={[BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD, BODY_HEIGHT / 2, BODY_DEPTH / 2]}
           position={[0, COLLIDER_Y_OFFSET, 0]}
+          onCollisionEnter={onColliderCollisionEnter}
         />
       </RigidBody>
     );

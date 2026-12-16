@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, p2pHudLabel, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, cooldownLeftAt, cooldownNextWakeMs, reloadFraction, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
+import { sharedAudioEngine, sfxKindForHudTransition } from '../../lib/audio';
+import { AudioMuteButton } from './AudioMuteButton';
 
 export interface ScoreEntry {
   /** unique fighter identity (`local` / `dummy-*` / canonical peerId):
@@ -88,6 +90,47 @@ export function Hud({ playerName, hp, cooldownEndsAtSeconds = 0, scores, feed, n
   }, [cooldownEndsAtSeconds]);
   const cooldownLeft = cooldownLeftAt(cooldownEndsAtSeconds, reloadNow);
   const reloadPct = reloadFraction(cooldownEndsAtSeconds, reloadNow);
+
+  // WebAudio SFX (Lane 12 audio): derive fire/hit/explosion/respawn
+  // purely from HUD-observable transitions so GameScene (other lane)
+  // needs no changes. - fire: reload stamp goes 0 -> future (a shot was
+  //   just taken; the stamp only moves on an actual fire()).
+  // - hit/explosion/respawn: local scoreboard row hp/alive transitions
+  //   via the pure sfxKindForHudTransition (death dominates).
+  // - kill credit: local kills increment -> explosion-adjacent UI cue
+  //   is intentionally the SAME hit path? No — a kill we scored plays
+  //   'explosion' only when combined with the victim dying is wrong
+  //   scope; kill -> 'hit' thump is misleading. The scored-kill cue
+  //   uses 'ui' (soft blip) to stay distinct from being hit.
+  // All muted no-ops live inside the engine; first pointer/key gesture
+  // unlocks the (lazily created) context. No audio assets are fetched.
+  const prevLocalRef = useRef<{ hp: number; alive: boolean; kills: number; cooldown: number } | null>(null);
+  useEffect(() => {
+    const local = scores.find((s) => s.id === 'local');
+    const prev = prevLocalRef.current;
+    const next = { hp: local?.hp ?? hp, alive: local?.alive ?? hp > 0, kills: local?.kills ?? 0, cooldown: cooldownEndsAtSeconds };
+    if (prev) {
+      const engine = sharedAudioEngine();
+      if (prev.cooldown === 0 && next.cooldown > 0) engine.play('fire');
+      const kind = sfxKindForHudTransition(prev, next);
+      if (kind) engine.play(kind);
+      else if (next.kills > prev.kills) engine.play('ui');
+    }
+    prevLocalRef.current = next;
+  }, [scores, hp, cooldownEndsAtSeconds]);
+  // First-gesture unlock: pointerdown/keydown anywhere (incl. the
+  // mute button itself) creates+resumes the context so the first shot
+  // cue is not lost. Listener is removed after it fires once; a
+  // muted engine makes unlock() a no-op anyway.
+  useEffect(() => {
+    const unlock = () => sharedAudioEngine().unlock();
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
 
   // Centre-notice fade driver. Bursts/treads fade via useFrame; this DOM
   // pill used to sample its opacity from a render-time age snapshot -
@@ -305,6 +348,9 @@ export function Hud({ playerName, hp, cooldownEndsAtSeconds = 0, scores, feed, n
           )}
         </div>
       )}
+
+      {/* audio mute toggle (Lane 12): bottom-right, left of the radar */}
+      <AudioMuteButton touchLayout={touchLayout} />
 
       {/* controls hint */}
       <div data-testid="controls-hint-pill" style={{ position: 'absolute', bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14, left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: HUD_HINT_TEXT_COLOR, background: HUD_HINT_BACKGROUND_COLOR, padding: '4px 12px', borderRadius: 999, maxWidth: '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>

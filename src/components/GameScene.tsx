@@ -195,6 +195,7 @@ export function GameScene({ playerName }: GameSceneProps) {
     };
     // Entity probe (2026-12-16 E2E): authority sims first, then the
     // snapshot world — same shape either way.
+    (w as unknown as { __tank2tankEntities?: () => { entityId: string; hp: number; alive: boolean; x: number; z: number }[]; __tank2tankLastImpact?: () => unknown }).__tank2tankLastImpact = () => entityImpactLogRef.current;
     (w as unknown as { __tank2tankEntities?: () => { entityId: string; hp: number; alive: boolean; x: number; z: number }[] }).__tank2tankEntities = () => {
       const sims = [...entitySimsRef.current.values()].map((s) => ({ entityId: s.entityId, hp: s.hp, alive: s.alive, x: s.x, z: s.z }));
       if (sims.length) return sims;
@@ -1070,8 +1071,10 @@ export function GameScene({ playerName }: GameSceneProps) {
     setShells((s) => s.filter((sh) => !ids.includes(sh.id)));
   }, []);
 
+  const entityImpactLogRef = useRef<{ victim?: string; shooter?: string; simHp?: number } | null>(null);
   const handleImpact = useCallback(
     (rec: { victim?: string; shooter?: string; at?: { x: number; y: number; z: number }; shellId?: number }) => {
+      entityImpactLogRef.current = { victim: rec.victim, shooter: rec.shooter, simHp: rec.victim?.startsWith('entity:') ? entitySimsRef.current.get(rec.victim.slice('entity:'.length))?.hp : undefined };
       if (rec.victim === localKey) {
         showNotice('💥 Hit! Hull damaged');
         tankRef.current?.kickVisual?.('impact');

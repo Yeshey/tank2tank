@@ -35,12 +35,24 @@ export const REMOTE_TIMEOUT_MS = 20000; // BUG-QA-963-2 (QA @9638425 cross-host)
  *  but stopped publishing state (BUG-QA-19-2). Total worst-case
  *  silence before prune for a connected ghost = TIMEOUT + GRACE. */
 export const REMOTE_CONNECTED_GRACE_MS = 60000;
+/** Conn-class snapshot for ONE peer at prune time (#29953790
+ *  follow-up): structural copy of netClient's `PeerConnEvidence`
+ *  (kept local so this module stays dependency-free; GameScene
+ *  passes `netClient.connEvidence()` rows straight through). */
+export interface PruneConnEvidence { peerId: string; transports: string[]; direct: boolean; directWebrtc: boolean; limited: boolean; limitSecondsLeft: number | null; limitBytesLeft: number | null; }
 /** Prune verdict for ONE roster entry. `prune` keeps its public shape
  *  (removed ids) and ALSO records the newest verdict here so QA /
  *  diagnostics can read WHY (timeout vs deferred-connected vs
  *  connected-grace-expired) — QA @19ce341 asked for prune-reason +
- *  last-seen-age instrumentation on the probe-visible status. */
-export interface PruneDecision { peerId: string; removed: boolean; reason: 'timeout' | 'connected-deferred' | 'connected-grace-expired'; silentMs: number; }
+ *  last-seen-age instrumentation on the probe-visible status.
+ *  `conn` (#29956390): the peer's transport evidence AT PRUNE TIME
+ *  (direct vs limited-relayed + live limit countdown) so a
+ *  cross-host hold can correlate a roster loss with a relayed leg
+ *  hitting the Circuit Relay v2 120s cutoff in ONE probe read
+ *  (#29953790 clue) instead of joining two probes by eye. `null`
+ *  = no live conn row for that peer (honest absence, never a
+ *  fabricated row). Diagnostic only — no prune logic reads it. */
+export interface PruneDecision { peerId: string; removed: boolean; reason: 'timeout' | 'connected-deferred' | 'connected-grace-expired'; silentMs: number; conn?: PruneConnEvidence | null; }
 /** Should a peer silent for `silentMs` prune, given it is still
  *  transport-connected? (BUG-QA-19-2). Pure: connected peers get the
  *  grace extension; the grace is measured from the FIRST
@@ -114,26 +126,30 @@ export class RemoteWorld {
    *  (transport-level evidence, netClient.connectedPlayerPeerIds)
    *  defers a silent-but-connected peer for up to
    *  `REMOTE_CONNECTED_GRACE_MS` past the timeout (BUG-QA-19-2).
-   *  Returns removed ids. */
-  prune(timeoutMs = REMOTE_TIMEOUT_MS, connectedPeerIds?: ReadonlySet<string> | readonly string[]): string[] {
+   *  `connEvidence` (netClient.connEvidence, #29953790) is stamped
+   *  onto each verdict's `conn` field for diagnosis only — it never
+   *  influences the decision. Returns removed ids. */
+  prune(timeoutMs = REMOTE_TIMEOUT_MS, connectedPeerIds?: ReadonlySet<string> | readonly string[], connEvidence?: readonly PruneConnEvidence[] | null): string[] {
     const now = this.now();
     const gone: string[] = [];
     const connected = connectedPeerIds ? new Set([...connectedPeerIds].map((id) => canonicalPeerId(id))) : null;
+    const connByPeer = connEvidence && connEvidence.length > 0 ? new Map(connEvidence.map((e) => [canonicalPeerId(e.peerId), e] as const)) : null;
     const decisions: PruneDecision[] = [];
     for (const [id, t] of this.tanks) {
       const silentMs = now - t.lastSeenMs;
       const isConnected = connected?.has(id) ?? false;
+      const conn = connByPeer?.get(id) ?? null;
       if (silentMs > timeoutMs) {
         const reason = connected ? decidePrune(silentMs, isConnected, timeoutMs) : 'timeout';
         if (reason === 'connected-deferred') {
-          decisions.push({ peerId: id, removed: false, reason, silentMs });
+          decisions.push({ peerId: id, removed: false, reason, silentMs, conn });
           continue;
         }
         this.tanks.delete(id);
         gone.push(id);
-        decisions.push({ peerId: id, removed: true, reason, silentMs });
+        decisions.push({ peerId: id, removed: true, reason, silentMs, conn });
       } else {
-        decisions.push({ peerId: id, removed: false, reason: 'connected-deferred', silentMs });
+        decisions.push({ peerId: id, removed: false, reason: 'connected-deferred', silentMs, conn });
       }
     }
     this.lastPruneDecisions = decisions;

@@ -18,8 +18,8 @@ import { JoiningOverlay } from './ui/JoiningOverlay';
 import { SandboxPen, sandboxWallBoxes } from './game/SandboxPen';
 import { touchInput, invalidateTouchInputEpoch } from '../helpers/touchInput';
 import { useTouchLayout } from '../hooks/useTouchLayout';
-import { createNetClient, spatialShardingEnabled, type NetStatus } from '../lib/netClient';
-import { RemoteWorld } from '../lib/remoteWorld';
+import { createNetClient, spatialShardingEnabled, type NetStatus, type PeerConnEvidence } from '../lib/netClient';
+import { RemoteWorld, type PruneDecision } from '../lib/remoteWorld';
 import { spawnNearClosestPeer, shouldPlaceNearAnchor, type SpawnNearResult } from '../lib/spawnNearPeers';
 import { canonicalPeerId } from '../lib/peerId';
 import type { NetMessage } from '../lib/protocol';
@@ -696,12 +696,15 @@ export function GameScene({ playerName }: GameSceneProps) {
   useEffect(() => {
     const w = window as unknown as {
       __tank2tankSpawnNear?: () => SpawnNearResult | null;
-      __tank2tankRemotePrune?: () => { peerId: string; removed: boolean; reason: string; silentMs: number }[];
+      __tank2tankRemotePrune?: () => PruneDecision[];
     };
     w.__tank2tankSpawnNear = () => spawnNearResultRef.current;
     // BUG-QA-19-2 diagnostics (QA @19ce341): the newest prune verdicts
     // with last-seen ages, so a cross-host hold can read WHY the
-    // losing leg dropped (or deferred) a roster entry.
+    // losing leg dropped (or deferred) a roster entry. Each verdict
+    // also carries the peer's connEvidence row at prune time
+    // (#29956390, Lane-0 #29953790 follow-up) so the 120s-relay-
+    // cutoff correlation is one probe read, not a two-probe join.
     w.__tank2tankRemotePrune = () => remoteWorld.lastPruneDecisions;
     return () => { delete w.__tank2tankSpawnNear; delete w.__tank2tankRemotePrune; };
   }, [remoteWorld]);
@@ -726,7 +729,14 @@ export function GameScene({ playerName }: GameSceneProps) {
       // call is synchronous and cheap (conn list + two set scans).
       let connected: string[] = [];
       try { connected = netRef.current?.connectedPlayerPeerIds() ?? []; } catch { connected = []; }
-      if (remoteWorld.prune(undefined, connected).length > 0) refreshRoster();
+      // #29956390: stamp the peer's conn class (direct vs limited-
+      // relayed + live `limitSecondsLeft` countdown, #29953790) onto
+      // each prune verdict so QA's hold can see a loss coinciding
+      // with the 120s relay cutoff directly on the prune probe.
+      // Diagnostic only — prune() never decides from it.
+      let connEvidence: PeerConnEvidence[] = [];
+      try { connEvidence = netRef.current?.connEvidence() ?? []; } catch { connEvidence = []; }
+      if (remoteWorld.prune(undefined, connected, connEvidence).length > 0) refreshRoster();
     }, REMOTE_PRUNE_INTERVAL_MS);
     return () => {
       window.clearInterval(pruneId);

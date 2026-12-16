@@ -675,6 +675,64 @@ describe('usableBootstrap', () => {
     expect(isKuboDeadWebTransportAddr(42)).toBe(false);
     expect(isKuboDeadWebTransportAddr('')).toBe(false);
   });
+  // #29956398 (QUICK CHECK #1 downstream audit #9): the upstream
+  // matchers ride `_UDP` — `_WebTransport = and(_QUIC_V1=_UDP+quic-v1,
+  // webtransport, …)` and `_WebRTCDirect = and(_UDP, webrtc-direct, …)`
+  // (installed `@multiformats/multiaddr-matcher@3.0.2` source), so a
+  // WT addr with quic-v1 but NO `/udp/<port>/` run, or a WRD addr over
+  // `/tcp/` (or port-less), exact-matches NO transport (live-probed:
+  // all false) yet passed our tail-only quic/hash legs. Both shared
+  // predicates now require the contiguous udp-port run. QUICK CHECK
+  // #1 pins unchanged: relay ip4-WT@4101 + ip4/ip6 /tcp/443/tls/ws +
+  // ip4 webrtc-direct pinned admitted, Kubo ip4-WT@4001 dropped.
+  it('WT/WRD without the /udp/<port>/ run dies at admission+gater; relay udp@4101 forms survive (#29956398)', () => {
+    const P = '/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const RELAY_P = '/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const WT_NOPORT = `/ip4/143.47.53.175/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}`;
+    const WT_TCP = `/ip4/143.47.53.175/tcp/4101/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}`;
+    const WT_HOSTLESS = `/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}`;
+    const WRD_TCP = `/ip4/143.47.53.175/tcp/4101/webrtc-direct/certhash/uEiRelayHash${RELAY_P}`;
+    const WRD_NOPORT = `/ip4/143.47.53.175/webrtc-direct/certhash/uEiRelayHash${RELAY_P}`;
+    const WRD_HOSTLESS = `/udp/4101/webrtc-direct/certhash/uEiRelayHash${RELAY_P}`;
+    for (const a of [WT_NOPORT, WT_TCP, WT_HOSTLESS]) {
+      expect(isUnclaimableWebTransportAddr(a), a).toBe(true);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(usableBootstrap([a], 'http:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(shouldDenyDial(a, 'http:', FULL), a).toBe(true);
+    }
+    for (const a of [WRD_TCP, WRD_NOPORT, WRD_HOSTLESS]) {
+      expect(isUnclaimableWebRtcDirectAddr(a), a).toBe(true);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(usableBootstrap([a], 'http:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(shouldDenyDial(a, 'http:', FULL), a).toBe(true);
+    }
+    // positive controls (QUICK CHECK #1 + audits #2-#8 unchanged):
+    // relay WT/WRD@4101 pinned both families, Kubo ip6 WT@4001,
+    // ip4+ip6 /tcp/443/tls/ws, ip4 WRD@4001 pinned — every dial gate
+    const OK = [
+      `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}`,
+      `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiA/certhash/uEiB${RELAY_P}`,
+      `/dns4/skyloft.tailb6874b.ts.net/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}`,
+      `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB${P}`,
+      `/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiRelayHash${RELAY_P}`,
+      `/ip4/143.47.53.175/udp/4001/webrtc-direct/certhash/uEiRelayHash${P}`,
+      `/ip4/143.47.53.175/tcp/443/tls/ws${RELAY_P}`,
+      `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws${RELAY_P}`,
+    ];
+    for (const a of OK) {
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    // relayed-underlay twins die at the gater too (peerstore forms)
+    expect(shouldDenyDial(`${WT_NOPORT}/p2p-circuit/webrtc/p2p/QmPlayer`, 'https:', FULL)).toBe(true);
+    expect(shouldDenyDial(`${WRD_TCP}/p2p-circuit/webrtc/p2p/QmPlayer`, 'https:', FULL)).toBe(true);
+    expect(shouldDenyDial(`/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${RELAY_P}/p2p-circuit/webrtc/p2p/QmPlayer`, 'https:', FULL)).toBe(false);
+  });
   it('drops swarm-only addrs on every source (raw TCP / plain QUIC / no destination) — browser transports kept', () => {
     const TCP = '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
     const QUIC = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';

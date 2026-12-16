@@ -278,7 +278,13 @@ async function main() {
       // refuse to run if the rebuild fails. The report carries the hash
       // so every run is attributable to exact source.
       const daemonDir = resolve(process.cwd(), 'scripts/stress/relay-daemon');
-      const build = spawnSync('go', ['build', '-o', 'stress-relay', '.'], { cwd: daemonDir, encoding: 'utf8', timeout: 180_000 });
+      // go may not be on PATH in the runner devshell (hyrulecastle
+      // fast env has no go) — resolve via nix-shell when bare `go` is
+      // absent, else the guard refuses every run (freeze lesson).
+      const goBin = spawnSync('which', ['go'], { encoding: 'utf8' }).status === 0 ? 'go' : 'nix-shell';
+      const build = goBin === 'go'
+        ? spawnSync('go', ['build', '-o', 'stress-relay', '.'], { cwd: daemonDir, encoding: 'utf8', timeout: 180_000 })
+        : spawnSync('nix-shell', ['-p', 'go', '--run', 'go build -o stress-relay .'], { cwd: daemonDir, encoding: 'utf8', timeout: 180_000 });
       if (build.status !== 0) {
         throw new Error(`--go relay rebuild failed (stale binary refused): ${(build.stderr ?? '').slice(0, 400)}`);
       }

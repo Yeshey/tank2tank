@@ -482,6 +482,12 @@ async function main() {
 
   const workerPromises: Promise<void>[] = [];
   for (let w = 0; w < split.local; w++) {
+    // Stagger worker spawn (freeze13 lesson): simultaneous vite-node
+    // cold loads of the libp2p stack spike MemAvailable <4GB for ~20s
+    // pre-join on a 16GB host, tripping the RAM guard before the
+    // scenario starts. 1.5s/worker amortizes the transpile burst;
+    // workers still start peers serially behind the barrier after.
+    if (w > 0) await new Promise((r) => setTimeout(r, 1500));
     const cfg = makeShardCfg(w, relayAddr);
     const child = spawn(nodeBin, ['node_modules/vite-node/dist/cli.mjs', 'scripts/stress/worker.ts'], {
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -73,21 +73,6 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
 
   // Proven combat-loop pattern: project the target to screen, mouse-aim
   // with long settles (camera pan + turret slew converge), mouse-down fire.
-  const projectEntity = async (): Promise<{ x: number; y: number } | null> =>
-    page.evaluate((id: string) => {
-      const w = window as unknown as {
-        __tank2tankProject?: (x: number, y: number, z: number) => { x: number; y: number };
-        __tank2tankEntities?: () => { entityId: string; x: number; z: number }[];
-      };
-      const t = (w.__tank2tankEntities?.() ?? []).find((e) => e.entityId === id);
-      return t ? (w.__tank2tankProject?.(t.x, 0.5, t.z) ?? null) : null;
-    }, ai.entityId);
-
-  // Point-blank continuous tracking: keep the mouse on the live
-  // projection and fire in bursts. Gating on a single alignment poll
-  // misses while the turret slews (180deg/s) past a strafing target;
-  // at <12u the 1.35u hit radius subtends >0.11 rad, so repeated
-  // tracked bursts connect reliably.
   const aimAndFire = async () => {
     const deadline = Date.now() + 12000;
     while (Date.now() < deadline) {

@@ -15,7 +15,7 @@ import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { Entities } from './game/Entities';
 import { EntityWorld } from '../lib/entityWorld';
 import { damageEntity, entityAnchors, entityAuthority, entityVictimId, initialEntityState, stepEntity, type EntityState } from '../lib/entities';
-import { POINTS_PER_ENTITY_KILL, awardPoints, bankSurvival, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades, initialUpgrades, upgradeCost, type UpgradeState, type UpgradeTrack } from '../lib/upgrades';
+import { POINTS_PER_ENTITY_KILL, awardPoints, bankSurvival, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades, initialUpgrades, type UpgradeState, type UpgradeTrack } from '../lib/upgrades';
 import { UpgradeMenu } from './ui/UpgradeMenu';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
@@ -37,7 +37,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
-  ARENA_WALL_HP, pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, joinStageFor, JOIN_DEADLINE_MS, sandboxBuyUpgrade, sandboxDamageWall, sandboxGunDamage, sandboxWalls, SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_TARGET_KILL, SANDBOX_POINTS_PER_WALL_BREAK, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_TARGETS, type KillFeedEntry, type SandboxEconomy,
+  ARENA_WALL_HP, pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, joinStageFor, JOIN_DEADLINE_MS, sandboxDamageWall, sandboxWalls, SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_TARGET_KILL, SANDBOX_POINTS_PER_WALL_BREAK, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_TARGETS, type KillFeedEntry, type SandboxEconomy,
 } from '../constants';
 
 interface GameSceneProps {

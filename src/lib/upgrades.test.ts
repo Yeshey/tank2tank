@@ -10,7 +10,7 @@ describe('upgrade economy', () => {
     for (const [track, spec] of Object.entries(UPGRADE_TRACKS) as [UpgradeTrack, typeof UPGRADE_TRACKS.damage][]) {
       expect(spec.maxLevel).toBeGreaterThan(0);
       const costs = [0, 1, 2].map((l) => upgradeCost(track, l));
-      expect(costs[1]).toBeGreaterThan(costs[0]);
+      expect(costs[1]).toBeGreaterThanOrEqual(costs[0]); // damage/heavy flat (sandbox curves)
       expect(upgradeCost(track, spec.maxLevel)).toBe(Infinity);
     }
   });
@@ -47,7 +47,8 @@ describe('upgrade economy', () => {
       for (let i = 0; i < 10; i++) s = buyUpgrade(s, t);
     });
     const d = deriveUpgrades(s);
-    expect(gunDamageFromUpgrades(s)).toBeLessThan(34 * 3);
+    // sandbox curves at max: 34 * 1.5^2 * 2 = 153 (< 34*5, still < boss HP pools)
+    expect(gunDamageFromUpgrades(s)).toBeLessThan(34 * 5);
     expect(d.reloadSeconds).toBeGreaterThanOrEqual(0.35);
     expect(d.shieldMax).toBe(100);
     expect(d.autoTurret).toBe(true);

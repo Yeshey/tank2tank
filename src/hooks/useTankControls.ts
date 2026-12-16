@@ -206,7 +206,7 @@ export function useTankControls(
       movingRef.current = moving;
       setIsMoving(moving);
     }
-  }, [rigidBodyRef, enabled]);
+  }, [rigidBodyRef, enabled, speedMultiplier]);
 
   return { isMoving, updateMovement };
 }

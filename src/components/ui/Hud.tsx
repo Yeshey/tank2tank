@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, cooldownLeftAt, cooldownNextWakeMs, reloadFraction, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, p2pHudLabel, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, cooldownLeftAt, cooldownNextWakeMs, reloadFraction, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 
 export interface ScoreEntry {
@@ -250,15 +250,7 @@ export function Hud({ playerName, hp, cooldownEndsAtSeconds = 0, scores, feed, n
           : { top: `max(${DESKTOP_P2P_TOP_PX}px, env(safe-area-inset-top))`, left: '50%', transform: 'translateX(-50%)' }), fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }} data-testid="p2p-pill">
           <span style={{ width: 8, height: 8, borderRadius: 999, background: netStatus.state === 'online' ? STATUS_OK_COLOR : netStatus.state === 'error' ? STATUS_ERROR_COLOR : AMBER_COLOR, display: 'inline-block' }} />
           <span style={{ fontWeight: 700, flex: '0 0 auto' }}>
-            {netStatus.state === 'online'
-              ? netStatus.playerPeers > 0
-                ? touchLayout ? 'ONLINE' : 'P2P ONLINE'
-                : touchLayout ? 'RELAY ONLY' : 'P2P RELAY ONLY'
-              : netStatus.state === 'error'
-                ? touchLayout ? 'ERROR' : 'P2P ERROR'
-                : netStatus.state === 'offline'
-                  ? touchLayout ? 'OFFLINE' : 'P2P OFFLINE'
-                  : touchLayout ? 'CONNECTING…' : 'P2P CONNECTING…'}
+            {p2pHudLabel(netStatus, touchLayout)}
           </span>
           {/* Touch (QA fps-82d815a-mobile): the 42vw pill (163px at 390px)
               clipped '0 players' to '0 play' — full wording cannot fit

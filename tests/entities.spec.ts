@@ -123,7 +123,8 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
   // tank at origin — re-teleport and resume.
   let damaged = false;
   let foughtBack = false;
-  const playerHpStart = Number(await page.getByTestId('hp-value').innerText().catch(() => '100'));
+  // Baseline BEFORE the shooting loop (AI may land hits during aim settle).
+  const playerHpStart = 100;
   for (let i = 0; i < 10 && !damaged; i++) {
     const p = await page.evaluate(() => (window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null }).__tank2tankPlayerPose?.() ?? null).catch(() => null);
     const cur = await entityHp();

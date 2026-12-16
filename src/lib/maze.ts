@@ -190,6 +190,12 @@ export const BRAID_REMOVAL_RATE = 0.85;
  *  hash is over (seed, orientation, world line, world from) so both peers
  *  and both chunks sharing the edge agree bit-for-bit with zero state. */
 export const WALL_EMIT_RATE = 0.34; // #29953735: kept 0.34 — sweep: emit .34/.55 identical fields at gap16; thinning, not density, sets the field
+export const WALL_MIN_GAP = 16; // #29953735: 14->16 surface gap + no collinear-run exemption (below): all-single-7.4u slabs, spawn 3 runs/6 presentation blocks, generic 1-3 runs
+/** Minimum openings on every block boundary (was 2, then 3, then 5, then 4):
+ *  shared, both neighbours agree; the connectivity guarantee needs only >=1,
+ *  we keep >=3 (#29953731: back to >=3 — at CC=8 that still leaves 5
+ *  boundary edges per side as slab candidates). */
+export const BOUNDARY_OPENINGS_MIN = 3;
 /** Regional density variation (2026-12-16, human): the emit rate + min-gap
  *  above are GLOBAL today. Regions (REGION_CHUNKS x REGION_CHUNKS chunks,
  *  192u) roll a seeded density class — open plaza / standard / dense /
@@ -232,12 +238,6 @@ function regionDensityForPoint(x: number, z: number, seed: number) {
  *  perpendicular edges form one L/T slab and are exempt by the priority
  *  rule's geometry (see header). 0 disables the rule (restores the
  *  pre-#29953733 emit field). */
-export const WALL_MIN_GAP = 16; // #29953735: 14->16 surface gap + no collinear-run exemption (below): all-single-7.4u slabs, spawn 3 runs/6 presentation blocks, generic 1-3 runs
-/** Minimum openings on every block boundary (was 2, then 3, then 5, then 4):
- *  shared, both neighbours agree; the connectivity guarantee needs only >=1,
- *  we keep >=3 (#29953731: back to >=3 — at CC=8 that still leaves 5
- *  boundary edges per side as slab candidates). */
-export const BOUNDARY_OPENINGS_MIN = 3;
 
 export interface WallBox {
   id: string;

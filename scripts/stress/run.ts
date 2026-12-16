@@ -346,6 +346,7 @@ async function main() {
   }
 
   assertStagingOnly([relayAddr], 'relay');
+  ramGuardArmed = true; // scenario phase starts now (see ramTimer note)
 
   // Lane-0 #29953788 (S2 two-host): when remote shards will dial in,
   // the relay must listen on a Tailscale-reachable addr, not loopback.

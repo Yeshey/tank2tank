@@ -37,7 +37,9 @@ test('held join: stages + diagnostics live, sandbox drivable, offline unlocks (d
   await expect(page.getByTestId('join-stage-topic')).toHaveAttribute('data-state', 'current');
   await expect(page.getByTestId('join-stage-scene')).toHaveAttribute('data-state', 'done');
   // Diagnostics panel shows real node values (peer id arrives fast
-  // even while the gate is held at topic):
+  // even while the gate is held at topic). Labels are stable across
+  // the flat->rich snapshot switch (BUG-QA178-1) — once the rich
+  // Lane-0 lines land the same flat labels still read.
   const diag = page.getByTestId('join-diagnostics');
   await expect(diag).toContainText('Peer ', { timeout: 30_000 });
   await expect(diag).toContainText('Topic players', { timeout: 30_000 });

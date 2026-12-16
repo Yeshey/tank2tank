@@ -3594,5 +3594,35 @@ export function joinDiagnostics(status: JoinStatusLike | null | undefined): Join
     && jd.ipfs && typeof jd.ipfs === 'object') {
     try { joinDiagLines = formatJoinDiagLines(jd); } catch { joinDiagLines = null; }
   }
-  return { shortPeerId: shortId, transports: transports.join(' + '), relayPeers, playerPeers, topicPeers, hasWebRtc, relayState, ipfs, bytesFetched, bytesServed, lines: joinDiagLines ?? flatLines, joinDiagLines };
+  // Display lines are label-STABLE across the flat/rich switch
+  // (QA BUG-QA178-1): the rich snapshot lands a few ticks after the
+  // flat status, and its raw labels (`node …`, `topic peers N ·
+  // players M`, `fetched N blocks …`) share no substring with the
+  // flat ones (`Peer …`, `Topic players M …`, `Blocks fetched N …`),
+  // so a panel that had already painted the rich lines could never
+  // satisfy a reader waiting on the flat labels (30s timeout under
+  // load, though the panel was alive with real values). Re-label the
+  // rich lines into the flat vocabulary here — at the Lane-1 display
+  // boundary, so Lane-0's pinned `formatJoinDiagLines` output (its
+  // own unit pins) is untouched; `joinDiagLines` keeps the raw
+  // snapshot lines. Values are parsed from jd's own lines (never the
+  // possibly-stale flat fields); unmatched lines pass through.
+  const displayLines = joinDiagLines ? joinDiagLines.map((line) => {
+    let m = /^node (.+)$/.exec(line);
+    if (m) return `Peer ${shortId || m[1]}`;
+    m = /^transports (.+)$/.exec(line);
+    if (m) return `Transports ${m[1]}`;
+    m = /^topic peers (\S+) · players (\S+)$/.exec(line);
+    if (m) return `Topic players ${m[2]} (topic peers ${m[1]})`;
+    m = /^fetched (\S+) blocks (\([^)]*\)) — (.+)$/.exec(line);
+    if (m) return `Blocks fetched ${m[1]} ${m[2]} · ${m[3]}`;
+    m = /^served (\S+) blocks (.+)$/.exec(line);
+    if (m) return `Blocks served ${m[1]} ${m[2]}`;
+    m = /^page CID (.+)$/.exec(line);
+    if (m) return `Page CID ${m[1]}`;
+    m = /^direct webrtc peers (.+)$/.exec(line);
+    if (m) return `Direct WebRTC peers ${m[1]}`;
+    return line;
+  }) : flatLines;
+  return { shortPeerId: shortId, transports: transports.join(' + '), relayPeers, playerPeers, topicPeers, hasWebRtc, relayState, ipfs, bytesFetched, bytesServed, lines: displayLines, joinDiagLines };
 }

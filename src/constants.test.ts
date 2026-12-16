@@ -4445,6 +4445,22 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(text).toContain('hop yes');
     expect(text).toContain('gateway 6 (1.2 KB)');
     expect(text).toContain('bitswap 4 (848 B)');
+    // QA BUG-QA178-1: display lines are label-stable across the
+    // flat->rich switch — the flat labels (`Peer `, `Topic players`,
+    // `Blocks fetched`) must still appear once the rich snapshot has
+    // landed (raw Lane-0 lines stay in joinDiagLines untouched).
+    const display = d.lines.join('\n');
+    expect(display).toContain('Peer 12D3KooW…6789');
+    expect(display).toContain('Topic players 2 (topic peers 3)');
+    expect(display).toContain('Blocks fetched 10 (2.0 KB)');
+    expect(display, 'raw rich node line must not leak into display lines').not.toContain('node 12D3KooW');
+    expect(d.joinDiagLines?.join('\n')).toContain('node 12D3KooW…6789');
+    // flat and rich readings of the SAME status agree on the labels:
+    const flat = joinDiagnostics({ peerId: rich.peerId });
+    for (const label of ['Peer ', 'Topic players', 'Blocks fetched']) {
+      expect(flat.lines.join(' ')).toContain(label);
+      expect(display).toContain(label);
+    }
     // malformed snapshots fail closed to the flat fallback lines
     for (const bad of [{ bootstraps: 'nope' }, { bootstraps: [] }, null, undefined, 42]) {
       const f = joinDiagnostics({ peerId: 'x', joinDiag: bad as never });

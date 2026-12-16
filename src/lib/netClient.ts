@@ -674,8 +674,25 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   // udp/4001, keeps its existing admission via the certhash leg).
   if ((v.startsWith('/ip4/') || v.startsWith('/ip6/')) && v.includes('/webtransport/')) {
     if (/^\/ip4\/143\.47\.53\.175\/udp\/4001\//.test(v)) return false;
-    if (!/\/certhash\/[^/]+/.test(v)) return false;
   }
+  // #29956392 (QUICK CHECK #1 downstream audit #3, relay-bootstrap wiring):
+  // the certhash-pin rule is host-agnostic and covers webrtc-direct too.
+  // Upstream-verified in the pinned tarballs: `@libp2p/webtransport@6.0.50`
+  // `dialFilter` = `WebTransport.exactMatch(ma) && certhashes.length > 0`
+  // for EVERY host family (ip4/ip6/dns — the matcher `_QUIC_V1` rides
+  // `_IP_OR_DOMAIN`, so a dns4 WT addr exact-matches too), and
+  // `@libp2p/webrtc@8.0.2` webrtc-direct `dialFilter` claims the addr but
+  // its `connect` → `sdp.certhash(ma)` THROWS `InvalidParametersError`
+  // when no `/certhash/` component exists. An unpinned WT/webrtc-direct
+  // addr admitted here was therefore a stillborn dial on EVERY dial path
+  // (public-fleet resolved forms included) — same BUG-23 class as the
+  // #29956391 ip4→ip6 extension, two host/transport corners over. Drop
+  // unpinned forms in `Admission` AND at the gater (`shouldDenyDial`,
+  // peerstore-resolved addrs); the Kubo dead-host drop above stays
+  // ip4+udp/4001-scoped and untouched (ip6 WT@4001 + ip4/ip6
+  // webrtc-direct pinned forms keep their admission).
+  if (v.includes('/webtransport/') && !/\/certhash\/[^/]+/.test(v)) return false;
+  if (v.includes('/webrtc-direct/') && !/\/certhash\/[^/]+/.test(v)) return false;
   // #29953750 (public-fleet directive): the `/dnsaddr/<host>/p2p/<id>`
   // Amino forms are admitted here TOO — not as concrete dialled addrs
   // (libp2p's default dnsaddrResolver replaces each with its TXT-
@@ -992,6 +1009,12 @@ export function shouldDenyDial(
   if (/\/webtransport(\/|$)/.test(addr) && !caps.webTransport) return true;
   if (/\/webrtc-direct(\/|$)/.test(addr) && !caps.rtcPeerConnection) return true;
   if (/\/webrtc(\/|$)/.test(addr) && !caps.rtcPeerConnection) return true;
+  // #29956392: unpinned WT / webrtc-direct addrs can never be claimed by
+  // the upstream transports (WT dialFilter requires certhashes.length>0;
+  // webrtc-direct connect throws without a certhash) — deny at the gater
+  // too, so peerstore/identify-resolved forms never burn a dial round.
+  // Pinned forms and every other addr class are untouched.
+  if (/\/(webtransport|webrtc-direct)(\/|$)/.test(addr) && !/\/certhash\/[^/]+/.test(addr)) return true;
   return false;
 }
 

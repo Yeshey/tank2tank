@@ -245,10 +245,23 @@ describe('deterministic maze', () => {
       }
       return Math.min(pt(a.x1, a.z1, b.x1, b.z1, b.x2, b.z2), pt(a.x2, a.z2, b.x1, b.z1, b.x2, b.z2), pt(b.x1, b.z1, a.x1, a.z1, a.x2, a.z2), pt(b.x2, b.z2, a.x1, a.z1, a.x2, a.z2));
     };
+    // Regional density (2026-12-16): the 3x3 window spans region borders —
+    // neighbouring regions may legitimately use tighter gaps. The gap16
+    // guarantee is asserted within the spawn region; cross-region pairs
+    // must still clear the tightest class gap (maze=5) minus caps.
+    const inSpawnRegion = (r: (typeof runs)[number]) =>
+      regionDensityForChunk(Math.floor(((r.x1 + r.x2) / 2) / (CELL * CHUNK_CELLS)), Math.floor(((r.z1 + r.z2) / 2) / (CELL * CHUNK_CELLS))).name === 'standard'
+      && Math.floor(((r.x1 + r.x2) / 2) / (CELL * CHUNK_CELLS)) >= 0 && Math.floor(((r.x1 + r.x2) / 2) / (CELL * CHUNK_CELLS)) < REGION_CHUNKS
+      && Math.floor(((r.z1 + r.z2) / 2) / (CELL * CHUNK_CELLS)) >= 0 && Math.floor(((r.z1 + r.z2) / 2) / (CELL * CHUNK_CELLS)) < REGION_CHUNKS;
     for (let i = 0; i < runs.length; i++)
       for (let j = i + 1; j < runs.length; j++) {
         const surface = segDist(runs[i], runs[j]) - WALL_THICKNESS;
-        if (surface > WALL_THICKNESS) expect(surface).toBeGreaterThanOrEqual(WALL_MIN_GAP - WALL_THICKNESS - 1e-9); // centreline lim minus caps: measured min 15.9u at gap16 (cap-to-cap geometry)
+        if (surface <= WALL_THICKNESS) continue;
+        if (inSpawnRegion(runs[i]) && inSpawnRegion(runs[j])) {
+          expect(surface).toBeGreaterThanOrEqual(WALL_MIN_GAP - WALL_THICKNESS - 1e-9); // centreline lim minus caps: measured min 15.9u at gap16 (cap-to-cap geometry)
+        } else {
+          expect(surface).toBeGreaterThanOrEqual(5 - WALL_THICKNESS - 1e-9); // tightest class (maze gap5) floor
+        }
       }
     // shipped-camera window (R27 centre-in): ~6 short isolated slabs —
     // measured live 7 runs / 14 segs centred at spawn, none centred in

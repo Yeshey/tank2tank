@@ -11,6 +11,9 @@ const _streamPos = new THREE.Vector3(); // reused by the 150ms stream check (#29
 interface MazeFieldProps {
   tankRef: React.RefObject<TankRef | null>;
   onWallsChange?: (walls: WallBox[]) => void;
+  /** Destroyed arena wall ids (destructible walls, 2026-12-16): filtered
+   *  from render, colliders, and the reported shell/radar boxes. */
+  destroyedIds?: ReadonlySet<string>;
 }
 
 const Field = memo(function Field({ walls }: { walls: WallBox[] }) {
@@ -35,7 +38,7 @@ const Field = memo(function Field({ walls }: { walls: WallBox[] }) {
 /** Streams deterministic chunks around the player (3x3 blocks), diffing by
  *  chunk key so unchanged chunks never remount. Reports visible walls upward
  *  for shells + radar. */
-export function MazeField({ tankRef, onWallsChange }: MazeFieldProps) {
+export function MazeField({ tankRef, onWallsChange, destroyedIds }: MazeFieldProps) {
   const [chunkKeys, setChunkKeys] = useState<string[]>(() => getChunksAround(0, 0, 1).map(([x, z]) => `${x},${z}`));
   const cbRef = useRef(onWallsChange);
   cbRef.current = onWallsChange;
@@ -46,8 +49,11 @@ export function MazeField({ tankRef, onWallsChange }: MazeFieldProps) {
       const [x, z] = k.split(',').map(Number);
       ws.push(...getChunkWalls(x, z));
     }
-    return { keys: chunkKeys, walls: ws, wallBoxes: ws };
-  }, [chunkKeys]);
+    const alive = destroyedIds && destroyedIds.size
+      ? ws.filter((w) => !destroyedIds.has(w.id))
+      : ws;
+    return { keys: chunkKeys, walls: alive, wallBoxes: alive };
+  }, [chunkKeys, destroyedIds]);
 
   useEffect(() => {
     cbRef.current?.(wallBoxes);

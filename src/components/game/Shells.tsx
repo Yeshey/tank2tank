@@ -52,6 +52,9 @@ interface ShellsProps {
   stashWalls?: { id: string; minX: number; maxX: number; minZ: number; maxZ: number }[];
   onStashHit?: (wallId: string, damage: number) => void;
   onExpire: (ids: number[]) => void;
+  /** Arena wall hit (2026-12-16 destructible walls): wall id + damage
+   *  for the wallHit/wallDown sync in GameScene. */
+  onWallHit?: (wallId: string, damage: number, at: { x: number; y: number; z: number }, shellId: number) => void;
   onImpact: (record: { at: { x: number; y: number; z: number }; color: string; victim?: string; shooter?: string; shellId?: number }) => void;
   onKill: (victimKey: string) => void;
 }
@@ -63,7 +66,7 @@ const _targetPos = new THREE.Vector3(); // reused across shells×targets (#29953
 
 /** Steps shells deterministically against maze boxes + tank targets using the
  *  pure swept-segment tests in src/lib/combat.ts. */
-export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onSandboxHit, stashWalls: stashBoxes, onStashHit, onExpire, onImpact, onKill }: ShellsProps) {
+export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onSandboxHit, stashWalls: stashBoxes, onStashHit, onWallHit, onExpire, onImpact, onKill }: ShellsProps) {
   const meshRefs = useRef(new Map<number, THREE.Mesh>());
   // Bursts are a ref-owned pool rendered by the instanced
   // ImpactBurstPool (#29953679 Lane 1, TOP MISSION B tail) — previously
@@ -74,8 +77,9 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
   // frame and never triggers a React render.
   const burstsRef = useRef<BurstRecord[]>([]);
   const burstId = useRef(1);
-  const wallBoxes = useMemo<BoxXZ[]>(
+  const wallBoxes = useMemo<(BoxXZ & { id: string })[]>(
     () => walls.map((w) => ({
+      id: w.id,
       minX: w.position[0] - w.size[0] / 2, maxX: w.position[0] + w.size[0] / 2,
       minZ: w.position[2] - w.size[2] / 2, maxZ: w.position[2] + w.size[2] / 2,
     })),
@@ -103,6 +107,7 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
       let hitTarget: Target | null = null;
       let hitSandboxId: string | null = null;
       let hitStashId: string | null = null;
+      let hitWallId: string | null = null;
       _hit.copy(_next);
       for (const box of boxesRef.current) {
         const t = segmentBoxT(_prev, _next, box);
@@ -110,6 +115,8 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
           bestT = t;
           hitTarget = null;
           hitSandboxId = null;
+          hitStashId = null;
+          hitWallId = box.id;
         }
       }
       // Sandbox pen walls compete on the same earliest-t sweep.
@@ -144,6 +151,8 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
           bestT = t;
           hitTarget = target;
           hitSandboxId = null;
+          hitStashId = null;
+          hitWallId = null;
         }
       }
       if (bestT !== Infinity) {
@@ -164,6 +173,9 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
           onImpact({ at, color });
         } else if (hitSandboxId) {
           onSandboxHit?.(hitSandboxId, shell.damage ?? SHELL_DAMAGE);
+          onImpact({ at, color });
+        } else if (hitWallId) {
+          onWallHit?.(hitWallId, shell.damage ?? SHELL_DAMAGE, at, shell.id);
           onImpact({ at, color });
         } else {
           onImpact({ at, color });

@@ -63,6 +63,8 @@ interface TankProps {
    *  forwarded to this tank's CuboidCollider. Only the LOCAL tank passes
    *  it; dummies/remotes omit it. */
   onColliderCollisionEnter?: (payload: CollisionEnterPayload) => void;
+  /** Arena speed upgrade multiplier (2026-12-16); dummies omit. */
+  speedMultiplier?: number;
 }
 
 const _v = new THREE.Vector3();
@@ -71,7 +73,7 @@ const _hq = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export const Tank = forwardRef<TankRef, TankProps>(
-  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, hpBarAlways = false, onColliderCollisionEnter }, ref) => {
+  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, hpBarAlways = false, onColliderCollisionEnter, speedMultiplier = 1 }, ref) => {
     const rigidBodyRef = useRef<RapierRigidBody>(null);
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);
@@ -114,7 +116,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
     fighterHpRef.current = fighterHp;
     const hpBarAlwaysRef = useRef(hpBarAlways);
     hpBarAlwaysRef.current = hpBarAlways;
-    const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled);
+    const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled, speedMultiplier);
     // Aim inversion must use the JUICE-FREE wrapper (the juice group sits
     // between the Rapier body and the turret): inverting a pitched/rolled
     // visual quat would leak up to ~0.14 rad of tilt into turret yaw under

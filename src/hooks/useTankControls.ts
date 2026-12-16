@@ -25,6 +25,7 @@ const _torque = new THREE.Vector3();
 export function useTankControls(
   rigidBodyRef: React.RefObject<RapierRigidBody | null>,
   enabled = true,
+  speedMultiplier = 1,
 ) {
   const keysPressed = useRef<Record<string, boolean>>({});
   const [isMoving, setIsMoving] = useState(false);
@@ -145,7 +146,7 @@ export function useTankControls(
       { x: _worldForwardDir.x, z: _worldForwardDir.z },
     );
     if (touchInput.drive.active && Math.abs(stick.throttle) > 0.001) {
-      _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(MOVE_FORCE * delta * stick.throttle);
+      _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(MOVE_FORCE * speedMultiplier * delta * stick.throttle);
       rb.applyImpulse(_impulse, true);
       applyingForce = true;
     }
@@ -163,12 +164,12 @@ export function useTankControls(
     }
 
     if (keys['w'] || keys['arrowup']) {
-      _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(MOVE_FORCE * delta);
+      _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(MOVE_FORCE * speedMultiplier * delta);
       rb.applyImpulse(_impulse, true);
       applyingForce = true;
     }
     if (keys['s'] || keys['arrowdown']) {
-      _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(-MOVE_FORCE * delta);
+      _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(-MOVE_FORCE * speedMultiplier * delta);
       rb.applyImpulse(_impulse, true);
       applyingForce = true;
     }
@@ -191,8 +192,8 @@ export function useTankControls(
       rb.applyTorqueImpulse(_torque, true);
     }
     _velocity.copy(rb.linvel());
-    if (_velocity.length() > MAX_LINEAR_VELOCITY) {
-      _velocity.normalize().multiplyScalar(MAX_LINEAR_VELOCITY);
+    if (_velocity.length() > MAX_LINEAR_VELOCITY * speedMultiplier) {
+      _velocity.normalize().multiplyScalar(MAX_LINEAR_VELOCITY * speedMultiplier);
       rb.setLinvel(_velocity, true);
     }
     _angVel.copy(rb.angvel());

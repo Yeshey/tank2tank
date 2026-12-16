@@ -146,6 +146,7 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
       const w = window as unknown as { __tank2tankEntities?: () => unknown; __tank2tankPlayerPose?: () => unknown };
       return { entities: (w.__tank2tankEntities?.() ?? []).filter((e: { entityId: string }) => e.entityId.startsWith('ai')), pose: w.__tank2tankPlayerPose?.() ?? null, notice: document.querySelector('[data-testid="hud-notice"]')?.textContent ?? null, shells: document.querySelector('[data-testid="shell-count"]')?.textContent ?? null, hp: document.querySelector('[data-testid="hp-value"]')?.textContent ?? null };
     }).catch(() => null);
+    await page.screenshot({ path: 'docs/screenshots/entities-fail.png' }).catch(() => undefined);
     throw new Error(`AI entity took no shell damage after 8 aimed shots; diag=${JSON.stringify(diag)}`);
   }
 

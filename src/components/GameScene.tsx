@@ -204,6 +204,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       return entityWorld.list().map((m) => ({ entityId: m.entityId, hp: m.hp, alive: m.alive, x: m.x, z: m.z }));
     };
     (w as unknown as { __tank2tankTargetKeys?: () => string[] }).__tank2tankTargetKeys = () => (targetsRef.current ?? []).map((t) => t.key);
+    (w as unknown as { __tank2tankDestroyedWalls?: () => string[] }).__tank2tankDestroyedWalls = () => [...destroyedWallsRef.current];
     w.__tank2tankPlayerPose = () => {
       const tank = tankRef.current;
       if (!tank?.group) return null;

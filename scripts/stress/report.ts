@@ -40,6 +40,10 @@ export interface RelayMetrics {
   mbpsOut: number;
   /** Gameplay-topic bytes seen by the relay (S2 gate: ~0 once sharded). */
   gameplayBytes: number;
+  /** feat/s2-spatial-sharding freeze fix: SHA256 of the freshly-built
+   *  go relay binary for --go runs (stale-binary trap guard). Absent on
+   *  js/external runs. */
+  relayBinSha256?: string;
   /** Peak snapshot over the run (workers drain before the report, so the
    *  end-of-run sample alone under-reads; the gate reads the peak). */
   peak?: {

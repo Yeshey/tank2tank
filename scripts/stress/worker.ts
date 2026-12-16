@@ -354,6 +354,11 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
     connectionEncrypters: [noise()],
     streamMuxers: [yamux()],
     connectionGater: { denyDialMultiaddr: () => false, denyDialPeer: () => false },
+    // feat/s2-spatial-sharding freeze fix: bounded ConnMgr so a
+    // 1,000-peer cohort cannot accumulate O(N) connections per node
+    // (product mesh Dhi=12; generator dial policy already bounds
+    // degree — this is the hard ceiling under it).
+    connectionManager: { minConnections: 8, maxConnections: 48, maxIncomingConnections: 32, maxUnhandledProtocols: 16 },
     // S2 (#29953771): discovery rides the DEFAULT discovery topic
     // (_peer-discovery._p2p._pubsub) — the topic the staging relay
     // subscribes to as the Kubo-forwarder analogue. The diag proved
@@ -779,6 +784,7 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
   }
   let heardPeers = 0;
   let bytesReceived = 0;
+  let globalDiscDropped = false;
   const onPeer = () => {
     if (firstPeerMs === null && pubsub) {
       const anySub = myTopics.some((t) => pubsub.getSubscribers(t).length > 0);
@@ -789,6 +795,14 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
     node.addEventListener('peer:discovery', onPeer);
     pubsub.subscribe(GAME_TOPIC);
     pubsub.subscribe(DISCOVERY_TOPIC);
+    // feat/s2-spatial-sharding freeze fix (RAM root cause, 2026-12-16):
+    // the global DISCOVERY_TOPIC subscription makes every peer learn
+    // EVERY other peer (peerstore + gossipsub subscriber sets grow
+    // O(N) per peer; ~8 MB/peer at 1,000 during convergence → harness
+    // RAM-floor aborts). Once this peer has heard >=3 gameplay
+    // neighbours it unsubscribes from the global topic — regional
+    // shard topics + beacons already carry discovery from there.
+    // Checked on each new heard sender (cheap, event-driven).
     if (profile === 'spatial') for (const t of spatialTopicsFor(pos.x, pos.z)) pubsub.subscribe(t);
     // S2 measurement: every received message counts distinct senders +
     // bytes (the gate's per-client downstream + partition signals).
@@ -852,7 +866,17 @@ async function runPeer(index: number, rand: () => number, opts?: { reportFailure
       if (!gameplayTopics.has(topic)) return;
       if (d) bytesReceived += d.byteLength;
       const from = evt.detail?.from?.toString();
-      if (from && !heard.has(from)) { heard.add(from); heardPeers = heard.size; }
+      if (from && !heard.has(from)) {
+        heard.add(from); heardPeers = heard.size;
+        // Cold-start-only global discovery (freeze fix above): at >=3
+        // heard neighbours this peer is regionally meshed; drop the
+        // global topic subscription so its subscriber/peerstore sets
+        // stop growing with total cohort size.
+        if (profile === 'spatial' && heardPeers >= 3 && !globalDiscDropped) {
+          globalDiscDropped = true;
+          try { (pubsub as unknown as { unsubscribe?: (t: string) => void }).unsubscribe?.(DISCOVERY_TOPIC); } catch { /* best effort */ }
+        }
+      }
     });
   }
   // #29953779 diagnostics (generator-only): counters the 300-spatial FAIL

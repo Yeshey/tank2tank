@@ -17,8 +17,8 @@
 // Guardrails: per-scenario timeout <= 8min hard-kills the process group;
 // full cleanup on exit (finally block); aborts if free RAM drops below
 // 4GB; refuses any non-staging address (allowlist assert).
-import { spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { freemem } from 'node:os';
 import { existsSync, mkdirSync, readFileSync as readOsFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -270,6 +270,21 @@ async function main() {
       if (!existsSync(bin)) {
         throw new Error(`--go relay binary missing: ${bin} (build: cd scripts/stress/relay-daemon && go build -o stress-relay .)`);
       }
+      // feat/s2-spatial-sharding (freeze lesson 2026-12-16): the runner
+      // rsyncs slots with --delete and a STALE cached binary once made a
+      // whole gate run measure a pre-discovery-forwarder daemon
+      // (isolated=1000 at 100% joins). Kill that class permanently:
+      // rebuild FRESH from source in-call, hash the result, log it, and
+      // refuse to run if the rebuild fails. The report carries the hash
+      // so every run is attributable to exact source.
+      const daemonDir = resolve(process.cwd(), 'scripts/stress/relay-daemon');
+      const build = spawnSync('go', ['build', '-o', 'stress-relay', '.'], { cwd: daemonDir, encoding: 'utf8', timeout: 180_000 });
+      if (build.status !== 0) {
+        throw new Error(`--go relay rebuild failed (stale binary refused): ${(build.stderr ?? '').slice(0, 400)}`);
+      }
+      const sha256 = createHash('sha256').update(readOsFileSync(bin)).digest('hex');
+      console.error(`[s0] go relay binary sha256=${sha256} (fresh build from ${daemonDir})`);
+      (globalThis as { __s2RelayBinSha256?: string }).__s2RelayBinSha256 = sha256;
       relayKind = 'go';
       relayProc = spawn(bin, [], {
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -602,6 +617,7 @@ async function main() {
     generator,
     relay: {
       relayPeerId,
+      relayBinSha256: (globalThis as { __s2RelayBinSha256?: string }).__s2RelayBinSha256,
       cpuPercent: peak?.cpuPercent ?? 0,
       rssBytes: peak?.rssBytes ?? 0,
       openFds: peak?.openFds ?? 0,

@@ -4495,6 +4495,13 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     // verdict probe is exposed for QA's cross-host hold.
     expect(gs).toContain('netRef.current?.connectedPlayerPeerIds()');
     expect(gs).toContain('__tank2tankRemotePrune');
+    // #29956390 (Lane-0 #29953790 follow-up): the prune interval
+    // stamps connEvidence (direct/limited/limitSecondsLeft) onto
+    // the verdicts so a roster loss correlates with the 120s relay
+    // cutoff in one probe read; probe type carries PruneDecision.
+    expect(gs).toContain('netRef.current?.connEvidence()');
+    expect(gs).toContain('remoteWorld.prune(undefined, connected, connEvidence)');
+    expect(gs).toContain('__tank2tankRemotePrune?: () => PruneDecision[]');
     expect(gs).toContain('spawnNearPlacedRef.current = false');
     const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
     expect(tank).toContain('holdControls');

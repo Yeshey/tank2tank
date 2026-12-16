@@ -72,7 +72,7 @@ describe('RemoteWorld', () => {
     w.applyState(state({ peerId: 'peer-a', seq: 1, t: 0 }));
     now = REMOTE_TIMEOUT_MS + 1000;
     expect(w.prune(undefined, ['peer-a'])).toEqual([]);
-    expect(w.lastPruneDecisions).toEqual([{ peerId: 'peer-a', removed: false, reason: 'connected-deferred', silentMs: REMOTE_TIMEOUT_MS + 1000 }]);
+    expect(w.lastPruneDecisions[0]).toMatchObject({ peerId: 'peer-a', removed: false, reason: 'connected-deferred', silentMs: REMOTE_TIMEOUT_MS + 1000, conn: null });
     now = REMOTE_TIMEOUT_MS + REMOTE_CONNECTED_GRACE_MS + 1;
     expect(w.prune(undefined, ['peer-a'])).toEqual(['peer-a']);
     expect(w.lastPruneDecisions[0].reason).toBe('connected-grace-expired');
@@ -149,6 +149,52 @@ describe('RemoteWorld', () => {
     expect(w2.get('peer-a')!.name).toBe('Newer');
     expect(w2.get('peer-a')!.hp).toBe(32);
     expect(w2.get('peer-a')!.alive).toBe(false);
+  });
+
+  it('#29956390: prune verdict stamps connEvidence row verbatim (120s-relay-cutoff correlation, diagnostic only)', () => {
+    // Lane-0 #29953790 follow-up (its MEMORY note queued this for
+    // Lane 1): connEvidence rows (direct/limited/limitSecondsLeft)
+    // ride lastPruneDecisions so a cross-host hold correlates a
+    // roster loss with a limited-relay leg hitting the 120s cutoff
+    // in ONE `__tank2tankRemotePrune` read. Diagnostic only — the
+    // decision inputs stay (silentMs, connected set).
+    const relayRow = { peerId: 'peer-a', transports: ['circuit-relay-v2'], direct: false, directWebrtc: false, limited: true, limitSecondsLeft: 0, limitBytesLeft: 4096 };
+    const directRow = { peerId: 'peer-b', transports: ['webrtc'], direct: true, directWebrtc: true, limited: false, limitSecondsLeft: null, limitBytesLeft: null };
+    let now = 0;
+    const w = new RemoteWorld(() => now);
+    w.applyState(state({ peerId: 'peer-a', seq: 1, t: 0 }));
+    w.applyState(state({ peerId: 'peer-b', seq: 1, t: 0 }));
+    now = REMOTE_TIMEOUT_MS + 1000;
+    // connected set names BOTH; evidence rows stamped verbatim.
+    expect(w.prune(undefined, ['peer-a', 'peer-b'], [relayRow, directRow])).toEqual([]);
+    expect(w.lastPruneDecisions).toHaveLength(2);
+    const byId = Object.fromEntries(w.lastPruneDecisions.map((d) => [d.peerId, d]));
+    expect(byId['peer-a'].conn).toEqual(relayRow);
+    expect(byId['peer-a'].conn?.limited).toBe(true);
+    expect(byId['peer-a'].conn?.limitSecondsLeft).toBe(0);
+    expect(byId['peer-b'].conn).toEqual(directRow);
+    expect(byId['peer-b'].conn?.directWebrtc).toBe(true);
+    // Past the grace both prune; the removed verdict still carries
+    // its row (the loss read QA needs). A peer with NO row reads
+    // conn === null (honest absence), and a row for a non-roster
+    // peer is ignored rather than inventing a verdict.
+    now = REMOTE_TIMEOUT_MS + REMOTE_CONNECTED_GRACE_MS + 1;
+    expect(w.prune(undefined, ['peer-a', 'peer-b'], [relayRow])).toEqual(expect.arrayContaining(['peer-a', 'peer-b']));
+    const byId2 = Object.fromEntries(w.lastPruneDecisions.map((d) => [d.peerId, d]));
+    expect(byId2['peer-a']).toMatchObject({ removed: true, reason: 'connected-grace-expired' });
+    expect(byId2['peer-a'].conn).toEqual(relayRow);
+    expect(byId2['peer-b'].conn).toBeNull();
+    // Evidence never changes the decision: same silence + same
+    // connected set, with vs without rows -> identical verdicts.
+    let now2 = 0;
+    const w2 = new RemoteWorld(() => now2);
+    w2.applyState(state({ peerId: 'peer-a', seq: 1, t: 0 }));
+    now2 = REMOTE_TIMEOUT_MS + 1000;
+    expect(w2.prune(undefined, ['peer-a'])).toEqual([]);
+    expect(w2.lastPruneDecisions[0]).toMatchObject({ removed: false, reason: 'connected-deferred', conn: null });
+    expect(w2.prune(undefined, ['peer-a'], [relayRow])).toEqual([]);
+    expect(w2.lastPruneDecisions[0]).toMatchObject({ removed: false, reason: 'connected-deferred' });
+    expect(w2.lastPruneDecisions[0].conn).toEqual(relayRow);
   });
 
   it('removes on bye', () => {

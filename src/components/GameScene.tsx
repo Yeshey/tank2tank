@@ -18,7 +18,7 @@ import { JoiningOverlay } from './ui/JoiningOverlay';
 import { SandboxPen, sandboxWallBoxes } from './game/SandboxPen';
 import { touchInput, invalidateTouchInputEpoch } from '../helpers/touchInput';
 import { useTouchLayout } from '../hooks/useTouchLayout';
-import { createNetClient, spatialShardingEnabled, type NetStatus } from '../lib/netClient';
+import { createNetClient, spatialShardingEnabled, presenceCellFor, type NetStatus } from '../lib/netClient';
 import { RemoteWorld } from '../lib/remoteWorld';
 import { spawnNearClosestPeer, shouldPlaceNearAnchor, type SpawnNearResult } from '../lib/spawnNearPeers';
 import { canonicalPeerId } from '../lib/peerId';
@@ -609,7 +609,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         const rtts = await client.measurePeerRtts().catch(() => []);
         if (spawnNearCancelledRef.current) return;
         const rttById = new Map(rtts.map((r) => [canonicalPeerId(r.peerId), r]));
-        const candidates: { peerId: string; rttMs: number; direct: boolean; x: number; z: number }[] = [];
+        const candidates: { peerId: string; rttMs: number; direct: boolean; x: number; z: number; cellDensity?: number }[] = [];
         const others: { x: number; z: number }[] = [];
         // BUG-QA-963-1 (QA @9638425, dist 4.79<5 AND 15.83>11 across
         // runs): exactly ONE peer moves. Both clients fire this effect
@@ -625,6 +625,18 @@ export function GameScene({ playerName }: GameSceneProps) {
         // seqs are recorded on the verdict for diagnostics only.
         const moverEligible = Number.isFinite(seqRef.current) && seqRef.current >= 0;
         void moverEligible;
+        // feat/s2-spatial-sharding anti-dogpile: count roster poses per
+        // 48u presence cell FIRST (all poses, below), then tag each
+        // anchor candidate with its cell's density. Only meaningful in
+        // spatial mode; harmless (cap never binds at small pools) off.
+        const cellDensity = new Map<string, number>();
+        if (spatialShardingEnabled()) {
+          for (const { pose } of remoteWorld.poses()) {
+            const c = presenceCellFor(pose.x, pose.z);
+            const k = `${c.cx},${c.cz}`;
+            cellDensity.set(k, (cellDensity.get(k) ?? 0) + 1);
+          }
+        }
         let bestSelfSeq = -1;
         // BUG-QA-799-4 (escalated @7998275, dist 4.66<5 batch / 14.43>14
         // solo): snapshot poses AFTER the RTT await, never before it —
@@ -645,7 +657,10 @@ export function GameScene({ playerName }: GameSceneProps) {
           const anchorSeq = rt.buffer.latest?.seq ?? Number.NaN;
           if (anchorSeq > bestSelfSeq) bestSelfSeq = anchorSeq;
           const r = rttById.get(canonicalPeerId(rt.peerId));
-          if (r) candidates.push({ peerId: rt.peerId, rttMs: r.rttMs, direct: r.direct, x: anchorPose.x, z: anchorPose.z });
+          if (r) {
+            const c = presenceCellFor(anchorPose.x, anchorPose.z);
+            candidates.push({ peerId: rt.peerId, rttMs: r.rttMs, direct: r.direct, x: anchorPose.x, z: anchorPose.z, cellDensity: cellDensity.get(`${c.cx},${c.cz}`) ?? 0 });
+          }
         }
         // One-mover gate (BUG-QA-963-1 / BUG-QA-19-1): with no
         // measurable anchor, stay put. The verdict probe still records
@@ -726,7 +741,14 @@ export function GameScene({ playerName }: GameSceneProps) {
       // call is synchronous and cheap (conn list + two set scans).
       let connected: string[] = [];
       try { connected = netRef.current?.connectedPlayerPeerIds() ?? []; } catch { connected = []; }
-      if (remoteWorld.prune(undefined, connected).length > 0) refreshRoster();
+      // feat/s2-spatial-sharding: in spatial mode, also prune remotes
+      // whose newest pose left our 3×3 neighbourhood (no more waiting
+      // out REMOTE_TIMEOUT_MS ghosts). spatialPositionRef already
+      // encodes the flag gate — null oracle ⇒ localPos undefined ⇒
+      // distance prune disabled (byte-identical to today).
+      let localPos: { x: number; z: number } | undefined;
+      try { localPos = spatialPositionRef.current?.() ?? undefined; } catch { localPos = undefined; }
+      if (remoteWorld.prune(undefined, connected, localPos).length > 0) refreshRoster();
     }, REMOTE_PRUNE_INTERVAL_MS);
     return () => {
       window.clearInterval(pruneId);

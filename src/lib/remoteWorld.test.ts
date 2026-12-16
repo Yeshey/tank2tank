@@ -160,3 +160,35 @@ describe('RemoteWorld', () => {
     expect(w.size).toBe(0);
   });
 });
+
+// feat/s2-spatial-sharding: distance prune (out-of-neighbourhood ghosts).
+describe('RemoteWorld distance prune (spatial mode)', () => {
+  it('prunes remotes beyond REMOTE_DISTANCE_PRUNE_U of the local pos, keeps nearby', () => {
+    let now = 1000;
+    const w = new RemoteWorld(() => now);
+    const mk = (peerId: string, x: number, z: number, seq: number) =>
+      w.applyState({ kind: 'state', peerId, seq, t: now, name: peerId, color: '#fff', x, z, hullYaw: 0, turretYaw: 0, speed: 0, hp: 100, alive: true } as never);
+    mk('near', 10, 10, 1);
+    mk('edge', 280, 0, 1);      // inside 288
+    mk('far', 400, 0, 1);       // outside 288
+    mk('diagFar', 210, 210, 1); // ~297 diagonal — outside
+    now += 100; // fresh (timeout would not prune)
+    const gone = w.prune(undefined, undefined, { x: 0, z: 0 });
+    expect(gone).toEqual(expect.arrayContaining(['far', 'diagFar']));
+    expect(w.get('near')).toBeTruthy();
+    expect(w.get('edge')).toBeTruthy();
+    // re-entering range re-creates the entry on next state
+    mk('far', 20, 0, 2);
+    expect(w.get('far')).toBeTruthy();
+  });
+
+  it('no localPos ⇒ distance prune disabled (byte-identical legacy behaviour)', () => {
+    let now = 0;
+    const w = new RemoteWorld(() => now);
+    w.applyState({ kind: 'state', peerId: 'faraway', seq: 1, t: 0, name: 'F', color: '#fff', x: 5000, z: 0, hullYaw: 0, turretYaw: 0, speed: 0, hp: 100, alive: true } as never);
+    now = 100;
+    expect(w.prune(undefined, undefined)).toEqual([]);
+    expect(w.prune(undefined, undefined, null)).toEqual([]);
+    expect(w.get('faraway')).toBeTruthy();
+  });
+});

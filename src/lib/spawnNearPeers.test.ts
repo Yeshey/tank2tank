@@ -238,3 +238,30 @@ describe('wiring guards (#29953763)', () => {
     expect(src).toContain('isDirectWebrtcConnAddr(connAddrString(c))');
   });
 });
+
+// feat/s2-spatial-sharding anti-dogpile: a capped anchor (cellDensity >=
+// soft cap) loses to ANY uncapped anchor, even at worse RTT / relayed;
+// all-capped falls back to the classic order. Unset density = 0 (uncapped).
+describe('pickSpawnAnchor cell-density cap (feat/s2-spatial-sharding)', () => {
+  const dcand = (peerId: string, rttMs: number, cellDensity: number, x = 0, z = 0, direct = false) =>
+    ({ peerId, rttMs, x, z, direct, cellDensity });
+  it('uncapped anchor beats a capped lower-RTT direct anchor', () => {
+    const pick = pickSpawnAnchor([dcand(A, 5, 30, 100, 0, true), dcand(B, 90, 3, 200, 0)], SELF);
+    expect(pick?.peerId).toBe(B);
+  });
+  it('all capped ⇒ classic order (direct, then RTT)', () => {
+    const pick = pickSpawnAnchor([dcand(A, 90, 99), dcand(B, 10, 30, 0, 0, true)], SELF);
+    expect(pick?.peerId).toBe(B);
+  });
+  it('below cap ⇒ density ignored (pure RTT)', () => {
+    const pick = pickSpawnAnchor([dcand(A, 10, 29), dcand(B, 50, 0)], SELF);
+    expect(pick?.peerId).toBe(A);
+  });
+  it('custom cap respected via spawnNearClosestPeer opts', () => {
+    const res = spawnNearClosestPeer({
+      candidates: [dcand(A, 5, 2, 0, 0), dcand(B, 80, 0, 300, 0)],
+      selfPeerId: SELF, others: [], walls: [], cellSoftCap: 2,
+    });
+    expect(res.anchorPeerId).toBe(B);
+  });
+});

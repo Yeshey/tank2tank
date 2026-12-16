@@ -174,6 +174,74 @@ export const spatialTopicsFor = (x: number, z: number, shardWorld: number = SPAT
   return out;
 };
 
+/** Feature-branch S2 work (feat/s2-spatial-sharding, human 2026-12-16):
+ *  the 96 u `SPATIAL_SHARD_WORLD` is ~5× cell VIEW span — keep it for the
+ *  pubsub shard topics above (coarse), and add a finer *presence-cell*
+ *  layer for discovery scoping + spawn density caps. Presence cells are
+ *  48 u (one maze chunk): a player's discovery beacons ride only their
+ *  own presence-cell topic + the tiny global directory topic, so
+ *  discovery fan-in per peer is O(players-in-neighbouring-cells), not
+ *  O(all players) — the O(N²) flood measured at 120 peers in S2
+ *  attempts #6–#12 disappears by construction. */
+export const PRESENCE_CELL_WORLD = 48;
+/** Anti-dogpile soft cap: spawn-near prefer cells at/below this many
+ *  players (counted from the joiner's own roster view); spill to the
+ *  next-best anchor in an adjacent cell when the closest cell is full. */
+export const SPAWN_CELL_SOFT_CAP = 30;
+
+/** Presence-cell coords (pure): floor division on the 48 u grid. */
+export const presenceCellFor = (x: number, z: number, cellWorld: number = PRESENCE_CELL_WORLD): { cx: number; cz: number } => {
+  const w = Number.isFinite(cellWorld) && cellWorld > 0 ? cellWorld : PRESENCE_CELL_WORLD;
+  const px = Number.isFinite(x) ? x : 0;
+  const pz = Number.isFinite(z) ? z : 0;
+  return { cx: Math.floor(px / w), cz: Math.floor(pz / w) };
+};
+
+/** Regional discovery topics for a position: own presence cell + 3×3
+ *  neighbourhood presence topics. Peers only *listen* for discovery in
+ *  cells they can see; a newcomer hears beacons only from nearby cells
+ *  (plus the global directory topic, which the relay always forwards
+ *  at low rate for cold-start). Deterministic centre-first order. */
+export const regionalDiscoveryTopicsFor = (x: number, z: number, cellWorld: number = PRESENCE_CELL_WORLD): string[] => {
+  const { cx, cz } = presenceCellFor(x, z, cellWorld);
+  const out: string[] = [];
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dx = -1; dx <= 1; dx++) out.push(`${DISCOVERY_TOPIC}/r/${cx + dx},${cz + dz}`);
+  }
+  return out;
+};
+
+/** Hysteresis cell tracker (pure): the *active* cell only changes once
+ *  the position has crossed a cell boundary by `marginWorld` (≈12% of
+ *  the cell) into the neighbouring cell. Implemented as a DIRECTIONAL
+ *  dead-zone (no oscillation): from cell C, step +1 only at
+ *  p >= (C+1)*w + m and step −1 only at p < C*w − m. The band
+ *  [C*w−m, (C+1)*w+m) is stable from BOTH neighbouring cells — e.g. at
+ *  p=47 (w=48,m=6): from cell 0, 47 < 54 ⇒ stay 0; from cell 1,
+ *  47 >= 48−6=42 ⇒ stay 1. No flapping, ever. Steps are ±1 per axis
+ *  per call (teleports converge over successive ticks, fine). */
+export interface HysteresisCell { cx: number; cz: number }
+export function nextHysteresisCell(
+  current: HysteresisCell | null,
+  x: number, z: number,
+  cellWorld: number = PRESENCE_CELL_WORLD,
+  marginWorld: number = Math.round(PRESENCE_CELL_WORLD * 0.12),
+): HysteresisCell {
+  const w = Number.isFinite(cellWorld) && cellWorld > 0 ? cellWorld : PRESENCE_CELL_WORLD;
+  const m = Number.isFinite(marginWorld) && marginWorld >= 0 && marginWorld < w / 2 ? marginWorld : Math.round(w * 0.12);
+  const px = Number.isFinite(x) ? x : 0;
+  const pz = Number.isFinite(z) ? z : 0;
+  if (!current || !Number.isFinite(current.cx) || !Number.isFinite(current.cz)) {
+    return presenceCellFor(px, pz, w);
+  }
+  const step = (cur: number, p: number): number => {
+    if (p >= (cur + 1) * w + m) return cur + 1;
+    if (p < cur * w - m) return cur - 1;
+    return cur;
+  };
+  return { cx: step(current.cx, px), cz: step(current.cz, pz) };
+}
+
 /** Lane-0 #29953728 (Safari-chain teardown completion): libp2p node
  *  stop deadline. #29953727 bounded the Helia stop, but netClient's
  *  teardown then awaits `node.stop()` UNBOUNDED inside its finally —
@@ -555,6 +623,13 @@ export interface NetClientOptions {
    *  publishes to topics nobody subscribes (its `state` is simply
    *  never received; events still flow on the plain topic). */
   spatialShardWorld?: number;
+  /** feat/s2-spatial-sharding: world-position oracle for REMOTE
+   *  distance pruning (RemoteWorld.prune localPos). When set (with
+   *  spatialPosition), remote tanks whose newest pose is beyond
+   *  REMOTE_DISTANCE_PRUNE_U prune immediately instead of lingering
+   *  as ghosts until REMOTE_TIMEOUT_MS. Unset ⇒ timeout-only prune
+   *  (today's behaviour). */
+  localPosition?: () => { x: number; z: number } | null;
 }
 
 /**
@@ -2606,15 +2681,46 @@ export function createNetClient(
   options: NetClientOptions = {},
 ): NetClient {
   const topic = options.topic ?? GAME_TOPIC;
+  // feat/s2-spatial-sharding: regional discovery is computed from the
+  // oracle AT NODE-CREATE time (pubsubPeerDiscovery topics are static
+  // per node; the hysteresis tracker above still governs gameplay
+  // subscriptions dynamically). When spatial is on, discovery listens
+  // on the global directory topic + the 3×3 regional presence topics
+  // around the spawn position — NOT the global game topic — so
+  // discovery fan-in is O(nearby cells), never O(all players).
+  const spatialDiscoveryTopics = (() => {
+    if (!options.spatialPosition || options.discoveryTopics) return null;
+    try {
+      const p = options.spatialPosition();
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.z)) {
+        return [DISCOVERY_TOPIC, ...regionalDiscoveryTopicsFor(p.x, p.z)];
+      }
+    } catch { /* fall through to the default topic set */ }
+    return [DISCOVERY_TOPIC];
+  })();
   // Lane-0 #29953770 (S2 spatial): opt-in oracle + shard size. Both
   // default OFF (plain single topic, today's behaviour) — GameScene
   // passes the oracle only after the S2 partition gate (stress harness
   // pubsub runs) proves zero partitions at the 1,000-client gate.
   const spatialPosition = options.spatialPosition;
   const spatialShardWorld = options.spatialShardWorld;
+  const localPosition = options.localPosition;
+  void localPosition; // reserved: distance prune reads position via GameScene (see option doc)
   // Currently-subscribed spatial topics (diff-managed by syncSpatialSubscriptions).
   const subscribedSpatialTopics = new Set<string>();
   let spatialTimer: ReturnType<typeof setInterval> | null = null;
+  // feat/s2-spatial-sharding: hysteresis presence-cell tracker. The
+  // PUBSUB shard for publishing still derives from the raw position
+  // (spatialTopicFor), but the 3×3 subscription neighbourhood and the
+  // regional discovery topics anchor on this hysteresis cell so
+  // boundary strafing never thrashes subscribe/unsubscribe churn.
+  let hysteresisCell: HysteresisCell | null = null;
+  const trackedPos = (): { x: number; z: number; cell: HysteresisCell } | null => {
+    const pos = spatialPos();
+    if (!pos) return null;
+    hysteresisCell = nextHysteresisCell(hysteresisCell, pos.x, pos.z);
+    return { x: pos.x, z: pos.z, cell: hysteresisCell };
+  };
   const spatialPos = (): { x: number; z: number } | null => {
     if (!spatialPosition) return null;
     try {
@@ -2633,9 +2739,14 @@ export function createNetClient(
     subscribe?: (t: string) => void;
     unsubscribe?: (t: string) => void;
   } | undefined) => {
-    const pos = spatialPos();
-    if (!pos || !pubsub) return;
-    const want = spatialTopicsFor(pos.x, pos.z, spatialShardWorld);
+    const tracked = trackedPos();
+    if (!tracked || !pubsub) return;
+    // Anchor the 3×3 on the HYSTERESIS cell centre (48 u presence grid
+    // centre → its containing 96 u shard) so subscriptions only churn
+    // when the tracked cell truly changes, not on boundary jitter.
+    const anchorX = (tracked.cell.cx + 0.5) * PRESENCE_CELL_WORLD;
+    const anchorZ = (tracked.cell.cz + 0.5) * PRESENCE_CELL_WORLD;
+    const want = spatialTopicsFor(anchorX, anchorZ, spatialShardWorld);
     const { add, remove } = spatialSubscriptionDiff(subscribedSpatialTopics, want);
     for (const t of add) {
       if (safePubsubWire('subscribe(spatial)', () => pubsub.subscribe?.(t))) subscribedSpatialTopics.add(t);
@@ -3171,8 +3282,8 @@ export function createNetClient(
         peerDiscovery: () => [
           bootstrap({ list: bootstrapList, tagName: 'tank-bootstrap', tagValue: 50, tagTTL: Infinity }),
           pubsubPeerDiscovery({
-            topics: options.discoveryTopics ?? discoveryTopicsFor(topic),
-            interval: 2000,
+            topics: options.discoveryTopics ?? spatialDiscoveryTopics ?? discoveryTopicsFor(topic),
+            interval: spatialDiscoveryTopics ? 5000 : 2000,
           } as Parameters<typeof pubsubPeerDiscovery>[0]),
         ] as never,
         services: {

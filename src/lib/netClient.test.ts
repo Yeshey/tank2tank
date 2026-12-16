@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, PRESENCE_CELL_WORLD, SPAWN_CELL_SOFT_CAP, presenceCellFor, regionalDiscoveryTopicsFor, nextHysteresisCell, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -2533,10 +2533,62 @@ describe('S2 discovery separation (#29953772): DISCOVERY_TOPIC + discoveryTopics
 
   it('wiring: start() defaults pubsubPeerDiscovery to discoveryTopicsFor(topic), override still wins', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
-    expect(src).toContain('topics: options.discoveryTopics ?? discoveryTopicsFor(topic)');
+    expect(src).toContain('topics: options.discoveryTopics ?? spatialDiscoveryTopics ?? discoveryTopicsFor(topic)');
     expect(src).not.toContain('?? [topic]');
     // product gossipsub stays floodPublish:false — discovery separation
     // must not smuggle the flood back in
     expect(GOSSIPSUB_OPTS.floodPublish).toBe(false);
+  });
+});
+
+// feat/s2-spatial-sharding (branch feat/s2-spatial-sharding): presence
+// cells, regional discovery scoping, hysteresis tracking.
+describe('spatial presence cells + regional discovery (#s2-branch)', () => {
+  it('presenceCellFor: 48u grid, negatives floor correctly', () => {
+    expect(PRESENCE_CELL_WORLD).toBe(48);
+    expect(presenceCellFor(0, 0)).toEqual({ cx: 0, cz: 0 });
+    expect(presenceCellFor(47.9, 48)).toEqual({ cx: 0, cz: 1 });
+    expect(presenceCellFor(-0.1, -48)).toEqual({ cx: -1, cz: -1 });
+    expect(presenceCellFor(Number.NaN, Infinity)).toEqual({ cx: 0, cz: 0 });
+  });
+
+  it('regionalDiscoveryTopicsFor: 3x3 presence topics, centre-first deterministic', () => {
+    const topics = regionalDiscoveryTopicsFor(0, 0);
+    expect(topics).toHaveLength(9);
+    expect(topics[4]).toBe(`${DISCOVERY_TOPIC}/r/0,0`); // row-major: centre is index 4
+    expect(topics).toContain(`${DISCOVERY_TOPIC}/r/-1,-1`);
+    expect(topics).toContain(`${DISCOVERY_TOPIC}/r/1,1`);
+    expect(regionalDiscoveryTopicsFor(96, 96)[4]).toBe(`${DISCOVERY_TOPIC}/r/2,2`);
+  });
+
+  it('nextHysteresisCell: directional dead-zone — no oscillation in the margin band', () => {
+    // w=48, m=6. From cell 0: step +1 only at p >= 54.
+    let cell = nextHysteresisCell(null, 24, 24);
+    expect(cell).toEqual({ cx: 0, cz: 0 });
+    cell = nextHysteresisCell(cell, 47, 24); // in the band [42,54) → stay 0
+    expect(cell.cx).toBe(0);
+    cell = nextHysteresisCell(cell, 53.9, 24);
+    expect(cell.cx).toBe(0);
+    cell = nextHysteresisCell(cell, 54, 24); // crossed boundary+margin → step +1
+    expect(cell.cx).toBe(1);
+    // From cell 1 the SAME p=47 must NOT step back (47 >= 48-6=42): no flap.
+    cell = nextHysteresisCell(cell, 47, 24);
+    expect(cell.cx).toBe(1);
+    cell = nextHysteresisCell(cell, 42, 24);
+    expect(cell.cx).toBe(1);
+    cell = nextHysteresisCell(cell, 41.9, 24); // below 48-6 → step -1
+    expect(cell.cx).toBe(0);
+    // oscillation sweep: alternating across the boundary never thrashes
+    for (const p of [47, 49, 47, 49, 47]) {
+      cell = nextHysteresisCell(cell, p, 24);
+      expect(cell.cx).toBe(0);
+    }
+    // teleports step ±1 per call (converges over ticks)
+    expect(nextHysteresisCell({ cx: 0, cz: 0 }, 500, 24).cx).toBe(1);
+    expect(nextHysteresisCell({ cx: 0, cz: 0 }, -500, 24).cx).toBe(-1);
+    // junk margin falls back to 12% (6u): 54 still steps, 47 stays
+    expect(nextHysteresisCell({ cx: 0, cz: 0 }, 54, 24, 48, -5).cx).toBe(1);
+    expect(nextHysteresisCell({ cx: 0, cz: 0 }, 47, 24, 48, -5).cx).toBe(0);
+    expect(SPAWN_CELL_SOFT_CAP).toBe(30);
   });
 });

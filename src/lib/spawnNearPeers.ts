@@ -19,6 +19,9 @@
 
 import { getChunkWalls, getChunksAround, type WallBox } from './maze';
 import { canonicalPeerId } from './peerId';
+import { SPAWN_CELL_SOFT_CAP } from './netClient';
+
+export { SPAWN_CELL_SOFT_CAP };
 
 /** Default spawn (solo fallback) — mirrors SPAWN_POSITION in
  *  src/constants.ts (Lane 1 owned; restated here so this module stays
@@ -52,6 +55,12 @@ export const SPAWN_MIN_PEER_DISTANCE = 5;
 
 export interface SpawnAnchorCandidate {
   peerId: string;
+  /** feat/s2-spatial-sharding anti-dogpile: players counted in this
+   *  candidate's presence cell (48 u) from the joiner's roster view.
+   *  Anchors in cells at/over the soft cap are deprioritised below
+   *  uncapped anchors (spill to adjacent cells on bursts). Optional:
+   *  unset ⇒ treated as 0 (today's pure-RTT choice). */
+  cellDensity?: number;
   /** Measured RTT in ms; null/undefined = unmeasured (never chosen
    *  over a measured peer; used only when NOTHING was measured). */
   rttMs?: number | null;
@@ -101,6 +110,7 @@ function hashSeed(text: string): number {
 export function pickSpawnAnchor(
   candidates: readonly SpawnAnchorCandidate[],
   selfPeerId?: string | null,
+  cellSoftCap: number = SPAWN_CELL_SOFT_CAP,
 ): SpawnAnchor | null {
   const self = selfPeerId ? canonicalPeerId(selfPeerId) : '';
   const bestById = new Map<string, SpawnAnchorCandidate>();
@@ -116,6 +126,7 @@ export function pickSpawnAnchor(
     if (!prior || rtt < (prior.rttMs ?? Infinity)) bestById.set(id, { ...c, peerId: id, rttMs: rtt, x, z });
   }
   let best: SpawnAnchor | null = null;
+  let bestCapped = false;
   for (const c of bestById.values()) {
     const next: SpawnAnchor = {
       peerId: c.peerId,
@@ -124,7 +135,14 @@ export function pickSpawnAnchor(
       x: c.x ?? 0,
       z: c.z ?? 0,
     };
-    if (!best) { best = next; continue; }
+    // Anti-dogpile class (feat/s2-spatial-sharding): an anchor whose
+    // cell is at/over the soft cap loses to ANY uncapped anchor —
+    // spill beats pile-up. Within a class the rules below are
+    // unchanged (direct → RTT → peerId).
+    const capped = typeof c.cellDensity === 'number' && Number.isFinite(c.cellDensity)
+      && Number.isFinite(cellSoftCap) && cellSoftCap > 0 && c.cellDensity >= cellSoftCap;
+    if (!best) { best = next; bestCapped = capped; continue; }
+    if (capped !== bestCapped) { if (!capped) { best = next; bestCapped = false; } continue; }
     if (next.direct !== best.direct) { if (next.direct) best = next; continue; }
     if (next.rttMs < best.rttMs) { best = next; continue; }
     if (next.rttMs === best.rttMs && next.peerId < best.peerId) best = next;
@@ -297,8 +315,13 @@ export function spawnNearClosestPeer(opts: {
   minPeerDistance?: number;
   radii?: readonly number[];
   steps?: number;
+  /** feat/s2-spatial-sharding anti-dogpile cap (default
+   *  SPAWN_CELL_SOFT_CAP=30). Candidates carrying `cellDensity`
+   *  at/over the cap lose to any uncapped anchor; all-capped falls
+   *  back to pure RTT order. */
+  cellSoftCap?: number;
 }): SpawnNearResult {
-  const anchor = pickSpawnAnchor(opts.candidates ?? [], opts.selfPeerId ?? null);
+  const anchor = pickSpawnAnchor(opts.candidates ?? [], opts.selfPeerId ?? null, opts.cellSoftCap ?? SPAWN_CELL_SOFT_CAP);
   const fallbackTo = (a: SpawnAnchor | null): SpawnNearResult => ({
     x: DEFAULT_SPAWN.x,
     z: DEFAULT_SPAWN.z,

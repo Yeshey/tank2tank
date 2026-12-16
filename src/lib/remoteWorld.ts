@@ -35,6 +35,16 @@ export const REMOTE_TIMEOUT_MS = 20000; // BUG-QA-963-2 (QA @9638425 cross-host)
  *  but stopped publishing state (BUG-QA-19-2). Total worst-case
  *  silence before prune for a connected ghost = TIMEOUT + GRACE. */
 export const REMOTE_CONNECTED_GRACE_MS = 60000;
+/** feat/s2-spatial-sharding: distance-based prune radius. A remote tank
+ *  whose newest pose is farther than this from the local tank is out of
+ *  the 3×3 neighbourhood — prune it immediately instead of waiting for
+ *  REMOTE_TIMEOUT_MS ghosts. 288 u = the full 3×3 span of 96 u shards
+ *  (centre shard ±1): anyone inside our subscription neighbourhood is
+ *  at most ~288 u away corner-to-corner; beyond that we will never
+ *  receive their state again until they re-enter, at which point their
+ *  next state re-creates the roster entry. Only applied when the
+ *  caller passes a local position (spatial mode); undefined = off. */
+export const REMOTE_DISTANCE_PRUNE_U = 288;
 /** Prune verdict for ONE roster entry. `prune` keeps its public shape
  *  (removed ids) and ALSO records the newest verdict here so QA /
  *  diagnostics can read WHY (timeout vs deferred-connected vs
@@ -115,12 +125,30 @@ export class RemoteWorld {
    *  defers a silent-but-connected peer for up to
    *  `REMOTE_CONNECTED_GRACE_MS` past the timeout (BUG-QA-19-2).
    *  Returns removed ids. */
-  prune(timeoutMs = REMOTE_TIMEOUT_MS, connectedPeerIds?: ReadonlySet<string> | readonly string[]): string[] {
+  prune(timeoutMs = REMOTE_TIMEOUT_MS, connectedPeerIds?: ReadonlySet<string> | readonly string[], localPos?: { x: number; z: number } | null): string[] {
     const now = this.now();
     const gone: string[] = [];
     const connected = connectedPeerIds ? new Set([...connectedPeerIds].map((id) => canonicalPeerId(id))) : null;
     const decisions: PruneDecision[] = [];
     for (const [id, t] of this.tanks) {
+      // feat/s2-spatial-sharding: out-of-neighbourhood distance prune.
+      // Judged on the NEWEST snapshot pose (not the interpolated sample,
+      // which can lag/overshoot); only when the caller is in spatial
+      // mode (localPos passed). A peer re-entering range re-creates its
+      // roster entry on its next state — no correctness loss.
+      if (localPos && Number.isFinite(localPos.x) && Number.isFinite(localPos.z)) {
+        const latest = t.buffer.latest;
+        if (latest && Number.isFinite(latest.x) && Number.isFinite(latest.z)) {
+          const dx = latest.x - localPos.x;
+          const dz = latest.z - localPos.z;
+          if (dx * dx + dz * dz > REMOTE_DISTANCE_PRUNE_U * REMOTE_DISTANCE_PRUNE_U) {
+            this.tanks.delete(id);
+            gone.push(id);
+            decisions.push({ peerId: id, removed: true, reason: 'timeout', silentMs: now - t.lastSeenMs });
+            continue;
+          }
+        }
+      }
       const silentMs = now - t.lastSeenMs;
       const isConnected = connected?.has(id) ?? false;
       if (silentMs > timeoutMs) {

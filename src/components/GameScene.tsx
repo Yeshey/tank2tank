@@ -346,12 +346,23 @@ export function GameScene({ playerName }: GameSceneProps) {
   // advances it when NetStatus is silent). sceneReady flips true in
   // the Canvas onCreated below. ?holdJoin=1 (E2E) pins the gate at
   // the topic stage regardless of NetStatus.
+  // Sandbox-exit grace (UX STEER 2026-12-16): stamp the first render
+  // that sees other players; joinStageFor holds entry for
+  // JOIN_PEER_GRACE_MS after this stamp (never on direct WebRTC),
+  // then the existing 4Hz join clock releases the gate. Solo joins
+  // never stamp (0 players) and enter immediately at topic-ready.
+  const playersFirstSeenAtRef = useRef<number | null>(null);
+  if ((netStatus.playerPeers ?? 0) > 0 && playersFirstSeenAtRef.current === null) {
+    playersFirstSeenAtRef.current = nowMs();
+  }
   const joinGate = joinStageFor({
     elapsedMs: nowMs() - joinStartedAtRef.current,
     totalMs: JOIN_DEADLINE_MS,
     status: netStatus,
     sceneReady: sceneReadyRef.current,
     offlineChosen,
+    nowMs: nowMs(),
+    playersFirstSeenAtMs: playersFirstSeenAtRef.current,
   });
   const effectiveGate = holdJoin && !offlineChosen && netStatus.state !== 'error'
     ? { ...joinGate, stage: 'topic' as const, stageIndex: 3, unlocked: false }
@@ -366,6 +377,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   const sandboxActive = joinHold;
   const playOffline = useCallback(() => setOfflineChosen(true), []);
   const retryJoin = useCallback(() => {
+    playersFirstSeenAtRef.current = null;
     setOfflineChosen(false);
     spawnNearPlacedRef.current = false;
     spawnNearInFlightRef.current = false;

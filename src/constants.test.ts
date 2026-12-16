@@ -284,7 +284,8 @@ import {
   cooldownLeftAt, cooldownNextWakeMs, reloadFraction, COOLDOWN_UI_STEP_MS,
   FIRE_COOLDOWN,
   joinStageFor, joinDiagnostics, shortPeerId, shouldRefreshJoinDiagnostics,
-  JOIN_DEADLINE_MS, JOIN_DIAGNOSTICS_REFRESH_MS, JOIN_STAGE_ORDER,
+  JOIN_DEADLINE_MS, JOIN_DIAGNOSTICS_REFRESH_MS, JOIN_STAGE_ORDER, JOIN_PEER_GRACE_MS,
+  p2pHudLabel, p2pHudState,
   sandboxWalls, sandboxCrackLevel, sandboxGunDamage, sandboxWallHitsToBreak,
   sandboxDamageWall, sandboxBuyUpgrade, SANDBOX_PEN_HALF, SANDBOX_WALL_HP,
   SANDBOX_TARGETS, SANDBOX_POINTS_PER_TARGET_KILL, sandboxTargetInPen,
@@ -1656,11 +1657,100 @@ describe('touch HUD pill truncation (QA @82d815a P3: name + P2P pills clipped mi
     expect(hud).toContain('title={playerName}');
     expect(hud).toContain("(!touchLayout || css.landscape)");
     // P2P: touch short state words + compact count, full wording in pill title; desktop branches untouched
-    expect(hud).toContain("touchLayout ? 'ONLINE' : 'P2P ONLINE'");
-    expect(hud).toContain("touchLayout ? 'RELAY ONLY' : 'P2P RELAY ONLY'");
+    // UX STEER 2026-12-16: wording now comes from the pure p2pHudLabel
+    // helper (solo/relayed/direct states); touch short forms still work.
+    expect(hud).toContain('p2pHudLabel(netStatus, touchLayout)');
+    expect(hud).not.toContain('RELAY ONLY');
     expect(hud).toContain('data-testid="p2p-count"');
     expect(hud).toContain("title={`${netStatus.playerPeers} player");
     expect(hud).not.toContain("{touchLayout ? '' : ` · ${netStatus.relayPeers}");
+  });
+});
+
+describe('p2pHudLabel/p2pHudState (UX STEER 2026-12-16: honest solo/relayed/direct pill)', () => {
+  const ud = undefined;
+  it('online + 0 players reads solo (Connected waiting), never RELAY ONLY', () => {
+    for (const input of [
+      { state: 'online', playerPeers: 0, transports: ['wss'] },
+      { state: 'online', playerPeers: ud, transports: ['circuit-relay'] },
+      { state: 'online', playerPeers: -2, transports: [] },
+      { state: 'online', playerPeers: NaN },
+    ] as const) {
+      expect(p2pHudState(input)).toBe('solo');
+      expect(p2pHudLabel(input)).toBe('Connected (waiting for players)');
+      expect(p2pHudLabel(input, true)).toBe('SOLO');
+    }
+  });
+  it('>=1 player without direct WebRTC reads relayed (incl. webrtc-direct to Kubo)', () => {
+    for (const input of [
+      { state: 'online', playerPeers: 1, transports: ['circuit-relay', 'wss'] },
+      { state: 'online', playerPeers: 2, transports: ['webrtc-direct'] },
+      { state: 'online', playerPeers: 1, transports: ['webrtc-direct', 'webtransport'] },
+      { state: 'online', playerPeers: 1, joinDiag: { directWebrtcPeers: 0 } },
+      { state: 'online', playerPeers: 1, connEvidence: [{ directWebrtc: false }] },
+    ] as const) {
+      expect(p2pHudState(input)).toBe('relayed');
+      expect(p2pHudLabel(input)).toBe('P2P (relayed)');
+      expect(p2pHudLabel(input, true)).toBe('P2P RELAYED');
+    }
+  });
+  it('>=1 direct WebRTC (any honest signal) reads direct', () => {
+    for (const input of [
+      { state: 'online', playerPeers: 1, transports: ['webrtc'] },
+      { state: 'online', playerPeers: 1, transports: ['circuit-relay', 'webrtc'] },
+      { state: 'online', playerPeers: 1, joinDiag: { directWebrtcPeers: 1 } },
+      { state: 'online', playerPeers: 1, directWebrtcPeers: 2 },
+      { state: 'online', playerPeers: 1, connEvidence: [{ directWebrtc: true }] },
+      { state: 'online', playerPeers: 1.9, joinDiag: { directWebrtcPeers: 1 } },
+    ] as const) {
+      expect(p2pHudState(input)).toBe('direct');
+      expect(p2pHudLabel(input)).toBe('P2P (direct)');
+      expect(p2pHudLabel(input, true)).toBe('P2P DIRECT');
+    }
+  });
+  it('non-online states keep their labels; garbage never reads direct/solo', () => {
+    expect(p2pHudLabel({ state: 'error', playerPeers: 3, transports: ['webrtc'] })).toBe('P2P ERROR');
+    expect(p2pHudLabel({ state: 'offline' })).toBe('P2P OFFLINE');
+    expect(p2pHudLabel({ state: 'connecting', playerPeers: 1 })).toBe('P2P CONNECTING…');
+    expect(p2pHudLabel(null)).toBe('P2P CONNECTING…');
+    expect(p2pHudLabel(undefined, true)).toBe('CONNECTING…');
+    expect(p2pHudLabel({ state: 'error' }, true)).toBe('ERROR');
+    expect(p2pHudLabel({ state: 'offline' }, true)).toBe('OFFLINE');
+    expect(p2pHudState({ state: 'online', playerPeers: 1, transports: ['WebRTC'] })).toBe('relayed'); // exact label only
+  });
+});
+
+describe('joinStageFor sandbox-exit grace (UX STEER 2026-12-16: bounded 3s, never on direct WebRTC)', () => {
+  const withPlayers = { peerId: 'x', relayPeers: 1, playerPeers: 1, topicPeers: 2, transports: ['circuit-relay'] };
+  const soloTopic = { peerId: 'x', relayPeers: 1, playerPeers: 0, topicPeers: 3, transports: ['wss'] };
+  it('grace constant is inside the mandated 2-4s bound', () => {
+    expect(JOIN_PEER_GRACE_MS).toBeGreaterThanOrEqual(2_000);
+    expect(JOIN_PEER_GRACE_MS).toBeLessThanOrEqual(4_000);
+  });
+  it('players hold in topic until grace elapses, then ready (relayed-only still enters)', () => {
+    const at = (nowMs: number) => joinStageFor({ elapsedMs: 1000, sceneReady: true, status: withPlayers, nowMs, playersFirstSeenAtMs: 10_000 });
+    expect(at(10_000)).toMatchObject({ stage: 'topic', unlocked: false });
+    expect(at(10_000 + JOIN_PEER_GRACE_MS - 1)).toMatchObject({ stage: 'topic', unlocked: false });
+    expect(at(10_000 + JOIN_PEER_GRACE_MS)).toMatchObject({ stage: 'ready', unlocked: true });
+    expect(at(10_000 + 60_000)).toMatchObject({ stage: 'ready', unlocked: true });
+  });
+  it('direct WebRTC neither gates nor shortens the grace (and absence never blocks)', () => {
+    const direct = { ...withPlayers, transports: ['webrtc'], directWebrtcPeers: 1 };
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: direct, nowMs: 10_001, playersFirstSeenAtMs: 10_000 })).toMatchObject({ stage: 'topic', unlocked: false });
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: withPlayers, nowMs: 10_000 + JOIN_PEER_GRACE_MS + 1, playersFirstSeenAtMs: 10_000 })).toMatchObject({ stage: 'ready', unlocked: true });
+  });
+  it('solo/topic-only entry is immediate; unstamped callers fail open (no soft-lock)', () => {
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: soloTopic, nowMs: 10_001, playersFirstSeenAtMs: 10_000 })).toMatchObject({ stage: 'ready', unlocked: true });
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: withPlayers })).toMatchObject({ stage: 'ready', unlocked: true });
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: withPlayers, nowMs: NaN, playersFirstSeenAtMs: 10_000 })).toMatchObject({ stage: 'ready', unlocked: true });
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: withPlayers, nowMs: 10_001, playersFirstSeenAtMs: null })).toMatchObject({ stage: 'ready', unlocked: true });
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: withPlayers, nowMs: 10_001, playersFirstSeenAtMs: Infinity })).toMatchObject({ stage: 'ready', unlocked: true });
+  });
+  it('GameScene stamps first-seen and clears it on retry (source guard)', () => {
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('playersFirstSeenAtRef');
+    expect(gs).toContain('playersFirstSeenAtMs: playersFirstSeenAtRef.current');
+    expect(gs).toContain('playersFirstSeenAtRef.current = null');
   });
 });
 
@@ -4355,6 +4445,22 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(text).toContain('hop yes');
     expect(text).toContain('gateway 6 (1.2 KB)');
     expect(text).toContain('bitswap 4 (848 B)');
+    // QA BUG-QA178-1: display lines are label-stable across the
+    // flat->rich switch — the flat labels (`Peer `, `Topic players`,
+    // `Blocks fetched`) must still appear once the rich snapshot has
+    // landed (raw Lane-0 lines stay in joinDiagLines untouched).
+    const display = d.lines.join('\n');
+    expect(display).toContain('Peer 12D3KooW…6789');
+    expect(display).toContain('Topic players 2 (topic peers 3)');
+    expect(display).toContain('Blocks fetched 10 (2.0 KB)');
+    expect(display, 'raw rich node line must not leak into display lines').not.toContain('node 12D3KooW');
+    expect(d.joinDiagLines?.join('\n')).toContain('node 12D3KooW…6789');
+    // flat and rich readings of the SAME status agree on the labels:
+    const flat = joinDiagnostics({ peerId: rich.peerId });
+    for (const label of ['Peer ', 'Topic players', 'Blocks fetched']) {
+      expect(flat.lines.join(' ')).toContain(label);
+      expect(display).toContain(label);
+    }
     // malformed snapshots fail closed to the flat fallback lines
     for (const bad of [{ bootstraps: 'nope' }, { bootstraps: [] }, null, undefined, 42]) {
       const f = joinDiagnostics({ peerId: 'x', joinDiag: bad as never });

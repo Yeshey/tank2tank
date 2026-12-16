@@ -127,9 +127,10 @@ TCP 80/443 open. Nothing listens on 80/443 today, so no collision.
 ```bash
 journalctl -u tank2tank-relay -f      # look for RELAY_ADDR lines
 ```
-or non-interactively after start:
+or non-interactively after start (`-o cat` is required so journalctl
+omits the timestamp prefix and `grep '^RELAY_ADDR '` matches):
 ```bash
-journalctl -u tank2tank-relay --no-pager -n 50 | grep RELAY_ADDR
+journalctl -u tank2tank-relay -b --no-pager -o cat | grep '^RELAY_ADDR '
 ```
 Copy the four forms for the PUBLIC IPs (ignore `127.0.0.1`, `10.*`,
 `100.*` Tailscale, docker `172.*`):

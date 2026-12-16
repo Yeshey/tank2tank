@@ -662,6 +662,15 @@ export const DEFAULT_BOOTSTRAP: string[] = [
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  // Dedicated go-libp2p relay on skyloft (live 2026-12-16, DEPLOY_TONIGHT
+  // Step 2): WSS via Caddy tls/ws + WebTransport/WebRTC-Direct on udp/4101,
+  // both families. Permanent relay PeerID; certhashes rotate on restart.
+  '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
+  '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiARH2Y49XQDfwfN1G8wibBK91vph1zN-ZPTq5WLOX9b0w/certhash/uEiCDsxzK4Bs8qyh3rzC-UZBIs97NqWUYx6wGQcxC4LfL2A/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
+  '/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiBb0gvQP7iFmwzIuaz3XmdxCbgI1oBBW8hnhR8-c0FxaQ/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiARH2Y49XQDfwfN1G8wibBK91vph1zN-ZPTq5WLOX9b0w/certhash/uEiCDsxzK4Bs8qyh3rzC-UZBIs97NqWUYx6wGQcxC4LfL2A/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/webrtc-direct/certhash/uEiBb0gvQP7iFmwzIuaz3XmdxCbgI1oBBW8hnhR8-c0FxaQ/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
   // HUMAN DIRECTIVE 2026-12-15 ~14:25 CET (tap the public fleet,
   // skyloft-first): Amino bootstrappers AFTER skyloft as discovery
   // fallbacks — re-resolved live 2026-12-15 from `_dnsaddr.bootstrap.
@@ -689,7 +698,7 @@ export const DEFAULT_BOOTSTRAP: string[] = [
   '/dnsaddr/ny5.bootstrap.libp2p.io/p2p/QmQCU2EcMqAqQPR2i9bChDtGNJchTbq5TbXJJ16u19uLTa',
 ];
 
-/** Public Amino bootstrappers (entries 4-7 of DEFAULT_BOOTSTRAP) —
+/** Public Amino bootstrappers (entries 10-13 of DEFAULT_BOOTSTRAP) —
  *  the `/dnsaddr/<host>/p2p/<id>` fleet forms. Pure predicate (`/dnsaddr/`
  *  anywhere in the addr) shared by the relay-reservation gates:
  *  publics are discovery fallbacks ONLY (directive 2026-12-15 ~14:25
@@ -704,6 +713,11 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
+
+/** Kubo peer id — connections to it are 'relay', everyone else is a player.
+ *  Declared HERE (above the BUG-23 predicates that consume it,
+ *  #29956397) — was mid-file beside `samePeer`, which reads it the same. */
+const KUBO_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
 
 /** BUG-23 dead leg (live-probed #29953650 + QUICK CHECKS 2026-12-15
  *  ~23:45 CET): Kubo's IPv4 WebTransport addr on skyloft
@@ -722,8 +736,40 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
  *  Exported for tests. */
 export function isKuboDeadIp4WebTransportAddr(v: unknown): boolean {
   return typeof v === 'string'
-    && /^\/ip4\/143\.47\.53\.175\/udp\/4001\//.test(v)
+    && /^\/ip4\/143\.47\.53\.175(?:\/ipcidr\/[^/]+)?\/udp\/4001\//.test(v)
     && /\/webtransport(\/|$)/.test(v);
+}
+
+/** Lane 0 #29956397 (QUICK CHECK #1 downstream audit #8): the Kubo
+ *  dead-WT drop, transport-shape complete. The ip4 predicate above
+ *  fires only at the addr PREFIX (`^/ip4/<host>/udp/4001/…`) — but a
+ *  peerstore/identify-resolved RELAYED form (`<Kubo ip4-WT>/p2p/
+ *  <Kubo>/p2p-circuit/webrtc/p2p/<player>`, the node-leg/joinDiag
+ *  `classifyBootstrapAddr` shape for a relayed Kubo conn) buries the
+ *  dead underlay mid-string, so neither gate dropped it and every
+ *  DCUtR redial burned a round on a leg OCI never answers (the
+ *  #29956393 class, one prefix over — its RELAYED positive control
+ *  used the LIVE relay@4101 underlay, leaving the Kubo-relayed twin
+ *  unpinned). Scoping stays tight, NOT a blanket substring:
+ *  `isKuboDeadIp4WebTransportAddr` anywhere in the addr AND the
+ *  `/p2p/<id>` immediately following the `/webtransport/` segment
+ *  run must be KUBO's own peer id. The prefix form is already
+ *  covered by clause 1 (peer-id independent, #29956393); clause 2
+ *  adds the non-prefix shapes a peerstore/identify payload can
+ *  carry (encapsulated/relayed forms whose dead underlay is not at
+ *  string start — publisher-controlled strings). A non-prefix
+ *  lookalike whose following id is a PLAYER stays admitted (only
+ *  the real Kubo relay form is network-dead). The lazy match stops
+ *  at the FIRST `/p2p/` after `/webtransport/` (Kubo emits exactly
+ *  2 certhash segments there). Single predicate shared by admission
+ *  + gater like `isKuboDeadIp4WebTransportAddr`. Relay @4101 (plain
+ *  + relayed), dns-host WT, ip4 webrtc-direct, ip6 WT, /tls/ws
+ *  untouched. Pure. Exported. */
+export function isKuboDeadWebTransportAddr(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  if (isKuboDeadIp4WebTransportAddr(v)) return true;
+  const m = /\/ip4\/143\.47\.53\.175(?:\/ipcidr\/[^/]+)?\/udp\/4001\/.*?\/webtransport\/.*?\/p2p\/([^/]+)/.exec(v);
+  return !!m && canonicalPeerId(m[1]) === KUBO_PEER_ID;
 }
 
 /** Lane 0 #29956394 (QUICK CHECK #1 downstream audit #5): is this a
@@ -737,16 +783,305 @@ export function isKuboDeadIp4WebTransportAddr(v: unknown): boolean {
  *  quic-v0 not wired either). The certhash leg alone (#29956391/92)
  *  therefore admitted `/udp/4101/webtransport/certhash/…` + quic-v0
  *  forms — stillborn at every dial path, the BUG-23 class one segment
- *  over. Single predicate shared by admission
+ *  over. #29956396 (audit #7): >2 certhash segments also fail
+ *  `exactMatch` (the matcher allows at most 2 `optional(certhash)` —
+ *  live-probed: 1-hash true, 2-hash true, 3-hash false) while this
+ *  predicate admitted them; audit #6 left the WT twin as the known
+ *  residual — mirror the #29956395 WRD ≤2 rule here (Kubo emits
+ *  exactly 2, go relay emits ≤2; do not regress the Kubo ip4-WT
+ *  scope: Kubo dead host+4001 still drops FIRST via
+ *  `isKuboDeadIp4WebTransportAddr`).
+ *  Single predicate shared by admission
  *  (`isBrowserDialableBootstrapAddr`) and the gater (`shouldDenyDial`)
  *  like `isKuboDeadIp4WebTransportAddr`. Relay ip4/ip6 WT@4101 WITH
  *  quic-v1 + pin, Kubo ip6 WT@4001, /tls/ws legs untouched. Pure.
- *  Exported for tests. */
+ *  Exported for tests.
+ *  #29956398 (audit #9): the matcher rides `_QUIC_V1` = `_UDP` +
+ *  quic-v1, so the run must be contiguous
+ *  `/udp/<port>/quic-v1/webtransport/` — a port-less quic-v1 WT
+ *  (or a tcp-underlay WT with the port elsewhere) exact-matches no
+ *  transport (live-probed installed matcher) while the old tail-only
+ *  check admitted it. All live forms carry the udp port. */
+/** Segments strictly after the first `/seq/` value run start in
+ *  `addr` (the addr split on `/`). Audit-#13 helper (#29956402 —
+ *  segment-exact, no regex drift across the predicates below). */
+function segsAfter(addr: string, seq: string): string[] {
+  const segs = addr.split('/');
+  const i = segs.indexOf(seq);
+  return i >= 0 ? segs.slice(i + 1) : [];
+}
+
+/** Exact count of segment `seq` in `addr`. Audit-#13 helper. */
+function countSeg(addr: string, seq: string): number {
+  return addr.split('/').filter((s) => s === seq).length;
+}
+
+/** Longest `/certhash/<v>` run in `after` (segments after the
+ *  transport segment, values are the non-empty slot following each
+ *  `certhash`). The upstream matcher admits certhashes ONLY as the
+ *  ≤2-slot run directly after the transport segment — a hash after
+ *  `/p2p/<id>` (or after a second transport segment) exact-matches
+ *  nothing. Audit-#13 helper. */
+function certhashRunAfter(after: readonly string[]): number {
+  let n = 0;
+  for (let i = 0; i + 1 < after.length && after[i] === 'certhash' && after[i + 1] !== ''; i += 2) n++;
+  return n;
+}
+
+/** `/p2p/<v>` tails in `after` (segments after the transport run):
+ *  a bare bootstrap addr carries at most ONE (the destination peer).
+ *  A second bare `/p2p/` exact-matches no matcher. Circuit-relayed
+ *  forms are resolved by the `/p2p-circuit` boundary (callers pass
+ *  only the pre-circuit part). Audit-#13 helper. */
+function p2pCountAfter(after: readonly string[]): number {
+  let n = 0;
+  for (let i = 0; i + 1 < after.length; i++) if (after[i] === 'p2p' && after[i + 1] !== '') n++;
+  return n;
+}
+
+/** Lane 0 #29956404 (QUICK CHECK #1 downstream audit #15): the strict
+ *  tail-shape leg for the three unclaimable predicates. The upstream
+ *  matchers are FULL-SEQUENCE token lists — after the transport
+ *  segment (+ its ≤2 `/certhash/<v>` run for WT/WRD) only an optional
+ *  single `/p2p/<id>` may follow, then END. Live-probed installed
+ *  matcher 3.0.2: a valid-but-misplaced segment interposed in that
+ *  tail (`/certhash/A/sni/<v>/p2p/<id>`, `/certhash/A/ws/p2p/<id>`,
+ *  `/ws/certhash/A/p2p/<id>`, `/ws/sni/<v>/p2p/<id>`, a doubled
+ *  `/udp/` after the hash) exact-matches NOTHING on every transport
+ *  twin (WT/WRD/WebSockets/WebSocketsSecure), yet the count/run legs
+ *  of audits #13/#14 admitted them (stillborn dials, the audit-#13
+ *  class one position over). Unknown-protocol garbage never reaches
+ *  the string gates (`multiaddr()` throws at parse — probed), so the
+ *  residual class is exactly these valid-segment interposes + any
+ *  segment trailing the destination `/p2p/<id>`. Rule: `after` must
+ *  be exactly `[certhash-run pairs] [/p2p/<v>]` and nothing else
+ *  (`p2p` absent = destination-less, owned by other legs). Scoped
+ *  to the pre-`/p2p-circuit` head by callers, so a relayed form's
+ *  single underlay tail passes. `allowCerthashRun` is transport-
+ *  exact: WT/WRD matchers carry the optional certhash slots, the
+ *  WS/WSS matchers carry NONE — `/certhash/<v>` after a ws tail is
+ *  itself an interpose (live-probed NONE). Pure. */
+function transportTailUnclaimable(after: readonly string[], allowCerthashRun: boolean): boolean {
+  let i = 0;
+  if (allowCerthashRun) {
+    while (i + 1 < after.length && after[i] === 'certhash' && after[i + 1] !== '') i += 2;
+  }
+  if (after[i] === 'p2p' && after[i + 1] !== '' && after[i + 1] !== undefined) i += 2;
+  return i !== after.length;
+}
+
+/** Lane 0 #29956403 (QUICK CHECK #1 downstream audit #14): does the
+ *  pre-circuit `head` carry a `/p2p/<v>` segment BEFORE the transport
+ *  run (the segment at `transportIdx`)? The upstream matchers are
+ *  anchored at the addr START (`_WebTransport = and(_QUIC_V1,
+ *  webtransport, …)` rides `_IP_OR_DOMAIN` = host-first —
+ *  live-probed installed matcher 3.0.2: the plain relay form
+ *  exact-matches TRUE, the same form encapsulated behind
+ *  `/webrtc/p2p/<player>/…` exact-matches FALSE, while our
+ *  segment-search host-run leg admitted it — a peerstore/identify
+ *  encap form (the #29956397 shape) burned a stillborn dial round
+ *  at admission + gater, the audit-#8/#13 class one prefix over,
+ *  on EVERY transport twin: an encap relayed form
+ *  (`<encap>/ip4/…/udp/4101/…/webtransport/…/p2p/<relay>/p2p-circuit/
+ *  webrtc/p2p/<player>`) is claimed by NO direct transport (the
+ *  circuit-relay transport claims only the `/p2p-circuit` split,
+ *  whose underlay here is the encap prefix no transport dials).
+ *  A RELAYED form whose head STARTS with the host run
+ *  (`/ip4/…/webtransport/…/p2p/<relay>/p2p-circuit/…`) is untouched
+ *  — no `/p2p/` precedes the transport there. `head` is the
+ *  pre-`/p2p-circuit` part the callers already scope to. Pure. */
+function hasP2pBeforeTransport(head: string, transportSeg: string): boolean {
+  const segs = head.split('/');
+  const t = segs.indexOf(transportSeg);
+  if (t < 0) return false;
+  for (let i = 0; i + 1 < t; i++) if (segs[i] === 'p2p' && segs[i + 1] !== '') return true;
+  return false;
+}
+
 export function isUnclaimableWebTransportAddr(v: unknown): boolean {
   if (typeof v !== 'string') return false;
   if (!/\/webtransport(\/|$)/.test(v)) return false;
   if (!/\/certhash\/[^/]+/.test(v)) return true;
-  return !/\/quic-v1\/webtransport(\/|$)/.test(v);
+  if ((v.match(/\/certhash\/[^/]+/g) ?? []).length > 2) return true;
+  // #29956402 (audit #13): multiplicity + certhash/p2p POSITION.
+  // Live-probed installed matcher 3.0.2: doubled `/webtransport/`
+  // or `/quic-v1/`, doubled `/udp/`, a `/certhash/` AFTER the
+  // `/p2p/<id>` tail (`/webtransport/certhash/A/p2p/<id>/certhash/B`
+  // or pin-before-p2p), and a second bare `/p2p/<id>` tail all
+  // exact-match NOTHING — yet the count/host-run legs admitted them
+  // (stillborn dials, the audit-#5/#6 class one repeat over).
+  // Scoped to the pre-`/p2p-circuit` part so a legitimately relayed
+  // form (`…/webtransport/certhash/…/p2p/<relay>/p2p-circuit/webrtc/
+  // p2p/<player>`) keeps its inner-relay p2p as the single tail.
+  const head = v.split('/p2p-circuit')[0];
+  if (countSeg(head, 'webtransport') !== 1 || countSeg(head, 'quic-v1') !== 1 || countSeg(head, 'udp') !== 1) return true;
+  // #29956403 (audit #14): a `/p2p/<v>` BEFORE the transport run
+  // (`/webrtc/p2p/<peer>/ip4/…/webtransport/…`) exact-matches NOTHING
+  // upstream (matchers anchor host-first) — live-probed false on the
+  // encap relay form while the segment-search legs below admitted it.
+  if (hasP2pBeforeTransport(head, 'webtransport')) return true;
+  const afterWt = segsAfter(head, 'webtransport');
+  // EVERY valued certhash in the head must sit inside the ≤2-slot
+  // run directly after `/webtransport/` (run === total): a hash
+  // after the `/p2p/<id>` tail, or before the transport segment,
+  // exact-matches nothing (live-probed, audit #13).
+  const headHashes = (head.match(/\/certhash\/[^/]+/g) ?? []).length;
+  const wtRun = certhashRunAfter(afterWt);
+  if (wtRun === 0 || wtRun !== headHashes) return true;
+  if (p2pCountAfter(afterWt) > 1) return true;
+  // #29956404 (audit #15): strict tail shape — only the certhash run
+  // + one optional `/p2p/<id>` may follow `/webtransport/`.
+  if (transportTailUnclaimable(afterWt, true)) return true;
+  // #29956398 (audit #9): `_QUIC_V1` rides `_UDP` (host + udp/port) —
+  // the matcher needs the contiguous
+  // host + `/udp/<port>/quic-v1/webtransport/` run (live-probed
+  // installed matcher: port-less `/quic-v1/webtransport/`, host-less
+  // `/udp/…`, and tcp-underlay forms exact-match false; every live
+  // WT addr — Kubo ip6@4001, relay@4101 ip4/ip6/dns — carries
+  // host+udp+port).
+  // #29956399 (audit #10): the upstream `_IP4`/`_IP6` matchers allow an
+  // OPTIONAL `/ipcidr/<v>` directly after the IP host (`_IP4 =
+  // and(ip4, optional(ipcidr))`, `_IP6 = and(optional(ip6zone), ip6,
+  // optional(ipcidr))` in installed @multiformats/multiaddr-matcher
+  // 3.0.2) — live-probed: ip4+ipcidr, ip6+ipcidr and ip6zone WT/WRD
+  // forms all exact-match TRUE, while dns+ipcidr exact-matches FALSE
+  // (the `_IP_OR_DOMAIN` dns legs carry no ipcidr). The #29956398
+  // host-run regex required `/udp/` IMMEDIATELY after the host value,
+  // so an ipcidr-annotated ip4/ip6 WT addr (peerstore/identify form:
+  // `/ip4/<h>/ipcidr/32/udp/4101/quic-v1/webtransport/certhash/…`)
+  // was dropped as unclaimable though upstream claims it — the
+  // QUICK CHECK #1 mirror-image (a claimable relay form drowned by
+  // an over-tight gate). Allow the optional ipcidr ONLY in the
+  // ip4/ip6 branch (segment-search already covers a leading
+  // `/ip6zone/<z>/` prefix); dns+ipcidr stays unclaimable.
+  return !/\/(?:(?:ip4|ip6)\/[^/]+(?:\/ipcidr\/[^/]+)?|(?:dns4|dns6|dns|dnsaddr)\/[^/]+)\/udp\/[^/]+\/quic-v1\/webtransport(\/|$)/.test(v);
+}
+
+/** Lane 0 #29956395 (QUICK CHECK #1 downstream audit #6): is this a
+ *  webrtc-direct addr NO upstream transport can claim? The pinned
+ *  `@libp2p/webrtc@8.0.2` browser `dialFilter` (transport.browser.js:116-118)
+ *  = `multiaddrs.filter(WebRTCDirect.exactMatch)`, and the matcher
+ *  `_WebRTCDirect = and(_UDP, code(CODE_WEBRTC_DIRECT), optional(certhash),
+ *  optional(certhash), optional(p2p))` has NO quic segment (live-probed
+ *  installed matcher: Kubo's live `/udp/4001/webrtc-direct/certhash/…`
+ *  exact-matches true; the `/udp/4001/quic-v1/webrtc-direct/certhash/…`
+ *  form false — the #29956394 WT rule mirrored onto the wrong transport
+ *  in two of our own test fixtures, which admission/gater nonetheless
+ *  admitted: stillborn dials). The mirror-image over-drop is also
+ *  real: >2 `/certhash/` segments fail upstream `exactMatch` (each
+ *  matcher allows at most 2) while our `[^/]+` pin scan admitted them.
+ *  Rule: WRD dies iff it carries `/quic-v1/` or `/quic-v0/` immediately
+ *  before `/webrtc-direct/` (the unclaimable-segment twin) OR more
+ *  than two `/certhash/<v>/` segments. The plain pinned forms — Kubo
+ *  WRD@4001, relay WRD@4101 ip4+ip6 (DEPLOY_TONIGHT Step 2), 1–2
+ *  certhashes — stay admitted; the no-pin drop stays in
+ *  `isBrowserDialableBootstrapAddr`/`shouldDenyDial` (upstream claims
+ *  unpinned WRD then `sdp.certhash` throws, #29956392). Single
+ *  predicate shared by admission + gater like the WT/Kubo predicates.
+ *  Pure. Exported for tests.
+ *  #29956398 (audit #9): `_WebRTCDirect` also starts with `_UDP` —
+ *  require the contiguous `/udp/<port>/webrtc-direct/` run (a
+ *  tcp-underlay or port-less WRD exact-matches no transport
+ *  upstream, live-probed, yet passed the quic/hash legs here). */
+export function isUnclaimableWebRtcDirectAddr(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  if (!/\/webrtc-direct(\/|$)/.test(v)) return false;
+  if (/\/quic-v[01]\/webrtc-direct(\/|$)/.test(v)) return true;
+  // #29956398 (audit #9): `_WebRTCDirect` starts with `_UDP`
+  // (host + udp/port) — a tcp-underlay, port-less, or host-less WRD
+  // addr exact-matches NO transport upstream (live-probed installed
+  // matcher) yet passed the quic + certhash-count legs here. Require
+  // the contiguous host + `/udp/<port>/webrtc-direct/` run.
+  // #29956399 (audit #10): same optional-ipcidr head as the WT twin
+  // above (upstream `_IP4`/`_IP6` carry `optional(ipcidr)`, dns legs
+  // do not — live-probed exactMatch true for ip4/ip6+ipcidr WRD,
+  // false for dns+ipcidr; ip6zone prefix already segment-matches).
+  if (!/\/(?:(?:ip4|ip6)\/[^/]+(?:\/ipcidr\/[^/]+)?|(?:dns4|dns6|dns|dnsaddr)\/[^/]+)\/udp\/[^/]+\/webrtc-direct(\/|$)/.test(v)) return true;
+  if ((v.match(/\/certhash\/[^/]+/g) ?? []).length > 2) return true;
+  // #29956402 (audit #13): WRD mirror of the WT multiplicity +
+  // certhash/p2p-position legs above (live-probed matcher 3.0.2:
+  // doubled `/webrtc-direct/` or `/udp/`, a `/certhash/` after the
+  // `/p2p/<id>` tail, and a second bare `/p2p/<id>` tail all
+  // exact-match NOTHING). Pre-`/p2p-circuit` scoping as above.
+  const head = v.split('/p2p-circuit')[0];
+  if (countSeg(head, 'webrtc-direct') !== 1 || countSeg(head, 'udp') !== 1) return true;
+  // #29956403 (audit #14): WRD twin of the WT encap leg above.
+  if (hasP2pBeforeTransport(head, 'webrtc-direct')) return true;
+  const afterWrd = segsAfter(head, 'webrtc-direct');
+  // WRD twin of the WT run===total rule (hash-after-`/p2p/` dies);
+  // the no-hash form (total 0, run 0) is NOT unclaimable HERE — the
+  // pin-drop in admission/gater owns it (#29956392), unchanged.
+  const headHashes = (head.match(/\/certhash\/[^/]+/g) ?? []).length;
+  if (certhashRunAfter(afterWrd) !== headHashes) return true;
+  if (p2pCountAfter(afterWrd) > 1) return true;
+  // #29956404 (audit #15): strict tail shape (WRD twin).
+  if (transportTailUnclaimable(afterWrd, true)) return true;
+  return false;
+}
+
+/** Lane 0 #29956402 (QUICK CHECK #1 downstream audit #13): is this a
+ *  WebSocket addr (`/ws` or `/wss` present) NO upstream transport can
+ *  claim? `_WebSockets = and(_WEB, ws)` and `_WebSocketsSecure =
+ *  or(and(_WEB, wss), and(_WEB, tls, optional(sni), ws))` are
+ *  exact-shape matchers — live-probed installed matcher 3.0.2:
+ *  `/wss/wss`, `/tls/wss`, `/tls/ws/wss`, `/wss/tls/ws`, stray-sni
+ *  `/sni/<v>/wss`, `/tls/sni/<v>/wss`, `/ws/wss`, `/wss/ws`, and a
+ *  second bare `/p2p/<id>` tail after any ws/wss tail all
+ *  exact-match NOTHING. `/wss/wss` + `/tls/wss` slipped EVERY gate
+ *  (no `/ws` segment for `isInsecureWsAddr` to catch; `https:` gates
+ *  pass them as if secure). Rule (pre-`/p2p-circuit` part, so one
+ *  relayed underlay keeps its single tail): let the ws/wss TAIL be
+ *  the last `ws`/`wss` segment. The tail is claimable iff it is
+ *  (a) a lone `wss` with NO other `ws`/`wss`/`tls`/`sni` segment
+ *  before it, or (b) a `ws` at a WebSocketsSecure position
+ *  (`isTlsSecureWsPosition`, exactly one `tls`, no stray `sni` —
+ *  the #29956400/#29956401 rules) with NO `wss` segment before it;
+ *  and at most one `/p2p/<v>` tail follows it. A PLAIN leading `ws`
+ *  (no tls) is claimable (http origins dial it; https gates already
+ *  drop it via `isInsecureWsAddr`) — this predicate only fires on
+ *  shapes no transport claims on ANY origin. Single predicate
+ *  shared by admission + gater + circuit-listen like the WT/WRD
+ *  twins. Pure. Exported for tests. */
+export function isUnclaimableWebSocketAddr(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  const head = v.split('/p2p-circuit')[0];
+  const segs = head.split('/');
+  let tail = -1;
+  for (let i = segs.length - 1; i >= 0; i--) {
+    if (segs[i] === 'ws' || segs[i] === 'wss') { tail = i; break; }
+  }
+  if (tail < 0) return false; // not a ws/wss addr at all
+  // #29956403 (audit #14): WS twin of the WT/WRD encap leg — a
+  // `/p2p/<v>` BEFORE the ws/wss tail (`/webrtc/p2p/<peer>/ip4/…/
+  // tcp/443/tls/ws…`) exact-matches NOTHING upstream (the
+  // `_WebSockets`/`WebSocketsSecure` matchers anchor host-first;
+  // live-probed the encap relay form false) while the position
+  // legs below admitted it. A relayed form whose head STARTS with
+  // the host run keeps its single tail after this segment —
+  // untouched.
+  if (hasP2pBeforeTransport(head, segs[tail])) return true;
+  const before = segs.slice(0, tail);
+  const tailSeg = segs[tail];
+  // (`before` reads via indexOf below — a split of this typeof-
+  // guarded string, never a raw libp2p/status value.)
+  if (tailSeg === 'wss') {
+    // claimable iff lone wss: no other ws/wss/tls/sni before it
+    if (before.some((s) => s === 'ws' || s === 'wss' || s === 'tls' || s === 'sni')) return true;
+  } else {
+    // ws tail: claimable iff plain leading ws (no tls/sni/wss before)
+    // or a WebSocketsSecure position with exactly one tls, no stray
+    // sni, and no wss before it (the audit-#11/#12 rules).
+    const tlsCount = before.filter((s) => s === 'tls').length;
+    const hasStraySni = segs.some((s, j) => s === 'sni'
+      && !(segs[j - 1] === 'tls' && segs[j + 2] === 'ws' && segs[j + 1] !== '' && segs[j + 1] !== undefined));
+    const securePos = tlsCount === 1 && !hasStraySni && isTlsSecureWsPosition(segs, tail) && before.indexOf('wss') < 0;
+    const plain = before.indexOf('tls') < 0 && before.indexOf('sni') < 0 && before.indexOf('wss') < 0;
+    if (!securePos && !plain) return true;
+  }
+  if (p2pCountAfter(segs.slice(tail + 1)) > 1) return true;
+  // #29956404 (audit #15): strict tail shape (WS twin) — only the
+  // optional single `/p2p/<id>` may follow the ws/wss tail segment.
+  return transportTailUnclaimable(segs.slice(tail + 1), false);
 }
 
 /** Pure: is this addr something a BROWSER libp2p node can actually dial?
@@ -791,7 +1126,7 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   // one family over. The Kubo drop itself stays scoped to the dead
   // ip4 host+udp/4001 only (ip6 WT on any port, incl. Kubo's live
   // udp/4001, keeps its existing admission via the certhash leg).
-  if (isKuboDeadIp4WebTransportAddr(v)) return false;
+  if (isKuboDeadWebTransportAddr(v)) return false;
   // #29956392 (QUICK CHECK #1 downstream audit #3, relay-bootstrap wiring):
   // the certhash-pin rule is host-agnostic and covers webrtc-direct too.
   // Upstream-verified in the pinned tarballs: `@libp2p/webtransport@6.0.50`
@@ -814,6 +1149,18 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   // (see the predicate doc). Behavior for every live form
   // (…/quic-v1/webtransport/certhash/…) is unchanged.
   if (isUnclaimableWebTransportAddr(v)) return false;
+  // #29956395 (audit #6): the WRD mirror of the #29956394 WT rule —
+  // `/quic-v1/webrtc-direct/…` (and 3+-certhash) forms exact-match NO
+  // upstream transport (`_WebRTCDirect` has no quic segment, ≤2
+  // certhashes; live-probed). Shared predicate, both gates.
+  if (isUnclaimableWebRtcDirectAddr(v)) return false;
+  // #29956402 (audit #13): WS mirror — `/wss/wss`, `/tls/wss`,
+  // stray-sni-wss, `/ws/wss` (+ double-`/p2p/` ws tails) exact-match
+  // NO upstream transport yet passed admission (and, lacking any
+  // `/ws` segment, every https gate). Shared predicate, both gates;
+  // the plain-`ws` http forms and single-wss/`/tls/ws` live forms
+  // untouched.
+  if (isUnclaimableWebSocketAddr(v)) return false;
   if (v.includes('/webrtc-direct/') && !/\/certhash\/[^/]+/.test(v)) return false;
   // #29953750 (public-fleet directive): the `/dnsaddr/<host>/p2p/<id>`
   // Amino forms are admitted here TOO — not as concrete dialled addrs
@@ -1033,7 +1380,46 @@ export function __resetDynamicBootstrapCacheForTests(): void {
 export function isInsecureWsAddr(addr: string | null | undefined): boolean {
   if (typeof addr !== 'string' || !addr) return false;
   const segs = addr.split('/');
-  return segs.some((seg, i) => seg === 'ws' && !isTlsSecureWsPosition(segs, i));
+  // #29956400 (QUICK CHECK #1 downstream audit #11): the matcher
+  // `_WebSocketsSecure = or(and(_WEB, wss), and(_WEB, tls,
+  // optional(sni), ws))` allows exactly ONE sni value segment or
+  // none, and `/ws` must be the FINAL transport segment (only the
+  // optional `/p2p/<id>` may follow). The prev-segment rule admitted
+  // `/tls/ws/ws` (second ws reads secure by position — no transport
+  // claims it, yet https gates passed it as securable) and
+  // `/tls/sni/ws` (value-less sni: `ws` fills the sni slot, the real
+  // tail's ws is then the matcher position — actually exact-matches
+  // NOTHING) — live-probed installed matcher 3.0.2 (both `none`
+  // above). Sharpen both legs in the same predicate (single source
+  // for `usableBootstrap`/`shouldDenyDial`/`circuitListenAddrs`):
+  // secure iff THIS `/ws` is (a) immediately after `/tls`, or a
+  // `/tls/sni/<value>/ws` tail, AND (b) no further `/ws` segment
+  // follows it (a second ws is the unclaimable part; a following
+  // `/p2p-circuit` relayed form stays secure — its underlay ws is
+  // the same single claimed segment). `/ws/tls/ws` stays insecure
+  // (first ws has no tls before it); plain `/ws` unchanged.
+  // #29956401 (QUICK CHECK #1 downstream audit #12): `/tls` must
+  // appear EXACTLY ONCE in the whole addr. Live-probed installed
+  // matcher 3.0.2: `/tls/tls/ws`, `/tls/sni/<v>/tls/ws`, stray
+  // `/sni/<v>/tls/ws` and `/tls/ws/tls` all exact-match NOTHING —
+  // yet the prev-segment rule read each `/ws` secure (`tls`
+  // immediately before it) so https usable/gater passed stillborn
+  // forms (the audit-#11 class one repeat over). Counting every
+  // `tls` segment (not just the one before ws) closes it;
+  // every live form carries exactly one (`/tls/ws`,
+  // `/tls/sni/<v>/ws`, incl. relayed/cidr/zone heads).
+  const tlsCount = segs.filter((s) => s === 'tls').length;
+  // A stray `/sni/<v>/` ANYWHERE before the secure tail is also
+  // unclaimable (live-probed: `/sni/<v>/tls/ws` + a second stray
+  // before a real `/tls/sni/<v>/ws` both match nothing) — the
+  // matcher allows sni ONLY as the one optional segment directly
+  // after `/tls`. Any sni segment not at that exact position
+  // (directly after the single tls, directly before this ws)
+  // makes every ws insecure. Live forms carry at most that one.
+  const hasStraySni = segs.some((s, j) => s === 'sni'
+    && !(segs[j - 1] === 'tls' && segs[j + 2] === 'ws' && segs[j + 1] !== '' && segs[j + 1] !== undefined));
+  return segs.some((seg, i) => seg === 'ws'
+    && (hasStraySni || tlsCount !== 1 || !isTlsSecureWsPosition(segs, i) || segs.slice(i + 1).includes('ws')));
 }
 
 /** Pure: is the `/ws` segment at index `i` a WebSocketsSecure tail?
@@ -1166,7 +1552,7 @@ export function shouldDenyDial(
   // ip4 WT@4101 (even relayed underlay forms) and ip4 webrtc-direct
   // pinned forms stay admitted. Denied on EVERY origin (the leg is
   // network-dead, not Mixed-Content-dead).
-  if (isKuboDeadIp4WebTransportAddr(addr)) return true;
+  if (isKuboDeadWebTransportAddr(addr)) return true;
   // #29956392: unpinned WT / webrtc-direct addrs can never be claimed by
   // the upstream transports (WT dialFilter requires certhashes.length>0;
   // webrtc-direct connect throws without a certhash) — deny at the gater
@@ -1177,11 +1563,24 @@ export function shouldDenyDial(
   // too (shared `isUnclaimableWebTransportAddr` — peerstore/identify
   // forms never burn a dial round on a transport-claim-less addr).
   if (isUnclaimableWebTransportAddr(addr)) return true;
+  // #29956395 (audit #6): WRD mirror — quic-segmented / 3+-certhash
+  // webrtc-direct forms are exact-match-less upstream; deny at the
+  // gater too (peerstore/identify-resolved forms). Plain pinned WRD
+  // (Kubo @4001, relay @4101) untouched.
+  if (isUnclaimableWebRtcDirectAddr(addr)) return true;
+  // #29956402 (audit #13): WS mirror — `/wss/wss` / `/tls/wss` /
+  // stray-sni-wss / `/ws/wss` peerstore forms exact-match no
+  // transport; deny at the gater too (every origin).
+  if (isUnclaimableWebSocketAddr(addr)) return true;
+  // #29956396 (audit #7): WT 3+-certhash twin of the WRD rule above —
+  // `_WebTransport` allows ≤2 certhashes (live-probed installed
+  // matcher), so 3+ pinned WT exact-matches NO transport; the shared
+  // `isUnclaimableWebTransportAddr` leg above now covers it (denied
+  // every origin, peerstore/identify forms incl.). 1–2-certhash WT
+  // (Kubo ip6@4001 ×2, relay @4101) untouched.
   return false;
 }
 
-/** Kubo peer id — connections to it are 'relay', everyone else is a player. */
-const KUBO_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
 
 /** Same peer? (any spelling — BUG-11). Exported for tests. */
 const samePeer = (a: string, b: string): boolean =>
@@ -2353,6 +2752,11 @@ export function isCircuitListenUnderlayDialable(addr: string | null | undefined,
   // unconditionally undialable-in-browser regardless of the global.
   if (/\/webtransport(\/|$)/.test(addr)) return false;
   if (/\/webrtc-direct(\/|$)/.test(addr)) return false;
+  // #29956402 (audit #13): a ws/wss underlay no transport claims
+  // (`/wss/wss`, `/tls/wss`, …) can never complete a reservation
+  // either — never emit its circuit listen. Single-`/tls/ws` and
+  // lone-`/wss` underlays untouched (the `:8453` + Caddy legs).
+  if (isUnclaimableWebSocketAddr(addr)) return false;
   if (/\/(wss|ws)(\/|$)/.test(addr)) return true; // incl. `/tls/ws` WebSocketsSecure (#29956390)
   return false;
 }

@@ -1,77 +1,93 @@
-# QA Report — Tank2Tank @ `6158c14`
+# QA Report — Tank2Tank @ `1784bac`
 
-- **Tested commit:** `6158c14ceca1b0706aef71ff29ebddda9fcd7017` (merge `6158c14` ship-freeze relay daemon; product delta since prior audit `cf72ae1` = `6c60d83` corner-wheel 1.7x + shadow fill trim, `5b5f51a` 120s relay-limit connEvidence + cross-host >150s probe, `b249486` bootstrap ip4-WT scope fix, `3d2ef4b` spawn-near peer-id consensus mover + 19-2 connected-evidence prune deferral `REMOTE_CONNECTED_GRACE_MS` 60s + `__tank2tankRemotePrune` probe, `230060e` one-mover spawn-near + `REMOTE_TIMEOUT 6s->20s`; `870af6c..6158c14` itself = no `src/`/`tests/` diff — docs/relay-daemon/DEPLOY_TONIGHT only).
-- **Hosts:** primary **`hyrulecastle`** (RTX 2060, 12 threads) via `/home/yeshey/.t3/workflow-scripts/tank2tank-run-remote.sh` slots `qa615-build`, `qa615-visual`, `qa615-p2p`, `qa615-prod`, `qa615-mobile`, `qa615-spawn`, `qa615-xcast` (all 4 batch-1 slots ran in parallel); **`skyloft`** (`flock -w 300 /tmp/tank2tank-browser.lock` + `nix develop` + in-worktree `npm ci`) for sky leg of cross-host. `ssh -o ConnectTimeout=4 yeshey@hyrulecastle true` OK.
-- **Pinned CID tested:** `bafybeib6xbqe6jztblj67ou3sblskvqq3fabojyhkkevbshpnxr4hcn65y` — served **200** on `https://skyloft.tailb6874b.ts.net:8452/ipfs/<CID>/`, live `:8451/bootstrap.json` reports `commit: 870af6c`, `latestCid` = this CID, `kuboOnline: true`, PeerID `12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`. (Note: `prod-kubo-bitswap` this audit announced a *fresh-slot* build CID `bafybeia263fqf57u2grakzbgqmboyywpkcysrccrnoajteqwtrzumrgat4` to the DHT from the remote slot — see Matrix.)
-- **Reference policy:** compared **only** against `docs/reference/arena-view.jpg` (close-up reference deleted 2026-12-13, not used).
-- **Screenshots (committed this run):** `latest-6158c14.png` (= runner-refreshed `latest.png` spawn frame), `fps-probe-6158c14.png`, plus runner-refreshed `joining-*` / `sandbox-*` / `p2p-a/b.png` / `fps-probe-*.png`.
+- **Tested commit:** `1784bacc38daabed74403773601c7684cae0f95c` (audit #11 `/tls/ws` secure-class sharpening). Delta since prior PASS `2002852`: Lane-0 netClient admission/gater audits #6–#11 only (`src/lib/netClient.ts` + `netClient.test.ts`; audits #6/#7/#8 rode the `7111f7a` lineage merged via `cfed1c3`, #9 `6a0802f`, #10 `32a44c7`, #11 `1784bac`). No `src/` gameplay/visual changes.
+- **Hosts:** primary **hyrulecastle** (RTX 2060, 12t) via `tank2tank-run-remote.sh` slots `qa178-build/visual/p2p/mobile/pin/xcast/join2` (5 parallel); **skyloft** (`flock` + `nix develop` + `npm ci`) for sky cross-host leg. SSH castle OK (verified first, online).
+- **Pinned CID tested:** built `1784bac` in `qa178-pin` slot, `scripts/pin.sh` (verify-pin OK) -> **`bafybeia4z54i4pugvcvf7llujny7y6f6jbb2wibl764elqpt525d7ppbwa`** announced via `ipfs provide once` (byte-identical to the CID in the task brief). Served 200 on `https://skyloft.tailb6874b.ts.net:8452/ipfs/<CID>/` (index + assets). Kubo PeerID `12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`, `kuboOnline` true. Note: live `:8451/bootstrap.json` rolled during audit to a newer commit/CID (`39a9662`/`bafybeiepo5j…`) by the fleet — brief CID and pinned `1784bac` CID both 200 throughout; cross-host legs ran on the `1784bac` CID explicitly.
+- **Reference:** only `docs/reference/arena-view.jpg` (close-up deleted 2026-12-13, not used, not referenced).
+- **Screenshots:** `latest-1784bac.png` (=`latest.png`, smoke end), `ref-pose-1784bac.png`, `fps-probe-1784bac.png`.
 
 ## Verdict: **PASS**
 
-First PASS since the carried-defect streak began. Every defect that held `cf72ae1`/`19ce341`/`9638425` at PARTIAL is fixed in this delta and **live-proven** this audit:
+Third consecutive PASS. No P0/P1/P2 defects at `1784bac`. One E2E test failed once in a 5-slot parallel batch and passed isolated in 7.3s (classified flake, BUG-QA178-1 P3 below).
 
-1. **BUG-QA-CF-1 (unit red 800/801) FIXED:** suite is **817/817** green (21 files). The stale `profile.test.ts` literal pin now tracks the `spatialPubDiscFactory` refactor.
-2. **BUG-QA-19-1 (spawn-near envelope) FIXED:** `spawn-near-closest` PASS in the full p2p batch **and** isolated retry (**2/2 live**, was 0/6 across the last three audits). Peer-id consensus mover (`shouldPlaceNearAnchor`) + stander terminal works live.
-3. **BUG-QA-19-2 (cross-host roster prune) FIXED:** reciprocal rostering + direct `webrtc` held the full **180s** hold on **both legs** — `HOLD>150s ROSTERED`, `lastLost=never`, exit 0/0, errors=0. The connected-evidence prune deferral fired (`reason=connected-deferred`) instead of pruning, and the leg survived the 120s relay cutoff on direct `webrtc` (sky) / relay+webrtc (castle).
+- Build/lint clean, **833/833 unit** (21 files; +6 vs `2002852`'s 827 — the audit #9–#11 netClient cases).
+- Visual/combat/FPS **5/5**, zero page errors, **59.9 FPS** desktop+mobile (RTX 2060 ANGLE, median 16.7ms, 0 frames >20ms driving).
+- Same-host P2P+IPFS batch **13/14 + 1 isolated PASS**: remote-hit direct webrtc (alignErr 0.025, hop=yes), spawn-near PASS, Bitswap strict (prod-kubo-bitswap incl. WSS-only/Safari-class/RTC-less/WebKit/hung-IDB/publics/delegated-routing), join-gate x2, join-diag x2.
+- Mobile **31/31** single-slot (9.2m).
+- Cross-host reciprocal **180s hold both legs** (HOLD>150s ROSTERED, lastLost=never, errors=0) — 120s relay cutoff survived on the `1784bac` CID.
 
-Everything else stayed green: build/lint clean, prod-Kubo+Bitswap+publics 13/13, visual/smoke/combat/FPS PASS at 59.9 FPS, mobile-touch **31/31**, same-host P2P core (remote-hit over direct `webrtc`) PASS, IPFS fetch/seed PASS.
-
-### vs prior audit (`cf72ae1` PARTIAL)
-- **Fixed:** all three P2s above (unit pin, spawn-near, cross-host prune) — each was the explicit claim of commits `b249486`/`3d2ef4b`/`5b5f51a`; all three verified live, not just unit-green.
-- **Improved (visual):** corner-disc step now 1.7x (Δr 0.147u ≥ 0.14 pin) + fill trim (hemisphere 0.20→0.18, ambient 0.12→0.10); spawn screenshot reads closer to reference (continuous charcoal track band, visibly taller corner discs, deeper shadows). Remaining delta is P3 polish only (see BUG-QA-615-1).
-- **Unchanged:** S2 stress program (120-gate rotates INVALID generator-bound; 1000-gate UNPROVEN per `95bf3fb`) — builder-tracked in `docs/stress/`, out of QA matrix scope, not re-run. Relay-daemon prod prep (`870af6c`/`8886ce1`) is staged-unapplied by design (`docs/DEPLOY_TONIGHT.md` runbook) — not counted against this verdict.
+### vs prior (`2002852` PASS)
+No regressions; CF-1/19-1/19-2 stay closed. Audits #6 (quic-segmented webrtc-direct), #7 (3+-certhash WT), #8 (relayed Kubo-dead ip4-WT), #9 (host+udp run required), #10 (ipcidr/ip6zone heads survive), #11 (`/tls/ws/ws` + value-less `/tls/sni/ws` die insecure) now all live at this SHA and unit-green; the prior report's "(a gap: audit-#6 needs a live PASS on its lineage)" is closed — this audit ran `p2p.spec.ts` core (discovery/remote-hit/spawn-near/join-gate/diag) + prod-kubo bitswap green on exact `1784bac` bytes. Relay daemon/Caddy staged-unapplied by design (DEPLOY_TONIGHT) — not a defect. P3 visual shadow residual + AbortController shim nit carry. S2 stress UNPROVEN builder-tracked, outside matrix.
 
 ## Check Matrix
 
 | Area | Result | Host / Evidence |
 |---|---|---|
-| Nix + build + lint | ✅ PASS | **hyrulecastle** `qa615-build`: `tsc -b && vite build` OK (chunk-size warnings only), lint exit 0. (Remote runner uses flake-derived fast devshell; equivalent `nix develop` env — sky leg of cross-host ran under real `nix develop`.) |
-| Unit tests | ✅ PASS (817/817) | **hyrulecastle** `qa615-build`: 21 passed files, **817 passed, 0 failed** — BUG-QA-CF-1 cleared. |
-| Visual fidelity vs `arena-view.jpg` | ⚠️ PASS w/ P3 residual | `latest-6158c14.png` vs reference: white fine-grid floor ✓, grey slab walls ✓ (sparse/thin post-openness directive vs reference thick tall blocks), blue rounded hull/turret ✓, barrel+mantlet+muzzle ✓, continuous charcoal track band ✓, taller corner discs now read at spawn zoom ✓, tread marks ✓, shadows deeper (fill trim landed). Residual P3: shadow softness/strength still slightly lighter than reference studio shadows; corner step readable but modest at 100% — BUG-QA-615-1. |
-| Infinite maze | ✅ PASS | Maze units in 817; BUG-28 maze-agreement phase PASS in p2p core. |
-| Minimap / radar | ✅ PASS | Radar visible in spawn/mobile/sandbox screenshots; centre-dot + player blips hold. |
-| Combat (local + remote) | ✅ PASS | `smoke.spec.ts` PASS (mouse-slew 180° in 918ms, zero page errors), `combat-loop.spec.ts` PASS (hit→kill→respawn), `smoke-fpsdrive` PASS, p2p remote-hit PASS (`alignErr=0.016`, `Hit by Alpha!`/💥, aimed shells seen on A, direct `webrtc`, `hop=yes` exactly-once +76.4s). |
-| Mobile touch | ✅ PASS (31/31) | **hyrulecastle** `qa615-mobile`: all 31 PASS (10.1m) — directions both orientations, floating sticks, busy-arena scoreboard cap, bug34 hint, aim-release, pill-clipping. Second consecutive clean single-slot run. |
-| Performance (FPS) | ✅ PASS | `fps-probe.spec.ts` PASS: desktop **59.9 FPS median 16.7ms p95 16.8ms** (n=480, RTX 2060 ANGLE), 390×844 **59.9** (n=480); drive probe 59.9, 0 frames >20ms. |
-| IPFS fetch (`/ipfs/<CID>/`) | ✅ PASS | Gateway `:8452/ipfs/<CID>/` 200, `:8451/bootstrap.json` = `870af6c`/this CID / `kuboOnline:true`; both cross-host legs loaded from pinned CID on `:8452`, joined online, errors=0 (castle fetched 52 blocks by +6.3s; sky served counter rose 0→53). |
-| IPFS browser seeding (Helia/Bitswap) | ✅ PASS | `prod-kubo-bitswap.spec.ts` PASS (B seeded from A alone, gateway cut, `blocksServed>0`); cross-host sky leg served 0→53 blocks. Delegated-routing providers query PASS in `public-bootstrap.spec.ts`. |
-| Same-host P2P (local relay) | ✅ PASS (11/11) | **hyrulecastle** `qa615-p2p`: joining 5/5, p2p core PASS (both-online +3.1s, remote-hit, direct `webrtc`, `hop=yes` +76.4s), **spawn-near PASS** (BUG-QA-19-1 cleared; isolated `qa615-spawn` re-run also PASS 1/1), join-gate ×2 PASS, join-diag ×2 PASS. |
-| Same-host P2P (prod Kubo) | ✅ PASS (13/13 incl. bitswap+public) | **hyrulecastle** `qa615-prod`: Bitswap strict, two-browser + HTTPS mesh, BUG-13 zero-console-errors, `:8453` WSS-only, Safari-class desktop+HTTPS, RTC-less+WT-less, WebKit mobile-Safari, Safari <16 surface, hung-IDB fallback, publics-only mesh, delegated-routing providers — all PASS (54.8s). |
-| Joining gate + sandbox | ✅ PASS | In the 11/11 batch: held/happy/mobile, breakout, pen-target aimed kill pre-ready (`sandbox-breakout.png`, `sandbox-target-kill.png` refreshed). |
-| Cross-host P2P `skyloft`↔`hyrulecastle` | ✅ PASS (reciprocal, full 180s hold) | `scripts/cross-host-probe.mjs` pair on pinned CID `:8452`, 180s hold, both legs exit 0. Sky leg (`QASky615`, flock+`nix develop`): joined +1.6s, rostered castle **+12.6s**, `webrtc` from +56.4s, held to FINAL +186.8s `rostered=true lastLost=never`, FINAL prune verdict `removed=false reason=connected-deferred silentMs=13397`, served 0→53, errors=0. Castle leg (`QACastle615`, RTX slot): 52 blocks fetched by +6.3s, rostered sky **+11.3s**, `webrtc` +26.4s (relay-backed after), held to FINAL +181.6s `rostered=true lastLost=never`, prune `removed=false reason=connected-deferred silentMs=178`, errors=0. BUG-QA-19-2 cleared — 120s cutoff survived on both legs. |
-| Maze agreement between peers | ✅ PASS | BUG-28 agreement phase in p2p core + cross-host reciprocal rostering on same CID. |
-| Maintainability audit | ✅ PASS (1 carried nit) | No `patch-package`/`patches/`/`overrides` in `package.json`; all `@libp2p/*` + Helia pins exact. Upstream `pubsubPeerDiscovery`/gossipsub/circuit-relay used correctly; `spatialPubDiscFactory` wraps upstream factory on the instance (documented, profiler-gated). One in-source prototype shim remains: `AbortController.prototype.abort` defineProperty for Safari in `src/lib/ipfsSeed.ts` (~L134–165) — app-code compat shim with explanatory comment, not a node_modules patch; acceptable, track for removal when upstream Helia/libp2p drops the need (carried P3). |
+| Nix + build + lint | PASS | hyrulecastle qa178-build: `npm run build` OK (24.4s, chunk-size warnings only), `eslint .` clean. Sky leg under real `nix develop` (node v24.22.3). |
+| Unit tests | PASS (833/833) | hyrulecastle qa178-build, 21 files, 11.0s. |
+| Visual fidelity vs arena-view.jpg | PASS w/ P3 residual | latest-1784bac.png: white grid floor, grey rounded maze slabs, simple rounded blue tank (barrel+mantlet+muzzle, charcoal tread band+road discs x5/side), tread marks, HUD pills+scoreboard+radar, soft shadows. Residual: shadows slightly lighter/softer than ref studio shadows — BUG-QA-615-1 carried, polish only. Sparse walls = human openness directive, not a defect. |
+| Infinite maze | PASS | Units in 833; BUG-28 cross-peer agreement in p2p core (+3.7s phase). |
+| Minimap/radar | PASS | Visible in latest/ref-pose/mobile frames; blips hold. |
+| Combat | PASS | smoke (920ms 180° slew, 0 errors), combat-loop hit→kill→respawn, fpsdrive, p2p remote-hit alignErr=0.025 direct webrtc hop=yes (+24.7s), aimed shell seen by victim peer. |
+| Mobile touch | PASS (31/31) | hyrulecastle qa178-mobile 9.2m single-slot, both orientations, screen-relative directions. |
+| Performance | PASS | fps-probe 59.9 FPS both viewports (median 16.7ms, p95 16.7ms); drive probe 480 frames, 0 >20ms, 0 >33ms, shadowRefreshes 224 (28/s). RTX 2060 ANGLE confirmed in probe JSON. |
+| IPFS fetch | PASS | Pinned `1784bac` CID `bafybeia…bwa` (verify-pin OK, announced), 200 on `:8452/ipfs/<CID>/` index+assets; both cross-host legs loaded it online, errors=0. |
+| IPFS seeding | PASS | prod-kubo-bitswap strict in qa178-p2p batch (B seeded from A, gateway cut, blocksServed>0); publics/delegated-routing PASS in same batch. |
+| Same-host P2P local | PASS | qa178-p2p: discovery, remote-hit direct webrtc, spawn-near (real+injected RTT), join-gate x2, join-diag x2; happy-path/sandbox/peers phases green. |
+| Same-host P2P prod Kubo | PASS (in 13/14 batch) | Bitswap, mesh, HTTPS mesh, :8453 WSS-only, Safari-class, RTC/WT-less, WebKit, Safari<16, hung-IDB, publics, delegated — all in batch pass set. |
+| Cross-host sky<->castle | PASS (180s reciprocal) | Sky QA178Sky (flock+nix develop, pinned CID): rostered +16.7s, evidence `[circuit-relay,webrtc] direct=true webrtc=true limited=true secLeft 30→…` then limited cleared, FINAL +185.9s rostered, `prune … removed=false reason=connected-deferred`, HOLD>150s, errors=0. Castle QA178Castle (RTX, same CID): rostered +17.8s, FINAL +183.5s, `limited=false secLeft=-`, HOLD>150s, errors=0. 120s cutoff survived both legs. |
+| Maze agreement | PASS | BUG-28 phase in p2p core; reciprocal rostering on identical CID both hosts. |
+| Maintainability | PASS (1 carried nit) | No patch-package/patches/overrides/forks; exact libp2p/Helia pins; upstream `FaultTolerance.NO_FATAL` + matcher-mirror predicates (live-probed against installed `@multiformats/multiaddr-matcher` 3.0.2 + `@libp2p/webtransport`/`webrtc` dialFilters, negative controls in tests). Hand-rolled predicates mirror upstream matchers because js-libp2p exposes no browser admission hook — documented per-audit in code; rust-libp2p WASM not warranted. Carried P3: `AbortController.prototype.abort` Safari shim in `src/lib/ipfsSeed.ts` (~L134–165) — app shim, not a node_modules patch; track upstream removal. |
 
-## Defects (exact repro, prioritized)
+## Defects
 
-### BUG-QA-615-1 (P3, new residual — polish only, does not block PASS)
+### No P0/P1/P2 at `1784bac`.
+
+### BUG-QA178-1 (P3, test flake — no product fix required)
 ```text
-latest-6158c14.png (1280×720 spawn frame) vs docs/reference/arena-view.jpg:
-- HOLDING: fine white grid, flat-top grey slabs, saturated blue hull,
-  black continuous tread band, barrel+mantlet+muzzle, discrete wheel
-  discs with visibly taller corners, tread marks, pill HUD + radar,
-  deeper shadows than cf72ae1 frame.
-- STILL WEAK: directional shadows remain a touch lighter/softer than
-  the reference studio shadows; corner-disc step, while now pinned
-  Δr≥0.14u and readable, is still modest at 100% spawn zoom.
-  (Walls are sparse thin slabs per the 2026-12-15 openness directive —
-  reference shows thicker/taller blocks; spacing/density is
-  human-directed, noted not counted as defect.)
+tests/joining.spec.ts:32 "held join: stages + diagnostics live, sandbox drivable,
+offline unlocks (desktop)" FAILED once in the qa178-p2p slot run under
+5-way parallel load on hyrulecastle:
+  expect(getByTestId('join-diagnostics')).toContainText('Peer ', 30s)
+  Received: "node 12D3KooW…1X6qtransports wsbootstraps 1/1 connected
+             bootstrap … (custom): connectedrelay reservation held …
+             topic peers 1 · players 0direct webrtc peers 0page CID —…"
+Repro: TANK2TANK_SLOT=qa178-p2p … npx playwright test tests/p2p.spec.ts
+  tests/prod-kubo-bitswap.spec.ts tests/joining.spec.ts tests/public-bootstrap.spec.ts
+  (concurrent with 4 other hyrulecastle slots). The diagnostics panel
+  rendered live values but the literal "Peer " substring never appeared
+  within 30s under load.
+Isolated rerun (qa178-join2, single test, same SHA): PASSED in 7.3s.
+Classification: load/timing flake consistent with prior 19-4 de-escalation,
+NOT a defect in the audit-#9..#11 delta (joining UI untouched since
+2002852; diagnostics content itself was correct and live in the failure).
+Fix (optional, test-only): assert on the 'node 12D…' line or
+'Topic players' first, or raise the 30s budget only for this assertion
+under parallel load; do not loosen product code for it.
 ```
-Fix direction (optional polish): marginally stronger shadow opacity or slightly larger corner step within the human 1.4–1.7x band is already maxed — prefer lighting tweak over geometry. Keep colliders/muzzle math + 59.9 FPS gate.
 
-### Nit (P3, carried) — `AbortController` prototype shim
-`src/lib/ipfsSeed.ts` monkey-patches `AbortController.prototype.abort` for Safari compat (documented, gated, ~L134–165). Works (Safari<16 specs green); track removal when upstream Helia/libp2p drops the need.
+### BUG-QA-615-1 (P3 carried, polish only)
+```text
+latest-1784bac.png vs docs/reference/arena-view.jpg:
+- HOLDING: white grid, grey slabs, blue hull, tread band+discs,
+  barrel/mantlet/muzzle, tread marks, HUD+radar, soft shadows.
+- STILL WEAK: shadows a touch lighter/softer than ref studio
+  shadows. Sparse thin walls are the human openness directive — not counted.
+```
+Fix (optional): slightly stronger shadow opacity (lighting only); keep colliders/muzzle + FPS gate.
 
-### Resolved this audit (do not re-open without new evidence)
-- **BUG-QA-CF-1 (unit 800/801):** CLOSED — 817/817 at `6158c14`.
-- **BUG-QA-19-1 (spawn-near envelope, 0/6 over three audits):** CLOSED — 2/2 live PASS this audit (batch + isolated). Peer-id consensus mover is the right fix shape; keep the `__tank2tankSpawnNear` verdict probe.
-- **BUG-QA-19-2 (cross-host asymmetric prune ~120–150s):** CLOSED — both legs `HOLD>150s ROSTERED lastLost=never` over a 180s hold; prune deferral verdicts captured (`connected-deferred`). The 120s-relay-limit hypothesis is now instrumented (`connEvidence`/`__tank2tankRemotePrune`); `evidence=none` in this run because both legs upgraded to direct `webrtc` before the cutoff mattered — monitor, don't chase.
-- **BUG-QA-19-3 (visual corner step/shadows):** downgraded to BUG-QA-615-1 P3 polish residual.
-- **BUG-QA-19-4 (mobile parallel-load flakes):** stays de-escalated — 31/31 single-slot again (two consecutive clean runs).
+### Nit P3 carried — AbortController shim in `src/lib/ipfsSeed.ts` (~L134–165); works, track upstream removal.
 
-## Prioritized Fixes for the Builder
-1. **No P0/P1/P2 blockers.** Ship-ready on this SHA from QA's matrix (build, unit, visual, maze, minimap, combat, IPFS fetch/seed, same-host P2P, cross-host P2P all PASS).
-2. **P3 BUG-QA-615-1 (optional):** deepen studio shadows slightly (lighting, not geometry — corner factor already at human-band max 1.7x); re-verify FPS gate after.
-3. **P3 nit:** track upstream removal of the `AbortController.prototype.abort` Safari shim in `src/lib/ipfsSeed.ts`.
-4. **Monitor (not defects):** (a) spawn-near — keep an eye on the next audit; the consensus mover fixed 0/6 → 2/2, but one more clean audit closes the watch. (b) Cross-host — if a future hold shows `evidence` with a live `limitSecondsLeft` countdown on a relay-only leg, that revives the 120s-cutoff investigation with data already wired. (c) S2 stress 120/1000 gates remain builder-tracked (`docs/stress/`), UNPROVEN — outside this PASS.
+### Closed/confirmed
+- CF-1 unit red: closed, now 833/833.
+- 19-1 spawn-near: closed, PASS in-batch this audit.
+- 19-2 cross-host prune: closed, both legs HOLD>150s with live secLeft countdown + connected-deferred verdicts on `1784bac` CID.
+- 19-4 mobile flakes: re-confirmed de-escalated (31/31 single-slot); BUG-QA178-1 is the same class in joining.spec under 5-way parallel load.
+- Audit-#6 lineage gap from `2002852` report: closed — full p2p/prod-kubo batch green on exact `1784bac`.
+
+## Prioritized Fixes for Builder
+1. No P0/P1/P2. Ship-ready on this SHA; QA-PASS-on-exact-SHA gate satisfied for `1784bac`. Cloudflare flip still needs human secrets + DEPLOY_TONIGHT runbook (relay staged-unapplied by design).
+2. P3 BUG-QA178-1 (optional, test-only): make the held-join diagnostics assertion load-tolerant; do not change product code.
+3. P3 BUG-QA-615-1 optional shadow deepening (lighting only), re-verify FPS.
+4. P3 track AbortController shim removal upstream.
+5. Monitor: (a) future relay-only erosion — connEvidence+prune stamps capture it, escalate with transcript. (b) S2 120/1000 gates UNPROVEN builder-tracked, outside PASS. (c) Live `:8451/bootstrap.json` rolled to `39a9662` during this audit — ensure the fleet's published CID/commit pair stays verify-published-clean.

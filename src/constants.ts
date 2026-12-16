@@ -3120,6 +3120,52 @@ export function ipfsHudSummary(input?: {
   return { text, compactText, hasCid, seeded, partial, blocksSeeded, served, fetched, shortCid };
 }
 
+/** ---- HUD P2P honesty (UX STEER 2026-12-16): the old pill read
+ *  `P2P RELAY ONLY` whenever online with 0 players, which looks
+ *  broken to a solo player (relay-only is the NORMAL solo state).
+ *  Three honest online states from existing signals only:
+ *  solo+online+0 players => `Connected (waiting for players)`;
+ *  >=1 player, no direct WebRTC yet => `P2P (relayed)`;
+ *  >=1 direct WebRTC => `P2P (direct)`. Direct proof, any of:
+ *  joinDiag.directWebrtcPeers>0, directWebrtcPeers>0, a connEvidence
+ *  row with directWebrtc===true, or the exact `webrtc` transport
+ *  label (DCUtR — never `webrtc-direct` to Kubo, never relayed
+ *  circuit forms, both of which transportLabel keeps distinct).
+ *  Pure: garbage counts read 0, missing state reads connecting. */
+export type P2pHudState = 'connecting' | 'solo' | 'relayed' | 'direct' | 'offline' | 'error';
+
+export function p2pHudState(input?: {
+  state?: unknown;
+  playerPeers?: unknown;
+  transports?: readonly unknown[] | null;
+  joinDiag?: { directWebrtcPeers?: unknown } | null;
+  directWebrtcPeers?: unknown;
+  connEvidence?: readonly { directWebrtc?: unknown }[] | null;
+} | null): P2pHudState {
+  const st = typeof input?.state === 'string' ? input.state : '';
+  if (st === 'error') return 'error';
+  if (st === 'offline') return 'offline';
+  if (st !== 'online') return 'connecting';
+  const players = joinCleanCount(typeof input?.playerPeers === 'number' ? input.playerPeers : undefined);
+  if (players === 0) return 'solo';
+  const diagN = joinCleanCount(typeof input?.joinDiag?.directWebrtcPeers === 'number' ? input.joinDiag.directWebrtcPeers : undefined);
+  const directN = joinCleanCount(typeof input?.directWebrtcPeers === 'number' ? input.directWebrtcPeers : undefined);
+  const rowDirect = Array.isArray(input?.connEvidence) && input.connEvidence.some((r) => r?.directWebrtc === true);
+  const labelDirect = Array.isArray(input?.transports) && input.transports.some((t) => t === 'webrtc');
+  return diagN > 0 || directN > 0 || rowDirect || labelDirect ? 'direct' : 'relayed';
+}
+
+export function p2pHudLabel(input?: Parameters<typeof p2pHudState>[0], touch = false): string {
+  switch (p2pHudState(input)) {
+    case 'solo': return touch ? 'SOLO' : 'Connected (waiting for players)';
+    case 'relayed': return touch ? 'P2P RELAYED' : 'P2P (relayed)';
+    case 'direct': return touch ? 'P2P DIRECT' : 'P2P (direct)';
+    case 'offline': return touch ? 'OFFLINE' : 'P2P OFFLINE';
+    case 'error': return touch ? 'ERROR' : 'P2P ERROR';
+    default: return touch ? 'CONNECTING…' : 'P2P CONNECTING…';
+  }
+}
+
 /** ---- Join gate + joining-screen diagnostics (human 2026-12-15
  *  ~16:20/16:35 CET, Lane-1 slice 1 of the 0a2 mandate): after Start
  *  Game the player must see HONEST join stages (scene -> node ->
@@ -3164,6 +3210,14 @@ export const JOIN_DEADLINE_MS = 20_000;
  *  event-driven; the overlay re-renders at most this often so a
  *  chatty node can never churn React at frame rate on a phone. */
 export const JOIN_DIAGNOSTICS_REFRESH_MS = 250;
+/** Sandbox-exit grace (UX STEER 2026-12-16): once other players are
+ *  first detected, entry waits this long (2–4s bound) in the sandbox
+ *  so roster/spawn-near upgrade settles, then enters — REGARDLESS of
+ *  direct WebRTC (never gated on it: symmetric-NAT pairs enter on the
+ *  relay after the grace, solo/topic-only joins enter immediately).
+ *  The grace is a pure function of (nowMs, playersFirstSeenAtMs) in
+ *  joinStageFor — no timers, no new wire/topic/floodPublish surface. */
+export const JOIN_PEER_GRACE_MS = 3_000;
 
 /** ---- Sandbox pen (human 2026-12-15 ~16:35 CET, 0a2 slice 2):
  *  while the join gate is locked the player is NOT frozen — they
@@ -3371,6 +3425,12 @@ export interface JoinStatusLike {
    *  reservation/hop, gateway-vs-Bitswap split). Display-only: never
    *  gates joins. Absent on old literals => flat fallback lines. */
   joinDiag?: JoinDiag | null;
+  /** Direct-WebRTC player peers (Lane-0 joinDiag count, ≤4 Hz):
+   *  distinct players with a DCUtR `/webrtc` conn — webrtc-direct to
+   *  Kubo and relayed `…/p2p-circuit/webrtc/…` never count. */
+  directWebrtcPeers?: number;
+  /** Per-player conn evidence rows (directWebrtc flag per peer). */
+  connEvidence?: readonly { directWebrtc?: unknown }[] | null;
 }
 
 export interface JoinGateInput {
@@ -3379,6 +3439,13 @@ export interface JoinGateInput {
   status?: JoinStatusLike | null;
   sceneReady?: boolean;
   offlineChosen?: boolean;
+  /** UX STEER 2026-12-16: absolute clock of this render + when other
+   *  players were FIRST seen (>0 playerPeers). Both present => a
+   *  bounded grace before arena entry (see JOIN_PEER_GRACE_MS);
+   *  either absent/invalid => enter immediately (fail-open, never a
+   *  soft-lock for a caller that does not stamp first-seen). */
+  nowMs?: number;
+  playersFirstSeenAtMs?: number | null;
 }
 
 export interface JoinGateState {
@@ -3421,6 +3488,19 @@ export function joinStageFor(input: JoinGateInput): JoinGateState {
   if (!connected) return done('connecting', false, timedOut);
   const inTopic = joinCleanCount(s?.playerPeers) > 0 || joinCleanCount(s?.topicPeers) > 0;
   if (!inTopic) return done('topic', false, timedOut);
+  // Sandbox-exit grace (UX STEER 2026-12-16): players present => hold
+  // in the topic/sandbox stage until JOIN_PEER_GRACE_MS after they
+  // were first seen, so roster/upgrade settles. NEVER waits on direct
+  // WebRTC — the release condition is purely elapsed grace. Solo
+  // (topicPeers-only, 0 players) enters immediately; a missing/invalid
+  // first-seen stamp fails open to immediate entry (no soft-lock).
+  if (joinCleanCount(s?.playerPeers) > 0) {
+    const first = input.playersFirstSeenAtMs;
+    const now = input.nowMs;
+    if (typeof first === 'number' && Number.isFinite(first) && typeof now === 'number' && Number.isFinite(now)) {
+      if (now - first < JOIN_PEER_GRACE_MS) return done('topic', false, timedOut);
+    }
+  }
   return done('ready', true, false);
 }
 
@@ -3514,5 +3594,35 @@ export function joinDiagnostics(status: JoinStatusLike | null | undefined): Join
     && jd.ipfs && typeof jd.ipfs === 'object') {
     try { joinDiagLines = formatJoinDiagLines(jd); } catch { joinDiagLines = null; }
   }
-  return { shortPeerId: shortId, transports: transports.join(' + '), relayPeers, playerPeers, topicPeers, hasWebRtc, relayState, ipfs, bytesFetched, bytesServed, lines: joinDiagLines ?? flatLines, joinDiagLines };
+  // Display lines are label-STABLE across the flat/rich switch
+  // (QA BUG-QA178-1): the rich snapshot lands a few ticks after the
+  // flat status, and its raw labels (`node …`, `topic peers N ·
+  // players M`, `fetched N blocks …`) share no substring with the
+  // flat ones (`Peer …`, `Topic players M …`, `Blocks fetched N …`),
+  // so a panel that had already painted the rich lines could never
+  // satisfy a reader waiting on the flat labels (30s timeout under
+  // load, though the panel was alive with real values). Re-label the
+  // rich lines into the flat vocabulary here — at the Lane-1 display
+  // boundary, so Lane-0's pinned `formatJoinDiagLines` output (its
+  // own unit pins) is untouched; `joinDiagLines` keeps the raw
+  // snapshot lines. Values are parsed from jd's own lines (never the
+  // possibly-stale flat fields); unmatched lines pass through.
+  const displayLines = joinDiagLines ? joinDiagLines.map((line) => {
+    let m = /^node (.+)$/.exec(line);
+    if (m) return `Peer ${shortId || m[1]}`;
+    m = /^transports (.+)$/.exec(line);
+    if (m) return `Transports ${m[1]}`;
+    m = /^topic peers (\S+) · players (\S+)$/.exec(line);
+    if (m) return `Topic players ${m[2]} (topic peers ${m[1]})`;
+    m = /^fetched (\S+) blocks (\([^)]*\)) — (.+)$/.exec(line);
+    if (m) return `Blocks fetched ${m[1]} ${m[2]} · ${m[3]}`;
+    m = /^served (\S+) blocks (.+)$/.exec(line);
+    if (m) return `Blocks served ${m[1]} ${m[2]}`;
+    m = /^page CID (.+)$/.exec(line);
+    if (m) return `Page CID ${m[1]}`;
+    m = /^direct webrtc peers (.+)$/.exec(line);
+    if (m) return `Direct WebRTC peers ${m[1]}`;
+    return line;
+  }) : flatLines;
+  return { shortPeerId: shortId, transports: transports.join(' + '), relayPeers, playerPeers, topicPeers, hasWebRtc, relayState, ipfs, bytesFetched, bytesServed, lines: displayLines, joinDiagLines };
 }

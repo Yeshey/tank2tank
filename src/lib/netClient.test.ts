@@ -10,18 +10,20 @@ import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
 
-// Live dedicated go-libp2p relay on skyloft (2026-12-16, DEPLOY_TONIGHT Step 2).
-// Kept verbatim so the mirrored-source drift tests pin the live six addresses.
-const GO_RELAY_PEER_ID = '12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc';
-const GO_RELAY_TLS_WS4 = `/ip4/143.47.53.175/tcp/443/tls/ws/p2p/${GO_RELAY_PEER_ID}`;
-const GO_RELAY_TLS_WS6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/${GO_RELAY_PEER_ID}`;
-const GO_RELAY_WT4 = `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiARH2Y49XQDfwfN1G8wibBK91vph1zN-ZPTq5WLOX9b0w/certhash/uEiCDsxzK4Bs8qyh3rzC-UZBIs97NqWUYx6wGQcxC4LfL2A/p2p/${GO_RELAY_PEER_ID}`;
-const GO_RELAY_WRD4 = `/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiBb0gvQP7iFmwzIuaz3XmdxCbgI1oBBW8hnhR8-c0FxaQ/p2p/${GO_RELAY_PEER_ID}`;
-const GO_RELAY_WT6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiARH2Y49XQDfwfN1G8wibBK91vph1zN-ZPTq5WLOX9b0w/certhash/uEiCDsxzK4Bs8qyh3rzC-UZBIs97NqWUYx6wGQcxC4LfL2A/p2p/${GO_RELAY_PEER_ID}`;
-const GO_RELAY_WRD6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/webrtc-direct/certhash/uEiBb0gvQP7iFmwzIuaz3XmdxCbgI1oBBW8hnhR8-c0FxaQ/p2p/${GO_RELAY_PEER_ID}`;
-const GO_RELAY_ADDRS = [GO_RELAY_TLS_WS4, GO_RELAY_TLS_WS6, GO_RELAY_WT4, GO_RELAY_WRD4, GO_RELAY_WT6, GO_RELAY_WRD6];
-const GO_RELAY_CIRCUITS = [`${GO_RELAY_TLS_WS4}/p2p-circuit`, `${GO_RELAY_TLS_WS6}/p2p-circuit`];
-const GO_RELAY_SAFARI_USABLE = [GO_RELAY_TLS_WS4, GO_RELAY_TLS_WS6, GO_RELAY_WRD4, GO_RELAY_WRD6];
+// Live skyloft Kubo udp/4101 + Caddy :443 addrs (2026-12-16: dedicated
+// go-libp2p relay daemon retired; Kubo's own relay service tuned in
+// kubo.nix). Kept verbatim so the mirrored-source drift tests pin the
+// live six addresses — same Kubo PeerID + swarm certhashes as udp/4001.
+const KUBO4101_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+const KUBO4101_TLS_WS4 = `/ip4/143.47.53.175/tcp/443/tls/ws/p2p/${KUBO4101_PEER_ID}`;
+const KUBO4101_TLS_WS6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/${KUBO4101_PEER_ID}`;
+const KUBO4101_WT4 = `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/${KUBO4101_PEER_ID}`;
+const KUBO4101_WRD4 = `/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/${KUBO4101_PEER_ID}`;
+const KUBO4101_WT6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/${KUBO4101_PEER_ID}`;
+const KUBO4101_WRD6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/${KUBO4101_PEER_ID}`;
+const KUBO4101_ADDRS = [KUBO4101_TLS_WS4, KUBO4101_TLS_WS6, KUBO4101_WT4, KUBO4101_WRD4, KUBO4101_WT6, KUBO4101_WRD6];
+const KUBO4101_CIRCUITS = [`${KUBO4101_TLS_WS4}/p2p-circuit`, `${KUBO4101_TLS_WS6}/p2p-circuit`];
+const KUBO4101_SAFARI_USABLE = [KUBO4101_TLS_WS4, KUBO4101_TLS_WS6, KUBO4101_WRD4, KUBO4101_WRD6];
 
 // QA BUG-11 regression: a gossipsub/state message whose peerId arrives
 // in CID/base32 spelling must be scrubbed to the bare form — otherwise
@@ -351,7 +353,7 @@ describe('usableBootstrap', () => {
     // dnsaddrResolver TXT walk resolves them per-dial and the gater
     // filters the RESOLVED addrs; dropping the dnsaddr form for a
     // WT-less page would delete its wss leg.
-    expect(usableBootstrap(DEFAULT_BOOTSTRAP, 'https:', NO_WT)).toEqual([DEFAULT_BOOTSTRAP[1], ...GO_RELAY_SAFARI_USABLE, ...DEFAULT_BOOTSTRAP.slice(9)]);
+    expect(usableBootstrap(DEFAULT_BOOTSTRAP, 'https:', NO_WT)).toEqual([DEFAULT_BOOTSTRAP[1], ...KUBO4101_SAFARI_USABLE, ...DEFAULT_BOOTSTRAP.slice(9)]);
     expect(usableBootstrap([WT, WS], 'http:', NO_WT)).toEqual([WS]);
     expect(usableBootstrap([WT, WSS], 'https:', FULL)).toEqual([WT, WSS]); // WT present: unchanged
   });
@@ -1311,7 +1313,7 @@ describe('parseBootstrapJson (dynamic discovery, directive P1-4)', () => {
   // BUG-23 (live-probed #29953650) + QUICK CHECKS 2026-12-15 ~23:45 CET:
   // the IPv4-WT death is Kubo-host-specific (OCI has no IPv4 ingress
   // on Kubo udp/4001) — the drop is scoped to that exact host+port.
-  // The dedicated go-libp2p relay's primary addr is the SAME host on
+  // Kubo's udp/4101 primary addr is the SAME host on
   // udp/4101 with a certhash pin and MUST be admitted (the old blanket
   // ip4+webtransport prefix rule silently dropped it). ip4 ws/wss/
   // webrtc-direct stay admitted; ip4 WT without a certhash pin drops
@@ -1329,7 +1331,7 @@ describe('parseBootstrapJson (dynamic discovery, directive P1-4)', () => {
     expect(parseBootstrapJson({ kuboMultiaddrs: [WT4, WT6()] })).toEqual([WT6()]);
     expect(parseBootstrapJson({ kuboMultiaddrs: [WT4] })).toEqual([]);
     expect(isBrowserDialableBootstrapAddr(WT4)).toBe(false);
-    // dedicated relay primary (same host, udp/4101 + certhash): admitted
+    // Kubo 4101 primary (same host, udp/4101 + certhash): admitted
     expect(isBrowserDialableBootstrapAddr(RELAY_WT4)).toBe(true);
     expect(parseBootstrapJson({ bootstrap: [WT4, RELAY_WT4] })).toEqual([RELAY_WT4]);
     // ip4 WT with NO certhash pin: dropped (cannot validate in browser)
@@ -1387,11 +1389,10 @@ describe('docs/deploy/bootstrap.json (BUG-21: third source, no drift)', () => {
   it('parses through the same path the client uses', () => {
     expect(parseBootstrapJson(shipped)).toEqual(DEFAULT_BOOTSTRAP);
   });
-  it('kuboPeerId matches every Kubo/SKYLOFT addr; relay addrs carry the dedicated relay PeerID (publics are dnsaddr fleet forms, #29953750)', () => {
+  it('kuboPeerId matches every Kubo/SKYLOFT addr incl. the udp/4101+:443 six (publics are dnsaddr fleet forms, #29953750)', () => {
     expect(shipped.kuboPeerId).toBeTruthy();
-    const isRelay = (ma: string) => ma.endsWith(`/p2p/${GO_RELAY_PEER_ID}`);
-    for (const ma of DEFAULT_BOOTSTRAP.filter((a) => !isPublicBootstrapAddr(a) && !isRelay(a))) expect(ma.endsWith(`/p2p/${shipped.kuboPeerId}`)).toBe(true);
-    expect(DEFAULT_BOOTSTRAP.filter(isRelay)).toEqual(GO_RELAY_ADDRS);
+    for (const ma of DEFAULT_BOOTSTRAP.filter((a) => !isPublicBootstrapAddr(a))) expect(ma.endsWith(`/p2p/${shipped.kuboPeerId}`)).toBe(true);
+    expect(DEFAULT_BOOTSTRAP.slice(3, 9)).toEqual(KUBO4101_ADDRS);
     for (const ma of DEFAULT_BOOTSTRAP.filter((a) => isPublicBootstrapAddr(a))) expect(ma).toMatch(/^\/dnsaddr\/[^/]+\.bootstrap\.libp2p\.io\/p2p\/[^/]+$/);
   });
 });
@@ -1989,7 +1990,7 @@ describe('circuitListenAddrs (GAP-1/BUG-31: specific relay reservations)', () =>
   });
   // #29956390: the Caddy relay leg reserves over /tls/ws on https
   // (both IP forms) — it must emit a specific circuit listen like
-  // the :8453 WSS leg, or the go relay never takes a reservation.
+  // the :8453 WSS leg, or the relay never takes a reservation.
   it('emits /p2p-circuit reservations for /ip4 + /ip6 /tcp/443/tls/ws on https (#29956390)', () => {
     const TLS_WS4 = `/ip4/143.47.53.175/tcp/443/tls/ws/p2p/${RELAY_ID}`;
     const TLS_WS6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/${RELAY_ID}`;
@@ -2074,8 +2075,8 @@ describe('public Amino fleet fallbacks (#29953750)', () => {
   const PUBLICS = [SG1, SV15, AM6, NY5];
   const FULL = { webTransport: true, rtcPeerConnection: true };
   const NO_BOTH = { webTransport: false, rtcPeerConnection: false };
-  it('DEFAULT_BOOTSTRAP: skyloft Kubo first (WT/WSS/ws), then the six live Go relay addrs, then the four dnsaddr publics — exact live-resolved set', () => {
-    expect(DEFAULT_BOOTSTRAP.slice(3, 9)).toEqual(GO_RELAY_ADDRS);
+  it('DEFAULT_BOOTSTRAP: skyloft Kubo first (WT/WSS/ws), then the six live Kubo udp/4101+:443 addrs, then the four dnsaddr publics — exact live-resolved set', () => {
+    expect(DEFAULT_BOOTSTRAP.slice(3, 9)).toEqual(KUBO4101_ADDRS);
     expect(DEFAULT_BOOTSTRAP.slice(9)).toEqual(PUBLICS);
     expect(DEFAULT_BOOTSTRAP.slice(0, 9).some((a) => isPublicBootstrapAddr(a))).toBe(false);
     for (const a of PUBLICS) expect(a).toMatch(/^\/dnsaddr\/[a-z0-9]+\.bootstrap\.libp2p\.io\/p2p\/(Qm|12D3KooW)[^/]+$/);
@@ -2114,12 +2115,12 @@ describe('public Amino fleet fallbacks (#29953750)', () => {
   });
   it('RESERVATION BAN: circuitListenAddrs/nodeListenAddrs NEVER emit a /dnsaddr/ listen (publics are not our relays)', () => {
     expect(circuitListenAddrs(PUBLICS, 'https:', FULL)).toEqual([]);
-    // Only ws/wss-underlay relays reserve: Kubo :8453 + the two Caddy /tls/ws Go relay addrs.
-    // The Go relay's WT/WebRTC-Direct legs are dial-only (no circuit listen).
-    expect(circuitListenAddrs(DEFAULT_BOOTSTRAP, 'https:', FULL)).toEqual([`${DEFAULT_BOOTSTRAP[1]}/p2p-circuit`, ...GO_RELAY_CIRCUITS]);
+    // Only ws/wss-underlay relays reserve: Kubo :8453 + the two Caddy /tls/ws Kubo addrs.
+    // Kubo's WT/WebRTC-Direct legs are dial-only (no circuit listen).
+    expect(circuitListenAddrs(DEFAULT_BOOTSTRAP, 'https:', FULL)).toEqual([`${DEFAULT_BOOTSTRAP[1]}/p2p-circuit`, ...KUBO4101_CIRCUITS]);
     const listens = nodeListenAddrs(DEFAULT_BOOTSTRAP, 'https:', FULL);
     expect(listens.some((a) => a.includes('/dnsaddr/'))).toBe(false);
-    expect(listens).toEqual(['/webrtc', '/p2p-circuit', `${DEFAULT_BOOTSTRAP[1]}/p2p-circuit`, ...GO_RELAY_CIRCUITS]);
+    expect(listens).toEqual(['/webrtc', '/p2p-circuit', `${DEFAULT_BOOTSTRAP[1]}/p2p-circuit`, ...KUBO4101_CIRCUITS]);
   });
   it('parseBootstrapJson round-trips the shipped lists (publics in, bare dnsaddr out)', () => {
     expect(parseBootstrapJson({ bootstrap: DEFAULT_BOOTSTRAP })).toEqual(DEFAULT_BOOTSTRAP);
@@ -2144,7 +2145,7 @@ describe('nodeListenAddrs (the full createLibp2p listen set, #29953671)', () => 
   const NO_WT = { webTransport: false, rtcPeerConnection: true };
   it('https × WT absent (Safari): bare legs + Kubo/Go-relay WSS circuit specifics — no WT-underlay listen anywhere', () => {
     const listens = nodeListenAddrs(DEFAULT_BOOTSTRAP, 'https:', NO_WT);
-    expect(listens).toEqual(['/webrtc', '/p2p-circuit', `${WSS}/p2p-circuit`, ...GO_RELAY_CIRCUITS]);
+    expect(listens).toEqual(['/webrtc', '/p2p-circuit', `${WSS}/p2p-circuit`, ...KUBO4101_CIRCUITS]);
     expect(listens.some((a) => a.includes('/webtransport/'))).toBe(false);
     expect(listens.some((a) => a.includes('/4002/ws'))).toBe(false); // https drops insecure ws too
   });
@@ -2154,13 +2155,13 @@ describe('nodeListenAddrs (the full createLibp2p listen set, #29953671)', () => 
   it('#29953682: https × WT absent × RTC absent → [bare /p2p-circuit + WSS circuits] — no /webrtc anywhere', () => {
     const NO_BOTH = { webTransport: false, rtcPeerConnection: false };
     const listens = nodeListenAddrs(DEFAULT_BOOTSTRAP, 'https:', NO_BOTH);
-    expect(listens).toEqual(['/p2p-circuit', `${WSS}/p2p-circuit`, ...GO_RELAY_CIRCUITS]);
+    expect(listens).toEqual(['/p2p-circuit', `${WSS}/p2p-circuit`, ...KUBO4101_CIRCUITS]);
     expect(listens).not.toContain('/webrtc');
     expect(listens.some((a) => a.includes('/webtransport/'))).toBe(false);
   });
   it('#29953673: https × WT present (desktop default): WT circuit listen NEVER emitted — ws/wss underlays are the only specific reservations (live GAP-1 trace: WT-underlay listen never landed, upgrade gate never opened)', () => {
     const listens = nodeListenAddrs(DEFAULT_BOOTSTRAP, 'https:', FULL);
-    expect(listens).toEqual(['/webrtc', '/p2p-circuit', `${WSS}/p2p-circuit`, ...GO_RELAY_CIRCUITS]);
+    expect(listens).toEqual(['/webrtc', '/p2p-circuit', `${WSS}/p2p-circuit`, ...KUBO4101_CIRCUITS]);
     expect(listens.some((a) => a.includes('/webtransport/'))).toBe(false);
   });
   it('http × WT absent: ws circuit listen kept (plain-ws relay is dialable on http origins)', () => {
@@ -2267,18 +2268,19 @@ describe('browserTransports (capability-gated registration)', () => {
   });
   // #29953733: the COMPOSED Safari boot set through the real
   // DEFAULT_BOOTSTRAP — WT-less https pages drop the WT legs and keep
-  // Kubo :8453 WSS + the Go relay /tls/ws + WRD legs + 4 dnsaddr publics;
-  // startup listens stay bare, and deferred specifics for Kubo remain
-  // the WSS reservation alone (publics never become circuit listens).
+  // Kubo :8453 WSS + the Kubo /tls/ws + WRD legs + 4 dnsaddr publics;
+  // startup listens stay bare, and deferred specifics for Kubo are its
+  // three WSS-underlay reservations (:8453 + Caddy :443 v4/v6 — same
+  // Kubo peer since the Go relay retirement; publics never listen).
   it('#29953733: composed Safari boot set through real DEFAULT_BOOTSTRAP (WT-less × https ⇒ WSS/relay + publics)', () => {
     const NO_WT = { webTransport: false, rtcPeerConnection: true };
     const usable = usableBootstrap(DEFAULT_BOOTSTRAP, 'https:', NO_WT);
     // #29953750: usable now ALSO carries the 4 dnsaddr publics
     // (discovery fallbacks, every caps set) — but the RESERVATION
     // set below is unchanged: publics never become circuit listens.
-    expect(usable).toEqual([DEFAULT_BOOTSTRAP[1], ...GO_RELAY_SAFARI_USABLE, ...DEFAULT_BOOTSTRAP.slice(9)]);
+    expect(usable).toEqual([DEFAULT_BOOTSTRAP[1], ...KUBO4101_SAFARI_USABLE, ...DEFAULT_BOOTSTRAP.slice(9)]);
     expect(startupListenAddrs(usable, 'https:', NO_WT)).toEqual(['/webrtc', '/p2p-circuit']);
-    expect(deferredSpecificListenAddrs(circuitListenAddrs(usable, 'https:', NO_WT), '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ', NO_WT)).toEqual([`${DEFAULT_BOOTSTRAP[1]}/p2p-circuit`]);
+    expect(deferredSpecificListenAddrs(circuitListenAddrs(usable, 'https:', NO_WT), '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ', NO_WT)).toEqual([`${DEFAULT_BOOTSTRAP[1]}/p2p-circuit`, ...KUBO4101_CIRCUITS]);
     expect(dialOnlyListenAddrs(NO_WT)).toEqual(['/webrtc']);
   });
 });

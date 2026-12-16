@@ -1,5 +1,11 @@
 # DEPLOY_TONIGHT.md — solo handoff (no agents needed after midnight)
 
+> **SUPERSEDED 2026-12-16:** Step 1's Go relay daemon was retired the same
+> day — skyloft Kubo's own relay service is tuned instead (kubo.nix:
+> MaxReservations 3000, ConnMgr 2000/4500, udp/4101 listens, Caddy :443 →
+> Kubo WS). Bootstrap entries 4–9 carry the Kubo PeerID/certhashes. The
+> steps below are kept for history/rollback reference only.
+
 Written 2026-12-16 ~00:20 CET at ship-freeze. Everything below is
 copy-pasteable. **Prod `skyloft`/`kubo.nix` was NOT touched by the agents
 beyond the one already-live change** (`Internal.Libp2pForceReachability`,

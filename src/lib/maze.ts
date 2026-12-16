@@ -190,6 +190,45 @@ export const BRAID_REMOVAL_RATE = 0.85;
  *  hash is over (seed, orientation, world line, world from) so both peers
  *  and both chunks sharing the edge agree bit-for-bit with zero state. */
 export const WALL_EMIT_RATE = 0.34; // #29953735: kept 0.34 — sweep: emit .34/.55 identical fields at gap16; thinning, not density, sets the field
+export const WALL_MIN_GAP = 16; // #29953735: 14->16 surface gap + no collinear-run exemption (below): all-single-7.4u slabs, spawn 3 runs/6 presentation blocks, generic 1-3 runs
+/** Minimum openings on every block boundary (was 2, then 3, then 5, then 4):
+ *  shared, both neighbours agree; the connectivity guarantee needs only >=1,
+ *  we keep >=3 (#29953731: back to >=3 — at CC=8 that still leaves 5
+ *  boundary edges per side as slab candidates). */
+export const BOUNDARY_OPENINGS_MIN = 3;
+/** Regional density variation (2026-12-16, human): the emit rate + min-gap
+ *  above are GLOBAL today. Regions (REGION_CHUNKS x REGION_CHUNKS chunks,
+ *  192u) roll a seeded density class — open plaza / standard / dense /
+ *  hedge-maze — so the infinite world alternates sparse and tight areas
+ *  instead of one uniform field. Pure hash of (seed, regionX, regionZ):
+ *  both peers compute the identical class, and both chunks sharing an
+ *  edge argue over the same region field at their shared border (the
+ *  edge's own region governs its emit verdict — see regionForEdge).
+ *  Connectivity is untouched: tree+braid+boundary openings are density-
+ *  independent, and emit/spacing only REMOVE walls in every class. */
+export const REGION_CHUNKS = 4;
+export const REGION_CLASSES = [
+  { name: 'open', emitRate: 0.15, minGap: 20 },
+  { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP },
+  { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP },
+  { name: 'dense', emitRate: 0.55, minGap: 8 },
+  { name: 'maze', emitRate: 0.75, minGap: 5 },
+] as const;
+export type RegionDensityName = (typeof REGION_CLASSES)[number]['name'];
+/** Seeded density params for a chunk coord (pure). The spawn region
+ *  (containing world origin) is pinned to `standard` so the judged
+ *  spawn view — swept/tuned for months — never changes. */
+export function regionDensityForChunk(chunkX: number, chunkZ: number, seed = WORLD_SEED): { name: RegionDensityName; emitRate: number; minGap: number } {
+  const rx = Math.floor(chunkX / REGION_CHUNKS);
+  const rz = Math.floor(chunkZ / REGION_CHUNKS);
+  if (rx === 0 && rz === 0) return { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP };
+  const r = mulberry32(hash32(seed, rx, rz, 909))();
+  const cls = REGION_CLASSES[Math.min(REGION_CLASSES.length - 1, Math.floor(r * REGION_CLASSES.length))];
+  return { name: cls.name, emitRate: cls.emitRate, minGap: cls.minGap };
+}
+function regionDensityForPoint(x: number, z: number, seed: number) {
+  return regionDensityForChunk(Math.floor(x / (CELL * CHUNK_CELLS)), Math.floor(z / (CELL * CHUNK_CELLS)), seed);
+}
 /** Minimum surface gap (world units) between separate emitted wall slabs
  *  (#29953733, raised #29953734): a candidate edge is kept only if NO
  *  strictly-lower-priority candidate lies within WALL_MIN_GAP
@@ -199,12 +238,6 @@ export const WALL_EMIT_RATE = 0.34; // #29953735: kept 0.34 — sweep: emit .34/
  *  perpendicular edges form one L/T slab and are exempt by the priority
  *  rule's geometry (see header). 0 disables the rule (restores the
  *  pre-#29953733 emit field). */
-export const WALL_MIN_GAP = 16; // #29953735: 14->16 surface gap + no collinear-run exemption (below): all-single-7.4u slabs, spawn 3 runs/6 presentation blocks, generic 1-3 runs
-/** Minimum openings on every block boundary (was 2, then 3, then 5, then 4):
- *  shared, both neighbours agree; the connectivity guarantee needs only >=1,
- *  we keep >=3 (#29953731: back to >=3 — at CC=8 that still leaves 5
- *  boundary edges per side as slab candidates). */
-export const BOUNDARY_OPENINGS_MIN = 3;
 
 export interface WallBox {
   id: string;
@@ -369,9 +402,14 @@ function edgePriority(seed: number, horizontal: boolean, line: number, from: num
  *  Pure in (seed, orientation, line, from) + isOpenBetween, so every peer
  *  and both chunks sharing the edge agree bit-for-bit. */
 function edgeCandidatePriority(seed: number, horizontal: boolean, line: number, from: number): number | null {
-  if (!(WALL_EMIT_RATE > 0)) return null;
+  // Regional density (2026-12-16): the edge's own region governs candidacy
+  // (edge midpoint picks the region — both peers/chunks agree).
+  const midX = horizontal ? from + CELL / 2 : line;
+  const midZ = horizontal ? line : from + CELL / 2;
+  const rate = regionDensityForPoint(midX, midZ, seed).emitRate;
+  if (!(rate > 0)) return null;
   const r = edgePriority(seed, horizontal, line, from);
-  if (WALL_EMIT_RATE < 1 && !(r < WALL_EMIT_RATE)) return null;
+  if (rate < 1 && !(r < rate)) return null;
   const k = Math.round(line / CELL);
   const m = Math.round(from / CELL);
   const closed = horizontal ? !isOpenBetween(m, k - 1, m, k, seed) : !isOpenBetween(k - 1, m, k, m, seed);
@@ -418,8 +456,12 @@ function unitSegDistance(a: readonly [number, number, number, number], b: readon
 function wallEdgeEmitted(seed: number, horizontal: boolean, line: number, from: number): boolean {
   const r = edgeCandidatePriority(seed, horizontal, line, from);
   if (r === null) return false;
-  if (!(WALL_MIN_GAP > 0)) return true;
-  const lim = WALL_MIN_GAP + WALL_THICKNESS;
+  // Regional min-gap: this edge's region governs its spacing verdict.
+  const midX = horizontal ? from + CELL / 2 : line;
+  const midZ = horizontal ? line : from + CELL / 2;
+  const gap = regionDensityForPoint(midX, midZ, seed).minGap;
+  if (!(gap > 0)) return true;
+  const lim = gap + WALL_THICKNESS;
   const seg: [number, number, number, number] = horizontal ? [from, line, from + CELL, line] : [line, from, line, from + CELL];
   // Scan neighbours by CELL INDICES (k = line/CELL, m = from/CELL). For a
   // same-orientation neighbour the close ones sit within R cells of this

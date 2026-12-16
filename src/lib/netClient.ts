@@ -587,15 +587,19 @@ export const DEFAULT_BOOTSTRAP: string[] = [
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
-  // Dedicated go-libp2p relay on skyloft (live 2026-12-16, DEPLOY_TONIGHT
-  // Step 2): WSS via Caddy tls/ws + WebTransport/WebRTC-Direct on udp/4101,
-  // both families. Permanent relay PeerID; certhashes rotate on restart.
-  '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
-  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
-  '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiARH2Y49XQDfwfN1G8wibBK91vph1zN-ZPTq5WLOX9b0w/certhash/uEiCDsxzK4Bs8qyh3rzC-UZBIs97NqWUYx6wGQcxC4LfL2A/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
-  '/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiBb0gvQP7iFmwzIuaz3XmdxCbgI1oBBW8hnhR8-c0FxaQ/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
-  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiARH2Y49XQDfwfN1G8wibBK91vph1zN-ZPTq5WLOX9b0w/certhash/uEiCDsxzK4Bs8qyh3rzC-UZBIs97NqWUYx6wGQcxC4LfL2A/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
-  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/webrtc-direct/certhash/uEiBb0gvQP7iFmwzIuaz3XmdxCbgI1oBBW8hnhR8-c0FxaQ/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
+  // Skyloft Kubo's udp/4101 + Caddy :443 addrs (live 2026-12-16: the
+  // dedicated go-libp2p relay daemon was retired and Kubo's own relay
+  // service tuned up instead — MaxReservations 3000, ConnMgr 2000/4500
+  // in kubo.nix; same Kubo PeerID + swarm certhashes as udp/4001).
+  // WSS via Caddy tls/ws + WebTransport/WebRTC-Direct on udp/4101 (OCI
+  // VCN ingress open on 4101, dropped on IPv4 4001), both families.
+  // Certhashes rotate on Kubo restart — re-paste after restart.
+  '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  '/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   // HUMAN DIRECTIVE 2026-12-15 ~14:25 CET (tap the public fleet,
   // skyloft-first): Amino bootstrappers AFTER skyloft as discovery
   // fallbacks — re-resolved live 2026-12-15 from `_dnsaddr.bootstrap.
@@ -650,8 +654,8 @@ const KUBO_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
  *  OCI has no IPv4 ingress on Kubo udp/4001, so every dial dies
  *  ERR_QUIC_PROTOCOL_ERROR/idle-timeout while the identical-certhash
  *  IPv6 twin connects. The drop is scoped to that exact host+port
- *  (NOT an ip4/WebTransport property): the dedicated go-libp2p
- *  relay's primary rides the SAME host on udp/4101 + certhash
+ *  (NOT an ip4/WebTransport property): Kubo's udp/4101
+ *  primary rides the SAME host + certhash
  *  (`/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/…`,
  *  prep v2.2 locks udp/4101 v4+v6) and must be admitted; ip6 WT on
  *  any port (incl. Kubo's live udp/4001) and ip4 webrtc-direct are
@@ -713,7 +717,7 @@ export function isKuboDeadWebTransportAddr(v: unknown): boolean {
  *  live-probed: 1-hash true, 2-hash true, 3-hash false) while this
  *  predicate admitted them; audit #6 left the WT twin as the known
  *  residual — mirror the #29956395 WRD ≤2 rule here (Kubo emits
- *  exactly 2, go relay emits ≤2; do not regress the Kubo ip4-WT
+ *  exactly 2; do not regress the Kubo ip4-WT
  *  scope: Kubo dead host+4001 still drops FIRST via
  *  `isKuboDeadIp4WebTransportAddr`).
  *  Single predicate shared by admission
@@ -1031,8 +1035,8 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   // seconds. Root cause is Kubo-host-specific (OCI has no IPv4 ingress
   // on Kubo udp/4001), NOT an IPv4/WebTransport property — so the drop
   // is scoped to Kubo's known-dead host+port (`143.47.53.175` + udp/4001
-  // only). The dedicated go-libp2p relay's primary addr rides the SAME
-  // host on udp/4101 (`/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/
+  // only). Kubo's udp/4101 addrs ride the SAME host
+  // (`/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/
   // certhash/…` — prep v2.2 locks udp/4101 v4+v6), and the old blanket
   // ip4+webtransport prefix rule silently dropped it before the relay
   // wiring could ever dial it. Rule now: drop ip4-WT ONLY at the Kubo

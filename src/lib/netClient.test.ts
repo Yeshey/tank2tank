@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CID } from 'multiformats/cid';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, PRESENCE_CELL_WORLD, SPAWN_CELL_SOFT_CAP, presenceCellFor, regionalDiscoveryTopicsFor, nextHysteresisCell, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isUnclaimableWebTransportAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -305,6 +305,17 @@ describe('usableBootstrap', () => {
   it('drops ws:// addrs on https origins, keeps webtransport/wss', () => {
     expect(usableBootstrap([WT, WS, WSS], 'https:', FULL)).toEqual([WT, WSS]);
   });
+  // #29956390 (TLS lock): /ip4|/ip6/tcp/443/tls/ws must survive the
+  // https choke point (all caps sets) — otherwise the relay wiring
+  // slice pasting Caddy addrs into DEFAULT_BOOTSTRAP loses them.
+  it('keeps /ip4 + /ip6 /tcp/443/tls/ws on https under every caps set (#29956390)', () => {
+    const TLS_WS4 = '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const TLS_WS6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    expect(usableBootstrap([TLS_WS4, TLS_WS6], 'https:', FULL)).toEqual([TLS_WS4, TLS_WS6]);
+    expect(usableBootstrap([TLS_WS4, TLS_WS6], 'https:', NO_WT)).toEqual([TLS_WS4, TLS_WS6]);
+    expect(usableBootstrap([TLS_WS4, TLS_WS6], 'https:', NO_RTC)).toEqual([TLS_WS4, TLS_WS6]);
+    expect(usableBootstrap([TLS_WS4, WS], 'https:', FULL)).toEqual([TLS_WS4]); // plain ws still dropped
+  });
   it('keeps ws:// addrs on http origins (loopback/preview)', () => {
     expect(usableBootstrap([WT, WS], 'http:', FULL)).toEqual([WT, WS]);
   });
@@ -340,6 +351,186 @@ describe('usableBootstrap', () => {
   // in parseBootstrapJson, but usableBootstrap (the single choke point for
   // DEFAULT_BOOTSTRAP / ?bootstrap= / caller lists) did not — a swarm addr
   // (raw TCP, plain QUIC, destination-less) reached dialBootstrap() verbatim.
+  // #29956391 (QUICK CHECK #1 downstream audit): the relay ip4-WT
+  // primary (udp/4101 + certhash, DEPLOY_TONIGHT Step 2) must survive
+  // EVERY dial gate — usableBootstrap (WT present only), the gater
+  // (shouldDenyDial), and nextBootstrapDialTargets — while the Kubo
+  // dead ip4 WT (same host, udp/4001) dies at the first gate and the
+  // ip6 WT twin without a certhash pin dies too (upstream dialFilter
+  // requires certhashes.length>0 on BOTH families — live-probed
+  // multiaddr-matcher WebTransport.exactMatch on installed deps).
+  it('relay ip4/ip6 WT@4101+certhash survive usable+gater+targets; Kubo ip4 WT@4001 + unpinned ip6 WT die (#29956391)', () => {
+    const RELAY_WT4 = '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayCertHashGoesHere000000000000000000000/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const RELAY_WT6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiRelayCertHashGoesHere000000000000000000000/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const KUBO_WT4 = '/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const WT6_NO_HASH = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    expect(isBrowserDialableBootstrapAddr(RELAY_WT4)).toBe(true);
+    expect(isBrowserDialableBootstrapAddr(RELAY_WT6)).toBe(true);
+    expect(isBrowserDialableBootstrapAddr(KUBO_WT4)).toBe(false);
+    expect(isBrowserDialableBootstrapAddr(WT6_NO_HASH)).toBe(false);
+    // usableBootstrap: both relay WT twins kept when the global exists
+    expect(usableBootstrap([RELAY_WT4, RELAY_WT6, KUBO_WT4], 'https:', FULL)).toEqual([RELAY_WT4, RELAY_WT6]);
+    expect(usableBootstrap([RELAY_WT6, WT6_NO_HASH], 'https:', FULL)).toEqual([RELAY_WT6]);
+    // WT-less browsers still drop them (capability leg, unchanged)
+    expect(usableBootstrap([RELAY_WT4, RELAY_WT6], 'https:', NO_WT)).toEqual([]);
+    // gater: relay WT twins never denied on https when WT present
+    expect(shouldDenyDial(RELAY_WT4, 'https:', FULL)).toBe(false);
+    expect(shouldDenyDial(RELAY_WT6, 'https:', FULL)).toBe(false);
+    expect(shouldDenyDial(RELAY_WT4, 'https:', NO_WT)).toBe(true); // no transport registered
+    // dial targets: single-flight claim admits the relay primaries
+    const inFlight = new Set<string>();
+    expect(nextBootstrapDialTargets([RELAY_WT4, RELAY_WT6], inFlight)).toEqual([RELAY_WT4, RELAY_WT6]);
+    expect(nextBootstrapDialTargets([KUBO_WT4], inFlight)).toEqual([KUBO_WT4]); // claim layer is agnostic; the dialable gate already dropped it upstream
+  });
+  // #29956392 (QUICK CHECK #1 downstream audit #3): the certhash-pin rule
+  // is host-agnostic WE/WRD-wide — unpinned forms die at admission AND at
+  // the gater, pinned forms survive every caps/origin leg. Upstream
+  // (pinned tarballs @libp2p/webtransport@6.0.50 + @libp2p/webrtc@8.0.2 +
+  // @multiformats/multiaddr-matcher@3.0.2): WT dialFilter =
+  // exactMatch && certhashes.length>0 (`_QUIC_V1` rides `_IP_OR_DOMAIN`,
+  // so dns4 WT exact-matches too); webrtc-direct dialFilter claims the
+  // addr but connect -> sdp.certhash(ma) throws without a /certhash/
+  // component. Relay forms (DEPLOY_TONIGHT Step 2, go daemon emits all
+  // four udp/4101 pinned forms) are the positive control; Kubo ip4
+  // WT@4001 stays dropped by host+port, Kubo ip6 WT@4001 pinned stays.
+  it('unpinned WT/WRD die at admission+gater on every host; pinned relay forms survive (#29956392)', () => {
+    const RELAY_WT4 = '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const RELAY_WT6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const RELAY_WRD4 = '/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiRelayHash/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const RELAY_WRD6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/webrtc-direct/certhash/uEiRelayHash/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const KUBO_WT6_PINNED = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiKuboHash/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const TLS_WS4 = '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const TLS_WS6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const DNS_WT_NO_PIN = '/dns4/skyloft.tailb6874b.ts.net/udp/4101/quic-v1/webtransport/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const IP4_WRD_NO_PIN = '/ip4/143.47.53.175/udp/4101/webrtc-direct/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const IP6_WRD_NO_PIN = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/webrtc-direct/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    // pinned relay primaries + Kubo ip6 WT + both /tls/ws survive admission
+    for (const a of [RELAY_WT4, RELAY_WT6, RELAY_WRD4, RELAY_WRD6, KUBO_WT6_PINNED, TLS_WS4, TLS_WS6]) {
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+    }
+    // unpinned WT (incl. dns host) + unpinned webrtc-direct (both families) die
+    for (const a of [DNS_WT_NO_PIN, IP4_WRD_NO_PIN, IP6_WRD_NO_PIN]) {
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(parseBootstrapJson({ bootstrap: [a] }), a).toEqual([]);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(shouldDenyDial(a, 'http:', FULL), a).toBe(true);
+    }
+    // gater keeps pinned relay twins + the /tls/ws pair (FULL caps, https)
+    for (const a of [RELAY_WT4, RELAY_WT6, RELAY_WRD4, RELAY_WRD6, TLS_WS4, TLS_WS6]) {
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    // usable set keeps the pinned four + tls pair, drops the unpinned trio
+    expect(usableBootstrap([RELAY_WT4, RELAY_WRD4, TLS_WS4, DNS_WT_NO_PIN, IP4_WRD_NO_PIN], 'https:', FULL)).toEqual([RELAY_WT4, RELAY_WRD4, TLS_WS4]);
+    // capability legs unchanged: WT-less still drops pinned WT (transport
+    // absent), RTCD pinned still survives WT-less caps
+    expect(usableBootstrap([RELAY_WT4], 'https:', NO_WT)).toEqual([]);
+    expect(usableBootstrap([RELAY_WRD4], 'https:', NO_WT)).toEqual([RELAY_WRD4]);
+  });
+  // #29956393 (QUICK CHECK #1 downstream audit #4): the Kubo dead
+  // ip4-WT drop was admission-only — `shouldDenyDial` (the gater every
+  // dial path consults, incl. peerstore/identify-resolved forms)
+  // never learned it, so Kubo's own advertised ip4 WT@4001 addr kept
+  // burning full dial rounds. The shared predicate scopes the drop
+  // to Kubo host+udp/4001 ONLY: relay ip4 WT@4101 (incl. relayed
+  // underlay forms), ip4 webrtc-direct@4001, ip6/ip4 /tls/ws stay
+  // admitted at admission AND gater on every origin/caps set (WT
+  // caps leg aside). Pins the host/port boundary both ways.
+  it('Kubo dead ip4 WT dies at the gater too; relay ip4 WT/ip4 WRD/tls-ws survive (#29956393)', () => {
+    const KUBO_WT4 = '/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const KUBO_WT4_OTHER_PEER = '/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const RELAY_WT4 = '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const RELAY_WT4_RELAYED = `${RELAY_WT4}/p2p-circuit/webrtc/p2p/12D3KooWpeer`;
+    const KUBO_WRD4 = '/ip4/143.47.53.175/udp/4001/quic-v1/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const TLS_WS4 = '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const TLS_WS6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const OTHER_HOST_WT4_4001 = '/ip4/203.0.113.7/udp/4001/quic-v1/webtransport/certhash/uEiOtherHash/p2p/12D3KooWOtherPeerIdGoesHere000000000';
+    // shared predicate: host+port scoped, transport scoped
+    expect(isKuboDeadIp4WebTransportAddr(KUBO_WT4)).toBe(true);
+    expect(isKuboDeadIp4WebTransportAddr(KUBO_WT4_OTHER_PEER)).toBe(true); // peer-id independent
+    for (const a of [RELAY_WT4, KUBO_WRD4, TLS_WS4, TLS_WS6, OTHER_HOST_WT4_4001]) {
+      expect(isKuboDeadIp4WebTransportAddr(a), a).toBe(false);
+    }
+    expect(isKuboDeadIp4WebTransportAddr(null)).toBe(false);
+    expect(isKuboDeadIp4WebTransportAddr(42)).toBe(false);
+    expect(isKuboDeadIp4WebTransportAddr('')).toBe(false);
+    // admission + gater agree: dead leg dies on https AND http (network-dead)
+    for (const a of [KUBO_WT4, KUBO_WT4_OTHER_PEER]) {
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(parseBootstrapJson({ kuboMultiaddrs: [a] }), a).toEqual([]);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(usableBootstrap([a], 'http:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(shouldDenyDial(a, 'http:', FULL), a).toBe(true);
+    }
+    // relay ip4 WT@4101 (same host!) + relayed form + ip4 WRD + both
+    // /tls/ws survive admission + gater under FULL caps
+    for (const a of [RELAY_WT4, RELAY_WT4_RELAYED, KUBO_WRD4, TLS_WS4, TLS_WS6, OTHER_HOST_WT4_4001]) {
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    for (const a of [RELAY_WT4, KUBO_WRD4, TLS_WS4, TLS_WS6]) {
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+    }
+    expect(usableBootstrap([KUBO_WT4, RELAY_WT4, TLS_WS4], 'https:', FULL)).toEqual([RELAY_WT4, TLS_WS4]);
+  });
+  // #29956394 (QUICK CHECK #1 downstream audit #5): two remaining
+  // asymmetries, both upstream-verified in the pinned tarballs.
+  // (A) pinned WT WITHOUT /quic-v1/ (or quic-v0): upstream
+  // `@libp2p/webtransport@6.0.50` dialFilter = exactMatch &&
+  // certhashes.length>0 and the matcher requires `/quic-v1/` before
+  // `/webtransport/` — the certhash leg alone admitted these
+  // stillborn forms. Shared predicate now drops them at admission
+  // AND gater; relay WT@4101 WITH quic-v1 + pin (live form) and the
+  // Kubo ip6 WT@4001 stay admitted.
+  // (B) `/tls/sni/<host>/ws` is the second upstream WebSocketsSecure
+  // shape (matcher `and(_WEB, tls, optional(sni), ws)` — Caddy
+  // shortlived-IP per-IP blocks present exactly this); the bare
+  // prev-segment rule read it insecure so usable/gater/circuit-
+  // listen all dropped it. Now secure-class everywhere; dangling
+  // `/sni/` and stray `/sni/…/ws` without `/tls` stay insecure.
+  it('unclaimable WT (no quic-v1) dies; /tls/sni/<host>/ws is secure (#29956394)', () => {
+    const WT_NOQUIC = '/ip4/143.47.53.175/udp/4101/webtransport/certhash/uEiRelayHash/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const WT_QUICV0 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v0/webtransport/certhash/uEiRelayHash/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const RELAY_WT4 = '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const RELAY_WT6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiA/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const TLS_SNI4 = '/ip4/143.47.53.175/tcp/443/tls/sni/skyloft.tailb6874b.ts.net/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const TLS_SNI6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/sni/skyloft.tailb6874b.ts.net/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const TLS_SNI_DANGLING = '/ip4/143.47.53.175/tcp/443/tls/sni/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000'; // sni value missing
+    const SNI_NO_TLS = '/ip4/143.47.53.175/tcp/443/sni/skyloft.tailb6874b.ts.net/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    // (A) shared predicate + both gates agree
+    for (const a of [WT_NOQUIC, WT_QUICV0]) {
+      expect(isUnclaimableWebTransportAddr(a), a).toBe(true);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(false);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(shouldDenyDial(a, 'http:', FULL), a).toBe(true);
+    }
+    for (const a of [RELAY_WT4, RELAY_WT6]) {
+      expect(isUnclaimableWebTransportAddr(a), a).toBe(false);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    expect(isUnclaimableWebTransportAddr(null)).toBe(false);
+    expect(isUnclaimableWebTransportAddr('/ip4/1.2.3.4/tcp/443/tls/ws/p2p/X')).toBe(false);
+    // WRD pinned ip4@4101 (no quic-v1 needed upstream: _UDP+webrtc-
+    // direct matcher, exactMatch live-probed true) stays admitted.
+    const RELAY_WRD4 = '/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiRelayHash/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    expect(isBrowserDialableBootstrapAddr(RELAY_WRD4)).toBe(true);
+    expect(shouldDenyDial(RELAY_WRD4, 'https:', FULL)).toBe(false);
+    // (B) SNI secure class: admission + https gates + circuit listen + label
+    for (const a of [TLS_SNI4, TLS_SNI6]) {
+      expect(isInsecureWsAddr(a), a).toBe(false);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+      expect(circuitListenAddrs([a], 'https:', FULL), a).toEqual([`${a}/p2p-circuit`]);
+      expect(transportLabel([{ toString: () => a }]), a).toEqual(['wss']);
+    }
+    for (const a of [TLS_SNI_DANGLING, SNI_NO_TLS]) {
+      expect(isInsecureWsAddr(a), a).toBe(true);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+    }
+  });
   it('drops swarm-only addrs on every source (raw TCP / plain QUIC / no destination) — browser transports kept', () => {
     const TCP = '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
     const QUIC = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
@@ -389,6 +580,21 @@ describe('isInsecureWsAddr / shouldDenyDial (BUG-19)', () => {
     expect(isInsecureWsAddr('/ip4/1.2.3.4/tcp/4001')).toBe(false);
     expect(isInsecureWsAddr('')).toBe(false);
   });
+  // #29956390: `/tls/ws` is WebSocketsSecure (wss://) — upstream
+  // @libp2p/websockets admits /ip4|/ip6/tcp/443/tls/ws (coordinator-
+  // verified) and the Caddy shortlived-IP relay leg rides it. The old
+  // bare `/ws`-segment scan read it INSECURE, so usableBootstrap +
+  // shouldDenyDial + circuitListenAddrs all dropped it on https despite
+  // QUICK CHECK #1 (b249486) admitting it at isBrowserDialableBootstrapAddr.
+  it('/tls/ws (Caddy :443 WebSocketsSecure) is SECURE on both IP forms; plain/ws-relayed stays insecure (#29956390)', () => {
+    const TLS_WS4 = '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const TLS_WS6 = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    expect(isInsecureWsAddr(TLS_WS4)).toBe(false);
+    expect(isInsecureWsAddr(TLS_WS6)).toBe(false);
+    expect(isInsecureWsAddr(`${TLS_WS4}/p2p-circuit/webrtc/p2p/12D3KooWpeer`)).toBe(false); // relayed over secure underlay
+    expect(isInsecureWsAddr('/ip4/1.2.3.4/tcp/443/tls')).toBe(false);
+    expect(isInsecureWsAddr('/ip4/1.2.3.4/tcp/4002/ws/tls/p2p/X')).toBe(true); // /ws/tls is not a secure form
+  });
   const FULL = { webTransport: true, rtcPeerConnection: true };
   const NO_WT = { webTransport: false, rtcPeerConnection: true };
   it('shouldDenyDial denies insecure ws ONLY on https origins', () => {
@@ -397,6 +603,9 @@ describe('isInsecureWsAddr / shouldDenyDial (BUG-19)', () => {
     expect(shouldDenyDial(RTC, 'https:', FULL)).toBe(true);
     expect(shouldDenyDial(WSS, 'https:', FULL)).toBe(false);
     expect(shouldDenyDial(WT, 'https:', FULL)).toBe(false);
+    // #29956390: Caddy /tls/ws — admitted at dial gate + gater on https
+    expect(shouldDenyDial('/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWRelay', 'https:', FULL)).toBe(false);
+    expect(shouldDenyDial('/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWRelay', 'https:', FULL)).toBe(false);
   });
   it('shouldDenyDial allows everything on http / unknown origins (preview + tests)', () => {
     expect(shouldDenyDial(RELAY_WS, 'http:', FULL)).toBe(false);
@@ -1174,6 +1383,34 @@ describe('circuitListenAddrs (GAP-1/BUG-31: specific relay reservations)', () =>
     expect(circuitListenAddrs([WT6], 'https:', FULL)).toEqual([]); // #29953673: WT-underlay never a browser circuit listen
     expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws/p2p/' + RELAY_ID], 'http:', FULL)).toEqual([`/ip4/127.0.0.1/tcp/14001/ws/p2p/${RELAY_ID}/p2p-circuit`]);
   });
+  // #29956390: the Caddy relay leg reserves over /tls/ws on https
+  // (both IP forms) — it must emit a specific circuit listen like
+  // the :8453 WSS leg, or the go relay never takes a reservation.
+  it('emits /p2p-circuit reservations for /ip4 + /ip6 /tcp/443/tls/ws on https (#29956390)', () => {
+    const TLS_WS4 = `/ip4/143.47.53.175/tcp/443/tls/ws/p2p/${RELAY_ID}`;
+    const TLS_WS6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/${RELAY_ID}`;
+    expect(circuitListenAddrs([TLS_WS4], 'https:', FULL)).toEqual([`${TLS_WS4}/p2p-circuit`]);
+    expect(circuitListenAddrs([TLS_WS6], 'https:', NO_WT)).toEqual([`${TLS_WS6}/p2p-circuit`]);
+    expect(isCircuitListenUnderlayDialable(TLS_WS4, BARE)).toBe(true);
+    expect(isCircuitListenUnderlayDialable(TLS_WS6, BARE)).toBe(true);
+  });
+  // #29956391 (QUICK CHECK #1 downstream audit): the relay's WT
+  // primaries (udp/4101, both families) are DIAL-ONLY legs — by
+  // design (#29953673) they never emit a WT-underlay circuit
+  // listen (browser listenFilter=[]), so the reservation rides
+  // the /tls/ws + :8453 WSS specifics and bare /p2p-circuit. Pin
+  // both halves so a future edit cannot silently re-admit the
+  // WT-underlay listen OR drop the dial admission.
+  it('relay WT@4101 underlays never emit circuit listens; /tls/ws specifics carry the reservation (#29956391)', () => {
+    const RELAY_WT4 = `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash/p2p/${RELAY_ID}`;
+    const RELAY_WT6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash/p2p/${RELAY_ID}`;
+    const TLS_WS4 = `/ip4/143.47.53.175/tcp/443/tls/ws/p2p/${RELAY_ID}`;
+    expect(isCircuitListenUnderlayDialable(RELAY_WT4, FULL)).toBe(false);
+    expect(isCircuitListenUnderlayDialable(RELAY_WT6, FULL)).toBe(false);
+    expect(circuitListenAddrs([RELAY_WT4, RELAY_WT6, TLS_WS4], 'https:', FULL)).toEqual([`${TLS_WS4}/p2p-circuit`]);
+    expect(nodeListenAddrs([RELAY_WT4, RELAY_WT6, TLS_WS4], 'https:', FULL)).toContain(`${TLS_WS4}/p2p-circuit`);
+    expect(nodeListenAddrs([RELAY_WT4], 'https:', FULL)).toEqual(['/webrtc', '/p2p-circuit']); // bare legs only
+  });
   it('drops insecure ws:// relays on https: (mixed-content can never reserve there)', () => {
     expect(circuitListenAddrs(['/ip4/127.0.0.1/tcp/14001/ws/p2p/' + RELAY_ID], 'https:', FULL)).toEqual([]);
   });
@@ -1919,6 +2156,14 @@ describe('httpsOnlineTransport + transportLabel (BUG-36: HTTPS secure-transport 
     expect(transportLabel([ma('/ip6/x/tcp/4002/ws/p2p/ABC')])).toEqual(['ws']);
     expect(transportLabel([ma('/dns4/x/tcp/8453/wss/p2p/ABC/p2p-circuit/webrtc/p2p/DEF')])).toEqual(['circuit-relay']);
     expect(transportLabel([])).toEqual([]);
+  });
+  // #29956390: /tls/ws reads as secure `wss` (httpsOnlineTransport
+  // accepts it) — labelling it bare `ws` would fail a relay-only
+  // secure mesh on https pages.
+  it('labels: /tls/ws is `wss`, plain /ws stays `ws` (#29956390)', () => {
+    expect(transportLabel([ma('/ip4/143.47.53.175/tcp/443/tls/ws/p2p/ABC')])).toEqual(['wss']);
+    expect(transportLabel([ma('/ip6/2603::1/tcp/443/tls/ws/p2p/ABC')])).toEqual(['wss']);
+    expect(httpsOnlineTransport('wss')).toBe(true);
   });
   // #29953689: a webrtc-direct conn to Kubo (browser<->relay) carries
   // the full `…/webrtc-direct/certhash/…/p2p/<relay>` addr and contains

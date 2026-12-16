@@ -705,6 +705,50 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
 
+/** BUG-23 dead leg (live-probed #29953650 + QUICK CHECKS 2026-12-15
+ *  ~23:45 CET): Kubo's IPv4 WebTransport addr on skyloft
+ *  (`/ip4/143.47.53.175/udp/4001/…/webtransport/…`) is browser-dead —
+ *  OCI has no IPv4 ingress on Kubo udp/4001, so every dial dies
+ *  ERR_QUIC_PROTOCOL_ERROR/idle-timeout while the identical-certhash
+ *  IPv6 twin connects. The drop is scoped to that exact host+port
+ *  (NOT an ip4/WebTransport property): the dedicated go-libp2p
+ *  relay's primary rides the SAME host on udp/4101 + certhash
+ *  (`/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/…`,
+ *  prep v2.2 locks udp/4101 v4+v6) and must be admitted; ip6 WT on
+ *  any port (incl. Kubo's live udp/4001) and ip4 webrtc-direct are
+ *  untouched. Single predicate shared by admission
+ *  (`isBrowserDialableBootstrapAddr`) and the dial gater
+ *  (`shouldDenyDial`, #29956393) so the two gates cannot drift.
+ *  Exported for tests. */
+export function isKuboDeadIp4WebTransportAddr(v: unknown): boolean {
+  return typeof v === 'string'
+    && /^\/ip4\/143\.47\.53\.175\/udp\/4001\//.test(v)
+    && /\/webtransport(\/|$)/.test(v);
+}
+
+/** Lane 0 #29956394 (QUICK CHECK #1 downstream audit #5): is this a
+ *  WebTransport addr NO upstream transport can claim? The pinned
+ *  `@libp2p/webtransport@6.0.50` `dialFilter` (transport.js:224-234)
+ *  admits iff `WebTransport.exactMatch(ma) && certhashes.length > 0`,
+ *  and the matcher `_WebTransport = and(_QUIC_V1, code(CODE_WEBTRANSPORT),
+ *  optional(certhash)...)` requires the `/quic-v1/` segment BEFORE
+ *  `/webtransport/` (live-probed installed matcher: relay ip4 WT@4101
+ *  pinned WITH quic-v1 true, the same addr WITHOUT quic-v1 false;
+ *  quic-v0 not wired either). The certhash leg alone (#29956391/92)
+ *  therefore admitted `/udp/4101/webtransport/certhash/…` + quic-v0
+ *  forms — stillborn at every dial path, the BUG-23 class one segment
+ *  over. Single predicate shared by admission
+ *  (`isBrowserDialableBootstrapAddr`) and the gater (`shouldDenyDial`)
+ *  like `isKuboDeadIp4WebTransportAddr`. Relay ip4/ip6 WT@4101 WITH
+ *  quic-v1 + pin, Kubo ip6 WT@4001, /tls/ws legs untouched. Pure.
+ *  Exported for tests. */
+export function isUnclaimableWebTransportAddr(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  if (!/\/webtransport(\/|$)/.test(v)) return false;
+  if (!/\/certhash\/[^/]+/.test(v)) return true;
+  return !/\/quic-v1\/webtransport(\/|$)/.test(v);
+}
+
 /** Pure: is this addr something a BROWSER libp2p node can actually dial?
  *  Only WebTransport / WebRTC-Direct / WSS carry a browser transport
  *  (@libp2p/webtransport, webrtc-direct, websockets-wss); plain `ws://`
@@ -737,10 +781,40 @@ export function isBrowserDialableBootstrapAddr(v: unknown): boolean {
   // can only fail validation — the same stdlib shape every live WT addr
   // carries). ip4 ws/wss/webrtc-direct stay untouched (already admitted
   // below) — this gate never drops them.
-  if (v.startsWith('/ip4/') && v.includes('/webtransport/')) {
-    if (/^\/ip4\/143\.47\.53\.175\/udp\/4001\//.test(v)) return false;
-    if (!/\/certhash\/[^/]+/.test(v)) return false;
-  }
+  // #29956391: the pin rule covers BOTH families (the relay's IPv6
+  // twin rides udp/4101 too — DEPLOY_TONIGHT Step 2). Upstream
+  // `@libp2p/webtransport` dialFilter requires `certhashes.length > 0`
+  // for ip4 AND ip6 (live-probed installed multiaddr-matcher
+  // WebTransport.exactMatch: relay ip4/ip6 WT@4101 both true), so an
+  // ip6 WT addr without a pin was admitted here while no transport
+  // could ever claim it — the same stillborn-dial class as BUG-23,
+  // one family over. The Kubo drop itself stays scoped to the dead
+  // ip4 host+udp/4001 only (ip6 WT on any port, incl. Kubo's live
+  // udp/4001, keeps its existing admission via the certhash leg).
+  if (isKuboDeadIp4WebTransportAddr(v)) return false;
+  // #29956392 (QUICK CHECK #1 downstream audit #3, relay-bootstrap wiring):
+  // the certhash-pin rule is host-agnostic and covers webrtc-direct too.
+  // Upstream-verified in the pinned tarballs: `@libp2p/webtransport@6.0.50`
+  // `dialFilter` = `WebTransport.exactMatch(ma) && certhashes.length > 0`
+  // for EVERY host family (ip4/ip6/dns — the matcher `_QUIC_V1` rides
+  // `_IP_OR_DOMAIN`, so a dns4 WT addr exact-matches too), and
+  // `@libp2p/webrtc@8.0.2` webrtc-direct `dialFilter` claims the addr but
+  // its `connect` → `sdp.certhash(ma)` THROWS `InvalidParametersError`
+  // when no `/certhash/` component exists. An unpinned WT/webrtc-direct
+  // addr admitted here was therefore a stillborn dial on EVERY dial path
+  // (public-fleet resolved forms included) — same BUG-23 class as the
+  // #29956391 ip4→ip6 extension, two host/transport corners over. Drop
+  // unpinned forms in `Admission` AND at the gater (`shouldDenyDial`,
+  // peerstore-resolved addrs); the Kubo dead-host drop above stays
+  // ip4+udp/4001-scoped and untouched (ip6 WT@4001 + ip4/ip6
+  // webrtc-direct pinned forms keep their admission).
+  // #29956394 (audit #5): the pin rule now goes through the shared
+  // `isUnclaimableWebTransportAddr` predicate, which also drops the
+  // pinned-but-quic-v1-less forms upstream `exactMatch` rejects
+  // (see the predicate doc). Behavior for every live form
+  // (…/quic-v1/webtransport/certhash/…) is unchanged.
+  if (isUnclaimableWebTransportAddr(v)) return false;
+  if (v.includes('/webrtc-direct/') && !/\/certhash\/[^/]+/.test(v)) return false;
   // #29953750 (public-fleet directive): the `/dnsaddr/<host>/p2p/<id>`
   // Amino forms are admitted here TOO — not as concrete dialled addrs
   // (libp2p's default dnsaddrResolver replaces each with its TXT-
@@ -925,9 +999,49 @@ export function __resetDynamicBootstrapCacheForTests(): void {
  * from HTTPS origins as Mixed Content and log a console error per
  * attempt, so on HTTPS an insecure-ws addr can never connect and must
  * never be attempted on ANY dial path. Pure + unit-tested.
+ *
+ * Lane 0 #29956390 (relay TLS follow-on to QUICK CHECK #1 `b249486`):
+ * the `/tls/ws` segment pair (upstream `@libp2p/websockets`
+ * WebSocketsSecure — Caddy shortlived-IP `:443` → loopback `:4102`,
+ * TLS choice LOCKED) is SECURE (wss://), so a bare `/ws` segment scan
+ * misclassified it insecure and every downstream https gate dropped
+ * it: `usableBootstrap` filtered it from the dial list,
+ * `shouldDenyDial` denied resolved/peerstore forms at the gater, and
+ * `circuitListenAddrs` never emitted its reservation listen — the
+ * QUICK CHECK #1 dial-admission pin alone did not make it usable.
+ * Rule: ANY `/ws` segment NOT immediately preceded by `/tls` is
+ * insecure. Ancient forms (`/ws`, `/ws/p2p-circuit/...` relayed) stay
+ * insecure; `/tls/ws` (incl. relayed forms below it) is secure;
+ * `/ws/tls` (TLS after ws — not a real secure form) stays insecure.
+ *
+ * Lane 0 #29956394 (audit #5): the SNI form `/tls/sni/<host>/ws` is
+ * the OTHER upstream WebSocketsSecure shape (matcher
+ * `_WebSocketsSecure = or(and(_WEB, wss), and(_WEB, tls,
+ * optional(sni), ws))` — live-probed installed matcher: both IP
+ * `/tls/sni/…/ws` forms true; `@libp2p/websockets` dialFilter admits
+ * via `WebSocketsSecure.exactMatch`). Caddy shortlived-IP serving
+ * (TLS LOCKED) can present exactly this form (per-IP server blocks
+ * + `default_sni` name in the addr — prep v2.2), but the bare
+ * prev-segment rule read its `/ws` insecure, so every https gate
+ * dropped it (usable filtered, gater denied, no circuit listen) —
+ * the #29956390 class one optional segment over. Rule extension: a
+ * `/ws` segment is secure iff the nearest preceding TLS marker is
+ * `/tls` or `/tls/sni/<value>` (value-less or dangling `/sni/` does
+ * not count — upstream requires the value segment). `/ws/tls` and
+ * stray `/sni/…/ws` without `/tls` stay insecure.
  */
 export function isInsecureWsAddr(addr: string | null | undefined): boolean {
-  return typeof addr === 'string' && /\/ws(\/|$)/.test(addr);
+  if (typeof addr !== 'string' || !addr) return false;
+  const segs = addr.split('/');
+  return segs.some((seg, i) => seg === 'ws' && !isTlsSecureWsPosition(segs, i));
+}
+
+/** Pure: is the `/ws` segment at index `i` a WebSocketsSecure tail?
+ *  Direct `/tls/ws`, or the upstream SNI form `/tls/sni/<value>/ws`
+ *  (prep v2.2's named-server presentation). Anything else is not. */
+function isTlsSecureWsPosition(segs: readonly string[], i: number): boolean {
+  if (segs[i - 1] === 'tls') return true;
+  return segs[i - 1] !== '' && segs[i - 2] === 'sni' && segs[i - 3] === 'tls';
 }
 
 /**
@@ -1041,6 +1155,28 @@ export function shouldDenyDial(
   if (/\/webtransport(\/|$)/.test(addr) && !caps.webTransport) return true;
   if (/\/webrtc-direct(\/|$)/.test(addr) && !caps.rtcPeerConnection) return true;
   if (/\/webrtc(\/|$)/.test(addr) && !caps.rtcPeerConnection) return true;
+  // #29956393 (QUICK CHECK #1 downstream audit #4): mirror the Kubo
+  // dead ip4-WT drop at the gater. Admission (`usableBootstrap`) drops
+  // `/ip4/143.47.53.175/udp/4001/…/webtransport/…`, but peerstore/
+  // identify-resolved forms of that dead addr (Kubo advertises it in
+  // its own `id` payload) reached every dial path unguarded and
+  // burned full dial rounds on a leg OCI never answers — the same
+  // stillborn-dial class as BUG-23, one gate downstream. The shared
+  // predicate keeps this scoped to Kubo host+udp/4001 only: the relay
+  // ip4 WT@4101 (even relayed underlay forms) and ip4 webrtc-direct
+  // pinned forms stay admitted. Denied on EVERY origin (the leg is
+  // network-dead, not Mixed-Content-dead).
+  if (isKuboDeadIp4WebTransportAddr(addr)) return true;
+  // #29956392: unpinned WT / webrtc-direct addrs can never be claimed by
+  // the upstream transports (WT dialFilter requires certhashes.length>0;
+  // webrtc-direct connect throws without a certhash) — deny at the gater
+  // too, so peerstore/identify-resolved forms never burn a dial round.
+  // Pinned forms and every other addr class are untouched.
+  if (/\/(webtransport|webrtc-direct)(\/|$)/.test(addr) && !/\/certhash\/[^/]+/.test(addr)) return true;
+  // #29956394 (audit #5): pinned-but-quic-v1-less WT forms die here
+  // too (shared `isUnclaimableWebTransportAddr` — peerstore/identify
+  // forms never burn a dial round on a transport-claim-less addr).
+  if (isUnclaimableWebTransportAddr(addr)) return true;
   return false;
 }
 
@@ -1424,7 +1560,11 @@ export const transportLabel = (remoteAddrs: readonly { toString(): string }[] | 
     else if (/\/webrtc-direct(\/|$)/.test(s)) labels.add('webrtc-direct');
     else if (isDirectWebrtcConnAddr(s)) labels.add('webrtc');
     else if (s.includes('/webtransport')) labels.add('webtransport');
-    else if (s.includes('/wss')) labels.add('wss');
+    // `/tls/ws` (WebSocketsSecure, Caddy :443) is the secure-wss class
+    // (#29956390) — check before bare `/ws` or HTTPS-online reads it
+    // as Mixed-Content-dead `ws` and `httpsOnlineTransport` fails a
+    // working relay-only mesh.
+    else if (s.includes('/wss') || /\/tls\/(sni\/[^/]+\/)?ws(\/|$)/.test(s)) labels.add('wss');
     else if (s.includes('/ws')) labels.add('ws');
   }
   return [...labels];
@@ -2213,7 +2353,7 @@ export function isCircuitListenUnderlayDialable(addr: string | null | undefined,
   // unconditionally undialable-in-browser regardless of the global.
   if (/\/webtransport(\/|$)/.test(addr)) return false;
   if (/\/webrtc-direct(\/|$)/.test(addr)) return false;
-  if (/\/(wss|ws)(\/|$)/.test(addr)) return true;
+  if (/\/(wss|ws)(\/|$)/.test(addr)) return true; // incl. `/tls/ws` WebSocketsSecure (#29956390)
   return false;
 }
 
@@ -2250,7 +2390,7 @@ export function isUnsupportedListenError(e: unknown): boolean {
 export function startDiagnosticsLine(listenAddrs: readonly string[], dialOnly: boolean): string {
   const bare = listenAddrs.filter((a) => a === '/p2p-circuit').length;
   const specific = listenAddrs.filter((a) => a !== '/p2p-circuit' && a.endsWith('/p2p-circuit')).length;
-  const wss = listenAddrs.some((a) => /\/wss\//.test(a) && a.endsWith('/p2p-circuit'));
+  const wss = listenAddrs.some((a) => (/\/wss\//.test(a) || /\/tls\/(sni\/[^/]+\/)?ws\//.test(a)) && a.endsWith('/p2p-circuit'));
   return `[netClient] start listens=${listenAddrs.length} bareCircuit=${bare} specificCircuit=${specific} wssCircuit=${wss ? 'yes' : 'no'} dialOnly=${dialOnly ? 'yes' : 'no'} addrs=${listenAddrs.join(' ')}`;
 }
 

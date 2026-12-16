@@ -122,6 +122,8 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
   // AI kills the player mid-loop (it fights back!), respawn puts the
   // tank at origin — re-teleport and resume.
   let damaged = false;
+  let foughtBack = false;
+  const playerHpStart = Number(await page.getByTestId('hp-value').innerText().catch(() => '100'));
   for (let i = 0; i < 10 && !damaged; i++) {
     const p = await page.evaluate(() => (window as unknown as { __tank2tankPlayerPose?: () => { x: number; z: number } | null }).__tank2tankPlayerPose?.() ?? null).catch(() => null);
     const cur = await entityHp();
@@ -135,6 +137,8 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
     await page.waitForTimeout(1200);
     const now = await entityHp();
     if (now && now.hp < hp0) damaged = true;
+    const hpAfter = Number(await page.getByTestId('hp-value').innerText().catch(() => '100'));
+    if (hpAfter < playerHpStart) foughtBack = true; // AI already returning fire
   }
   if (!damaged) {
     const diag = await page.evaluate(() => {
@@ -146,10 +150,9 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
     throw new Error(`AI entity took no shell damage after 8 aimed shots; diag=${JSON.stringify(diag)}`);
   }
 
-  // The AI fights back: stay in range; player HP may drop from entity
-  // shells (victim-side apply). Soft-assert via notice OR hp drop.
+  // The AI fights back: already proven if player HP dropped during the
+  // shooting loop; otherwise stay in range and watch for it.
   const playerHp0 = Number(await page.getByTestId('hp-value').innerText().catch(() => '100'));
-  let foughtBack = false;
   for (let i = 0; i < 10 && !foughtBack; i++) {
     await page.waitForTimeout(1000);
     const hp = Number(await page.getByTestId('hp-value').innerText().catch(() => '100'));

@@ -1,7 +1,59 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WALL_EMIT_RATE, WALL_MIN_GAP, WALL_THICKNESS, WORLD_SEED, cellCenter, getChunkWalls, getChunksAround, isOpenBetween,
+  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, REGION_CHUNKS, REGION_CLASSES, SPAWN_CLEAR_RADIUS, WALL_EMIT_RATE, WALL_MIN_GAP, WALL_THICKNESS, WORLD_SEED, cellCenter, getChunkWalls, getChunksAround, isOpenBetween, regionDensityForChunk,
 } from './maze';
+
+describe('regional density variation (2026-12-16)', () => {
+  const wallLen = (cx: number, cz: number) =>
+    getChunkWalls(cx, cz).reduce((s, w) => s + Math.max(w.size[0], w.size[2]) - WALL_THICKNESS, 0);
+  it('spawn region pinned standard (judged spawn view unchanged)', () => {
+    expect(regionDensityForChunk(0, 0)).toEqual({ name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP });
+    expect(regionDensityForChunk(3, 3).name).toBe('standard');
+  });
+  it('field varies: all classes appear across 12x12 regions; deterministic', () => {
+    const names = new Set<string>();
+    for (let rx = -6; rx < 6; rx++) for (let rz = -6; rz < 6; rz++) {
+      names.add(regionDensityForChunk(rx * REGION_CHUNKS, rz * REGION_CHUNKS).name);
+    }
+    expect(names.has('open')).toBe(true);
+    expect(names.has('dense')).toBe(true);
+    expect(names.has('maze')).toBe(true);
+    expect(regionDensityForChunk(17, -9)).toEqual(regionDensityForChunk(17, -9));
+    for (const c of REGION_CLASSES) { expect(c.emitRate).toBeGreaterThan(0); expect(c.minGap).toBeGreaterThan(0); }
+  });
+  it('dense/maze regions carry measurably more wall than open regions (same seed)', () => {
+    const byClass = new Map<string, number[]>();
+    for (let cx = -24; cx < 24; cx++) for (let cz = -24; cz < 24; cz++) {
+      if (cx === 0 && cz === 0) continue;
+      const n = regionDensityForChunk(cx, cz).name;
+      const arr = byClass.get(n) ?? [];
+      if (arr.length < 6) { arr.push(wallLen(cx, cz)); byClass.set(n, arr); }
+    }
+    const mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / a.length;
+    expect(mean(byClass.get('maze') ?? [])).toBeGreaterThan(mean(byClass.get('open') ?? []) * 1.5);
+  });
+  it('connectivity holds in dense regions (density never blocks)', () => {
+    let tested = 0;
+    for (let cx = -20; cx < 20 && tested < 3; cx++) for (let cz = -20; cz < 20 && tested < 3; cz++) {
+      if (regionDensityForChunk(cx, cz).name !== 'maze') continue;
+      tested++;
+      const x0 = cx * CHUNK_CELLS, z0 = cz * CHUNK_CELLS;
+      const seen = new Set<string>([`${x0},${z0}`]);
+      const q: [number, number][] = [[x0, z0]];
+      while (q.length) {
+        const [x, z] = q.pop()!;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+          const nx = x + dx, nz = z + dz;
+          if (nx < x0 || nz < z0 || nx >= x0 + CHUNK_CELLS || nz >= z0 + CHUNK_CELLS) continue;
+          const k = `${nx},${nz}`;
+          if (!seen.has(k) && isOpenBetween(x, z, nx, nz)) { seen.add(k); q.push([nx, nz]); }
+        }
+      }
+      expect(seen.size).toBe(CHUNK_CELLS * CHUNK_CELLS);
+    }
+    expect(tested).toBeGreaterThan(0);
+  });
+});
 
 describe('deterministic maze', () => {
   it('same chunk is identical across calls (two peers agree)', () => {

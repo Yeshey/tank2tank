@@ -83,49 +83,39 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
       return t ? (w.__tank2tankProject?.(t.x, 0.5, t.z) ?? null) : null;
     }, ai.entityId);
 
-  // Drive to point-blank then closed-loop: at 8u the 1.35u hit radius
-  // subtends ~0.17 rad — poll barrel yaw vs live bearing, keep the
-  // mouse on the target, fire when aligned (strafing target).
+  // Point-blank continuous tracking: keep the mouse on the live
+  // projection and fire in bursts. Gating on a single alignment poll
+  // misses while the turret slews (180deg/s) past a strafing target;
+  // at <12u the 1.35u hit radius subtends >0.11 rad, so repeated
+  // tracked bursts connect reliably.
   const aimAndFire = async () => {
-    const deadline = Date.now() + 9000;
+    const deadline = Date.now() + 12000;
     while (Date.now() < deadline) {
       const st = await page.evaluate((id: string) => {
         const w = window as unknown as {
-          __tank2tankTurretYaw?: () => number | null;
           __tank2tankPlayerPose?: () => { x: number; z: number } | null;
-          __tank2tankEntities?: () => { entityId: string; x: number; z: number }[];
+          __tank2tankEntities?: () => { entityId: string; x: number; z: number; hp: number }[];
           __tank2tankProject?: (x: number, y: number, z: number) => { x: number; y: number };
         };
         const me = w.__tank2tankPlayerPose?.();
         const t = (w.__tank2tankEntities?.() ?? []).find((e) => e.entityId === id);
         if (!me || !t) return null;
         const px = w.__tank2tankProject?.(t.x, 0.5, t.z) ?? null;
-        return { turretYaw: w.__tank2tankTurretYaw?.() ?? null, bearing: Math.atan2(t.x - me.x, t.z - me.z), dist: Math.hypot(t.x - me.x, t.z - me.z), px };
+        return { dist: Math.hypot(t.x - me.x, t.z - me.z), hp: t.hp, px };
       }, ai.entityId).catch(() => null);
-      if (!st?.px || !st) return;
+      if (!st?.px) return;
+      if (st.hp < hp0) return; // hit landed; caller loop will see it too
       await page.mouse.move(st.px.x, st.px.y);
       if (st.dist > 12) {
-        // close the distance: brief forward pulse toward the bearing
         await page.keyboard.down('w');
-        await page.waitForTimeout(200);
+        await page.waitForTimeout(180);
         await page.keyboard.up('w');
       }
-      if (st.turretYaw !== null) {
-        let d = st.bearing - st.turretYaw;
-        while (d > Math.PI) d -= 2 * Math.PI;
-        while (d < -Math.PI) d += 2 * Math.PI;
-        if (Math.abs(d) < 0.1 && st.dist < 20) {
-          await page.mouse.down();
-          await page.waitForTimeout(120);
-          await page.mouse.up();
-          return;
-        }
-      }
-      await page.waitForTimeout(150);
+      await page.mouse.down();
+      await page.waitForTimeout(90);
+      await page.mouse.up();
+      await page.waitForTimeout(420); // ~fire cooldown cadence
     }
-    await page.mouse.down();
-    await page.waitForTimeout(120);
-    await page.mouse.up();
   };
 
   // Shoot up to ~10 times; HP must drop (authority-local apply). If the

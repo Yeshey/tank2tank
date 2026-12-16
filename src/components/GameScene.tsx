@@ -12,6 +12,9 @@ import { damageFighter, localSimShouldApplyShellHit, type FighterState } from '.
 import { closingSpeed, ramClaimForContact } from '../lib/ramCollision';
 import { TreadTrail } from './game/Effects';
 import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
+import { Entities } from './game/Entities';
+import { EntityWorld } from '../lib/entityWorld';
+import { damageEntity, entityAnchors, entityAuthority, entityVictimId, initialEntityState, stepEntity, type EntityState } from '../lib/entities';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
 import { TouchControls } from './ui/TouchControls';
@@ -190,6 +193,15 @@ export function GameScene({ playerName }: GameSceneProps) {
       const dummies = [...dummyRefs.current.values()].map((d) => d?.getDeadDbg?.() ?? null);
       return { local, dummies };
     };
+    // Entity probe (2026-12-16 E2E): authority sims first, then the
+    // snapshot world — same shape either way.
+    (w as unknown as { __tank2tankEntities?: () => { entityId: string; hp: number; alive: boolean; x: number; z: number }[]; __tank2tankLastImpact?: () => unknown }).__tank2tankLastImpact = () => entityImpactLogRef.current;
+    (w as unknown as { __tank2tankEntities?: () => { entityId: string; hp: number; alive: boolean; x: number; z: number }[] }).__tank2tankEntities = () => {
+      const sims = [...entitySimsRef.current.values()].map((s) => ({ entityId: s.entityId, hp: s.hp, alive: s.alive, x: s.x, z: s.z }));
+      if (sims.length) return sims;
+      return entityWorld.list().map((m) => ({ entityId: m.entityId, hp: m.hp, alive: m.alive, x: m.x, z: m.z }));
+    };
+    (w as unknown as { __tank2tankTargetKeys?: () => string[] }).__tank2tankTargetKeys = () => (targetsRef.current ?? []).map((t) => t.key);
     w.__tank2tankPlayerPose = () => {
       const tank = tankRef.current;
       if (!tank?.group) return null;
@@ -202,6 +214,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       return { x: _dp.x, z: _dp.z, hullYaw: tank.getHullYaw(), bodyYaw, renderedYaw: Math.atan2(_dp2.x, _dp2.z), bodyQuat: q, bodyPos: rb?.translation() };
     };
     return () => { delete w.__tank2tankPlayerPose; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Same diagnostic class: live turret world yaw (barrel direction as
@@ -278,6 +291,12 @@ export function GameScene({ playerName }: GameSceneProps) {
 
   // ---- P2P networking (js-libp2p via skyloft Kubo bootstrap) ----
   const remoteWorld = useMemo(() => new RemoteWorld(), []);
+  const entityWorld = useMemo(() => new EntityWorld(), []);
+  // Authority-local entity sims (only entities we currently authority).
+  const entitySimsRef = useRef(new Map<string, EntityState>());
+  const entityPublishAccRef = useRef(0);
+  const [entityEpoch, setEntityEpoch] = useState(0);
+  const entityEpochSizeRef = useRef(0);
   const [remoteRoster, setRemoteRoster] = useState<RemoteRosterEntry[]>([]);
   const [netStatus, setNetStatus] = useState<NetStatus>({ state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 });
   // Join gate (#29953739 Lane 1, 0a2 slice 1): honest stages +
@@ -427,6 +446,9 @@ export function GameScene({ playerName }: GameSceneProps) {
         if (msg.peerId === localPeerIdRef.current) return;
         remoteWorld.applyState(msg);
         refreshRoster();
+      } else if (msg.kind === 'entity') {
+        if (msg.peerId === localPeerIdRef.current) return; // our own sim echoes back via mesh
+        entityWorld.applyEntity(msg);
       } else if (msg.kind === 'bye') {
         remoteWorld.remove(msg.peerId);
         refreshRoster();
@@ -442,6 +464,18 @@ export function GameScene({ playerName }: GameSceneProps) {
         };
         remoteFireCount.current++;
         setShells((s) => [...s, shell]);
+      } else if (msg.kind === 'hit' && msg.victim.startsWith('entity:')) {
+        // Entity damage claim: applies ONLY if we are the entity's
+        // authority (we simulate it). Others ignore — the authority's
+        // next snapshot carries the new hp.
+        const entityId = msg.victim.slice('entity:'.length);
+        const sim = entitySimsRef.current.get(entityId);
+        if (!sim) return;
+        const died = damageEntity(sim, msg.damage);
+        if (died) {
+          killsRef.current[msg.shooter] = (killsRef.current[msg.shooter] ?? 0) + 1;
+          pushFeedRef.current(`🎯 ${msg.shooterName} destroyed ${sim.name}`);
+        }
       } else if (msg.kind === 'hit') {
         // Victim-authoritative: only the victim applies damage to itself.
         // Compute SYNCHRONOUSLY from fightersRef (mirrors applyHit below,
@@ -492,7 +526,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         }
       }
     },
-    [remoteWorld, refreshRoster, showNotice],
+    [remoteWorld, entityWorld, refreshRoster, showNotice],
   );
   const handleRemoteMessageRef = useRef(handleRemoteMessage);
   handleRemoteMessageRef.current = handleRemoteMessage;
@@ -1038,11 +1072,30 @@ export function GameScene({ playerName }: GameSceneProps) {
     setShells((s) => s.filter((sh) => !ids.includes(sh.id)));
   }, []);
 
+  const entityImpactLogRef = useRef<{ victim?: string; shooter?: string; simHp?: number } | null>(null);
   const handleImpact = useCallback(
     (rec: { victim?: string; shooter?: string; at?: { x: number; y: number; z: number }; shellId?: number }) => {
+      entityImpactLogRef.current = { victim: rec.victim, shooter: rec.shooter, simHp: rec.victim?.startsWith('entity:') ? entitySimsRef.current.get(rec.victim.slice('entity:'.length))?.hp : undefined };
       if (rec.victim === localKey) {
         showNotice('💥 Hit! Hull damaged');
         tankRef.current?.kickVisual?.('impact');
+        // Entity-owned shell (2026-12-16): the victim's OWN sim detected
+        // the hit, so victim-authority applies it here directly (the
+        // BUG-32 guard blocks it in applyHit because the shooter is not
+        // a local fighter — correct for player shells, whose claims
+        // arrive via `hit`; entity shells have no shooter machine to
+        // claim from, the authority publishes `fire` only).
+        if (rec.shooter?.startsWith('entity:')) {
+          const cur = fightersRef.current[localKey];
+          if (cur?.alive) {
+            const r = damageFighter(cur, SHELL_DAMAGE, nowSeconds(), RESPAWN_DELAY);
+            if (r.state !== cur) {
+              fightersRef.current = { ...fightersRef.current, [localKey]: r.state };
+              setFighters((prev) => (prev[localKey] === cur ? { ...prev, [localKey]: r.state } : prev));
+              if (r.died) showNotice('💀 Destroyed — respawning…', true);
+            }
+          }
+        }
       }
       // remote victim: victim-authoritative — send a hit claim
       if (rec.victim && rec.victim !== localKey && rec.shooter === localKey) {
@@ -1318,10 +1371,39 @@ export function GameScene({ playerName }: GameSceneProps) {
       // no local application: the victim applies damage on receipt
       applyHit: () => false,
     }));
-    return [...localAndDummies, ...remoteTargets];
-    // remoteRoster intentionally included: rebuild remote targets on roster change
+    // Entities are targets too (2026-12-16): enemy shells (entity-owned)
+    // damage the local fighter through the BUG-32 guard (shooter is not
+    // local/peer → false; the authority's own shells hitting *its*
+    // local target route via onImpact→hit claim like remote players).
+    // If WE authority the entity, apply locally; else claim-only.
+    const entityTargets: Target[] = entityWorld.list().map((m) => ({
+      key: entityVictimId(m.entityId),
+      name: m.name,
+      getPos: (out) => {
+        const sim = entitySimsRef.current.get(m.entityId);
+        if (sim) return sim.alive ? out.set(sim.x, TANK_GROUND_Y, sim.z) : null;
+        const pose = entityWorld.get(m.entityId);
+        return pose?.alive ? out.set(pose.x, TANK_GROUND_Y, pose.z) : null;
+      },
+      getHp: () => entitySimsRef.current.get(m.entityId)?.hp ?? entityWorld.get(m.entityId)?.hp ?? 0,
+      applyHit: (shooter, damage) => {
+        const sim = entitySimsRef.current.get(m.entityId);
+        if (!sim) return false; // not ours: onImpact publishes the claim
+        const died = damageEntity(sim, damage);
+        if (died) {
+          killsRef.current[shooter] = (killsRef.current[shooter] ?? 0) + 1;
+          pushFeedRef.current(`🎯 ${shooter === localKey ? playerName : shooter} destroyed ${sim.name}`);
+        }
+        return died;
+      },
+    }));
+    return [...localAndDummies, ...remoteTargets, ...entityTargets];
+    // remoteRoster + entityWorld intentionally included: rebuild targets
+    // when rosters change (entityWorld identity is stable; its LIST is
+    // read live — targets rebuild on roster changes and first authority
+    // acquisition rides the remoteRoster change in practice).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remoteWorld, remoteRoster]);
+  }, [remoteWorld, remoteRoster, entityWorld, entityEpoch]);
 
   // per-frame: cooldown, tread marks (distance-spaced, fading, pruned),
   // centre-notice expiry. Treads used to spawn on a 0.22s timer as a single
@@ -1355,6 +1437,59 @@ export function GameScene({ playerName }: GameSceneProps) {
       // a throwaway allocation on this 60Hz path.
       const liveFeed = pruneKillFeed(feedRef.current, nowSeconds());
       if (liveFeed !== feedRef.current) setFeed(liveFeed);
+      // Entity authority sim (2026-12-16): step entities we authority
+      // (nearest player per anchor), publish snapshots at ~10 Hz, and
+      // spawn their shells locally. Cheap: ≤19 entities, no React state.
+      {
+        const sims = entitySimsRef.current;
+        const selfId = localPeerIdRef.current;
+        if (selfId && joinStateRef.current.unlocked) {
+          const players: { peerId: string; x: number; z: number }[] = [];
+          const lg = tankRef.current?.group;
+          if (lg) { lg.getWorldPosition(_tp); players.push({ peerId: selfId, x: _tp.x, z: _tp.z }); }
+          for (const p of remoteWorld.poses()) players.push({ peerId: p.tank.peerId, x: p.pose.x, z: p.pose.z });
+          if (players.length) {
+            for (const anchor of entityAnchors()) {
+              const mine = entityAuthority(anchor, players) === selfId;
+              if (!mine) { sims.delete(anchor.entityId); continue; }
+              let sim = sims.get(anchor.entityId);
+              if (!sim) {
+                const seen = entityWorld.get(anchor.entityId);
+                sim = seen
+                  ? { entityId: seen.entityId, kind: seen.entityKind, name: seen.name, x: seen.x, z: seen.z, hullYaw: seen.hullYaw, turretYaw: seen.turretYaw, speed: seen.speed, hp: seen.hp, maxHp: seen.maxHp, alive: seen.alive, level: seen.level, scale: seen.scale, value: seen.value, seq: seen.seq, respawnInS: 0, wanderX: seen.x, wanderZ: seen.z, anchorX: seen.x, anchorZ: seen.z, fireInS: 1.5 }
+                  : initialEntityState(anchor);
+                sims.set(anchor.entityId, sim);
+              }
+              stepEntity(sim, delta, players, {
+                onFire: (from, dir) => {
+                  const shell: Shell = { id: shellId.current++, from: new THREE.Vector3(from.x, from.y, from.z), dir: new THREE.Vector3(dir.x, dir.y, dir.z), speed: SHELL_SPEED, life: SHELL_LIFE, owner: entityVictimId(sim!.entityId) };
+                  setShells((s) => [...s, shell]);
+                  const net = netRef.current;
+                  if (net) net.publish({ kind: 'fire', peerId: selfId, name: sim!.name, seq: shell.id, t: nowMs(), from: { x: from.x, y: from.y, z: from.z }, dir: { x: dir.x, y: dir.y, z: dir.z } });
+                },
+              });
+            }
+            if (entityWorld.size !== entityEpochSizeRef.current) {
+              entityEpochSizeRef.current = entityWorld.size;
+              setEntityEpoch((e) => e + 1); // targets memo rebuild (rare)
+            }
+            entityPublishAccRef.current += delta;
+            if (entityPublishAccRef.current >= 0.1) {
+              // (epoch check runs next tick after self-apply populates)
+              entityPublishAccRef.current = 0;
+              const net = netRef.current;
+              for (const sim of sims.values()) {
+                const msg = { kind: 'entity' as const, peerId: selfId, entityId: sim.entityId, entityKind: sim.kind, name: sim.name, seq: sim.seq, t: nowMs(), x: sim.x, z: sim.z, hullYaw: sim.hullYaw, turretYaw: sim.turretYaw, speed: sim.speed, hp: sim.hp, maxHp: sim.maxHp, alive: sim.alive, level: sim.level, scale: sim.scale, value: sim.value };
+                // Self-apply: the authority's own renderer/targets read
+                // entityWorld (solo authority never receives its own
+                // snapshots back reliably) — same discipline as remotes.
+                entityWorld.applyEntity(msg);
+                net?.publish(msg);
+              }
+            }
+          }
+        }
+      }
       // Expire faded treads even while parked (same lesson as bursts).
       const live = pruneTreads(treadsRef.current, state.clock.elapsedTime);
       if (live !== treadsRef.current) setTreads(live);
@@ -1524,6 +1659,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               />
             ))}
             <RemoteTanks world={remoteWorld} roster={remoteRoster} />
+            <Entities world={entityWorld} />
             <Shells
               shells={shells}
               walls={walls}

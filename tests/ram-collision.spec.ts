@@ -76,6 +76,38 @@ test('two players collide: separation holds and ram damage lands', async ({ brow
   const hpA0 = (await hpOf(pageA)) ?? 100;
   const hpB0 = (await hpOf(pageB)) ?? 100;
 
+  // Stage in open ground (east avenue corridor is wall/entity-free) so
+  // the approach is a clean head-on: A at (10,3), B at (34,3), facing
+  // each other. Teleport verified by pose (stash-probe discipline).
+  const teleport = async (page: import('@playwright/test').Page, x: number, z: number) => {
+    for (let i = 0; i < 12; i++) {
+      await page.evaluate(([tx, tz]) => {
+        const w = window as unknown as { __tank2tankTeleport?: (x: number, y: number, z: number) => unknown };
+        w.__tank2tankTeleport?.(tx, 0.5, tz);
+      }, [x, z] as const).catch(() => undefined);
+      await page.waitForTimeout(500);
+      const p = await poseOf(page).catch(() => null);
+      if (p && Math.hypot(p.x - x, p.z - z) < 5) return;
+    }
+    throw new Error(`teleport ${x},${z} never landed`);
+  };
+  await teleport(pageA, 8, 3);
+  await teleport(pageB, 32, 3);
+  // Calibrate A/D→yaw sign empirically (combat-loop discipline)
+  // on pageA: positive yaw delta key = ? (Rapier convention).
+  const wrap = (a: number) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+  let posKey = 'd';
+  {
+    const before = await poseOf(pageA);
+    await pageA.keyboard.down('d');
+    await pageA.waitForTimeout(500);
+    await pageA.keyboard.up('d');
+    await pageA.waitForTimeout(300);
+    const after = await poseOf(pageA);
+    if (before && after && wrap(after.hullYaw - before.hullYaw) < 0) posKey = 'a';
+  }
+  const steerKeyFor = (diff: number) => (diff > 0 ? posKey : posKey === 'd' ? 'a' : 'd');
+
   // Head-on approach: each page drives "forward" (W) — spawn-near rings
   // place the joiner near the anchor with heading facing it in practice;
   // closed-loop correction: read both poses from A, steer A toward B
@@ -87,15 +119,15 @@ test('two players collide: separation holds and ram damage lands', async ({ brow
     if (!me || !them) return;
     const dx = them.x - me.x;
     const dz = them.z - me.z;
-    // hullYaw convention: forward = (sin φ, cos φ). Desired φ:
+    // Desired heading in hullYaw convention: forward=(sinφ,cosφ), and
+    // getHullYaw reads atan2(fwd.x,fwd.z) — bearing to target:
     const want = Math.atan2(dx, dz);
-    let diff = want - me.hullYaw;
-    while (diff > Math.PI) diff -= 2 * Math.PI;
-    while (diff < -Math.PI) diff += 2 * Math.PI;
-    if (Math.abs(diff) > 0.35) {
-      await page.keyboard.down(diff > 0 ? 'd' : 'a');
-      await page.waitForTimeout(220);
-      await page.keyboard.up(diff > 0 ? 'd' : 'a');
+    const diff = wrap(want - me.hullYaw);
+    if (Math.abs(diff) > 0.3) {
+      const k = steerKeyFor(diff);
+      await page.keyboard.down(k);
+      await page.waitForTimeout(200);
+      await page.keyboard.up(k);
     }
     await page.keyboard.down('w');
     await page.waitForTimeout(500);

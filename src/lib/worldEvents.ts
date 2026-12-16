@@ -1,0 +1,214 @@
+// World events (Lane 14 `world-events`, post-MVP queue): seeded,
+// deterministic event placements shared by every peer with zero state.
+// First slice (#29956563): the SEALED STASH ROOM — a prefab 18u x 18u
+// chamber (3x3 maze cells) whose west wall is a blastable weak wall.
+// Placement is a pure function of (WORLD_SEED, chunkX, chunkZ):
+//
+//  - Gate: a chunk hash admits ~1 in STASH_GATE_MODULO chunks.
+//  - Spawn safety: the chamber AABB must clear the spawn disc
+//    (SPAWN_CLEAR_RADIUS + margin) so the sandbox pen / spawn plaza
+//    the other lanes own are never overlapped.
+//  - Clearance: NO emitted maze wall of that chunk may intersect the
+//    chamber AABB (expanded by 1u). The maze generator emits sparse
+//    slabs (WALL_MIN_GAP 16u), so a qualifying chunk is found after
+//    scanning a handful of chunks — and the guarantee matters: a maze
+//    slab crossing the weak wall's footprint would stay standing
+//    after the blast and seal the room forever. Rejecting the chunk
+//    (instead of filtering maze walls, which other lanes own) keeps
+//    every peer's colliders/radar/shells identical with no shared
+//    state: both sides run getChunkWalls + this predicate and agree
+//    bit-for-bit.
+//
+// The chamber ring reuses the sandbox pen's slab renderer/collider
+// shape (SandboxWallDef in constants.ts: axis/len/hp + the sandbox
+// thickness) so the room reads as part of the same toy world. The
+// weak wall carries STASH_WEAK_WALL_HP — exactly 4 stock hits
+// (SHELL_DAMAGE 34: 3x34=102 < 120 <= 4x34=136). Damage application
+// mirrors sandboxDamageWall's sanitized semantics exactly.
+//
+// Deliberately NOT in this slice (later L14 slices, one at a time):
+// multiplayer sync of weak-wall damage (the wire `wallHit`/`wallDown`
+// protocol exists; consumers are a Lane-0/1 wiring slice), the
+// rescue-able AI ally (rides the Lane-4 `entity` snapshots), fog
+// zones, and any loot effect beyond the crate vanishing on entry.
+import { CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls, type WallBox } from './maze';
+
+/** Chamber footprint in maze cells (3x3 cells = 18u x 18u at CELL 6). */
+export const STASH_CELLS = 3;
+/** Local cell offset of the chamber inside its chunk (cells 2..4 of 8,
+ *  centred; the 2-cell inset keeps neighbouring-chunk slabs — max
+ *  ~3.7u half-length — from ever reaching the AABB). */
+export const STASH_CELL_OFFSET = 2;
+/** Wall thickness shared with the sandbox pen slabs (SandboxWallDef
+ *  geometry derives its size from this constant in constants.ts). */
+export const STASH_WALL_THICKNESS = 0.9;
+/** Weak-wall hit points: 4 stock shells (34 dmg) break it, 3 do not. */
+export const STASH_WEAK_WALL_HP = 120;
+/** Chunk gate: hash % STASH_GATE_MODULO === 0 admits the chunk (~1/7,
+ *  before the spawn/clearance rejects). */
+export const STASH_GATE_MODULO = 7;
+/** Extra clearance (world units) around the AABB for the maze-slab
+ *  reject + spawn-disc margin. */
+export const STASH_CLEARANCE = 1;
+export const STASH_SPAWN_MARGIN = 2;
+
+export interface StashRoom {
+  /** stable wire/render id: `stash:<chunkX>,<chunkZ>` */
+  id: string;
+  chunk: [number, number];
+  /** chamber centre (world x/z) */
+  center: { x: number; z: number };
+  aabb: { minX: number; maxX: number; minZ: number; maxZ: number };
+  /** west (entry) wall centre — the blastable one */
+  weakWall: { id: string; x: number; z: number };
+  weakWallHp: number;
+}
+
+// Same integer mix as maze.ts hash32 (kept local: maze.ts does not
+// export it, and duplicating 8 lines beats widening that file's
+// surface from a parallel lane).
+function hash32(seed: number, a: number, b: number, c: number): number {
+  let h = seed >>> 0;
+  const mix = (v: number) => {
+    h ^= (v >>> 0) + 0x9e3779b9;
+    h = Math.imul(h, 0x85ebca6b);
+    h ^= h >>> 13;
+  };
+  mix(a);
+  mix(b);
+  mix(c);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+const stashChunkWalls = (cx: number, cz: number, seed: number): WallBox[] => getChunkWalls(cx, cz, seed);
+
+/** Does this maze wall box intersect the AABB expanded by `pad`? */
+function wallIntersects(w: WallBox, a: StashRoom['aabb'], pad: number): boolean {
+  return (
+    w.position[0] - w.size[0] / 2 < a.maxX + pad &&
+    w.position[0] + w.size[0] / 2 > a.minX - pad &&
+    w.position[2] - w.size[2] / 2 < a.maxZ + pad &&
+    w.position[2] + w.size[2] / 2 > a.minZ - pad
+  );
+}
+
+/** The stash room for one chunk, or null when the chunk is not a
+ *  stash chunk (gate miss / spawn-disc overlap / maze slab inside).
+ *  `chunkWalls` lets the renderer pass MazeField's already-streamed
+ *  walls instead of recomputing the chunk; the default computes the
+ *  identical list via getChunkWalls. Pure in its inputs. */
+export function stashForChunk(
+  chunkX: number,
+  chunkZ: number,
+  seed = WORLD_SEED,
+  chunkWalls?: readonly WallBox[],
+): StashRoom | null {
+  if (!Number.isFinite(chunkX) || !Number.isFinite(chunkZ)) return null;
+  if (hash32(seed, chunkX, chunkZ, 0x53544153) % STASH_GATE_MODULO !== 0) return null;
+  const base = CELL * STASH_CELL_OFFSET;
+  const span = CELL * STASH_CELLS;
+  const aabb = {
+    minX: chunkX * CHUNK_CELLS * CELL + base,
+    minZ: chunkZ * CHUNK_CELLS * CELL + base,
+    maxX: chunkX * CHUNK_CELLS * CELL + base + span,
+    maxZ: chunkZ * CHUNK_CELLS * CELL + base + span,
+  };
+  // Spawn-disc safety: closest AABB point to origin must clear the disc.
+  const nearX = Math.max(aabb.minX, Math.min(0, aabb.maxX));
+  const nearZ = Math.max(aabb.minZ, Math.min(0, aabb.maxZ));
+  const clearR = SPAWN_CLEAR_RADIUS + STASH_SPAWN_MARGIN;
+  if (nearX * nearX + nearZ * nearZ < clearR * clearR) return null;
+  const walls = chunkWalls ?? stashChunkWalls(chunkX, chunkZ, seed);
+  for (const w of walls) {
+    if (wallIntersects(w, aabb, STASH_CLEARANCE)) return null;
+  }
+  const center = { x: (aabb.minX + aabb.maxX) / 2, z: (aabb.minZ + aabb.maxZ) / 2 };
+  return {
+    id: `stash:${chunkX},${chunkZ}`,
+    chunk: [chunkX, chunkZ],
+    center,
+    aabb,
+    weakWall: { id: `stash-weak:${chunkX},${chunkZ}`, x: aabb.minX, z: center.z },
+    weakWallHp: STASH_WEAK_WALL_HP,
+  };
+}
+
+/** Scan caches: findStashNear is called from render/probe paths;
+//  the underlying pure predicate never changes for a given seed. */
+const stashCache = new Map<string, StashRoom | null>();
+function cachedStash(cx: number, cz: number, seed: number): StashRoom | null {
+  const key = `${seed}:${cx},${cz}`;
+  if (!stashCache.has(key)) {
+    if (stashCache.size > 512) stashCache.clear();
+    stashCache.set(key, stashForChunk(cx, cz, seed));
+  }
+  return stashCache.get(key) ?? null;
+}
+
+/** Nearest stash chunk to a world position, scanning expanding
+ *  Chebyshev rings of chunks around the position's chunk (within a
+ *  ring: nearest centre first, then cx, then cz — a total order, so
+ *  every peer scans identically). Returns null when no stash exists
+ *  within `maxRing` chunks. Used for the diagnostic target probe;
+ *  rendering itself only draws stashes in streamed chunks. */
+export function findStashNear(x: number, z: number, seed = WORLD_SEED, maxRing = 4): StashRoom | null {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !(maxRing >= 0)) return null;
+  const pcx = Math.floor(x / (CHUNK_CELLS * CELL));
+  const pcz = Math.floor(z / (CHUNK_CELLS * CELL));
+  for (let ring = 0; ring <= Math.floor(maxRing); ring++) {
+    const hits: { stash: StashRoom; d2: number }[] = [];
+    for (let dz = -ring; dz <= ring; dz++)
+      for (let dx = -ring; dx <= ring; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
+        const s = cachedStash(pcx + dx, pcz + dz, seed);
+        if (!s) continue;
+        const ddx = s.center.x - x;
+        const ddz = s.center.z - z;
+        hits.push({ stash: s, d2: ddx * ddx + ddz * ddz });
+      }
+    if (hits.length) {
+      hits.sort((a, b) =>
+        a.d2 - b.d2 || a.stash.chunk[0] - b.stash.chunk[0] || a.stash.chunk[1] - b.stash.chunk[1],
+      );
+      return hits[0].stash;
+    }
+  }
+  return null;
+}
+
+/** Shell-hit box (XZ + stable id) for the weak wall — the same shape
+ *  Shells competes sandbox pen walls with. Empty when `opened`. */
+export function stashWeakWallBox(stash: StashRoom, opened: boolean): { id: string; minX: number; maxX: number; minZ: number; maxZ: number }[] {
+  if (opened) return [];
+  const half = STASH_WALL_THICKNESS / 2;
+  const len = stash.aabb.maxZ - stash.aabb.minZ + STASH_WALL_THICKNESS;
+  return [{
+    id: stash.weakWall.id,
+    minX: stash.weakWall.x - half,
+    maxX: stash.weakWall.x + half,
+    minZ: stash.weakWall.z - len / 2,
+    maxZ: stash.weakWall.z + len / 2,
+  }];
+}
+
+/** Apply one wall hit to weak-wall hp (floored at 0). Sanitized
+ *  exactly like sandboxDamageWall: non-finite hp reads as 0,
+ *  non-positive/non-finite damage deals nothing. */
+export function damageStashWall(hpLeft: number, damage: number): number {
+  const hp = Number.isFinite(hpLeft) ? hpLeft : 0;
+  const dmg = Number.isFinite(damage) && damage > 0 ? damage : 0;
+  return Math.max(0, hp - dmg);
+}
+
+/** Hits to break the weak wall with the given per-hit damage. */
+export function stashWallHitsToBreak(damage: number): number {
+  return Number.isFinite(damage) && damage > 0 ? Math.ceil(STASH_WEAK_WALL_HP / damage) : Infinity;
+}
+
+/** Is a world point inside the chamber AABB (walls are ON the bounds,
+ *  so the interior is strict)? Invalid stash/point reads false. */
+export function stashContainsPoint(stash: StashRoom | null, x: number, z: number): boolean {
+  if (!stash || !Number.isFinite(x) || !Number.isFinite(z)) return false;
+  return x > stash.aabb.minX && x < stash.aabb.maxX && z > stash.aabb.minZ && z < stash.aabb.maxZ;
+}

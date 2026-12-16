@@ -16,6 +16,8 @@ import { Hud, type ScoreEntry } from './ui/Hud';
 import { TouchControls } from './ui/TouchControls';
 import { JoiningOverlay } from './ui/JoiningOverlay';
 import { SandboxPen, sandboxWallBoxes } from './game/SandboxPen';
+import { WorldEvents } from './game/WorldEvents';
+import { damageStashWall, findStashNear, stashWeakWallBox, STASH_WEAK_WALL_HP, type StashRoom } from '../lib/worldEvents';
 import { touchInput, invalidateTouchInputEpoch } from '../helpers/touchInput';
 import { useTouchLayout } from '../hooks/useTouchLayout';
 import { createNetClient, spatialShardingEnabled, type NetStatus, type PeerConnEvidence } from '../lib/netClient';
@@ -302,6 +304,20 @@ export function GameScene({ playerName }: GameSceneProps) {
   });
   const sandboxWallHpRef = useRef(sandboxWallHp);
   sandboxWallHpRef.current = sandboxWallHp;
+  // Stash rooms (Lane 14 #29956563): per-weak-wall hp (id -> hpLeft,
+  // absent = pristine) + looted crate ids. Local state mirrors the
+  // sandbox pen pattern — multiplayer sync of weak-wall damage rides
+  // the wire wallHit/wallDown protocol in a later slice.
+  const [stashWallHp, setStashWallHp] = useState<Record<string, number>>({});
+  const stashWallHpRef = useRef(stashWallHp);
+  stashWallHpRef.current = stashWallHp;
+  const [lootedStashes, setLootedStashes] = useState<ReadonlySet<string>>(new Set());
+  const lootedStashesRef = useRef<ReadonlySet<string>>(lootedStashes);
+  lootedStashesRef.current = lootedStashes;
+  // Diagnostic target window: the nearest stash + its streamed room
+  // (same pure placement WorldEvents renders), so E2E can aim at the
+  // REAL weak wall without parsing pixels.
+  const stashTargetRef = useRef<StashRoom | null>(null);
   // Spawn-near-closest (#29953763 Lane 0 helpers, wired here): at join
   // time ONLY (never on respawn), when the gate first unlocks with a
   // non-empty remote roster, measure REAL ping RTTs to connected
@@ -1063,6 +1079,79 @@ export function GameScene({ playerName }: GameSceneProps) {
     if (broke) showNotice('🧱 Sandbox wall broken — breakout!', false);
   }, [showNotice]);
 
+  // Stash weak-wall hit (Lane 14 #29956563): same ref-first claim
+  // discipline as the sandbox pen — crack progression is render-side
+  // (WorldEvents cracks by quartile), broke opens the entry gap.
+  // Pristine hp is the seeded STASH_WEAK_WALL_HP for every wall id;
+  // only stash ids (`stash-weak:<cx>,<cz>`) route here.
+  const handleStashHit = useCallback((wallId: string, damage: number) => {
+    if (!wallId.startsWith('stash-weak:')) return;
+    const base = stashWallHpRef.current[wallId] ?? STASH_WEAK_WALL_HP;
+    if (base <= 0) return;
+    const next = damageStashWall(base, damage);
+    stashWallHpRef.current = { ...stashWallHpRef.current, [wallId]: next };
+    setStashWallHp(stashWallHpRef.current);
+    if (next <= 0 && base > 0) showNotice('🗝️ Stash wall blasted open!', false);
+  }, [showNotice]);
+
+  // E2E/diagnostic surface (Lane 14 #29956563, same class as the
+  // sandbox probe): nearest-stash target + weak-wall hp + a direct
+  // damage hook so the blast budget can be proven without aimed
+  // shots at a moving turret, plus the streamed rooms near the tank.
+  useEffect(() => {
+    const w = window as unknown as {
+      __tank2tankStash?: () => { id: string; chunk: [number, number]; center: { x: number; z: number }; weakWall: { id: string; x: number; z: number }; hp: number; looted: boolean } | null;
+      __tank2tankStashHit?: (wallId: string, damage: number) => boolean;
+    };
+    w.__tank2tankStash = () => {
+      const g = tankRef.current?.group;
+      if (!g) return null;
+      g.getWorldPosition(_dp);
+      const s = findStashNear(_dp.x, _dp.z);
+      stashTargetRef.current = s;
+      if (!s) return null;
+      return {
+        id: s.id, chunk: s.chunk, center: s.center, weakWall: s.weakWall,
+        hp: stashWallHpRef.current[s.weakWall.id] ?? s.weakWallHp,
+        looted: lootedStashesRef.current.has(s.id),
+      };
+    };
+    w.__tank2tankStashHit = (wallId, damage) => {
+      const before = stashWallHpRef.current[wallId] ?? STASH_WEAK_WALL_HP;
+      handleStashHit(wallId, damage);
+      return (stashWallHpRef.current[wallId] ?? STASH_WEAK_WALL_HP) !== before;
+    };
+    // Staging teleport (Lane 14 #29956563, same discipline as the
+    // respawn/spawn-near teleports above): staging-drive across
+    // ~70u of maze in headless E2E is the flaky leg — the world-
+    // events spec teleports WEST of the weak wall, then drives/
+    // aims/fires/enters FOR REAL through the shipped physics.
+    const w3 = w as unknown as { __tank2tankTeleport?: (x: number, y: number, z: number) => boolean };
+    w3.__tank2tankTeleport = (x, y, z) => {
+      const rb = tankRef.current?.rigidBody;
+      if (!rb || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+      rb.setBodyType(0, true);
+      rb.setGravityScale(1, true);
+      rb.setTranslation({ x, y, z }, true);
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      rb.wakeUp();
+      tankRef.current?.resyncJuice?.();
+      return true;
+    };
+    return () => { delete w.__tank2tankStash; delete w.__tank2tankStashHit; delete w3.__tank2tankTeleport; };
+  }, [handleStashHit]);
+
+  // Tank entered a chamber: loot the crate (once; re-entry is quiet).
+  const handleStashEntered = useCallback((stashId: string) => {
+    if (lootedStashesRef.current.has(stashId)) return;
+    const next = new Set(lootedStashesRef.current);
+    next.add(stashId);
+    lootedStashesRef.current = next;
+    setLootedStashes(next);
+    showNotice('🎁 Stash looted!', false);
+  }, [showNotice]);
+
   const buySandboxUpgrade = useCallback((track: 'damage' | 'heavy') => {
     setSandboxEco((e) => sandboxBuyUpgrade(e, track));
   }, []);
@@ -1341,6 +1430,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               />
             ))}
             <MazeField tankRef={tankRef} onWallsChange={setWalls} />
+            <WorldEvents tankRef={tankRef} weakWallHp={stashWallHp} looted={lootedStashes} onStashEntered={handleStashEntered} />
             <SandboxPen wallHp={sandboxWallHp} dissolved={!sandboxActive} />
             {/* Pen targets (slice 3): mounted only while the gate is
                 locked — they dissolve with the pen on ready/offline
@@ -1370,6 +1460,8 @@ export function GameScene({ playerName }: GameSceneProps) {
               targets={targetsRef}
               sandboxWalls={sandboxWallBoxes(sandboxWallHp, !sandboxActive)}
               onSandboxHit={handleSandboxHit}
+              stashWalls={stashTargetRef.current ? stashWeakWallBox(stashTargetRef.current, (stashWallHp[stashTargetRef.current.weakWall.id] ?? stashTargetRef.current.weakWallHp) <= 0) : []}
+              onStashHit={handleStashHit}
               onExpire={expireShells}
               onImpact={handleImpact}
               onKill={handleKill}

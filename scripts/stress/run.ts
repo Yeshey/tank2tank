@@ -221,10 +221,21 @@ const hardTimer = setTimeout(() => {
 
 // RAM guard: abort rather than OOM hyrulecastle. Samples MemAvailable
 // (#29953777), NOT MemFree — see availableRamBytes above.
+// freeze6-8 lesson (2026-12-16): the timer used to start at module load,
+// so its first ticks landed right after the synchronous go rebuild +
+// relay spawn burst — a transient MemAvailable dip (rebuild spike +
+// page-cache churn on a desktop host) aborted every gate ~35s in,
+// before a single peer joined. Require 2 CONSECUTIVE below-floor
+// samples (10s apart) — a real OOM spiral stays below; a spike recovers.
+let ramBelowStreak = 0;
 const ramTimer = setInterval(() => {
   if (availableRamBytes() < MIN_FREE_RAM_BYTES) {
-    console.error(`S0: available RAM below 4GB floor (${availableRamBytes()} bytes) — aborting scenario`);
-    cleanupAndExit(137);
+    if (++ramBelowStreak >= 2) {
+      console.error(`S0: available RAM below 4GB floor (${availableRamBytes()} bytes, 2 consecutive samples) — aborting scenario`);
+      cleanupAndExit(137);
+    }
+  } else {
+    ramBelowStreak = 0;
   }
 }, 5000);
 

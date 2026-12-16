@@ -874,6 +874,64 @@ describe('usableBootstrap', () => {
     expect(shouldDenyDial(relayed, 'https:', FULL)).toBe(false);
     expect(usableBootstrap([relayed], 'https:', FULL)).toEqual([relayed]);
   });
+  // Lane 0 #29956401 (QUICK CHECK #1 downstream audit #12): repeated
+  // `/tls` + stray `/sni/<v>/` segments exact-match NOTHING upstream
+  // (matcher `/tls` is a single optional segment directly before the
+  // optional sni/ws tail) yet the prev-segment secure rule read them
+  // secure — live-probed installed matcher all `none`. Fix: exactly
+  // one `/tls` segment AND no stray `/sni` (not at tls+1 with ws at
+  // tls+3) in `isInsecureWsAddr`. Positive controls incl. cidr/zone
+  // heads + relayed single-tls forms (upstream-true bare, gater-pass
+  // relayed) — QUICK CHECK #1 ip4-WT@4101/ipcidir pins unchanged.
+  it('repeated-tls / stray-sni ws forms die insecure; cidr/zone tls/ws heads + relay ip4-WT@4101 stay secure-admitted (#29956401)', () => {
+    const P = '/p2p/12D3KooWRelayPeerIdGoesHere00000000000';
+    const dead = [
+      `/ip4/143.47.53.175/tcp/443/tls/tls/ws${P}`,
+      `/ip4/143.47.53.175/tcp/443/tls/sni/skyloft.example.com/tls/ws${P}`,
+      `/ip4/143.47.53.175/tcp/443/sni/skyloft.example.com/tls/ws${P}`,
+      `/ip4/143.47.53.175/tcp/443/sni/x/tls/sni/skyloft.example.com/ws${P}`,
+      `/ip4/143.47.53.175/tcp/443/tls/ws/tls${P}`,
+    ];
+    for (const a of dead) {
+      const ma = multiaddr(a);
+      expect(WebSocketsSecure.exactMatch(ma) || WebSocketsMatcher.exactMatch(ma), a).toBe(false);
+      expect(isInsecureWsAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(true);
+      expect(circuitListenAddrs([a], 'https:', FULL), a).toEqual([]);
+    }
+    const alive = [
+      `/ip4/143.47.53.175/ipcidr/32/tcp/443/tls/ws${P}`,
+      `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/ipcidr/64/tcp/443/tls/ws${P}`,
+      `/ip6zone/eth0/ip6/fe80::1/tcp/443/tls/ws${P}`,
+      `/ip4/143.47.53.175/ipcidr/32/tcp/443/tls/sni/skyloft.example.com/ws${P}`,
+      `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${P}`,
+      `/ip4/143.47.53.175/ipcidr/32/udp/4101/quic-v1/webtransport/certhash/uEiRelayHash${P}`,
+    ];
+    for (const a of alive) {
+      expect(isInsecureWsAddr(a), a).toBe(false);
+      expect(isBrowserDialableBootstrapAddr(a), a).toBe(true);
+      expect(usableBootstrap([a], 'https:', FULL), a).toEqual([a]);
+      expect(shouldDenyDial(a, 'https:', FULL), a).toBe(false);
+    }
+    for (const a of alive.slice(0, 4)) {
+      expect(WebSocketsSecure.exactMatch(multiaddr(a)), a).toBe(true);
+      expect(circuitListenAddrs([a], 'https:', FULL), a).toEqual([`${a}/p2p-circuit`]);
+    }
+    expect(WebTransportMatcher.exactMatch(multiaddr(alive[4]))).toBe(true);
+    expect(WebTransportMatcher.exactMatch(multiaddr(alive[5]))).toBe(true);
+    // Kubo ip4-WT@4001 still dropped ONLY by the scoped BUG-23 predicate.
+    const KUBO_WT4 = `/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiA/certhash/uEiB/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ`;
+    expect(WebTransportMatcher.exactMatch(multiaddr(KUBO_WT4))).toBe(true);
+    expect(isKuboDeadWebTransportAddr(KUBO_WT4)).toBe(true);
+    expect(isBrowserDialableBootstrapAddr(KUBO_WT4)).toBe(false);
+    expect(shouldDenyDial(KUBO_WT4, 'https:', FULL)).toBe(true);
+    // relayed single-tls forms stay secure + admitted (circuit form).
+    const relayed = `/ip4/143.47.53.175/tcp/443/tls/ws${P}/p2p-circuit/webrtc/p2p/QmPlayer`;
+    expect(isInsecureWsAddr(relayed)).toBe(false);
+    expect(shouldDenyDial(relayed, 'https:', FULL)).toBe(false);
+    expect(usableBootstrap([relayed], 'https:', FULL)).toEqual([relayed]);
+  });
   it('drops swarm-only addrs on every source (raw TCP / plain QUIC / no destination) — browser transports kept', () => {
     const TCP = '/ip4/143.47.53.175/tcp/4001/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
     const QUIC = '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';

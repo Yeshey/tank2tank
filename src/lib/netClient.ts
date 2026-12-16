@@ -1098,8 +1098,28 @@ export function isInsecureWsAddr(addr: string | null | undefined): boolean {
   // `/p2p-circuit` relayed form stays secure — its underlay ws is
   // the same single claimed segment). `/ws/tls/ws` stays insecure
   // (first ws has no tls before it); plain `/ws` unchanged.
+  // #29956401 (QUICK CHECK #1 downstream audit #12): `/tls` must
+  // appear EXACTLY ONCE in the whole addr. Live-probed installed
+  // matcher 3.0.2: `/tls/tls/ws`, `/tls/sni/<v>/tls/ws`, stray
+  // `/sni/<v>/tls/ws` and `/tls/ws/tls` all exact-match NOTHING —
+  // yet the prev-segment rule read each `/ws` secure (`tls`
+  // immediately before it) so https usable/gater passed stillborn
+  // forms (the audit-#11 class one repeat over). Counting every
+  // `tls` segment (not just the one before ws) closes it;
+  // every live form carries exactly one (`/tls/ws`,
+  // `/tls/sni/<v>/ws`, incl. relayed/cidr/zone heads).
+  const tlsCount = segs.filter((s) => s === 'tls').length;
+  // A stray `/sni/<v>/` ANYWHERE before the secure tail is also
+  // unclaimable (live-probed: `/sni/<v>/tls/ws` + a second stray
+  // before a real `/tls/sni/<v>/ws` both match nothing) — the
+  // matcher allows sni ONLY as the one optional segment directly
+  // after `/tls`. Any sni segment not at that exact position
+  // (directly after the single tls, directly before this ws)
+  // makes every ws insecure. Live forms carry at most that one.
+  const hasStraySni = segs.some((s, j) => s === 'sni'
+    && !(segs[j - 1] === 'tls' && segs[j + 2] === 'ws' && segs[j + 1] !== '' && segs[j + 1] !== undefined));
   return segs.some((seg, i) => seg === 'ws'
-    && (!isTlsSecureWsPosition(segs, i) || segs.slice(i + 1).includes('ws')));
+    && (hasStraySni || tlsCount !== 1 || !isTlsSecureWsPosition(segs, i) || segs.slice(i + 1).includes('ws')));
 }
 
 /** Pure: is the `/ws` segment at index `i` a WebSocketsSecure tail?

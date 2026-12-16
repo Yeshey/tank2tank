@@ -2386,6 +2386,9 @@ test('mobile 390x844 HUD pills never clip mid-word (QA @82d815a P3)', async ({ p
   });
   expect(p2p, 'p2p pill missing').not.toBeNull();
   expect(p2p!.text, 'P2P state clipped mid-word').not.toContain('P2P RELAY ONLY 0 play');
+  // UX STEER 2026-12-16: solo must read honestly, never 'RELAY ONLY'.
+  expect(p2p!.text, 'solo pill still reads relay-only (looks broken when alone)').not.toContain('RELAY ONLY');
+  expect(p2p!.text).toContain('SOLO');
   expect(p2p!.count, 'compact player count missing').toMatch(/^\d+p$/);
   expect(p2p!.countTitle).toContain('player');
   expect(p2p!.pillTitle).toContain('player');

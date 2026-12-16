@@ -84,11 +84,12 @@ describe('buildBootstrapDiag', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].state).toBe('pending');
   });
-  it('published DEFAULT_BOOTSTRAP yields skyloft + 4 publics (fleet drift guard)', async () => {
+  it('published DEFAULT_BOOTSTRAP yields skyloft + dedicated Go relay + 4 publics (fleet drift guard)', async () => {
     const { DEFAULT_BOOTSTRAP } = await import('./netClient');
     const rows = buildBootstrapDiag(DEFAULT_BOOTSTRAP, EMPTY);
-    expect(rows.map((r) => r.kind)).toEqual(['skyloft', 'public', 'public', 'public', 'public']);
+    expect(rows.map((r) => r.kind)).toEqual(['skyloft', 'custom', 'public', 'public', 'public', 'public']);
     expect(rows[0].peerId).toBe(SKYLOFT_PEER_ID);
+    expect(rows[1].label).toBe('12D3KooW…BDpc');
   });
 });
 

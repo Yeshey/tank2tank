@@ -587,6 +587,15 @@ export const DEFAULT_BOOTSTRAP: string[] = [
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  // Dedicated go-libp2p relay on skyloft (live 2026-12-16, DEPLOY_TONIGHT
+  // Step 2): WSS via Caddy tls/ws + WebTransport/WebRTC-Direct on udp/4101,
+  // both families. Permanent relay PeerID; certhashes rotate on restart.
+  '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
+  '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiARH2Y49XQDfwfN1G8wibBK91vph1zN-ZPTq5WLOX9b0w/certhash/uEiCDsxzK4Bs8qyh3rzC-UZBIs97NqWUYx6wGQcxC4LfL2A/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
+  '/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiBb0gvQP7iFmwzIuaz3XmdxCbgI1oBBW8hnhR8-c0FxaQ/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiARH2Y49XQDfwfN1G8wibBK91vph1zN-ZPTq5WLOX9b0w/certhash/uEiCDsxzK4Bs8qyh3rzC-UZBIs97NqWUYx6wGQcxC4LfL2A/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/webrtc-direct/certhash/uEiBb0gvQP7iFmwzIuaz3XmdxCbgI1oBBW8hnhR8-c0FxaQ/p2p/12D3KooWJHpfXzMbSkm7BHDvutdCCL1WHngCVzF31kosJ27fBDpc',
   // HUMAN DIRECTIVE 2026-12-15 ~14:25 CET (tap the public fleet,
   // skyloft-first): Amino bootstrappers AFTER skyloft as discovery
   // fallbacks — re-resolved live 2026-12-15 from `_dnsaddr.bootstrap.
@@ -614,7 +623,7 @@ export const DEFAULT_BOOTSTRAP: string[] = [
   '/dnsaddr/ny5.bootstrap.libp2p.io/p2p/QmQCU2EcMqAqQPR2i9bChDtGNJchTbq5TbXJJ16u19uLTa',
 ];
 
-/** Public Amino bootstrappers (entries 4-7 of DEFAULT_BOOTSTRAP) —
+/** Public Amino bootstrappers (entries 10-13 of DEFAULT_BOOTSTRAP) —
  *  the `/dnsaddr/<host>/p2p/<id>` fleet forms. Pure predicate (`/dnsaddr/`
  *  anywhere in the addr) shared by the relay-reservation gates:
  *  publics are discovery fallbacks ONLY (directive 2026-12-15 ~14:25

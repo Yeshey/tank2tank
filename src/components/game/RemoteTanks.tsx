@@ -1,15 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { RigidBody, CuboidCollider } from '@react-three/rapier';
+import type { RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import type { RemoteWorld } from '../../lib/remoteWorld';
 import { angleDelta } from '../../lib/protocol';
-import { TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, hpBarView, MAX_HP, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, type SpringState } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, hpBarView, MAX_HP, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, type SpringState } from '../../constants';
 import { setRemoteShadowActive } from '../../helpers/shadowActivity';
 
 const _rq = new THREE.Quaternion();
 const _rhq = new THREE.Quaternion();
+
+// Identity-stable userData per peer (same lesson as Tank.tsx: a fresh
+// object per render re-fires RigidBody option sync). Tag doubles as the
+// collision-event peer lookup in GameScene.
+const remoteBodyUserDataCache = new Map<string, { type: 'remote-tank'; peerId: string }>();
+function remoteBodyUserData(peerId: string) {
+  let u = remoteBodyUserDataCache.get(peerId);
+  if (!u) { u = { type: 'remote-tank', peerId }; remoteBodyUserDataCache.set(peerId, u); }
+  return u;
+}
 
 export interface RemoteRosterEntry {
   peerId: string;
@@ -24,6 +36,11 @@ interface RemoteTanksProps {
 
 interface RemoteVisual {
   group: THREE.Group | null;
+  /** Rapier kinematic-position body (player collision, 2026-12-16):
+   *  driven from the interpolated pose each frame so the local dynamic
+   *  tank physically collides with remotes instead of ghosting through.
+   *  Kinematic, never dynamic — the owner stays authoritative. */
+  body: RapierRigidBody | null;
   turret: THREE.Group | null;
   /** last sampled alive state (null until the first pose) */
   alive: boolean | null;
@@ -100,7 +117,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
   }, [rosterIds]);
 
   const setVisual = (peerId: string, patch: Partial<RemoteVisual>) => {
-    const cur = visuals.current.get(peerId) ?? { group: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, hpBar: null, hpBarFill: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, wheelAngleLeft: 0, wheelAngleRight: 0, wheelAngles: new Array<number>(WHEEL_ZS.length * 2).fill(0), trk: { left: 0, right: 0 }, prevHullYaw: null, lastRecoilAt: null };
+    const cur = visuals.current.get(peerId) ?? { group: null, body: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, hpBar: null, hpBarFill: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, wheelAngleLeft: 0, wheelAngleRight: 0, wheelAngles: new Array<number>(WHEEL_ZS.length * 2).fill(0), trk: { left: 0, right: 0 }, prevHullYaw: null, lastRecoilAt: null };
     visuals.current.set(peerId, { ...cur, ...patch });
   };
 
@@ -147,6 +164,15 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
       if (prevPoseX !== null && prevPoseZ !== null && (pose.x !== prevPoseX || pose.z !== prevPoseZ)) anyActive = true;
       v.group.position.set(pose.x, TANK_GROUND_Y, pose.z);
       v.group.rotation.set(0, pose.hullYaw - Math.PI, 0);
+      // Drive the kinematic collider from the same interpolated pose
+      // (player collision): Rapier resolves local-vs-remote overlap
+      // against the dynamic local body — separation + impulse for free.
+      // Yaw quaternion mirrors the visual (hullYaw - PI about Y).
+      if (v.body) {
+        v.body.setNextKinematicTranslation({ x: pose.x, y: TANK_GROUND_Y, z: pose.z });
+        const half = (pose.hullYaw - Math.PI) / 2;
+        v.body.setNextKinematicRotation({ x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) });
+      }
       if (v.turret) v.turret.rotation.set(0, angleDelta(pose.hullYaw, pose.turretYaw), 0);
       // Cosmetic springs from interpolated velocity (#29953660) — the
       // same pure helpers the local tank uses; zero wire changes. Turret
@@ -231,6 +257,19 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
 
   return (
     <group>
+      {roster.map((t) => (
+        <RigidBody
+          key={t.peerId}
+          ref={(b: RapierRigidBody | null) => setVisual(t.peerId, { body: b })}
+          type="kinematicPosition"
+          colliders={false}
+          canSleep={false}
+          ccd={true}
+          userData={remoteBodyUserData(t.peerId)}
+        >
+          <CuboidCollider args={[BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD, BODY_HEIGHT / 2, BODY_DEPTH / 2]} position={[0, COLLIDER_Y_OFFSET, 0]} />
+        </RigidBody>
+      ))}
       {roster.map((t) => (
         <group
           key={t.peerId}

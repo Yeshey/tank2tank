@@ -76,8 +76,8 @@ export function Entities({ world }: { world: EntityWorld }) {
           hb.parent?.getWorldQuaternion(_rhq);
           _rhq.invert();
           hb.quaternion.copy(_rhq.multiply(_rq));
-          fill.scale.set(view.fraction, 1, 1);
-          fill.position.x = -(HP_BAR_WIDTH * 2 * (1 - view.fraction)) / 2;
+          fill.scale.set(HP_BAR_WIDTH * view.fraction, HP_BAR_FILL_HEIGHT, 1);
+          fill.position.x = -(HP_BAR_WIDTH * (1 - view.fraction)) / 2;
           const m = fill.material as THREE.MeshBasicMaterial;
           if (m && m.color.getHexString() !== view.color.replace('#', '')) m.color.set(view.color);
         }

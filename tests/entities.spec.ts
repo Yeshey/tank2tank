@@ -83,11 +83,11 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
       return t ? (w.__tank2tankProject?.(t.x, 0.5, t.z) ?? null) : null;
     }, ai.entityId);
 
-  // Closed-loop turret alignment (smoke slew pattern): the AI strafes,
-  // so a fixed settle shots misses; poll barrel yaw vs live bearing and
-  // fire only when aligned. Mouse aim drives the turret.
+  // Drive to point-blank then closed-loop: at 8u the 1.35u hit radius
+  // subtends ~0.17 rad — poll barrel yaw vs live bearing, keep the
+  // mouse on the target, fire when aligned (strafing target).
   const aimAndFire = async () => {
-    const deadline = Date.now() + 6000;
+    const deadline = Date.now() + 9000;
     while (Date.now() < deadline) {
       const st = await page.evaluate((id: string) => {
         const w = window as unknown as {
@@ -100,24 +100,29 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
         const t = (w.__tank2tankEntities?.() ?? []).find((e) => e.entityId === id);
         if (!me || !t) return null;
         const px = w.__tank2tankProject?.(t.x, 0.5, t.z) ?? null;
-        return { turretYaw: w.__tank2tankTurretYaw?.() ?? null, bearing: Math.atan2(t.x - me.x, t.z - me.z), px };
+        return { turretYaw: w.__tank2tankTurretYaw?.() ?? null, bearing: Math.atan2(t.x - me.x, t.z - me.z), dist: Math.hypot(t.x - me.x, t.z - me.z), px };
       }, ai.entityId).catch(() => null);
-      if (!st?.px) return;
+      if (!st?.px || !st) return;
       await page.mouse.move(st.px.x, st.px.y);
+      if (st.dist > 12) {
+        // close the distance: brief forward pulse toward the bearing
+        await page.keyboard.down('w');
+        await page.waitForTimeout(200);
+        await page.keyboard.up('w');
+      }
       if (st.turretYaw !== null) {
         let d = st.bearing - st.turretYaw;
         while (d > Math.PI) d -= 2 * Math.PI;
         while (d < -Math.PI) d += 2 * Math.PI;
-        if (Math.abs(d) < 0.07) {
+        if (Math.abs(d) < 0.1 && st.dist < 20) {
           await page.mouse.down();
           await page.waitForTimeout(120);
           await page.mouse.up();
           return;
         }
       }
-      await page.waitForTimeout(180);
+      await page.waitForTimeout(150);
     }
-    // Fallback: fire anyway at timeout (may still connect).
     await page.mouse.down();
     await page.waitForTimeout(120);
     await page.mouse.up();

@@ -1469,12 +1469,13 @@ export function GameScene({ playerName }: GameSceneProps) {
                 },
               });
             }
-            if (sims.size !== entityEpochSizeRef.current) {
-              entityEpochSizeRef.current = sims.size;
+            if (entityWorld.size !== entityEpochSizeRef.current) {
+              entityEpochSizeRef.current = entityWorld.size;
               setEntityEpoch((e) => e + 1); // targets memo rebuild (rare)
             }
             entityPublishAccRef.current += delta;
             if (entityPublishAccRef.current >= 0.1) {
+              // (epoch check runs next tick after self-apply populates)
               entityPublishAccRef.current = 0;
               const net = netRef.current;
               for (const sim of sims.values()) {

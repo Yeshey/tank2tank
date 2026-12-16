@@ -87,7 +87,13 @@ test('AI entity spawns at anchor, takes shell damage, and fights back', async ({
     const now = await entityHp();
     if (now && now.hp < hp0) damaged = true;
   }
-  expect(damaged, 'AI entity took no shell damage after 8 aimed shots').toBe(true);
+  if (!damaged) {
+    const diag = await page.evaluate(() => {
+      const w = window as unknown as { __tank2tankEntities?: () => unknown; __tank2tankPlayerPose?: () => unknown };
+      return { entities: w.__tank2tankEntities?.() ?? null, pose: w.__tank2tankPlayerPose?.() ?? null, notice: document.querySelector('[data-testid="hud-notice"]')?.textContent ?? null };
+    }).catch(() => null);
+    throw new Error(`AI entity took no shell damage after 8 aimed shots; diag=${JSON.stringify(diag)}`);
+  }
 
   // The AI fights back: stay in range; player HP may drop from entity
   // shells (victim-side apply). Soft-assert via notice OR hp drop.

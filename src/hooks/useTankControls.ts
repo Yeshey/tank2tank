@@ -26,6 +26,7 @@ export function useTankControls(
   rigidBodyRef: React.RefObject<RapierRigidBody | null>,
   enabled = true,
   speedMultiplier = 1,
+  turnMultiplier = 1,
 ) {
   const keysPressed = useRef<Record<string, boolean>>({});
   const [isMoving, setIsMoving] = useState(false);
@@ -158,15 +159,18 @@ export function useTankControls(
       rb.applyImpulse(_impulse, true);
       applyingForce = true;
     }
+    const effectiveTurn = Number.isFinite(turnMultiplier) && turnMultiplier > 0 ? turnMultiplier : 1;
+    const turnTorque = TURN_TORQUE * effectiveTurn;
+    const maxAngVel = MAX_ANGULAR_VELOCITY * effectiveTurn;
     if (touchInput.drive.active && Math.abs(stick.turn) > 0.001) {
       // Angular damping while the stick steers: proportional turn alone
-      // (capped at MAX_ANGULAR_VELOCITY, generic brake gated off while
+      // (capped at maxAngVel, generic brake gated off while
       // applyingTorque) oscillated ±40° around the desired heading in
       // the probe — counter-torque opposing current yaw rate settles
       // the hull onto the stick direction. Touch branch only: keyboard
       // feel unchanged.
-      const damp = THREE.MathUtils.clamp(_angVel.y / MAX_ANGULAR_VELOCITY, -1, 1) * 0.4;
-      _torque.set(0, TURN_TORQUE * delta * (stick.turn - damp), 0);
+      const damp = THREE.MathUtils.clamp(_angVel.y / maxAngVel, -1, 1) * 0.4;
+      _torque.set(0, turnTorque * delta * (stick.turn - damp), 0);
       rb.applyTorqueImpulse(_torque, true);
       applyingTorque = true;
     }
@@ -182,12 +186,12 @@ export function useTankControls(
       applyingForce = true;
     }
     if (keys['a'] || keys['q'] || keys['arrowleft']) {
-      _torque.set(0, TURN_TORQUE * delta, 0);
+      _torque.set(0, turnTorque * delta, 0);
       rb.applyTorqueImpulse(_torque, true);
       applyingTorque = true;
     }
     if (keys['d'] || keys['arrowright']) {
-      _torque.set(0, -TURN_TORQUE * delta, 0);
+      _torque.set(0, -turnTorque * delta, 0);
       rb.applyTorqueImpulse(_torque, true);
       applyingTorque = true;
     }
@@ -205,8 +209,8 @@ export function useTankControls(
       rb.setLinvel(_velocity, true);
     }
     _angVel.copy(rb.angvel());
-    if (Math.abs(_angVel.y) > MAX_ANGULAR_VELOCITY) {
-      _angVel.y = Math.sign(_angVel.y) * MAX_ANGULAR_VELOCITY;
+    if (Math.abs(_angVel.y) > maxAngVel) {
+      _angVel.y = Math.sign(_angVel.y) * maxAngVel;
       rb.setAngvel(_angVel, true);
     }
     const moving = _velocity.lengthSq() > 0.1 || Math.abs(_angVel.y) > 0.1;
@@ -214,7 +218,7 @@ export function useTankControls(
       movingRef.current = moving;
       setIsMoving(moving);
     }
-  }, [rigidBodyRef, enabled, speedMultiplier]);
+  }, [rigidBodyRef, enabled, speedMultiplier, turnMultiplier]);
 
   return { isMoving, updateMovement };
 }

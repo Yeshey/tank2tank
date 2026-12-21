@@ -68,6 +68,10 @@ interface TankProps {
   onColliderCollisionEnter?: (payload: CollisionEnterPayload) => void;
   /** Arena speed upgrade multiplier (2026-12-16); dummies omit. */
   speedMultiplier?: number;
+  /** Hull turn-rate / maneuverability multiplier; dummies omit. */
+  turnMultiplier?: number;
+  /** Visual hull scale (grows subtly with earned points); dummies omit. */
+  tankScale?: number;
   turretMultiplier?: number;
   shield?: React.RefObject<number>;
   approachVelocity?: React.RefObject<{ x: number; z: number }>;
@@ -79,7 +83,7 @@ const _hq = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export const Tank = forwardRef<TankRef, TankProps>(
-  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, maxHp = MAX_HP_REF, hpBarAlways = false, onColliderCollisionEnter, shield, approachVelocity, turretMultiplier = 1, speedMultiplier = 1 }, ref) => {
+  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, maxHp = MAX_HP_REF, hpBarAlways = false, onColliderCollisionEnter, shield, approachVelocity, turretMultiplier = 1, speedMultiplier = 1, turnMultiplier = 1, tankScale = 1 }, ref) => {
     const rigidBodyRef = useRef<RapierRigidBody>(null);
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);
@@ -124,7 +128,9 @@ export const Tank = forwardRef<TankRef, TankProps>(
     maxHpRef.current = maxHp;
     const hpBarAlwaysRef = useRef(hpBarAlways);
     hpBarAlwaysRef.current = hpBarAlways;
-    const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled, speedMultiplier);
+    const tankScaleRef = useRef(tankScale);
+    tankScaleRef.current = Number.isFinite(tankScale) && tankScale > 0 ? tankScale : 1;
+    const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled, speedMultiplier, turnMultiplier);
     // Aim inversion must use the JUICE-FREE wrapper (the juice group sits
     // between the Rapier body and the turret): inverting a pitched/rolled
     // visual quat would leak up to ~0.14 rad of tilt into turret yaw under
@@ -404,7 +410,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
       if (g) {
         const scale = aliveChangedAtRef.current === null ? (dead ? 0 : 1) : destroyedScaleAt(aliveChangedAtRef.current, nowSeconds(), !dead);
         const sq = 1 - Math.min(IMPACT_SQUASH_MAX, Math.max(0, j.squash.x));
-        g.scale.setScalar(Math.max(0, scale) * sq);
+        g.scale.setScalar(Math.max(0, scale) * sq * tankScaleRef.current);
         g.visible = scale > 0;
       }
     });

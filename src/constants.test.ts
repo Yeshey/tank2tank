@@ -280,7 +280,7 @@ import {
   cooldownLeftAt, cooldownNextWakeMs, reloadFraction, COOLDOWN_UI_STEP_MS,
   FIRE_COOLDOWN,
   joinStageFor, joinDiagnostics, shortPeerId, shouldRefreshJoinDiagnostics,
-  JOIN_DEADLINE_MS, JOIN_DIAGNOSTICS_REFRESH_MS, JOIN_STAGE_ORDER, JOIN_PEER_GRACE_MS,
+  JOIN_DEADLINE_MS, JOIN_DIAGNOSTICS_REFRESH_MS, JOIN_STAGE_ORDER, JOIN_PEER_GRACE_MS, JOIN_LINK_QUALITY_MAX_WAIT_MS,
   p2pHudLabel, p2pHudState,
   sandboxWalls, sandboxCrackLevel, sandboxGunDamage, sandboxWallHitsToBreak,
   sandboxDamageWall, sandboxBuyUpgrade, SANDBOX_PEN_HALF, SANDBOX_WALL_HP,
@@ -1657,6 +1657,23 @@ describe('p2pHudLabel/p2pHudState (UX STEER 2026-12-16: honest solo/relayed/dire
     expect(p2pHudLabel({ state: 'offline' }, true)).toBe('OFFLINE');
     expect(p2pHudState({ state: 'online', playerPeers: 1, transports: ['WebRTC'] })).toBe('relayed'); // exact label only
   });
+  it.each([
+    ['connecting', 'linking', 'Connecting to player…', 'LINKING…'],
+    ['poor', 'poor', 'P2P (weak link)', 'WEAK P2P'],
+  ])('shows a %s player link even when WebRTC is advertised', (linkQuality, state, desktop, touch) => {
+    const input = { state: 'online', playerPeers: 1, transports: ['webrtc'], linkQuality };
+    expect(p2pHudState(input)).toBe(state);
+    expect(p2pHudLabel(input)).toBe(desktop);
+    expect(p2pHudLabel(input, true)).toBe(touch);
+    expect(p2pHudState({ ...input, playerPeers: 0 })).toBe('solo');
+    expect(p2pHudState({ ...input, state: 'offline' })).toBe('offline');
+  });
+  it('keeps transport-based labels when link quality is omitted', () => {
+    const input = { state: 'online', playerPeers: 1, liveStatePeers: 0, bestPeerRttMs: 320 };
+    expect(p2pHudState(input)).toBe('relayed');
+    expect(p2pHudLabel(input)).toBe('P2P (relayed)');
+    expect(p2pHudLabel({ ...input, transports: ['webrtc'] }, true)).toBe('P2P DIRECT');
+  });
 });
 
 describe('joinStageFor sandbox-exit grace (UX STEER 2026-12-16: bounded 3s, never on direct WebRTC)', () => {
@@ -1694,6 +1711,32 @@ describe('joinStageFor sandbox-exit grace (UX STEER 2026-12-16: bounded 3s, neve
     expect(gs).toContain('playersFirstSeenAtRef');
     expect(gs).toContain('playersFirstSeenAtMs: playersFirstSeenAtRef.current');
     expect(gs).toContain('playersFirstSeenAtRef.current = null');
+  });
+});
+
+describe('joinStageFor playable peer link', () => {
+  const withPlayers = { state: 'online', peerId: 'local', relayPeers: 1, playerPeers: 1, topicPeers: 2 };
+  const firstSeen = 10_000;
+  const joinInput = { elapsedMs: 200, sceneReady: true, playersFirstSeenAtMs: firstSeen, nowMs: firstSeen + 1 };
+
+  it.each(['connecting', 'poor'] as const)('holds a %s link in the sandbox with a manual exit after grace', (linkQuality) => {
+    const status = { ...withPlayers, linkQuality, transports: ['webrtc'] };
+    const waiting = { stage: 'topic', unlocked: false, waitingForPeerLink: true };
+    const at = (sinceDiscovery: number) => joinStageFor({ ...joinInput, status, nowMs: firstSeen + sinceDiscovery });
+    expect(at(JOIN_PEER_GRACE_MS - 1)).toMatchObject({ ...waiting, canEnterAnyway: false });
+    expect(at(JOIN_PEER_GRACE_MS)).toMatchObject({ ...waiting, canEnterAnyway: true });
+    expect(JOIN_LINK_QUALITY_MAX_WAIT_MS).toBe(12_000);
+    expect(at(JOIN_LINK_QUALITY_MAX_WAIT_MS)).toMatchObject({ ...waiting, canEnterAnyway: true });
+    expect(at(JOIN_LINK_QUALITY_MAX_WAIT_MS + 1)).toMatchObject({ ...waiting, canEnterAnyway: true });
+    expect(joinStageFor({ ...joinInput, status, elapsedMs: JOIN_DEADLINE_MS })).toMatchObject({ ...waiting, timedOut: true, canEnterAnyway: true });
+    expect(joinStageFor({ ...joinInput, status, nowMs: NaN })).toMatchObject({ ...waiting, canEnterAnyway: true });
+    expect(joinStageFor({ ...joinInput, status, forceEnterArena: true })).toMatchObject({ stage: 'ready', unlocked: true });
+  });
+
+  it('unlocks immediately with a good link over a relay and preserves the solo fast path', () => {
+    const ready = { stage: 'ready', unlocked: true, timedOut: false };
+    expect(joinStageFor({ ...joinInput, status: { ...withPlayers, transports: ['circuit-relay'], linkQuality: 'good' } })).toMatchObject(ready);
+    expect(joinStageFor({ ...joinInput, status: { ...withPlayers, playerPeers: 0, linkQuality: 'connecting' } })).toMatchObject(ready);
   });
 });
 

@@ -2953,7 +2953,8 @@ export function ipfsHudSummary(input?: {
 /** ---- HUD P2P honesty (UX STEER 2026-12-16): the old pill read
  *  `P2P RELAY ONLY` whenever online with 0 players, which looks
  *  broken to a solo player (relay-only is the NORMAL solo state).
- *  Three honest online states from existing signals only:
+ *  Link quality takes priority when a discovered player's gameplay
+ *  connection is still establishing or weak. Otherwise:
  *  solo+online+0 players => `Connected (waiting for players)`;
  *  >=1 player, no direct WebRTC yet => `P2P (relayed)`;
  *  >=1 direct WebRTC => `P2P (direct)`. Direct proof, any of:
@@ -2962,11 +2963,14 @@ export function ipfsHudSummary(input?: {
  *  label (DCUtR — never `webrtc-direct` to Kubo, never relayed
  *  circuit forms, both of which transportLabel keeps distinct).
  *  Pure: garbage counts read 0, missing state reads connecting. */
-export type P2pHudState = 'connecting' | 'solo' | 'relayed' | 'direct' | 'offline' | 'error';
+export type P2pHudState = 'connecting' | 'linking' | 'poor' | 'solo' | 'relayed' | 'direct' | 'offline' | 'error';
 
 export function p2pHudState(input?: {
   state?: unknown;
   playerPeers?: unknown;
+  liveStatePeers?: unknown;
+  bestPeerRttMs?: unknown;
+  linkQuality?: unknown;
   transports?: readonly unknown[] | null;
   joinDiag?: { directWebrtcPeers?: unknown } | null;
   directWebrtcPeers?: unknown;
@@ -2978,6 +2982,8 @@ export function p2pHudState(input?: {
   if (st !== 'online') return 'connecting';
   const players = joinCleanCount(typeof input?.playerPeers === 'number' ? input.playerPeers : undefined);
   if (players === 0) return 'solo';
+  if (input?.linkQuality === 'connecting') return 'linking';
+  if (input?.linkQuality === 'poor') return 'poor';
   const diagN = joinCleanCount(typeof input?.joinDiag?.directWebrtcPeers === 'number' ? input.joinDiag.directWebrtcPeers : undefined);
   const directN = joinCleanCount(typeof input?.directWebrtcPeers === 'number' ? input.directWebrtcPeers : undefined);
   const rowDirect = Array.isArray(input?.connEvidence) && input.connEvidence.some((r) => r?.directWebrtc === true);
@@ -2987,6 +2993,8 @@ export function p2pHudState(input?: {
 
 export function p2pHudLabel(input?: Parameters<typeof p2pHudState>[0], touch = false): string {
   switch (p2pHudState(input)) {
+    case 'linking': return touch ? 'LINKING…' : 'Connecting to player…';
+    case 'poor': return touch ? 'WEAK P2P' : 'P2P (weak link)';
     case 'solo': return touch ? 'SOLO' : 'Connected (waiting for players)';
     case 'relayed': return touch ? 'P2P RELAYED' : 'P2P (relayed)';
     case 'direct': return touch ? 'P2P DIRECT' : 'P2P (direct)';
@@ -3040,14 +3048,12 @@ export const JOIN_DEADLINE_MS = 20_000;
  *  event-driven; the overlay re-renders at most this often so a
  *  chatty node can never churn React at frame rate on a phone. */
 export const JOIN_DIAGNOSTICS_REFRESH_MS = 250;
-/** Sandbox-exit grace (UX STEER 2026-12-16): once other players are
- *  first detected, entry waits this long (2–4s bound) in the sandbox
- *  so roster/spawn-near upgrade settles, then enters — REGARDLESS of
- *  direct WebRTC (never gated on it: symmetric-NAT pairs enter on the
- *  relay after the grace, solo/topic-only joins enter immediately).
- *  The grace is a pure function of (nowMs, playersFirstSeenAtMs) in
- *  joinStageFor — no timers, no new wire/topic/floodPublish surface. */
+/** Time after first discovering another player before the manual
+ *  override is offered, or the legacy roster grace ends. */
 export const JOIN_PEER_GRACE_MS = 3_000;
+/** At this wait threshold, a weak or linking peer still requires
+ *  a playable link or explicit entry, with the override available. */
+export const JOIN_LINK_QUALITY_MAX_WAIT_MS = 12_000;
 
 /** ---- Sandbox pen (human 2026-12-15 ~16:35 CET, 0a2 slice 2):
  *  while the join gate is locked the player is NOT frozen — they
@@ -3243,6 +3249,9 @@ export interface JoinStatusLike {
   peers?: number;
   relayPeers?: number;
   playerPeers?: number;
+  liveStatePeers?: number;
+  bestPeerRttMs?: number | null;
+  linkQuality?: 'none' | 'connecting' | 'good' | 'poor';
   topicPeers?: number;
   transports?: readonly string[];
   error?: string;
@@ -3272,11 +3281,8 @@ export interface JoinGateInput {
   status?: JoinStatusLike | null;
   sceneReady?: boolean;
   offlineChosen?: boolean;
-  /** UX STEER 2026-12-16: absolute clock of this render + when other
-   *  players were FIRST seen (>0 playerPeers). Both present => a
-   *  bounded grace before arena entry (see JOIN_PEER_GRACE_MS);
-   *  either absent/invalid => enter immediately (fail-open, never a
-   *  soft-lock for a caller that does not stamp first-seen). */
+  forceEnterArena?: boolean;
+  /** Current time and first discovery time, on the same clock. */
   nowMs?: number;
   playersFirstSeenAtMs?: number | null;
 }
@@ -3290,6 +3296,8 @@ export interface JoinGateState {
   /** stage index in JOIN_STAGE_ORDER (-1 for offline/error) */
   stageIndex: number;
   errorText: string;
+  waitingForPeerLink?: boolean;
+  canEnterAnyway?: boolean;
 }
 
 function joinCleanCount(v: number | undefined): number {
@@ -3321,13 +3329,18 @@ export function joinStageFor(input: JoinGateInput): JoinGateState {
   if (!connected) return done('connecting', false, timedOut);
   const inTopic = joinCleanCount(s?.playerPeers) > 0 || joinCleanCount(s?.topicPeers) > 0;
   if (!inTopic) return done('topic', false, timedOut);
-  // Sandbox-exit grace (UX STEER 2026-12-16): players present => hold
-  // in the topic/sandbox stage until JOIN_PEER_GRACE_MS after they
-  // were first seen, so roster/upgrade settles. NEVER waits on direct
-  // WebRTC — the release condition is purely elapsed grace. Solo
-  // (topicPeers-only, 0 players) enters immediately; a missing/invalid
-  // first-seen stamp fails open to immediate entry (no soft-lock).
   if (joinCleanCount(s?.playerPeers) > 0) {
+    const first = input.playersFirstSeenAtMs;
+    const now = input.nowMs;
+    const withinGrace = typeof first === 'number' && Number.isFinite(first)
+      && typeof now === 'number' && Number.isFinite(now) && now - first < JOIN_PEER_GRACE_MS;
+    if (s?.linkQuality !== undefined) {
+      if (input.forceEnterArena === true || s.linkQuality === 'good') return done('ready', true, false);
+      if (s.linkQuality === 'connecting' || s.linkQuality === 'poor') {
+        return { ...done('topic', false, timedOut), waitingForPeerLink: true, canEnterAnyway: timedOut || !withinGrace };
+      }
+    }
+    // Legacy roster grace for callers without a measured link quality.
     // Fast-path (instant-feel): a direct WebRTC connection has ALREADY
     // landed inside the grace window, so the roster/upgrade settle the
     // grace exists for is already done — enter immediately. Never BLOCK
@@ -3335,11 +3348,7 @@ export function joinStageFor(input: JoinGateInput): JoinGateState {
     if (Array.isArray(s?.transports) && s.transports.includes('webrtc')) {
       return done('ready', true, false);
     }
-    const first = input.playersFirstSeenAtMs;
-    const now = input.nowMs;
-    if (typeof first === 'number' && Number.isFinite(first) && typeof now === 'number' && Number.isFinite(now)) {
-      if (now - first < JOIN_PEER_GRACE_MS) return done('topic', false, timedOut);
-    }
+    if (withinGrace) return done('topic', false, timedOut);
   }
   return done('ready', true, false);
 }

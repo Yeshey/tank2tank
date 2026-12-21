@@ -45,13 +45,14 @@ interface JoiningOverlayProps {
   economy?: SandboxEconomy;
   onBuyDamage?: () => void;
   onBuyHeavy?: () => void;
+  onEnterAnyway?: () => void;
   onPlayOffline: () => void;
   onRetry: () => void;
   /** ?holdJoin E2E pin: show the timeout affordance immediately. */
   held?: boolean;
 }
 
-export function JoiningOverlay({ gate, status, startedAtMs, held = false, economy, onBuyDamage, onBuyHeavy, onPlayOffline, onRetry }: JoiningOverlayProps) {
+export function JoiningOverlay({ gate, status, startedAtMs, held = false, economy, onBuyDamage, onBuyHeavy, onEnterAnyway, onPlayOffline, onRetry }: JoiningOverlayProps) {
   const statusRef = useRef(status);
   statusRef.current = status;
   const gateRef = useRef(gate);
@@ -78,6 +79,9 @@ export function JoiningOverlay({ gate, status, startedAtMs, held = false, econom
   const elapsedMs = Math.max(0, nowTick - startedAtMs);
   const progressStage = gate.stage === 'offline' || gate.stage === 'error' ? -1 : gate.stageIndex;
   const secsLeft = Math.max(0, Math.ceil((JOIN_DEADLINE_MS - elapsedMs) / 1000));
+  const players = Math.floor(status?.playerPeers ?? 0);
+  const rtt = status?.bestPeerRttMs;
+  const rttText = typeof rtt === 'number' && Number.isFinite(rtt) && rtt > 0 ? ` (${Math.round(rtt)}ms)` : '';
   const propsHeld = held;
   return (
     <div
@@ -111,6 +115,25 @@ export function JoiningOverlay({ gate, status, startedAtMs, held = false, econom
           {JOIN_STAGE_LABELS[gate.stage]}
           {gate.timedOut ? ' — still waiting…' : gate.stage !== 'ready' && gate.stage !== 'error' && gate.stage !== 'offline' ? ` · offline option in ${secsLeft}s` : ''}
         </div>
+        {gate.waitingForPeerLink && (
+          <div data-testid="joining-peer-link-status" style={{ fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
+            {status?.linkQuality === 'poor'
+              ? `Connection to player is weak${rttText} — stabilizing before entering arena…`
+              : `Found ${players} player${players === 1 ? '' : 's'} — establishing playable P2P link… (warm up in sandbox while connecting)`}
+          </div>
+        )}
+        {gate.canEnterAnyway && onEnterAnyway && (
+          <button
+            type="button"
+            data-testid="join-enter-anyway-btn"
+            onClick={onEnterAnyway}
+            onPointerDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => { if (event.code === 'Space') event.stopPropagation(); }}
+            style={{ pointerEvents: 'auto', fontSize: 13, fontWeight: 700, padding: '8px 14px', marginBottom: 10, borderRadius: 999, border: `1px solid ${AMBER_COLOR}`, background: HUD_PILL_BACKGROUND_COLOR, color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}
+          >
+            Enter arena anyway
+          </button>
+        )}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 10 }}>
           {JOIN_STAGE_ORDER.map((stage, i) => {
             const done = i < progressStage || gate.stage === 'ready';

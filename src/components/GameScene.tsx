@@ -368,10 +368,10 @@ export function GameScene({ playerName }: GameSceneProps) {
   // Join gate (#29953739 Lane 1, 0a2 slice 1): honest stages +
   // diagnostics panel until ready/offline-chosen. `joinStateRef`
   // mirrors the gate for the fire/publish intervals without
-  // re-subscribing them; `joinHold` = gate locked (no drive/fire/
-  // publish). Held via ?holdJoin=1 for E2E; sceneReady flips when the
-  // canvas mounts (the Tank below), so the fast path never waits on it.
+  // re-subscribing them. Driving and firing stay local in the sandbox
+  // until the gate unlocks. ?holdJoin=1 holds the gate for E2E tests.
   const [offlineChosen, setOfflineChosen] = useState(false);
+  const [forceEnterArena, setForceEnterArena] = useState(false);
   // Sandbox economy (#29953740 Lane 1, 0a2 slice 2): points/upgrades
   // earned while joining CARRY INTO the real arena (slice-1 ADR).
   // `wallHp` is the pen's destructible-wall state (id -> hpLeft).
@@ -449,33 +449,35 @@ export function GameScene({ playerName }: GameSceneProps) {
   const [joinEpoch, setJoinEpoch] = useState(0);
   const joinStartedAtRef = useRef(nowMs());
   const joinStateRef = useRef(joinStageFor({ elapsedMs: 0, sceneReady: false }));
+  const arenaEnteredRef = useRef(false);
   const [holdJoin] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('holdJoin') === '1');
   const sceneReadyRef = useRef(false);
   // Derived gate (recomputed each render; the 4Hz clock tick above
   // advances it when NetStatus is silent). sceneReady flips true in
   // the Canvas onCreated below. ?holdJoin=1 (E2E) pins the gate at
   // the topic stage regardless of NetStatus.
-  // Sandbox-exit grace (UX STEER 2026-12-16): stamp the first render
-  // that sees other players; joinStageFor holds entry for
-  // JOIN_PEER_GRACE_MS after this stamp (never on direct WebRTC),
-  // then the existing 4Hz join clock releases the gate. Solo joins
-  // never stamp (0 players) and enter immediately at topic-ready.
+  // The join clock uses the first discovery time for the grace period.
   const playersFirstSeenAtRef = useRef<number | null>(null);
-  if ((netStatus.playerPeers ?? 0) > 0 && playersFirstSeenAtRef.current === null) {
-    playersFirstSeenAtRef.current = nowMs();
+  const joinNow = nowMs();
+  if (netStatus.playerPeers > 0 && playersFirstSeenAtRef.current === null) {
+    playersFirstSeenAtRef.current = joinNow;
   }
   const joinGate = joinStageFor({
-    elapsedMs: nowMs() - joinStartedAtRef.current,
+    elapsedMs: joinNow - joinStartedAtRef.current,
     totalMs: JOIN_DEADLINE_MS,
     status: netStatus,
     sceneReady: sceneReadyRef.current,
     offlineChosen,
-    nowMs: nowMs(),
+    // Keep an active player in the arena as link quality changes so
+    // newcomers can receive their gameplay state during warmup.
+    forceEnterArena: forceEnterArena || arenaEnteredRef.current,
+    nowMs: joinNow,
     playersFirstSeenAtMs: playersFirstSeenAtRef.current,
   });
-  const effectiveGate = holdJoin && !offlineChosen && netStatus.state !== 'error'
+  const effectiveGate = holdJoin && !offlineChosen && !forceEnterArena && netStatus.state !== 'error'
     ? { ...joinGate, stage: 'topic' as const, stageIndex: 3, unlocked: false }
     : joinGate;
+  if (effectiveGate.stage === 'ready') arenaEnteredRef.current = true;
   joinStateRef.current = effectiveGate;
   // Sandbox window = gate locked (joining). While it is open the
   // tank is DRIVABLE/firable inside the pen (slice 2 replaces the
@@ -487,6 +489,8 @@ export function GameScene({ playerName }: GameSceneProps) {
   const playOffline = useCallback(() => setOfflineChosen(true), []);
   const retryJoin = useCallback(() => {
     playersFirstSeenAtRef.current = null;
+    arenaEnteredRef.current = false;
+    setForceEnterArena(false);
     setOfflineChosen(false);
     spawnNearPlacedRef.current = false;
     spawnNearInFlightRef.current = false;
@@ -2014,7 +2018,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           lift and re-touch, exactly like the blur/pagehide releases. */}
       {touchLayout && <TouchControls key={touchSignature} enabled={alive} stickBasePx={touchCss.stickBasePx} stickTravelPx={touchCss.stickTravelPx} firePx={touchCss.firePx} floatZonePx={touchCss.floatZonePx} hudClearBottomPx={touchCss.hudClearBottomPx} aimHudClearBottomPx={touchCss.aimHudClearBottomPx} />}
       {joinHold && (
-        <JoiningOverlay gate={effectiveGate} status={netStatus} startedAtMs={joinStartedAtRef.current} held={holdJoin} economy={sandboxEco} onBuyDamage={() => buySandboxUpgrade('damage')} onBuyHeavy={() => buySandboxUpgrade('heavy')} onPlayOffline={playOffline} onRetry={retryJoin} />
+        <JoiningOverlay gate={effectiveGate} status={netStatus} startedAtMs={joinStartedAtRef.current} held={holdJoin} economy={sandboxEco} onBuyDamage={() => buySandboxUpgrade('damage')} onBuyHeavy={() => buySandboxUpgrade('heavy')} onEnterAnyway={() => setForceEnterArena(true)} onPlayOffline={playOffline} onRetry={retryJoin} />
       )}
       <span data-testid="join-stage-value" style={{ display: 'none' }}>{effectiveGate.stage}</span>
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, p2pHudLabel, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, cooldownLeftAt, cooldownNextWakeMs, reloadFraction, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, p2pHudLabel, p2pHudState, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, cooldownLeftAt, cooldownNextWakeMs, reloadFraction, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 import { sharedAudioEngine, sfxKindForHudTransition, shouldPlayFireSfx } from '../../lib/audio';
 import { AudioMuteButton } from './AudioMuteButton';
@@ -73,6 +73,11 @@ export function Hud({ playerName, level, speedMultiplier, shield, hp, cooldownEn
   const effectiveUpgrade = pendingUpgrade ?? (netStatus as (NetStatus & { pendingUpgrade?: { version: string; rootCid: string; ready: boolean } | null }) | undefined)?.pendingUpgrade ?? null;
   const cooldownDuration = Number.isFinite(cooldownDurationSeconds) && cooldownDurationSeconds > 0 ? cooldownDurationSeconds : FIRE_COOLDOWN;
   const css = touchCss ?? touchLayoutCss();
+  const linkState = p2pHudState(netStatus);
+  const linkDotColor = linkState === 'solo' || linkState === 'direct' || linkState === 'relayed'
+    ? STATUS_OK_COLOR : linkState === 'error' ? STATUS_ERROR_COLOR : AMBER_COLOR;
+  const rtt = (netStatus as { bestPeerRttMs?: number | null } | undefined)?.bestPeerRttMs;
+  const rttSuffix = typeof rtt === 'number' && Number.isFinite(rtt) && rtt > 0 ? ` · ${Math.round(rtt)}ms` : '';
   // BUG-34 hint (see pill below): computed once per render; eligible only on a node-start listen failure whose named capability is absent here.
   const errorExcerpt = netStatus?.state === 'error' ? (touchLayout ? netErrorTouchText(netStatus.error) : netErrorDisplayText(netStatus.error)) : '';
   const errorHint = netStatus?.state === 'error' ? netErrorHintText(netStatus.error, undefined, touchLayout) : '';
@@ -304,12 +309,13 @@ export function Hud({ playerName, level, speedMultiplier, shield, hp, cooldownEn
           only; the transport list would overflow onto the scoreboard)
           below the name/scoreboard row. */}
       {netStatus && (
-        <div title={touchLayout ? `${netStatus.state} · ${netStatus.playerPeers} player${netStatus.playerPeers === 1 ? '' : 's'} · ${ipfsHudSummary(netStatus).text}` : undefined} style={{ ...pill, position: 'absolute', ...(touchLayout
+        <div title={touchLayout ? `${netStatus.state}${rttSuffix} · ${netStatus.playerPeers} player${netStatus.playerPeers === 1 ? '' : 's'} · ${ipfsHudSummary(netStatus).text}` : undefined} style={{ ...pill, position: 'absolute', ...(touchLayout
           ? { top: `max(${css.p2pTopPx}px, calc(env(safe-area-inset-top) + ${css.p2pTopPx - 8}px))`, left: '50%', transform: 'translateX(-50%)', maxWidth: `${TOUCH_P2P_PILL_MAX_WIDTH_VW}vw`, boxSizing: 'border-box' }
           : { top: `max(${DESKTOP_P2P_TOP_PX}px, env(safe-area-inset-top))`, left: '50%', transform: 'translateX(-50%)' }), fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }} data-testid="p2p-pill">
-          <span style={{ width: 8, height: 8, borderRadius: 999, background: netStatus.state === 'online' ? STATUS_OK_COLOR : netStatus.state === 'error' ? STATUS_ERROR_COLOR : AMBER_COLOR, display: 'inline-block' }} />
+          <span style={{ width: 8, height: 8, borderRadius: 999, background: linkDotColor, display: 'inline-block', flex: '0 0 auto' }} />
           <span style={{ fontWeight: 700, flex: '0 0 auto' }}>
             {p2pHudLabel(netStatus, touchLayout)}
+            {!touchLayout && rttSuffix}
           </span>
           {/* Touch (QA fps-82d815a-mobile): the 42vw pill (163px at 390px)
               clipped '0 players' to '0 play' — full wording cannot fit

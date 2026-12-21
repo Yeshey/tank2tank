@@ -4,7 +4,10 @@
 // chamber (3x3 maze cells) whose west wall is a blastable weak wall.
 // Placement is a pure function of (WORLD_SEED, chunkX, chunkZ):
 //
-//  - Gate: a chunk hash admits ~1 in STASH_GATE_MODULO chunks.
+//  - Gate: only 'maze'-biome chunks (regionDensityForChunk) passing the
+//    isMazeStashChunk hash (~1 in STASH_GATE_MODULO maze chunks) admit;
+//    maze.ts carves a clean courtyard in exactly those chunks, so the
+//    chamber never carries a stray maze wall.
 //  - Spawn safety: the chamber AABB must clear the spawn disc
 //    (SPAWN_CLEAR_RADIUS + margin) so the sandbox pen / spawn plaza
 //    the other lanes own are never overlapped.
@@ -31,7 +34,7 @@
 // protocol exists; consumers are a Lane-0/1 wiring slice), the
 // rescue-able AI ally (rides the Lane-4 `entity` snapshots), fog
 // zones, and any loot effect beyond the crate vanishing on entry.
-import { CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls, getChunksAround, type WallBox } from './maze';
+import { CELL, CHUNK_CELLS, MAZE_STASH_GATE_MODULO, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls, getChunksAround, isMazeStashChunk, regionDensityForChunk, type WallBox } from './maze';
 
 /** Chamber footprint in maze cells (3x3 cells = 18u x 18u at CELL 6). */
 export const STASH_CELLS = 3;
@@ -52,9 +55,12 @@ export const STASH_SIDE_WALL_HP = 340;
 /** Points awarded once when the local tank enters a sealed chamber
  *  and loots the crate. */
 export const STASH_LOOT_POINTS = 200;
-/** Chunk gate: hash % STASH_GATE_MODULO === 0 admits the chunk (~1/7,
- *  before the spawn/clearance rejects). */
-export const STASH_GATE_MODULO = 7;
+/** Maze-chunk gate: hash % STASH_GATE_MODULO === 0 admits the chunk
+ *  (~1/3 of 'maze' chunks, before the spawn-disc reject). Kept in
+ *  lockstep with maze.ts MAZE_STASH_GATE_MODULO — the courtyard carve
+ *  and this gate share the isMazeStashChunk predicate, so they can
+ *  never drift apart. */
+export const STASH_GATE_MODULO = MAZE_STASH_GATE_MODULO;
 /** Extra clearance (world units) around the AABB for the maze-slab
  *  reject + spawn-disc margin. */
 export const STASH_CLEARANCE = 1;
@@ -70,23 +76,6 @@ export interface StashRoom {
   /** west (entry) wall centre — the blastable one */
   weakWall: { id: string; x: number; z: number };
   weakWallHp: number;
-}
-
-// Same integer mix as maze.ts hash32 (kept local: maze.ts does not
-// export it, and duplicating 8 lines beats widening that file's
-// surface from a parallel lane).
-function hash32(seed: number, a: number, b: number, c: number): number {
-  let h = seed >>> 0;
-  const mix = (v: number) => {
-    h ^= (v >>> 0) + 0x9e3779b9;
-    h = Math.imul(h, 0x85ebca6b);
-    h ^= h >>> 13;
-  };
-  mix(a);
-  mix(b);
-  mix(c);
-  h ^= h >>> 16;
-  return h >>> 0;
 }
 
 const stashChunkWalls = (cx: number, cz: number, seed: number): WallBox[] => getChunkWalls(cx, cz, seed);
@@ -113,7 +102,12 @@ export function stashForChunk(
   chunkWalls?: readonly WallBox[],
 ): StashRoom | null {
   if (!Number.isFinite(chunkX) || !Number.isFinite(chunkZ)) return null;
-  if (hash32(seed, chunkX, chunkZ, 0x53544153) % STASH_GATE_MODULO !== 0) return null;
+  // Stashes live ONLY inside the maze biome: the region gate plus the
+  // shared hash gate (isMazeStashChunk — the same predicate maze.ts
+  // uses to carve the stash courtyard, so stray maze walls never
+  // overlap the chamber).
+  if (regionDensityForChunk(chunkX, chunkZ, seed).name !== 'maze') return null;
+  if (!isMazeStashChunk(chunkX, chunkZ, seed)) return null;
   const base = CELL * STASH_CELL_OFFSET;
   const span = CELL * STASH_CELLS;
   const aabb = {

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /**
  * Process-lifetime pooled geometries/materials (#29953664 Lane 1 — TOP MISSION B).
@@ -174,6 +175,67 @@ export function pooledTrackLoopGeometry(halfStraight: number, outerRadius: numbe
     geo.computeVertexNormals();
     return geo;
   }) as THREE.BufferGeometry;
+}
+
+export interface MergePart {
+  geo: THREE.BufferGeometry;
+  position?: [number, number, number];
+  rotation?: [number, number, number];
+  scale?: [number, number, number];
+}
+
+/** Rigid same-material part assembly merged ONCE per app lifetime
+ *  (TankModel draw-call reduction): every tank shares the same merged
+ *  hull/track/turret/barrel/static-wheel geometry instead of re-issuing
+ *  ~45 separate WebGL draw calls per tank. Each part is cloned (the
+ *  pooled source geometries are never mutated), converted to
+ *  non-indexed so indexed + non-indexed parts can merge, stripped to
+ *  the attributes shared by ALL parts (`position` + `normal` — e.g.
+ *  `uv` is dropped when any part lacks it, which would otherwise make
+ *  `mergeGeometries` fail), baked through its compose matrix, and
+ *  merged. The merged result is pooled under `mg:<key>` like every
+ *  entry here; the temporary clones are CPU-only (never rendered or
+ *  uploaded) and are simply dropped for GC. Throws on an empty part
+ *  list or a failed merge so attribute mismatches fail loudly in
+ *  tests instead of surfacing as a missing mesh at runtime. */
+export function pooledMergedGeometry(key: string, parts: () => readonly MergePart[]): THREE.BufferGeometry {
+  return pooled(geometryCache, 'mg:' + key, () => {
+    const list = parts();
+    if (list.length === 0) {
+      throw new Error(`pooledMergedGeometry(${key}): no parts to merge`);
+    }
+    // Attributes present on EVERY part (position + normal in practice);
+    // anything else (uv, color, ...) is stripped per-clone below so the
+    // merge inputs are attribute-identical.
+    let shared: string[] | null = null;
+    for (const part of list) {
+      const names = Object.keys(part.geo.attributes);
+      shared = shared === null ? names : shared.filter((n) => names.includes(n));
+    }
+    const wanted = ['position', 'normal'].filter((n) => shared !== null && shared.includes(n));
+    const baked: THREE.BufferGeometry[] = [];
+    for (const part of list) {
+      const geo = part.geo.index ? part.geo.toNonIndexed() : part.geo.clone();
+      for (const name of Object.keys(geo.attributes)) {
+        if (!wanted.includes(name)) geo.deleteAttribute(name);
+      }
+      const p = part.position ?? [0, 0, 0];
+      const r = part.rotation ?? [0, 0, 0];
+      const s = part.scale ?? [1, 1, 1];
+      const mat = new THREE.Matrix4().compose(
+        new THREE.Vector3(p[0], p[1], p[2]),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0], r[1], r[2])),
+        new THREE.Vector3(s[0], s[1], s[2]),
+      );
+      geo.applyMatrix4(mat);
+      baked.push(geo);
+    }
+    const merged = mergeGeometries(baked, false) as THREE.BufferGeometry | null;
+    if (!merged) {
+      throw new Error(`pooledMergedGeometry(${key}): mergeGeometries returned null (attribute mismatch across ${baked.length} parts)`);
+    }
+    return merged;
+  });
 }
 
 export function pooledStandardMaterial(params: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial {

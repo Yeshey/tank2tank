@@ -180,6 +180,52 @@ export function shouldRouteToSpatialShard(meshPeersCount: number): boolean {
   return meshPeersCount > 0;
 }
 
+/** First-join one-way visibility fix: `state` may switch EXCLUSIVELY to
+ *  the spatial shard topic ONLY when every known player peer is already
+ *  reachable without the plain `tank2tank/v1` topic (which skyloft Kubo
+ *  forwards, unlike shard topics). The old gate (`shardMeshPeers > 0`)
+ *  let a veteran switch to its shard the moment ONE mesh graft landed
+ *  while a newcomer was still Kubo-relayed / un-grafted: the veteran
+ *  saw the newcomer (publishing on the plain topic), the newcomer
+ *  never saw the veteran — until it left and rejoined. True ONLY when:
+ *  shard-meshed AND at least one known player AND every known player
+ *  peer has a direct WebRTC connection AND live state has been
+ *  confirmed from every known player peer. Any junk (non-finite /
+ *  negative / missing counts) fails closed to false — keep publishing
+ *  `state` on the plain topic so Kubo-relayed and newly joining peers
+ *  always receive it symmetrically. Pure + unit-tested. */
+export function shouldRouteExclusivelyToSpatialShard(input: { shardMeshPeers: number; playerPeers: number; directWebrtcPeers: number; liveStatePeers: number }): boolean {
+  try {
+    if (!input || typeof input !== 'object') return false;
+    const { shardMeshPeers, playerPeers, directWebrtcPeers, liveStatePeers } = input;
+    const counts = [shardMeshPeers, playerPeers, directWebrtcPeers, liveStatePeers];
+    if (counts.some((n) => typeof n !== 'number' || !Number.isFinite(n) || n < 0)) return false;
+    return shardMeshPeers > 0
+      && playerPeers > 0
+      && directWebrtcPeers >= playerPeers
+      && liveStatePeers >= playerPeers;
+  } catch { return false; }
+}
+
+/** Low-rate plain-topic `state` beacon interval: even after the
+ *  exclusive-shard switch above, a peer in a distant shard (or not yet
+ *  grafted onto ours) still needs our plain-topic state to find us /
+ *  spawn near us, so at most once per this interval we mirror `state`
+ *  onto `tank2tank/v1` whenever the shard mesh covers fewer peers
+ *  than we know. Pure constant, unit-pinned. */
+export const TOPIC_STATE_BEACON_INTERVAL_MS = 2_000;
+
+/** Rate-limit gate for the plain-topic state beacon: true when at
+ *  least `intervalMs` (default `TOPIC_STATE_BEACON_INTERVAL_MS`)
+ *  elapsed since the last beacon. A first beacon (last = -Infinity)
+ *  is due immediately. Junk clocks/intervals and a backwards clock
+ *  fail closed (false — never spam the plain topic). Pure. */
+export function shouldSendTopicStateBeacon(lastBeaconMs: number, nowMs: number, intervalMs = TOPIC_STATE_BEACON_INTERVAL_MS): boolean {
+  if (!Number.isFinite(nowMs) || !Number.isFinite(intervalMs) || intervalMs < 0) return false;
+  if (lastBeaconMs !== -Infinity && !Number.isFinite(lastBeaconMs)) return false;
+  return nowMs - lastBeaconMs >= intervalMs;
+}
+
 /**
  * Phase-1 (2026-12-21): spatial sharding is ON by default — vicinity
  * routing is the cold-start-safe path (see `publish`: shard topics are
@@ -3411,6 +3457,9 @@ export function createNetClient(
   let peerIntroSeqCounter = 0;
   let lastDiscoveryBroadcastMs = 0;
   let lastColdStartPresenceMs = -Infinity;
+  // Stamp of the last plain-topic `state` beacon mirror (see
+  // shouldSendTopicStateBeacon) — reset in stop().
+  let lastTopicStateBeaconMs = -Infinity;
   let coldStartPresenceTimer: ReturnType<typeof setTimeout> | null = null;
   let coldStartPresencePending = false;
   const spatialPos = (): { x: number; z: number } | null => {
@@ -4464,6 +4513,17 @@ export function createNetClient(
         if (isBootstrapRelay && currentDirectPeerIds().length < 3) {
           scheduleColdStartPresence(500);
         }
+        // First-join one-way visibility: a NON-bootstrap player just
+        // connected — sync the 3x3 spatial subscriptions immediately
+        // (not on the next 1 Hz tick) so both peers advertise/graft
+        // their shard topics over the new direct link right away.
+        if (spatialPosition && peerId && !bootstrapPeerIds.has(peerId) && node) {
+          const ps = node.services.pubsub as unknown as {
+            subscribe?: (t: string) => void;
+            unsubscribe?: (t: string) => void;
+          } | undefined;
+          if (ps) syncSpatialSubscriptions(ps);
+        }
         // BUG-2 audit fix: Bitswap `notify` only reaches peers connected
         // at call time — re-announce the seeded DAG to every newly
         // connected peer so late joiners can fetch game blocks from us.
@@ -4505,6 +4565,17 @@ export function createNetClient(
         if (discId) {
           const canonDisc = canonicalPeerId(discId);
           recordDiscoveredPlayer(canonDisc);
+          // First-join presence warm: a newcomer just appeared — answer
+          // on CTRL_TOPIC immediately (instead of waiting up to 15s
+          // for the next pubsubPeerDiscovery tick) so it learns our
+          // multiaddrs/PeerId at once. maybeSendColdStartPresence
+          // re-checks direct-peer count + cooldown + CTRL mesh; the
+          // explicit `shouldSendColdStartPresence` gate below keeps
+          // the intent (and the 3s cooldown) visible at the trigger.
+          if (canonDisc && !bootstrapPeerIds.has(canonDisc) && node && currentDirectPeerIds().length < 3 && shouldSendColdStartPresence(lastColdStartPresenceMs, Date.now())) {
+            coldStartPresencePending = true;
+            maybeSendColdStartPresence();
+          }
           // Round-2: an active greeter proactively introduces a newly
           // discovered peer to its nearest regional peers.
           if (greeterPool.currentRole === 'greeter-active' || greeterPool.currentRole === 'greeter-draining') {
@@ -4800,6 +4871,17 @@ export function createNetClient(
               maybeSendColdStartPresence();
             }
           }
+          // First-join presence warm (the greeter-triggered twin):
+          // any newly-heard greeter while we still have <3 direct
+          // peers gets our CTRL_TOPIC presence back immediately
+          // (cooldown-gated), so a late joiner learns our multiaddrs
+          // without waiting for the next discovery tick. Covers the
+          // non-initiator case the `shouldInitiateUpgrade` leg above
+          // misses. maybeSendColdStartPresence re-checks everything.
+          if (node && !bootstrapPeerIds.has(canonicalPeerId(bound.msg.peerId)) && currentDirectPeerIds().length < 3 && shouldSendColdStartPresence(lastColdStartPresenceMs, Date.now())) {
+            coldStartPresencePending = true;
+            maybeSendColdStartPresence();
+          }
         }
         if (bound.msg.kind === 'peerIntro') {
           const selfCanon = canonicalPeerId(node!.peerId.toString());
@@ -4979,6 +5061,7 @@ export function createNetClient(
         coldStartPresenceTimer = null;
       }
       coldStartPresencePending = false;
+      lastTopicStateBeaconMs = -Infinity;
       peerRtts.clear();
       if (spatialTimer) {
         clearInterval(spatialTimer);
@@ -5171,7 +5254,19 @@ export function createNetClient(
             // once GossipSub has grafted peers into that shard's mesh.
             // Until then use the plain topic so gameplay can flow during
             // cold start and while the player crosses shard boundaries.
+            //
+            // First-join one-way visibility fix: `state` switches
+            // EXCLUSIVELY to the shard only via
+            // shouldRouteExclusivelyToSpatialShard (every known player
+            // direct-WebRTC + live-state confirmed) — the old
+            // `shardMeshPeers > 0` gate let a veteran vanish from a
+            // Kubo-relayed newcomer that had not grafted the shard yet.
+            // Even after that switch, when the shard mesh covers fewer
+            // peers than we know (a peer in a distant shard needs our
+            // plain-topic position to find/spawn near us) we mirror
+            // `state` on the plain topic at ≤0.5 Hz (beacon).
             let targetTopic = topic;
+            let beaconTopic: string | null = null;
             if (msg.kind === 'greeter' || msg.kind === 'peerIntro' || msg.kind === 'upgradeManifest') {
               targetTopic = CTRL_TOPIC;
             } else if (msg.kind === 'bye') {
@@ -5181,10 +5276,29 @@ export function createNetClient(
               if (pos) {
                 syncSpatialSubscriptions(pubsub);
                 const shardTopic = spatialTopicFor(pos.x, pos.z, spatialShardWorld);
-                if (shouldRouteToSpatialShard(pubsub?.getMeshPeers?.(shardTopic)?.length ?? 0)) targetTopic = shardTopic;
+                if (msg.kind === 'state') {
+                  const shardMeshPeers = pubsub?.getMeshPeers?.(shardTopic)?.length ?? 0;
+                  const exclusiveShard = shouldRouteExclusivelyToSpatialShard({
+                    shardMeshPeers,
+                    playerPeers: status.playerPeers,
+                    directWebrtcPeers: currentDirectPeerIds().length,
+                    liveStatePeers: status.liveStatePeers ?? 0,
+                  });
+                  if (exclusiveShard) {
+                    targetTopic = shardTopic;
+                    const nowMs = Date.now();
+                    if (shardMeshPeers < status.playerPeers && shouldSendTopicStateBeacon(lastTopicStateBeaconMs, nowMs)) {
+                      lastTopicStateBeaconMs = nowMs;
+                      beaconTopic = topic;
+                    }
+                  }
+                } else if (shouldRouteToSpatialShard(pubsub?.getMeshPeers?.(shardTopic)?.length ?? 0)) targetTopic = shardTopic;
               }
             }
             await withPublishDeadline(async () => { await pubsub.publish(targetTopic, encodeMessageBinary(msg)); });
+            if (beaconTopic !== null) {
+              await withPublishDeadline(async () => { await pubsub.publish(beaconTopic as string, encodeMessageBinary(msg)); });
+            }
           }
         } catch {
           /* topic has no peers yet / shutting down */

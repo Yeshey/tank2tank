@@ -11,7 +11,7 @@ import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
 import {
   classifyLinkQuality, filterUpgradeDialAddrs, GOOD_LINK_MAX_RTT_MS, LOW_RELAY_LIMIT_SECONDS,
-  shouldRouteToSpatialShard, shouldSendColdStartPresence, type PeerConnEvidence,
+  shouldRouteToSpatialShard, shouldRouteExclusivelyToSpatialShard, shouldSendTopicStateBeacon, TOPIC_STATE_BEACON_INTERVAL_MS, shouldSendColdStartPresence, type PeerConnEvidence,
 } from './netClient';
 
 // Live skyloft Kubo udp/4101 + Caddy :443 addrs (2026-12-16: dedicated
@@ -3381,7 +3381,16 @@ describe('S2 gossipsub commute (#29953770): GOSSIPSUB_OPTS + spatial sharding', 
     // Shard subscribers can appear before GossipSub grafts the mesh.
     expect(src).toContain('const shardTopic = spatialTopicFor(pos.x, pos.z, spatialShardWorld);');
     expect(src).not.toContain('getSubscribers?.(shardTopic)');
-    expect(src).toContain('if (shouldRouteToSpatialShard(pubsub?.getMeshPeers?.(shardTopic)?.length ?? 0)) targetTopic = shardTopic;');
+    // First-join one-way visibility: `state` switches to the shard ONLY
+    // via shouldRouteExclusivelyToSpatialShard (all known players
+    // direct + live-state confirmed); event kinds keep the legacy
+    // mesh>0 gate, and a low-rate plain-topic beacon mirrors state
+    // while the shard mesh covers fewer peers than we know.
+    expect(src).toContain('const exclusiveShard = shouldRouteExclusivelyToSpatialShard({');
+    expect(src).toContain('} else if (shouldRouteToSpatialShard(pubsub?.getMeshPeers?.(shardTopic)?.length ?? 0)) targetTopic = shardTopic;');
+    expect(src).toContain('if (shardMeshPeers < status.playerPeers && shouldSendTopicStateBeacon(lastTopicStateBeaconMs, nowMs))');
+    expect(src).toContain('beaconTopic = topic;');
+    expect(src).not.toContain('msg.kind === \'state\' && shouldRouteToSpatialShard');
     // control kinds → CTRL_TOPIC, bye → plain topic, binary encoding on publish
     expect(src).toContain("msg.kind === 'greeter' || msg.kind === 'peerIntro' || msg.kind === 'upgradeManifest'");
     expect(src).toContain('targetTopic = CTRL_TOPIC;');
@@ -3406,6 +3415,97 @@ describe('S2 gossipsub commute (#29953770): GOSSIPSUB_OPTS + spatial sharding', 
   it('uses the game topic until the shard has a mesh peer', () => {
     expect(shouldRouteToSpatialShard(0)).toBe(false);
     expect(shouldRouteToSpatialShard(1)).toBe(true);
+  });
+
+  // First-join one-way visibility ("I could see him, he couldn't see
+  // me"): a veteran must NOT switch `state` exclusively to its shard
+  // topic while any known player is still Kubo-relayed / unconfirmed
+  // — Kubo forwards `tank2tank/v1` but NOT shard topics, so switching
+  // early made the veteran invisible to the newcomer until rejoin.
+  describe('shouldRouteExclusivelyToSpatialShard (first-join one-way visibility)', () => {
+    const ALL_DIRECT = { shardMeshPeers: 2, playerPeers: 2, directWebrtcPeers: 2, liveStatePeers: 2 };
+
+    it('allows the exclusive shard switch only when shard-meshed + every player peer direct + live-state confirmed', () => {
+      expect(shouldRouteExclusivelyToSpatialShard(ALL_DIRECT)).toBe(true);
+      // counts may EXCEED playerPeers (extra direct/live evidence) — still true
+      expect(shouldRouteExclusivelyToSpatialShard({ shardMeshPeers: 5, playerPeers: 2, directWebrtcPeers: 3, liveStatePeers: 4 })).toBe(true);
+      expect(shouldRouteExclusivelyToSpatialShard({ shardMeshPeers: 1, playerPeers: 1, directWebrtcPeers: 1, liveStatePeers: 1 })).toBe(true);
+    });
+
+    it('a relayed peer blocks the switch (directWebrtcPeers < playerPeers) — the core one-way bug', () => {
+      // Veteran A is shard-meshed, newcomer B is still relayed via Kubo:
+      // A must keep publishing on tank2tank/v1 so B can see A.
+      expect(shouldRouteExclusivelyToSpatialShard({ shardMeshPeers: 1, playerPeers: 1, directWebrtcPeers: 0, liveStatePeers: 1 })).toBe(false);
+      expect(shouldRouteExclusivelyToSpatialShard({ shardMeshPeers: 3, playerPeers: 3, directWebrtcPeers: 2, liveStatePeers: 3 })).toBe(false);
+    });
+
+    it('unconfirmed live state blocks the switch (liveStatePeers < playerPeers)', () => {
+      expect(shouldRouteExclusivelyToSpatialShard({ shardMeshPeers: 2, playerPeers: 2, directWebrtcPeers: 2, liveStatePeers: 1 })).toBe(false);
+      expect(shouldRouteExclusivelyToSpatialShard({ shardMeshPeers: 2, playerPeers: 2, directWebrtcPeers: 2, liveStatePeers: 0 })).toBe(false);
+    });
+
+    it('no shard mesh (or no known players) blocks the switch', () => {
+      expect(shouldRouteExclusivelyToSpatialShard({ shardMeshPeers: 0, playerPeers: 2, directWebrtcPeers: 2, liveStatePeers: 2 })).toBe(false);
+      expect(shouldRouteExclusivelyToSpatialShard({ shardMeshPeers: 1, playerPeers: 0, directWebrtcPeers: 0, liveStatePeers: 0 })).toBe(false);
+      expect(shouldRouteExclusivelyToSpatialShard({ shardMeshPeers: 0, playerPeers: 0, directWebrtcPeers: 0, liveStatePeers: 0 })).toBe(false);
+    });
+
+    it('invalid / negative / non-finite inputs fail closed (keep plain-topic publishing)', () => {
+      const bad: unknown[] = [
+        { ...ALL_DIRECT, shardMeshPeers: -1 },
+        { ...ALL_DIRECT, playerPeers: -2 },
+        { ...ALL_DIRECT, directWebrtcPeers: -1 },
+        { ...ALL_DIRECT, liveStatePeers: -1 },
+        { ...ALL_DIRECT, shardMeshPeers: NaN },
+        { ...ALL_DIRECT, playerPeers: Infinity },
+        { ...ALL_DIRECT, directWebrtcPeers: NaN },
+        { ...ALL_DIRECT, liveStatePeers: Infinity },
+        { shardMeshPeers: 1, playerPeers: 1, directWebrtcPeers: 1 }, // liveStatePeers missing
+        { shardMeshPeers: 1 }, {}, null, undefined, 42, 'x', [],
+      ];
+      for (const input of bad) {
+        expect(shouldRouteExclusivelyToSpatialShard(input as never), String(input)).toBe(false);
+      }
+      // a neighbouring valid input still passes — junk never poisoned anything
+      expect(shouldRouteExclusivelyToSpatialShard(ALL_DIRECT)).toBe(true);
+    });
+  });
+
+  describe('shouldSendTopicStateBeacon (plain-topic state mirror)', () => {
+    it('pins the default interval at 2s (max one beacon per 2_000ms)', () => {
+      expect(TOPIC_STATE_BEACON_INTERVAL_MS).toBe(2_000);
+    });
+
+    it('first beacon (never sent) is due immediately; repeats are rate-limited', () => {
+      expect(shouldSendTopicStateBeacon(-Infinity, 0)).toBe(true);
+      expect(shouldSendTopicStateBeacon(1_000, 1_000)).toBe(false);
+      expect(shouldSendTopicStateBeacon(1_000, 2_999)).toBe(false);
+      expect(shouldSendTopicStateBeacon(1_000, 3_000)).toBe(true);
+      expect(shouldSendTopicStateBeacon(1_000, 60_000)).toBe(true);
+    });
+
+    it('honours an explicit interval and fails closed on junk clocks / backwards time', () => {
+      expect(shouldSendTopicStateBeacon(1_000, 1_500, 500)).toBe(true);
+      expect(shouldSendTopicStateBeacon(1_000, 1_499, 500)).toBe(false);
+      expect(shouldSendTopicStateBeacon(NaN, 10_000)).toBe(false);
+      expect(shouldSendTopicStateBeacon(1_000, NaN)).toBe(false);
+      expect(shouldSendTopicStateBeacon(1_000, Infinity)).toBe(false);
+      expect(shouldSendTopicStateBeacon(1_000, 5_000, -1)).toBe(false);
+      expect(shouldSendTopicStateBeacon(1_000, 5_000, NaN)).toBe(false);
+      expect(shouldSendTopicStateBeacon(5_000, 1_000)).toBe(false); // clock went backwards: never spam
+    });
+  });
+
+  it('wiring: immediate shard sync on player peer:connect + CTRL presence warm for late joiners', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    // peer:connect — non-bootstrap player → syncSpatialSubscriptions now
+    expect(src).toContain("node.addEventListener('peer:connect', (evt) => {");
+    expect(src).toContain('if (spatialPosition && peerId && !bootstrapPeerIds.has(peerId) && node) {');
+    // peer:discovery newcomer (<3 direct, cooldown-gated) → CTRL presence
+    expect(src).toContain('shouldSendColdStartPresence(lastColdStartPresenceMs, Date.now())');
+    expect(src).toContain('currentDirectPeerIds().length < 3 && shouldSendColdStartPresence(lastColdStartPresenceMs, Date.now())');
+    // greeter-triggered twin (any case, not only the initiator leg)
+    expect(src).toContain("if (bound.msg.kind === 'greeter') {");
   });
 
   // Phase-1: spatial sharding DEFAULT ON. Only the explicit kill

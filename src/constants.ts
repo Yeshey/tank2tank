@@ -2285,13 +2285,17 @@ export function minimapPoint(
 // default parameter is its only consumer.)
 const TOUCH_STICK_DEADZONE = 0.12;
 
-/** Aim-stick push-to-fire REMOVED (human playtest 2026-12-14): aiming
- *  hard at the rim fired unintentionally. The aim stick only aims now;
- *  shots come from the FIRE button (hold-to-fire) — touchFiring takes
- *  the FIRE hold only. The old TOUCH_AIM_FIRE_MAGNITUDE threshold
- *  constant was deleted (#29953632) so no future edit can quietly
- *  re-wire rim-push firing: reintroducing it must be a deliberate,
- *  human-reviewed change, not a leftover export. */
+/** Unified right thumbstick = AIM + FIRE (mobile): holding the right
+ *  stick aims the turret AND fires continuously at reload cadence
+ *  (human directive: remove the separate FIRE button — one stick, no
+ *  thumb shuffle between aim and fire). This is a deliberate reversal
+ *  of the 2026-12-14 push-to-fire removal (rim-push shots fired
+ *  unintentionally THEN, when firing was magnitude-keyed on a stick
+ *  that also aimed): firing is now keyed on the stick being HELD at
+ *  all (touchFiring(aimStickHeld)), never on deflection magnitude, so
+ *  there is no TOUCH_AIM_FIRE_MAGNITUDE threshold to tune or drift —
+ *  press = aim + auto-fire, release = stop. The old threshold
+ *  constant stays deleted (#29953632). */
 /** Height (px) of each floating-stick zone (see TouchControls):
  *  the FULL screen height — a thumb-down anywhere in the stick's
  *  screen half spawns it (human directive 2026-12-14: "touch anywhere
@@ -2307,7 +2311,7 @@ export const TOUCH_FLOAT_ZONE_PX = 9999;
 export const TOUCH_FLOAT_ZONE_LANDSCAPE_PX = 9999;
 
 /** Portrait touch-control geometry (#29953645): the single source for the
- *  stick base/travel, thumb knob and FIRE button sizes. `touchLayoutCss`
+ *  stick base/travel, thumb knob and (legacy) FIRE-button size. `touchLayoutCss`
  *  (portrait branch) and `TouchControls`' prop defaults both consume
  *  these — they previously restated 128/52/96 privately in each place,
  *  so a portrait retune in one silently drifted from the other (the
@@ -2483,7 +2487,9 @@ export function touchAimDirection(
   return { x: gx / len, z: gz / len };
 }
 
-/** FIRE-button hold state across pointer ids. The button used to track
+/** Legacy FIRE-button hold state across pointer ids (kept exported for
+ *  compat — the unified aim stick is single-owner, so TouchControls no
+ *  longer consumes this). The button used to track
  *  a single boolean set on pointerdown and cleared on ANY
  *  pointerup/leave (QA @4157c6b LOW): a second finger tapping the
  *  button (or sliding off it) cleared the hold while the firing thumb
@@ -2496,12 +2502,17 @@ export function touchFireHeld(heldPointerIds: ReadonlySet<number>): boolean {
   return heldPointerIds.size > 0;
 }
 
-/** Overall firing intent on a touch layout: FIRE button ONLY (aim-stick
- *  push-to-fire removed 2026-12-14 — aiming must never shoot). There is
- *  deliberately no aim-input parameter: aiming to the rim can never
- *  fire, pinned by the fingerprint test in constants.test.ts. */
-export function touchFiring(fireHeld: boolean): boolean {
-  return fireHeld;
+/** Overall firing intent on a touch layout: the unified RIGHT stick
+ *  (aim + fire). `aimStickHeld` is true the moment the right thumbstick
+ *  is pressed and stays true while held/dragged, so holding it aims the
+ *  turret in the pushed direction AND auto-fires at reload cadence;
+ *  release/blur/death clears it and firing stops immediately
+ *  (TouchControls + resetTouchInput). Boolean pass-through on purpose:
+ *  same single-argument shape the retired FIRE-button wiring used, so
+ *  callers stay compatible — only the meaning of the argument changed
+ *  (FIRE-button hold -> aim-stick held), pinned by constants.test.ts. */
+export function touchFiring(aimStickHeld: boolean): boolean {
+  return Boolean(aimStickHeld);
 }
 
 /** Stuck-latched-key verdict for the drive hook: keys latched while
@@ -2578,7 +2589,7 @@ export function isShortLandscapePhone(probe?: {
  *  non-overlapping arrangement. Portrait lifts HP/radar above the hint
  *  (bottom:198/160, as shipped and E2E-verified in #29953582); landscape
  *  instead tucks the radar under the scoreboard on the right edge and
- *  parks HP + hint in the row above the centred FIRE button, with the
+ *  parks HP + hint in a row clear of the stick tops, with the
  *  sticks shrunk to fit the 390px-tall screen. Invalid sizes -> portrait. */
 export interface TouchLayoutCss {
   landscape: boolean;

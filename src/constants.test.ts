@@ -1134,7 +1134,7 @@ describe('short landscape phone touch layout (844x390)', () => {
     // at 88px, overlapping. Radar top (390-190-80=120) must clear it.
     expect(390 - css.radarBottomPx - css.radarSizePx).toBeGreaterThanOrEqual(115);
     expect(css.radarBottomPx).toBeGreaterThan(css.stickBasePx + 40); // above aim stick top zone
-    // HP/hint row sits above FIRE (72px at bottom:28) and clear of the
+    // HP/hint row sits clear of the
     // stick tops (390-36-96=258): HP bottom edge (390-hpBottomPx=194)
     // must be above 258, i.e. hpBottomPx > 36+stickBasePx=132.
     expect(css.hpBottomPx).toBeGreaterThan(css.firePx + 28);
@@ -1788,8 +1788,8 @@ describe('netErrorHintText (BUG-34 node-start capability hint, Lane-1 half)', ()
   });
 });
 
-describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () => {
-  it('hold is on iff at least one pointer is held; releasing one of two keeps firing', () => {
+describe('touchFireHeld / touchFiring (unified AIM · FIRE right stick)', () => {
+  it('legacy pointer-set hold is on iff at least one pointer is held; releasing one of two keeps firing', () => {
     const held = new Set<number>();
     expect(touchFireHeld(held)).toBe(false);
     held.add(7);
@@ -1800,22 +1800,35 @@ describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () 
     held.delete(7);
     expect(touchFireHeld(held)).toBe(false);
   });
-  it('firing is the FIRE button ONLY — aim-stick push never fires (2026-12-14)', () => {
+  it('firing follows the unified right AIM · FIRE stick: held = fire, released = stop', () => {
+    // Contract reversal (human directive): the separate FIRE button is
+    // gone; TouchControls.onAim now sets touchInput.firing =
+    // touchFiring(active) — press/hold the aim stick and the turret
+    // aims AND auto-fires at reload cadence; release clears it.
     expect(touchFiring(false)).toBe(false);
     expect(touchFiring(true)).toBe(true);
+    expect(touchFiring(Boolean(1))).toBe(true); // Boolean() pass-through, never truthy-object passthrough
+    // Source guards pinning the unified wiring (a revert to a separate
+    // FIRE button or aim-only stick fails here, not just in E2E):
+    const tc = readFileSync(resolve(process.cwd(), 'src/components/ui/TouchControls.tsx'), 'utf8');
+    expect(tc).not.toContain('data-testid="fire-button"'); // no separate FIRE button clutter
+    expect(tc).toContain('label="AIM · FIRE"');
+    expect(tc).toContain('touchInput.firing = touchFiring(active)');
+    expect(tc).toContain('touchInput.aim.x = x');
+    expect(tc).toContain('touchInput.aim.active = active');
   });
-  it('banned remnants stay deleted: no push-to-fire threshold, no tank-relative drive (#29953632)', () => {
+  it('banned remnants stay deleted: no magnitude fire threshold, no tank-relative drive (#29953632)', () => {
     // Fingerprint guard: if a future edit re-adds TOUCH_AIM_FIRE_MAGNITUDE
     // or the legacy tank-relative touchDriveAxes export, this fails and
     // forces a deliberate human-reviewed decision instead of a quiet
-    // regression of the 2026-12-14 playtest fixes. Reading the source
-    // (not the import surface) also catches a re-add that nothing imports.
+    // regression of the 2026-12-14 playtest fixes. Firing keys on the
+    // stick being HELD (boolean), never on deflection magnitude.
     const src = readFileSync(resolve(process.cwd(), 'src/constants.ts'), 'utf8');
     expect(src).not.toContain('export const TOUCH_AIM_FIRE_MAGNITUDE');
     expect(src).not.toContain('export function touchDriveAxes');
     expect(src).not.toContain('_aimPushingToFire');
-    // touchFiring is single-argument: an aim input cannot sneak back in
-    // as a second parameter without breaking this arity pin.
+    // touchFiring stays single-argument (held boolean in, boolean out)
+    // so callers keep one obvious firing intent.
     expect(touchFiring.length).toBe(1);
   });
 });
@@ -2268,7 +2281,7 @@ describe('chrome rgba() colours single-source (#29953638 Lane 1)', () => {
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     const guards: [string, string[]][] = [
       ['src/components/ui/Hud.tsx', ['HUD_PILL_BACKGROUND_COLOR', 'HUD_PILL_BORDER_COLOR', 'HUD_PILL_BOX_SHADOW', 'HUD_HINT_BACKGROUND_COLOR']],
-      ['src/components/ui/TouchControls.tsx', ['TOUCH_STICK_BACKGROUND_ACTIVE_COLOR', 'TOUCH_STICK_BACKGROUND_IDLE_COLOR', 'TOUCH_STICK_BORDER_COLOR', 'TOUCH_STICK_BOX_SHADOW', 'TOUCH_STICK_KNOB_BACKGROUND_COLOR', 'TOUCH_STICK_KNOB_BORDER_COLOR', 'TOUCH_STICK_LABEL_TEXT_SHADOW', 'FIRE_BUTTON_BACKGROUND_COLOR', 'FIRE_BUTTON_BORDER_COLOR', 'FIRE_BUTTON_BOX_SHADOW']],
+      ['src/components/ui/TouchControls.tsx', ['TOUCH_STICK_BACKGROUND_ACTIVE_COLOR', 'TOUCH_STICK_BACKGROUND_IDLE_COLOR', 'TOUCH_STICK_BORDER_COLOR', 'TOUCH_STICK_BOX_SHADOW', 'TOUCH_STICK_KNOB_BACKGROUND_COLOR', 'TOUCH_STICK_KNOB_BORDER_COLOR', 'TOUCH_STICK_LABEL_TEXT_SHADOW', 'FIRE_BUTTON_BACKGROUND_COLOR', 'FIRE_BUTTON_BOX_SHADOW']],
       ['src/components/ui/MiniMap.tsx', ['MINIMAP_BLIP_STROKE_COLOR', 'MINIMAP_BOX_SHADOW']],
     ];
     for (const [rel, names] of guards) {
@@ -2297,7 +2310,7 @@ describe('scene-clear/Hud-ink/touch-label colours single-source (#29953636 Lane 
     const guards: [string, string[], string[]][] = [
       ['src/components/GameScene.tsx', ['SCENE_CLEAR_COLOR'], ["'#ffffff'", '"#ffffff"']],
       ['src/components/ui/Hud.tsx', ['HUD_PILL_TEXT_COLOR', 'HUD_HP_TRACK_COLOR', 'HUD_RELOAD_TRACK_COLOR', 'HUD_HINT_TEXT_COLOR'], ["'#2b3440'", "'#e4e8ee'", "'#eef1f5'", "'#7a8494'"]],
-      ['src/components/ui/TouchControls.tsx', ['TOUCH_STICK_LABEL_COLOR', 'FIRE_BUTTON_TEXT_COLOR'], ["'#5a6575'", "'#fff'"]],
+      ['src/components/ui/TouchControls.tsx', ['TOUCH_STICK_LABEL_COLOR'], ["'#5a6575'"]],
     ];
     // (anchor unique to the final describe block; new CSS guard below appended at EOF)
     for (const [rel, imports, literals] of guards) {

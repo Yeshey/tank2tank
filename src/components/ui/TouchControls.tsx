@@ -1,32 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { touchInput, resetTouchInput } from '../../helpers/touchInput';
-import { touchStickVector, touchFireHeld, touchFiring, clampFloatingStickOrigin, floatingStickMinOriginY, floatingStickDeflectionPx, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_BASE_PX, TOUCH_STICK_TRAVEL_PX, TOUCH_KNOB_PX, TOUCH_FIRE_BUTTON_PX, TOUCH_STICK_LABEL_COLOR, FIRE_BUTTON_TEXT_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BORDER_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
+import { touchStickVector, touchFiring, clampFloatingStickOrigin, floatingStickMinOriginY, floatingStickDeflectionPx, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_BASE_PX, TOUCH_STICK_TRAVEL_PX, TOUCH_KNOB_PX, TOUCH_FIRE_BUTTON_PX, TOUCH_STICK_LABEL_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
 
 /**
- * Floating multi-touch twin thumbsticks + FIRE button (human playtest
- * 2026-12-14: fixed-corner sticks were terrible — thumbs had to land
- * exactly on the 128px bases, and stick-up fought the 45 deg camera).
+ * Floating multi-touch twin thumbsticks — unified AIM + FIRE on the
+ * right stick (human directive: remove the separate FIRE button).
  *
  * - FLOATING origin: each stick owns a transparent ZONE covering its
- *   WHOLE screen half, full height (#29953646 — touch anywhere in
- *   the half spawns it, incl. mid-arena thumbs; the old 176/148px
- *   bottom band silently ignored a high thumb). The spawned origin
- *   is clamped below the lifted HUD row (clampFloatingStickOrigin /
- *   floatingStickMinOriginY) so the deflected base never covers
- *   radar/HP/hint; the knob follows relative displacement from that
- *   origin and release despawns back to the idle corner ghost (a
- *   resting landmark, and the `data-testid` box E2E geometry asserts
- *   against at rest). The zone captures its pointerId, so moves
- *   outside the zone still steer, and both thumbs work
- *   simultaneously, independently.
+ *   WHOLE screen half, full height (touch anywhere in the half spawns
+ *   it). The spawned origin is clamped below the lifted HUD row
+ *   (clampFloatingStickOrigin / floatingStickMinOriginY) so the
+ *   deflected base never covers radar/HP/hint; the knob follows
+ *   relative displacement from that origin and release despawns back
+ *   to the idle corner ghost (a resting landmark, and the
+ *   `data-testid` box E2E geometry asserts against at rest). The zone
+ *   captures its pointerId, so moves outside the zone still steer,
+ *   and both thumbs work simultaneously, independently.
  * - LEFT stick: drive, SCREEN-relative (stick-up = up-screen at the
  *   45 deg camera via cameraPanBasis — see screenRelativeDriveAxes;
  *   the hook converts, this file only reports screen deflection).
- * - RIGHT stick: aim the turret in the pushed direction. Aiming NEVER
- *   fires (push-to-fire removed 2026-12-14); shots come only from
- *   the FIRE button (hold-to-fire at reload cadence).
- * - FIRE sits centred between the sticks, on top of the zones
- *   (portrait 390px has no room for three big controls in a row).
+ * - RIGHT stick ("AIM · FIRE", warm accent border): held = aiming in
+ *   the pushed direction AND firing. `onAim` sets
+ *   `touchInput.firing = touchFiring(active)` on every press/move/
+ *   release, and GameScene fires every frame while `firing` is true,
+ *   so holding/dragging the right stick auto-fires at reload cadence
+ *   while the turret tracks the stick. Release (pointerup/cancel,
+ *   lostpointercapture, blur, pagehide/pageshow, visibility-hidden,
+ *   death/`enabled=false`) always routes through `active=false` /
+ *   `resetTouchInput()`, so firing can never stick on; the turret
+ *   then holds its last aimed heading via `decideTurretAim`.
  *
  * Sticks write the shared `touchInput` singleton (60fps, no React
  * re-renders in the scene); only knob/origin is local React state.
@@ -59,9 +61,12 @@ interface StickProps {
   /** aim stick only: clearance against the radar bottom edge on
    *  the right side (falls back to hudClearBottomPx) */
   aimHudClearBottomPx?: number;
+  /** warm accent border/shadow (the unified AIM · FIRE stick) so it
+   *  reads as the fire control at a glance */
+  accent?: boolean;
 }
 
-function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx = STICK_RADIUS_PX, zonePx = TOUCH_FLOAT_ZONE_PX, hudClearBottomPx, aimHudClearBottomPx }: StickProps) {
+function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx = STICK_RADIUS_PX, zonePx = TOUCH_FLOAT_ZONE_PX, hudClearBottomPx, aimHudClearBottomPx, accent = false }: StickProps) {
   const knobPx = Math.round((KNOB_PX / BASE_PX) * basePx);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const [active, setActive] = useState(false);
@@ -104,6 +109,8 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
     setKnob({ x: 0, y: 0 });
     setActive(false);
     setOrigin(null);
+    // onVector(..., false) is the firing stop for the aim stick:
+    // onAim maps active=false to touchInput.firing=false, every path.
     onVector(0, 0, 0, false);
   }, [onVector]);
 
@@ -228,8 +235,8 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
           boxSizing: 'border-box',
           borderRadius: '50%',
           background: active ? TOUCH_STICK_BACKGROUND_ACTIVE_COLOR : TOUCH_STICK_BACKGROUND_IDLE_COLOR,
-          border: `1.5px solid ${TOUCH_STICK_BORDER_COLOR}`,
-          boxShadow: TOUCH_STICK_BOX_SHADOW,
+          border: accent ? `2px solid ${FIRE_BUTTON_BACKGROUND_COLOR}` : `1.5px solid ${TOUCH_STICK_BORDER_COLOR}`,
+          boxShadow: accent && active ? FIRE_BUTTON_BOX_SHADOW : TOUCH_STICK_BOX_SHADOW,
           opacity: active ? 0.96 : 0.68,
           transition: 'opacity 100ms',
           pointerEvents: 'none',
@@ -290,17 +297,12 @@ function isJoiningUpgradeButton(el: EventTarget | null): boolean {
 }
 
 export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = STICK_RADIUS_PX, firePx = TOUCH_FIRE_BUTTON_PX, floatZonePx = TOUCH_FLOAT_ZONE_PX, hudClearBottomPx, aimHudClearBottomPx }: { enabled: boolean; stickBasePx?: number; stickTravelPx?: number; firePx?: number; floatZonePx?: number; hudClearBottomPx?: number; aimHudClearBottomPx?: number }) {
-  // Held FIRE pointerIds (not a boolean): releasing one finger must
-  // never cancel another finger's hold on the button (QA LOW).
-  const firePointerIdsRef = useRef<Set<number>>(new Set());
+  // firePx is retained ONLY for prop-signature compatibility with
+  // GameScene (it still feeds touchLayoutCss.firePx): the separate
+  // FIRE button is gone, unified into the right AIM · FIRE stick.
+  void firePx;
 
-  const fireDrag = useRef<{ id: number; x: number; y: number; aiming: boolean } | null>(null);
   const aimStickHeld = useRef(false);
-
-  const syncFiring = useCallback(() => {
-    // FIRE button ONLY: aiming to the rim never fires (2026-12-14).
-    touchInput.firing = touchFiring(touchFireHeld(firePointerIdsRef.current));
-  }, []);
 
   const onDrive = useCallback((x: number, y: number, _magnitude: number, active: boolean) => {
     touchInput.drive.x = x;
@@ -310,62 +312,22 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
 
   const onAim = useCallback((x: number, y: number, _magnitude: number, active: boolean) => {
     aimStickHeld.current = active;
-    if (active && fireDrag.current) fireDrag.current.aiming = false;
     touchInput.aim.x = x;
     touchInput.aim.y = y;
     touchInput.aim.active = active;
-    // Aiming never fires: touchInput.firing is owned solely by the
-    // FIRE pointer-set above.
+    // Unified aim + fire: holding the right stick fires continuously
+    // (GameScene fires every frame while `firing` is true, gated by
+    // reload cooldown); releasing stops immediately. Every ThumbStick
+    // release path (up/cancel/lostpointercapture/blur/pagehide/
+    // pageshow/visibility) funnels here with active=false.
+    touchInput.firing = touchFiring(active);
   }, []);
 
-  const fireDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    // Same joining-card yield as the sticks (above): FIRE is the
-    // centre-bottom button and never overlaps the card at the
-    // measured viewports, but a thumb on a buy button must never
-    // be claimed here first — the point check is the join card's
-    // own hit order, so this is a no-op in normal play.
-    if (isJoiningUpgradeButton(document.elementFromPoint(e.clientX, e.clientY))) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    if (!fireDrag.current) fireDrag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, aiming: false };
-    firePointerIdsRef.current.add(e.pointerId);
-    syncFiring();
-  };
-  const fireMove = (e: React.PointerEvent<HTMLButtonElement>) => {
-    const drag = fireDrag.current;
-    if (!drag || drag.id !== e.pointerId || aimStickHeld.current) return;
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (!drag.aiming && dx * dx + dy * dy < 100) return; // tap jitter
-    drag.aiming = true;
-    const v = touchStickVector(dx, dy, stickTravelPx);
-    touchInput.aim.x = v.x;
-    touchInput.aim.y = v.y;
-    touchInput.aim.active = true;
-  };
-  const fireUp = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (fireDrag.current?.id === e.pointerId) {
-      if (fireDrag.current.aiming && !aimStickHeld.current) onAim(0, 0, 0, false);
-      fireDrag.current = null;
-    }
-    firePointerIdsRef.current.delete(e.pointerId);
-    syncFiring();
-  };
-  // Same capture-drop gap as the sticks: losing pointer capture
-  // without pointerup (gesture interrupt, button disabled mid-hold)
-  // must drop that id or FIRE latches on. Idempotent per id, so the
-  // lostpointercapture that follows every normal pointerup is a no-op.
-  const fireLostCapture = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (firePointerIdsRef.current.has(e.pointerId)) fireUp(e);
-  };
-
-  // Tank died / component unmounts: never leave a stick stuck on.
-  // Clearing only the singleton is not enough: a held FIRE button's
-  // ref survived death and re-asserted firing=true on the next
-  // aim-stick move after respawn (ghost shot). Drop the held refs.
+  // Tank died / component unmounts: never leave a stick stuck on (or
+  // firing stuck on). resetTouchInput centres both sticks and clears
+  // `firing`; each ThumbStick also recentres itself on unmount.
   useEffect(() => {
     if (!enabled) {
-      firePointerIdsRef.current.clear();
-      fireDrag.current = null;
       aimStickHeld.current = false;
       resetTouchInput();
     }
@@ -374,33 +336,29 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
 
   // Lost-focus fail-safe (mobile twin of the keyboard fix in
   // useTankControls, #29953591): if the window blurs / the tab is
-  // hidden while a thumb holds FIRE, the pointerup may never be
-  // delivered to this button (call, notification shade, app switch)
-  // and the shared singleton would keep firing forever. Clear every
-  // held FIRE pointer id and reset the singleton on blur /
-  // visibility-hidden. Each ThumbStick does the same for itself
-  // (release() recentres its knob and zeroes its vector); the two
-  // converge to all-released in either listener order because
-  // syncFiring recomputes from the cleared set and the parent reset
-  // zeroes the singleton. A still-down finger after refocus cannot
+  // hidden while a thumb holds the aim stick, the pointerup may
+  // never be delivered and the shared singleton would keep firing
+  // forever. Reset the singleton on blur / visibility-hidden /
+  // pagehide / pageshow. Each ThumbStick does the same for itself
+  // (release() recentres its knob and reports inactive, which sets
+  // firing=false via onAim); the two converge to all-released in
+  // either listener order. A still-down finger after refocus cannot
   // re-acquire a stick until it lifts and touches again (its moves
   // fail the pointerId check against a null owner) — the safe
   // direction, exactly like a keyup-after-blur on desktop.
   useEffect(() => {
     const clearHeld = () => {
-      firePointerIdsRef.current.clear();
-      fireDrag.current = null;
       aimStickHeld.current = false;
       resetTouchInput();
     };
     const onVisibility = () => { if (document.visibilityState === 'hidden') clearHeld(); };
     window.addEventListener('blur', clearHeld);
     // pagehide (bfcache freeze/discard): same gap as the sticks above —
-    // FIRE ids + the singleton would survive frozen and re-fire on
-    // restore with no finger down (#29953595).
+    // the singleton would survive frozen and re-fire on restore with
+    // no finger down (#29953595).
     window.addEventListener('pagehide', clearHeld);
     // pageshow (bfcache restore, #29953600): same mirror as the sticks
-    // above — a freeze that dropped pagehide must not resurrect FIRE.
+    // above — a freeze that dropped pagehide must not resurrect firing.
     window.addEventListener('pageshow', clearHeld);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
@@ -435,45 +393,7 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
       }}
     >
       <ThumbStick testId="drive-stick" label="DRIVE" side="left" onVector={onDrive} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} hudClearBottomPx={hudClearBottomPx} />
-      <ThumbStick testId="aim-stick" label="AIM" side="right" onVector={onAim} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} hudClearBottomPx={hudClearBottomPx} aimHudClearBottomPx={aimHudClearBottomPx} />
-      <button
-        type="button"
-        data-testid="fire-button"
-        aria-label="Fire"
-        onPointerDown={fireDown}
-        onPointerMove={fireMove}
-        onPointerUp={fireUp}
-        onPointerCancel={fireUp}
-        onPointerLeave={fireUp}
-        onLostPointerCapture={fireLostCapture}
-        onContextMenu={(e) => e.preventDefault()}
-        style={{
-          position: 'absolute',
-          left: 'clamp(50%, calc(100% - 190px), 78%)',
-          transform: 'translateX(-50%)',
-          bottom: 'max(28px, env(safe-area-inset-bottom))',
-          width: firePx,
-          height: firePx,
-          boxSizing: 'border-box',
-          borderRadius: '50%',
-          background: FIRE_BUTTON_BACKGROUND_COLOR,
-          border: `2px solid ${FIRE_BUTTON_BORDER_COLOR}`,
-          boxShadow: FIRE_BUTTON_BOX_SHADOW,
-          color: FIRE_BUTTON_TEXT_COLOR,
-          fontSize: 17,
-          fontWeight: 800,
-          letterSpacing: 1,
-          touchAction: 'none',
-          userSelect: 'none',
-          WebkitUserSelect: 'none',
-          WebkitTapHighlightColor: 'transparent',
-          pointerEvents: 'auto',
-          cursor: 'pointer',
-          zIndex: 111,
-        }}
-      >
-        FIRE
-      </button>
+      <ThumbStick testId="aim-stick" label="AIM · FIRE" side="right" accent onVector={onAim} basePx={stickBasePx} travelPx={stickTravelPx} zonePx={zonePx} hudClearBottomPx={hudClearBottomPx} aimHudClearBottomPx={aimHudClearBottomPx} />
     </div>
   );
 }

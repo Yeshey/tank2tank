@@ -2832,3 +2832,214 @@ export async function seedCurrentPage(
     console.info('[ipfsSeed] seedCurrentPage failed:', e instanceof Error ? `${e.name}: ${e.message}` : String(e));
   }
 }
+
+// ---------------------------------------------------------------------------
+// CDN-aware seeding + incremental upgrade prefetch (signed upgrade
+// manifests, upgradeManifest.ts). Browsers loaded from Cloudflare
+// Pages / a custom domain have no /ipfs/<CID> page path to seed from;
+// bootstrap.json on skyloft publishes the pinned game CID as a
+// fallback so those browsers can still pull & re-seed the bundle over
+// Helia Bitswap. Prefetch walks a newly gossiped upgrade root in the
+// background: blocks already in the local IndexedDB blockstore are
+// reused (true incremental Merkle-DAG diff — only changed subtrees
+// cross the wire), the walk is bounded by deadline + block budget,
+// fetched CIDs are announced to Bitswap peers, and NOTHING here can
+// throw into the caller (a failed prefetch just retries next gossip).
+
+/** CIDv0 (Qm…, 46-char base58btc tail) or CIDv1-base32 (b…) shape
+ *  check for fallback CIDs coming from bootstrap.json / manifests
+ *  (untrusted-ish input). The brief sketched `{44}` for the Qm tail;
+ *  a real CIDv0 is 46 chars and the repo's pinned root is
+ *  `QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn` (46) — accept
+ *  44..46 so both the sketched and real-world shapes validate while
+ *  short garbage still fails. */
+const FALLBACK_CID_RE = /^(Qm[1-9A-HJ-NP-Za-km-z]{44,46}|b[a-z2-7]{30,})$/;
+
+function plausibleCidString(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  return t.length > 0 && FALLBACK_CID_RE.test(t) ? t : null;
+}
+
+/** Resolve the CID this browser should seed: the page's own CID when
+ *  served from an IPFS gateway (`/ipfs/<CID>/…` or `<cid>.ipfs.…`),
+ *  else a validated bootstrap fallback CID (Cloudflare Pages, custom
+ *  domains, dev origins). Gateway wins over fallback; an invalid
+ *  fallback (wrong shape, empty, non-string) yields null. Never throws. */
+export function resolveSeedCid(
+  loc: { pathname: string; hostname: string } | null | undefined,
+  fallbackCid?: string | null,
+): string | null {
+  try {
+    if (loc && typeof loc === 'object') {
+      const fromPage = pageCidFromLocation({
+        pathname: typeof loc.pathname === 'string' ? loc.pathname : '',
+        hostname: typeof loc.hostname === 'string' ? loc.hostname : '',
+      });
+      if (fromPage) return fromPage;
+    }
+  } catch { /* fall through to the validated fallback */ }
+  return plausibleCidString(fallbackCid);
+}
+
+export interface PrefetchUpgradeResult {
+  ok: boolean;
+  /** DAG nodes newly fetched into the local blockstore by this call
+   *  (already-local blocks are reused, not counted). */
+  blocksFetched: number;
+  rootCid: string;
+}
+
+/** Walk a (newly gossiped) upgrade root CID into the local blockstore
+ *  in the background, bounded by `deadlineMs` (default 45s) and
+ *  `maxBlocks` (default 128 newly-fetched nodes); announces every
+ *  fetched CID to connected Bitswap peers. Already-local blocks
+ *  (unchanged UnixFS chunks from the previous bundle) are detected
+ *  via `blockstore.has` and settled locally without a network fetch
+ *  — that is the incremental part: a small release touches only its
+ *  changed subtrees. `ok` is true only when the whole DAG is local
+ *  by return (deadline/budget cutoffs and failed nodes report false
+ *  with whatever did land kept + announced). NEVER throws: missing
+ *  helia / invalid CID / any internal failure returns
+ *  `{ ok: false, blocksFetched: <landed so far>, rootCid }`. */
+export async function prefetchUpgradeCid(
+  helia: unknown,
+  cidStr: string,
+  opts?: { deadlineMs?: number; maxBlocks?: number },
+): Promise<PrefetchUpgradeResult> {
+  const rootCid = typeof cidStr === 'string' ? cidStr : '';
+  const fail = (blocksFetched: number): PrefetchUpgradeResult => ({ ok: false, blocksFetched, rootCid });
+  try {
+    if (!helia || typeof helia !== 'object' || !plausibleCidString(cidStr)) return fail(0);
+    const deadlineMs = opts?.deadlineMs === undefined
+      ? 45_000
+      : (Number.isFinite(opts.deadlineMs) ? Math.max(0, opts.deadlineMs) : 45_000);
+    const maxBlocks = opts?.maxBlocks === undefined
+      ? 128
+      : (Number.isFinite(opts.maxBlocks) ? Math.max(0, Math.floor(opts.maxBlocks)) : 128);
+    if (deadlineMs <= 0) return fail(0);
+    const startedAt = Date.now();
+    const remainingMs = (): number => deadlineMs - (Date.now() - startedAt);
+    const legBudget = (): number => Math.min(PER_NODE_TIMEOUT_MS, Math.max(1, remainingMs()));
+
+    const [{ CID }, { unixfs }] = await withSeedLegDeadline(() => Promise.all([
+      import('multiformats/cid'),
+      import('@helia/unixfs'),
+    ]), Math.min(SEED_LEG_DEADLINE_MS, Math.max(1, remainingMs())));
+    type CidT = InstanceType<typeof CID>;
+    const root = CID.parse(rootCid.trim()) as CidT;
+    const useBlockDagWalk = !regExpLookbehindAvailable();
+    const fs = useBlockDagWalk ? null : unixfs(helia as never);
+    const h = helia as {
+      blockstore?: { has?(cid: unknown): Promise<boolean>; get?(cid: unknown, options?: { signal?: AbortSignal }): Promise<AsyncIterable<Uint8Array>> };
+      blocks?: { has?(cid: unknown): Promise<boolean> };
+      has?(cid: unknown): Promise<boolean>;
+      get?(cid: unknown, options?: { signal?: AbortSignal }): Promise<AsyncIterable<Uint8Array>>;
+    };
+    const hasLocal = async (cid: CidT): Promise<boolean> => {
+      try {
+        const hasFn = h.blockstore?.has ?? h.blocks?.has ?? h.has;
+        if (typeof hasFn !== 'function') return false;
+        return !!(await hasFn.call(h.blockstore ?? h.blocks ?? h, cid));
+      } catch { return false; }
+    };
+    const drainBlock = async (cid: CidT): Promise<Uint8Array[]> => {
+      const getBlock = h.blockstore?.get ?? h.get;
+      if (typeof getBlock !== 'function') throw new Error('blockstore.get unavailable');
+      const chunks: Uint8Array[] = [];
+      await withIteratorDeadline(async () => {
+        const got = await getBlock.call(h.blockstore ?? h, cid, { signal: timeoutSignal(legBudget()) });
+        for await (const chunk of got) chunks.push(chunk);
+      }, legBudget());
+      return chunks;
+    };
+    const concatBytes = (parts: Uint8Array[]): Uint8Array => {
+      let len = 0; for (const p of parts) len += p.length;
+      const out = new Uint8Array(len); let off = 0;
+      for (const p of parts) { out.set(p, off); off += p.length; }
+      return out;
+    };
+
+    let blocksFetched = 0;
+    let incomplete = false;
+    const fetchedCids: CidT[] = [];
+    const seen = new Set<string>();
+    const queue: Array<{ cid: CidT; depth: number }> = [{ cid: root, depth: 0 }];
+    // Sequential BFS: background prefetch stays polite to Bitswap
+    // peers/gateway, and the deadline/budget checks before each node
+    // are exact (no in-flight fan-out overshoot beyond one node).
+    while (queue.length > 0) {
+      if (remainingMs() <= 0) { incomplete = true; break; }
+      const job = queue.shift()!;
+      const key = job.cid.toString();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (job.depth > 16) { incomplete = true; continue; }
+      const local = await hasLocal(job.cid);
+      if (!local && blocksFetched >= maxBlocks) { incomplete = true; break; }
+      const lands = (wasLocal: boolean): void => {
+        if (!wasLocal) { blocksFetched += 1; fetchedCids.push(job.cid); }
+      };
+      if (useBlockDagWalk) {
+        // Safari <16.4 (no RegExp lookbehind for @helia/unixfs): same
+        // pure-blockstore DAG fetch seedCurrentPage uses.
+        const got = await withIteratorDeadline(async () => fetchBlockDag(h, job.cid, {
+          getParsed: async (_helia: unknown, c: { toString(): string }) => {
+            const bytes = concatBytes(await drainBlock(c as CidT));
+            if ((c as CidT).code !== 0x70) return null;
+            const { decode } = await withSeedLegDeadline(
+              () => import('@ipld/dag-pb'),
+              Math.min(SEED_LEG_DEADLINE_MS, legBudget()),
+            );
+            return decode(bytes);
+          },
+          childCidsOf: (parsed: unknown) => {
+            const links = (parsed as { Links?: Array<{ Hash?: { toString(): string } }> } | null)?.Links;
+            return (links ?? []).map((l) => l.Hash).filter((x): x is { toString(): string } => !!x);
+          },
+        }, timeoutSignal(legBudget())), legBudget()).catch(() => null);
+        if (!got) { incomplete = true; continue; }
+        lands(local);
+        for (const c of got.children as CidT[]) queue.push({ cid: c, depth: job.depth + 1 });
+        continue;
+      }
+      const children: CidT[] = [];
+      let lsYielded = false;
+      let lsFailed = false;
+      try {
+        await withIteratorDeadline(async () => {
+          for await (const entry of fs!.ls(job.cid, { signal: timeoutSignal(legBudget()) })) {
+            lsYielded = true;
+            if (entry.cid.toString() !== key) children.push(entry.cid as CidT);
+          }
+        }, legBudget());
+      } catch { lsFailed = true; }
+      if (children.length > 0) {
+        lands(local);
+        for (const c of children) queue.push({ cid: c, depth: job.depth + 1 });
+      } else if (lsYielded || lsFailed) {
+        if (local) {
+          // Block + chunks already in the IndexedDB blockstore from a
+          // previous bundle: settle locally, no cat, no wire fetch.
+          continue;
+        }
+        try {
+          await withIteratorDeadline(async () => {
+            for await (const chunk of fs!.cat(job.cid, { signal: timeoutSignal(legBudget()) })) { void chunk; }
+          }, legBudget());
+          lands(local);
+        } catch { incomplete = true; }
+      }
+    }
+    // Announce inside the remaining budget so callers/tests observe
+    // the announce synchronously; past the deadline the next
+    // peer:connect re-announce (netClient) covers these blocks.
+    const remain = remainingMs();
+    if (fetchedCids.length > 0 && remain > 0) {
+      await announceToBitswapPeers(h, fetchedCids, Math.min(5_000, remain));
+    }
+    return { ok: !incomplete && queue.length === 0, blocksFetched, rootCid };
+  } catch {
+    return fail(0);
+  }
+}

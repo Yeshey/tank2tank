@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installFetchSourceTap, indexedDbAvailable, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, mountHeliaWithDeadline, HELIA_MOUNT_DEADLINE_MS, HELIA_IMPORT_DEADLINE_MS, withHeliaStopDeadline, HELIA_STOP_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, WALK_HARD_GRACE_MS, SEED_LEG_DEADLINE_MS, withSeedLegDeadline, withIteratorDeadline, fetchBlockDag, seedCurrentPage, seedWithRetries, retryPause, RETRY_POLL_MS, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
+import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, aggregateErrorAvailable, announceToBitswapPeers, installAggregateErrorShim, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, dropHttpBlockBrokers, float16ArrayAvailable, installDomExceptionShim, installAbortSignalAnyShim, installAbortSignalThrowIfAbortedShim, installAbortSignalTimeoutShim, installArrayAtShim, installArrayFindLastShim, installArrayToSortedShim, installBitswapServedCounter, installFetchSourceTap, indexedDbAvailable, prefetchUpgradeCid, resolveSeedCid, withStoreOpenDeadline, IDB_STORE_OPEN_DEADLINE_MS, mountHeliaWithDeadline, HELIA_MOUNT_DEADLINE_MS, HELIA_IMPORT_DEADLINE_MS, withHeliaStopDeadline, HELIA_STOP_DEADLINE_MS, installArrayCopyMethodsShim, installBroadcastChannelShim, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installTypedArrayMethodsShim, installPromiseWithResolversShim, installUint8ArrayBase64HexShim, installSymbolDisposeShim, kickBitswapPeers, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, pageCidFromLocation, promiseAllSettledAvailable, promiseAnyAvailable, queueMicrotaskAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, WALK_HARD_GRACE_MS, SEED_LEG_DEADLINE_MS, withSeedLegDeadline, withIteratorDeadline, fetchBlockDag, seedCurrentPage, seedWithRetries, retryPause, RETRY_POLL_MS, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, type IpfsSeedStats } from './ipfsSeed';
 
 // QA BUG-2 regression tests. The live failure (QA @2d161ee, gateway
 // peer): p2p-status seeded:served:fetched = 0:0:26 forever. Root
@@ -2190,5 +2190,187 @@ describe('installFetchSourceTap (joining-diagnostics fetch split #29953767)', ()
     expect(installFetchSourceTap({}, stats)).toBe(0);
     expect(installFetchSourceTap(null, stats)).toBe(0);
     expect(installFetchSourceTap({ blockBrokers: [{ name: 'bitswap' }] }, stats)).toBe(0);
+  });
+});
+
+describe('resolveSeedCid (CDN-aware fallback for Cloudflare Pages / custom domains)', () => {
+  const FALLBACK = 'bafybeidszvxiiiwea75w2cmgsdyrgc355v7mf57v4hjqxwovehybknrxsm';
+  const FALLBACK_V0 = 'QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdGJ3';
+
+  it('gateway /ipfs/<CID> path wins over the bootstrap fallback', () => {
+    expect(resolveSeedCid({ pathname: '/ipfs/bafyGatewayCid/', hostname: 'gw.example' }, FALLBACK))
+      .toBe('bafyGatewayCid');
+    expect(resolveSeedCid({ pathname: '/ipfs/bafyGatewayCid/index.html', hostname: 'gw.example' }, FALLBACK))
+      .toBe('bafyGatewayCid');
+  });
+
+  it('ipfs-subdomain gateway CID wins over the fallback too', () => {
+    expect(resolveSeedCid({ pathname: '/', hostname: 'bafySub.ipfs.example' }, FALLBACK)).toBe('bafySub');
+    expect(resolveSeedCid({ pathname: '/about', hostname: 'bafySub.ipfs.example' }, FALLBACK_V0)).toBe('bafySub');
+  });
+
+  it('Cloudflare Pages origin (no CID in page URL) uses the valid bootstrap fallback', () => {
+    expect(resolveSeedCid({ pathname: '/', hostname: 'tank2tank-pc5.pages.dev' }, FALLBACK)).toBe(FALLBACK);
+    expect(resolveSeedCid({ pathname: '/index.html', hostname: 'tank2tank.example.com' }, FALLBACK_V0)).toBe(FALLBACK_V0);
+    expect(resolveSeedCid({ pathname: '/', hostname: 'localhost' }, `  ${FALLBACK}  `)).toBe(FALLBACK); // trimmed
+  });
+
+  it('rejects invalid fallbacks with null (never seeds a garbage CID)', () => {
+    const loc = { pathname: '/', hostname: 'tank2tank-pc5.pages.dev' };
+    expect(resolveSeedCid(loc, '')).toBeNull();
+    expect(resolveSeedCid(loc, '   ')).toBeNull();
+    expect(resolveSeedCid(loc, 'not-a-cid')).toBeNull();
+    expect(resolveSeedCid(loc, 'QmTooShort')).toBeNull();
+    expect(resolveSeedCid(loc, 'bafy!!with-bad-chars!!xxxxxxxxxxxxxxx')).toBeNull();
+    expect(resolveSeedCid(loc, undefined)).toBeNull();
+    expect(resolveSeedCid(loc, null)).toBeNull();
+    expect(resolveSeedCid(loc, 42 as never)).toBeNull();
+    expect(resolveSeedCid(null, undefined)).toBeNull();
+    expect(resolveSeedCid(undefined, '')).toBeNull();
+  });
+
+  it('still returns the fallback when loc is absent/garbage (never throws)', () => {
+    expect(resolveSeedCid(null, FALLBACK)).toBe(FALLBACK);
+    expect(resolveSeedCid(undefined, FALLBACK)).toBe(FALLBACK);
+    expect(resolveSeedCid({} as never, FALLBACK)).toBe(FALLBACK);
+    expect(resolveSeedCid({ pathname: 7, hostname: null } as never, FALLBACK)).toBe(FALLBACK);
+  });
+});
+
+describe('prefetchUpgradeCid (incremental DAG prefetch, bounded, never throws)', () => {
+  // Reuse the fakeHelia tree shape above: ls(dir) yields children,
+  // ls(file) throws/yields itself, cat() drains files. `localCids`
+  // models blocks already in the IndexedDB blockstore (blockstore.has)
+  // — the incremental-diff half: those settle without a cat fetch.
+  const prefetchHelia = (opts: {
+    tree: Map<string, FakeEntry[]>;
+    catCids?: Set<string>;
+    localCids?: Set<string>;
+    catDelayMs?: number;
+  }) => {
+    const base = fakeHelia(opts);
+    const local = opts.localCids ?? new Set<string>();
+    const helia = {
+      ...base.helia,
+      blockstore: { has: async (c: InstanceType<typeof CID>) => local.has(c.toString()) },
+    };
+    if (opts.catDelayMs) {
+      (helia as unknown as { __unixfs: { cat: unknown } }).__unixfs.cat = async function* (c: InstanceType<typeof CID>) {
+        base.catCalls.push(c.toString());
+        await new Promise((r) => setTimeout(r, opts.catDelayMs));
+        yield new Uint8Array([1, 2, 3]);
+      };
+    }
+    return { helia, announced: base.announced, catCalls: base.catCalls };
+  };
+
+  it('fetches the whole DAG, announces every fetched CID, reports blocksFetched', async () => {
+    const root = cid(201); const file = cid(202);
+    const { helia, announced, catCalls } = prefetchHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: file }]]]),
+      catCids: new Set([file.toString()]),
+    });
+    const r = await prefetchUpgradeCid(helia, root.toString());
+    expect(r).toEqual({ ok: true, blocksFetched: 2, rootCid: root.toString() });
+    expect(new Set(announced)).toEqual(new Set([root.toString(), file.toString()]));
+    expect(catCalls).toContain(file.toString());
+  });
+
+  it('skips already-local blocks cleanly (incremental diff: unchanged chunks never re-fetched)', async () => {
+    const root = cid(203); const changed = cid(204); const unchanged = cid(205);
+    const { helia, announced, catCalls } = prefetchHelia({
+      tree: new Map([[root.toString(), [
+        { type: 'file', cid: changed },
+        { type: 'file', cid: unchanged },
+      ]]]),
+      catCids: new Set([changed.toString(), unchanged.toString()]),
+      localCids: new Set([unchanged.toString()]),
+    });
+    const r = await prefetchUpgradeCid(helia, root.toString());
+    expect(r).toEqual({ ok: true, blocksFetched: 2, rootCid: root.toString() }); // root + changed only
+    expect(catCalls).toContain(changed.toString());
+    expect(catCalls).not.toContain(unchanged.toString()); // already-local: settled, no fetch
+    expect(new Set(announced)).toEqual(new Set([root.toString(), changed.toString()]));
+  });
+
+  it('fully-local DAG fetches nothing and still reports ok', async () => {
+    const root = cid(206); const file = cid(207);
+    const { helia, announced, catCalls } = prefetchHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: file }]]]),
+      catCids: new Set([file.toString()]),
+      localCids: new Set([root.toString(), file.toString()]),
+    });
+    const r = await prefetchUpgradeCid(helia, root.toString());
+    expect(r).toEqual({ ok: true, blocksFetched: 0, rootCid: root.toString() });
+    expect(catCalls).toEqual([]);
+    expect(announced).toEqual([]);
+  });
+
+  it('respects maxBlocks: stops fetching past the budget, reports not-ok, keeps what landed', async () => {
+    const root = cid(208);
+    const files = [209, 210, 211].map(cid);
+    const { helia, catCalls } = prefetchHelia({
+      tree: new Map([[root.toString(), files.map((c) => ({ type: 'file', cid: c }))]]),
+      catCids: new Set(files.map((c) => c.toString())),
+    });
+    const r = await prefetchUpgradeCid(helia, root.toString(), { maxBlocks: 2 });
+    expect(r.ok).toBe(false);
+    expect(r.blocksFetched).toBe(2); // root + 1 file; budget hit before file 2
+    expect(r.rootCid).toBe(root.toString());
+    expect(catCalls.length).toBeLessThanOrEqual(1);
+  });
+
+  it('respects deadlineMs: a slow fetch past the deadline reports not-ok without hanging', async () => {
+    const root = cid(212); const file = cid(213);
+    const { helia } = prefetchHelia({
+      tree: new Map([[root.toString(), [{ type: 'file', cid: file }]]]),
+      catCids: new Set([file.toString()]),
+      catDelayMs: 5_000, // wedged-ish leg: the iterator race must cut it at the deadline
+    });
+    const t0 = Date.now();
+    const r = await prefetchUpgradeCid(helia, root.toString(), { deadlineMs: 120 });
+    expect(Date.now() - t0).toBeLessThan(3_000);
+    expect(r.ok).toBe(false);
+    expect(r.rootCid).toBe(root.toString());
+  });
+
+  it('deadlineMs 0 fetches nothing and reports not-ok', async () => {
+    const root = cid(214);
+    const { helia, catCalls } = prefetchHelia({ tree: new Map(), catCids: new Set<string>() });
+    const r = await prefetchUpgradeCid(helia, root.toString(), { deadlineMs: 0 });
+    expect(r).toEqual({ ok: false, blocksFetched: 0, rootCid: root.toString() });
+    expect(catCalls).toEqual([]);
+  });
+
+  it('missing helia / invalid CID / failed root never throw (ok:false, rootCid echoed)', async () => {
+    const root = cid(215);
+    await expect(prefetchUpgradeCid(null, root.toString())).resolves.toEqual({ ok: false, blocksFetched: 0, rootCid: root.toString() });
+    await expect(prefetchUpgradeCid(undefined, root.toString())).resolves.toMatchObject({ ok: false, blocksFetched: 0 });
+    await expect(prefetchUpgradeCid({}, 'not-a-cid')).resolves.toEqual({ ok: false, blocksFetched: 0, rootCid: 'not-a-cid' });
+    await expect(prefetchUpgradeCid({}, '')).resolves.toEqual({ ok: false, blocksFetched: 0, rootCid: '' });
+    await expect(prefetchUpgradeCid({}, 42 as never)).resolves.toMatchObject({ ok: false, blocksFetched: 0 });
+    // Valid-looking CID but nothing behind it: walk fails soft, still a value.
+    const { helia } = prefetchHelia({ tree: new Map(), catCids: new Set<string>() });
+    const r = await prefetchUpgradeCid(helia, root.toString());
+    expect(r).toEqual({ ok: false, blocksFetched: 0, rootCid: root.toString() });
+    // Helia-shaped object whose accessors explode: still never throws.
+    const exploding = new Proxy({}, { get() { throw new Error('hostile helia'); } });
+    await expect(prefetchUpgradeCid(exploding, root.toString())).resolves.toMatchObject({ ok: false, rootCid: root.toString() });
+  });
+
+  it('a failed leaf reports not-ok but keeps + announces the landed remainder', async () => {
+    const root = cid(216); const bad = cid(217); const good = cid(218);
+    const { helia, announced } = prefetchHelia({
+      tree: new Map([[root.toString(), [
+        { type: 'file', cid: bad },
+        { type: 'file', cid: good },
+      ]]]),
+      catCids: new Set([good.toString()]), // bad's cat throws
+    });
+    const r = await prefetchUpgradeCid(helia, root.toString());
+    expect(r.ok).toBe(false);
+    expect(r.blocksFetched).toBe(2); // root + good
+    expect(new Set(announced)).toEqual(new Set([root.toString(), good.toString()]));
+    expect(announced).not.toContain(bad.toString());
   });
 });

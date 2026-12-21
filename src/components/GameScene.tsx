@@ -10,7 +10,7 @@ import { SceneSetup } from './scene/SceneSetup';
 import { Fractures, type Scar } from './game/Fractures';
 import { MazeField } from './game/MazeField';
 import { Shells, type Shell, type Target } from './game/Shells';
-import { damageFighter, localSimShouldApplyShellHit, isSpawnProtected, spawnProtectionRemaining, SPAWN_PROTECTION_SECONDS, type FighterState } from '../lib/combat';
+import { applyBulletJitter, damageFighter, localSimShouldApplyShellHit, isSpawnProtected, spawnProtectionRemaining, SPAWN_PROTECTION_SECONDS, type FighterState } from '../lib/combat';
 import { Shield } from './game/Shield';
 import { CHARGE_COST, shieldRamDamage, closingSpeed, computeRamKnockback, ramClaimForContact, remoteVelocityFromPose } from '../lib/ramCollision';
 import { AiConsensusTracker, committeeEpochAt, electEntityCommittee, hashEntityState, type EntityCommittee } from '../lib/aiConsensus';
@@ -20,7 +20,7 @@ import { TreadTrail } from './game/Effects';
 import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { Entities } from './game/Entities';
 import { EntityWorld } from '../lib/entityWorld';
-import { chunkEntities, damageEntity, entityAnchors, entityVictimId, initialEntityState, stepEntityDeterministic, type EntityState } from '../lib/entities';
+import { chunkEntities, damageEntity, entityAnchors, entityVictimId, initialEntityState, retaliateEntity, stepEntityDeterministic, type EntityState } from '../lib/entities';
 import { POINTS_PER_ENTITY_KILL, awardPoints, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades, initialUpgrades, resetUpgradesOnDeath, type UpgradeState, type UpgradeTrack } from '../lib/upgrades';
 import { UpgradeMenu } from './ui/UpgradeMenu';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
@@ -66,10 +66,13 @@ interface DummyDef {
   position: [number, number, number];
 }
 
-const DUMMIES: DummyDef[] = [
+// Stationary range dummies are removed from live gameplay (opt-in only
+// via ?dummies=1 for legacy range-target harnesses).
+const SHOW_RANGE_DUMMIES = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('dummies') === '1';
+const DUMMIES: DummyDef[] = SHOW_RANGE_DUMMIES ? [
   { key: 'dummy-orange', name: 'Range Orange', color: PLAYER_COLORS[1], position: [18, TANK_GROUND_Y, 3] },
   { key: 'dummy-green', name: 'Range Green', color: PLAYER_COLORS[2], position: [9, TANK_GROUND_Y, -10] },
-];
+] : [];
 
 // Sandbox pen targets (0a2 slice 3): parked dummies INSIDE the pen
 // while the join gate is locked, so the wait has real targets to
@@ -717,6 +720,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           life: SHELL_LIFE,
           owner: msg.peerId,
           replica: true,
+          bouncesLeft: msg.bounces && msg.bounces > 0 ? msg.bounces : undefined,
           round: msg.name === 'Siege Turtle' ? 'siege' : 'hostile',
         };
         remoteFireCount.current++;
@@ -1326,15 +1330,19 @@ export function GameScene({ playerName }: GameSceneProps) {
     cooldownDurationRef.current = effectiveCooldown;
     setCooldownDurationSeconds(effectiveCooldown);
     setCooldownEndsAt(nowSeconds() + effectiveCooldown);
+    const jittered = applyBulletJitter(_md);
+    const dirVec = new THREE.Vector3(jittered.x, 0, jittered.z);
+    const bounces = sandbox ? 0 : derived.ricochetBounces;
     const shell: Shell = {
       id: shellId.current++,
       from: _mp.clone(),
       origin: tank.group?.getWorldPosition(new THREE.Vector3()).setY(_mp.y),
-      dir: _md.clone(),
+      dir: dirVec,
       speed: SHELL_SPEED,
       life: SHELL_LIFE,
       owner: localKey,
       damage: gunDamage,
+      bouncesLeft: bounces > 0 ? bounces : undefined,
       round: derived.heavyMultiplier > 1 ? 'heavy' : derived.damageMultiplier > 1 ? 'piercing' : 'standard',
     };
     pushShell(shell);
@@ -1353,6 +1361,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         t: nowMs(),
         from: { x: shell.from.x, y: shell.from.y, z: shell.from.z },
         dir: { x: shell.dir.x, y: shell.dir.y, z: shell.dir.z },
+        ...(bounces > 0 ? { bounces } : {}),
       });
     }
   }, [playerName, pushShell, clearSpawnProtection]);
@@ -1545,7 +1554,7 @@ export function GameScene({ playerName }: GameSceneProps) {
     }
     ramLastClaimRef.current.set(key, now);
     const charged = shieldRamDamage(approach, closing, shieldRef.current);
-    const damage = charged || claim.damage;
+    const damage = Math.round((charged || claim.damage) * statsRef.current.bodyDamageMultiplier);
     if (charged) shieldSplit(CHARGE_COST);
     const kb = computeRamKnockback(normal, closing);
     if (!charged) rb.applyImpulse({ x: -kb.x, y: 0, z: -kb.z }, true);
@@ -1831,9 +1840,16 @@ export function GameScene({ playerName }: GameSceneProps) {
         const sim = entitySimsRef.current.get(m.entityId);
         if (!sim) return false; // not ours: onImpact publishes the claim
         const died = damageEntity(sim, damage);
+        if (!died && shooter.startsWith('entity:')) {
+          const attackerId = shooter.slice(7);
+          if (attackerId !== m.entityId) retaliateEntity(sim, attackerId);
+        }
         if (died && shooter !== localKey) {
           killsRef.current[shooter] = (killsRef.current[shooter] ?? 0) + 1;
-          pushFeedRef.current(`🎯 ${shooter === localKey ? playerName : shooter} destroyed ${sim.name}`);
+          const shooterLabel = shooter.startsWith('entity:')
+            ? (entitySimsRef.current.get(shooter.slice(7))?.name ?? entityWorld.get(shooter.slice(7))?.name ?? shooter)
+            : shooter;
+          pushFeedRef.current(`🎯 ${shooterLabel} destroyed ${sim.name}`);
         }
         return died;
       },
@@ -1971,6 +1987,13 @@ export function GameScene({ playerName }: GameSceneProps) {
             const epoch = committeeEpochAt(Date.now());
             const specs = [...entityAnchors()];
             for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) specs.push(...chunkEntities(cx + dx, cz + dz));
+            const otherEntities: { peerId: string; x: number; z: number }[] = [];
+            for (const e of entityWorld.list()) {
+              if (e.alive && e.entityKind !== 'polygon') {
+                const liveSim = sims.get(e.entityId);
+                otherEntities.push({ peerId: e.entityId, x: liveSim ? liveSim.x : e.x, z: liveSim ? liveSim.z : e.z });
+              }
+            }
             const seenSpec = new Set<string>();
             for (const anchor of specs) {
               if (seenSpec.has(anchor.entityId)) continue;
@@ -1989,6 +2012,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               const wasAlive = sim.alive;
               stepEntityDeterministic(sim, delta, players, {
                 walls: nearbyWalls(sim.x, sim.z),
+                otherEntities,
                 onFire: (from, dir) => {
                   const shell: Shell = { id: shellId.current++, from: new THREE.Vector3(from.x, from.y, from.z), origin: new THREE.Vector3(sim!.x, from.y, sim!.z), dir: new THREE.Vector3(dir.x, dir.y, dir.z), speed: SHELL_SPEED, life: SHELL_LIFE, owner: entityVictimId(sim!.entityId), round: sim!.entityId === 'boss-siege' ? 'siege' : 'hostile' };
                   pushShell(shell);
@@ -2211,7 +2235,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
             {alive && stats.shieldMax > 0 ? null : alive ? <group position={SPAWN_POSITION} name="spawn-shield-follower"><ShieldFollower bodyRef={localShieldBodyRef} poolRef={spawnShieldPoolRef} protectedUntilRef={spawnProtectedUntilRef} /></group> : null}
-            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} maxHp={stats.maxHp} hpBarAlways={false} onColliderCollisionEnter={handleRamCollision} turretMultiplier={stats.turretMultiplier} speedMultiplier={stats.speedMultiplier} shield={stats.shieldMax ? shieldRef : undefined} approachVelocity={approachVelocity} />
+            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} maxHp={stats.maxHp} hpBarAlways={false} onColliderCollisionEnter={handleRamCollision} turretMultiplier={stats.turretMultiplier} speedMultiplier={stats.speedMultiplier} turnMultiplier={stats.turnMultiplier} tankScale={stats.tankScale} shield={stats.shieldMax ? shieldRef : undefined} approachVelocity={approachVelocity} />
             {DUMMIES.map((d) => (
               <Tank
                 key={d.key}

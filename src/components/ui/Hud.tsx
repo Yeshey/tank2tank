@@ -22,6 +22,8 @@ interface HudProps {
   shield: number;
   playerName: string;
   hp: number;
+  /** raised HP cap from the maxHp upgrade track; defaults to MAX_HP */
+  maxHp?: number;
   /** performance-clock second the current reload ends (0 = never fired);
    *  display-only — Hud ticks its own reload bar from this stamp on the
    *  tested COOLDOWN_UI_STEP_MS grid so GameScene's rAF loop never
@@ -72,7 +74,8 @@ const pill: React.CSSProperties = {
 
 /** Minimal pill HUD matching docs/reference/arena-view.jpg:
  *  name/status badge (TL), health+reload (BL), scoreboard (TR), kill feed. */
-export function Hud({ playerName, level, speedMultiplier, shield, hp, cooldownEndsAtSeconds = 0, cooldownDurationSeconds = FIRE_COOLDOWN, pendingUpgrade, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, spawnProtectedSeconds = 0, touchLayout = false, touchCss }: HudProps) {
+export function Hud({ playerName, level, speedMultiplier, shield, hp, maxHp, cooldownEndsAtSeconds = 0, cooldownDurationSeconds = FIRE_COOLDOWN, pendingUpgrade, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, spawnProtectedSeconds = 0, touchLayout = false, touchCss }: HudProps) {
+  const effectiveMaxHp = typeof maxHp === 'number' && Number.isFinite(maxHp) && maxHp > 0 ? maxHp : MAX_HP;
   const effectiveUpgrade = pendingUpgrade ?? (netStatus as (NetStatus & { pendingUpgrade?: { version: string; rootCid: string; ready: boolean } | null }) | undefined)?.pendingUpgrade ?? null;
   const cooldownDuration = Number.isFinite(cooldownDurationSeconds) && cooldownDurationSeconds > 0 ? cooldownDurationSeconds : FIRE_COOLDOWN;
   const css = touchCss ?? touchLayoutCss();
@@ -283,13 +286,13 @@ export function Hud({ playerName, level, speedMultiplier, shield, hp, cooldownEn
           the stick labels stay clear; MiniMap mirrors this height */}
       <div data-testid="hp-pill" style={{ ...pill, position: 'absolute', left: 'max(14px, env(safe-area-inset-left))', bottom: touchLayout ? `max(${css.hpBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hpBottomPx - 8}px))` : 14, width: touchLayout ? 168 : 210, borderRadius: 18, ...(touchLayout ? { padding: '5px 11px' } : {}) }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>
-          <span>HP {Math.round(hp)}/{MAX_HP}</span>
+          <span>{effectiveMaxHp !== MAX_HP ? `HP ${Math.round(hp)}/${effectiveMaxHp}` : `HP ${Math.round(hp)}`}</span>
           {shield > 0 && <span style={{ color: '#1376b2' }}>◆ {Math.round(shield)}</span>}
           {spawnProtectedSeconds > 0 && <span data-testid="spawn-protection-badge" style={{ color: '#1376b2', fontWeight: 700 }}>{touchLayout ? `🛡️ ${spawnProtectedSeconds}s` : `🛡️ SAFE ${spawnProtectedSeconds}s`}</span>}
           <span style={{ opacity: 0.6 }}>{cooldownLeft > 0.02 ? (touchLayout && shield > 0 ? 'LOAD' : 'RELOADING…') : 'READY'}</span>
         </div>
         <div style={{ height: 8, borderRadius: 999, background: HUD_HP_TRACK_COLOR, marginTop: 6, overflow: 'hidden' }}>
-          <div style={{ width: `${(hp / MAX_HP) * 100}%`, height: '100%', background: hp > 35 ? TANK_HULL_COLOR : STATUS_ERROR_COLOR, borderRadius: 999 }} />
+          <div style={{ width: `${Math.min(100, Math.max(0, (hp / effectiveMaxHp) * 100))}%`, height: '100%', background: hp > effectiveMaxHp * 0.35 ? TANK_HULL_COLOR : STATUS_ERROR_COLOR, borderRadius: 999 }} />
         </div>
         <div style={{ height: 5, borderRadius: 999, background: HUD_RELOAD_TRACK_COLOR, marginTop: 5, overflow: 'hidden' }}>
           <div style={{ width: `${reloadPct * 100}%`, height: '100%', background: AMBER_COLOR, borderRadius: 999 }} />

@@ -11,17 +11,19 @@
 // - No track dominates: damage is capped well below insta-kill vs
 //   bosses; speed/shield/reload each trade against points.
 
-import { FIRE_COOLDOWN, SHELL_DAMAGE } from '../constants';
+import { FIRE_COOLDOWN, MAX_HP, SHELL_DAMAGE } from '../constants';
 
 export interface UpgradeState {
   points: number;
+  /** points spent on upgrades in this life (drives the death reset) */
+  spentPoints: number;
   /** survival seconds banked toward the next tick point */
   survivalBankS: number;
   levels: Record<UpgradeTrack, number>;
 }
 
 export type UpgradeTrack =
-  | 'damage' | 'heavy' | 'reload' | 'speed' | 'shield' | 'turret' | 'mines';
+  | 'damage' | 'heavy' | 'reload' | 'speed' | 'shield' | 'turret' | 'mines' | 'maxHp' | 'regen';
 
 export const UPGRADE_TRACKS: Record<UpgradeTrack, { maxLevel: number; baseCost: number; costGrowth: number }> = {
   // damage/heavy mirror the sandbox curves exactly (SANDBOX_* in
@@ -34,7 +36,19 @@ export const UPGRADE_TRACKS: Record<UpgradeTrack, { maxLevel: number; baseCost: 
   shield: { maxLevel: 4, baseCost: 160, costGrowth: 1.6 },
   turret: { maxLevel: 2, baseCost: 250, costGrowth: 1.8 },
   mines: { maxLevel: 3, baseCost: 200, costGrowth: 1.7 },
+  maxHp: { maxLevel: 4, baseCost: 130, costGrowth: 1.5 },
+  regen: { maxLevel: 4, baseCost: 130, costGrowth: 1.5 },
 };
+
+/** Hard build cap: at most 10 total ranks across every track, so a
+ *  build is a choice rather than maxing everything. */
+export const MAX_TOTAL_UPGRADES = 10;
+/** Very slow passive HP regeneration even at regen rank 0. */
+export const BASE_HP_REGEN_PER_S = 1.0;
+export const HP_REGEN_PER_RANK = 1.5;
+/** Very slow passive shield regeneration whenever a shield pool exists. */
+export const BASE_SHIELD_REGEN_PER_S = 1.5;
+export const SHIELD_REGEN_PER_RANK = 1.8;
 
 export const POINTS_PER_SURVIVAL_TICK = 5;
 export const SURVIVAL_TICK_S = 10;
@@ -47,9 +61,18 @@ const pts = (v: number) => (Number.isFinite(v) && v > 0 ? v : 0);
 export function initialUpgrades(): UpgradeState {
   return {
     points: 0,
+    spentPoints: 0,
     survivalBankS: 0,
-    levels: { damage: 0, heavy: 0, reload: 0, speed: 0, shield: 0, turret: 0, mines: 0 },
+    levels: { damage: 0, heavy: 0, reload: 0, speed: 0, shield: 0, turret: 0, mines: 0, maxHp: 0, regen: 0 },
   };
+}
+
+/** Total sanitized upgrade ranks spent across all tracks. */
+export function totalUpgradeCount(state: UpgradeState): number {
+  return (Object.keys(UPGRADE_TRACKS) as UpgradeTrack[]).reduce(
+    (sum, track) => sum + lvl(state.levels?.[track] ?? 0),
+    0,
+  );
 }
 
 export function upgradeCost(track: UpgradeTrack, levelRaw: number): number {
@@ -59,18 +82,30 @@ export function upgradeCost(track: UpgradeTrack, levelRaw: number): number {
   return Math.round(spec.baseCost * Math.pow(spec.costGrowth, level));
 }
 
-/** Buy one level when affordable; returns the (possibly unchanged) state. */
+/** Buy one level when affordable and under the total build cap;
+ *  returns the (possibly unchanged) state. */
 export function buyUpgrade(state: UpgradeState, track: UpgradeTrack): UpgradeState {
   const spec = UPGRADE_TRACKS[track];
   const level = lvl(state.levels[track]);
   if (level >= spec.maxLevel) return state;
+  if (totalUpgradeCount(state) >= MAX_TOTAL_UPGRADES) return state;
   const cost = upgradeCost(track, level);
   if (state.points < cost) return state;
   return {
     ...state,
     points: state.points - cost,
+    spentPoints: (state.spentPoints ?? 0) + cost,
     levels: { ...state.levels, [track]: level + 1 },
   };
+}
+
+/** Death reset: keep half (floored) of everything banked this life —
+ *  unspent points plus points already spent — but wipe every upgrade
+ *  level and the spent tally so the loadout is rebuilt on respawn. */
+export function resetUpgradesOnDeath(state: UpgradeState): UpgradeState {
+  const total = Math.max(0, Number.isFinite(state.points) ? state.points : 0)
+    + Math.max(0, Number.isFinite(state.spentPoints) ? state.spentPoints : 0);
+  return { ...initialUpgrades(), points: Math.floor(total / 2) };
 }
 
 /** Bank survival time; every SURVIVAL_TICK_S alive grants tick points. */
@@ -101,6 +136,11 @@ export interface DerivedUpgrades {
   shieldMax: number;
   turretMultiplier: number;
   mineCapacity: number;
+  maxHp: number;
+  hpRegenPerSecond: number;
+  shieldRegenPerSecond: number;
+  upgradesUsed: number;
+  upgradesRemaining: number;
 }
 
 export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
@@ -108,16 +148,24 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
   const equipment = lvl(l.damage) + lvl(l.heavy) + lvl(l.shield) + lvl(l.reload) + lvl(l.turret) + lvl(l.mines);
   // Equipment adds weight, with a floor so a full build can still dodge.
   const mobility = 1 - Math.min(0.16, equipment * 0.012 + lvl(l.heavy) * 0.025);
+  const total = totalUpgradeCount(state);
+  const shieldMax = lvl(l.shield) * 25;
   return {
-    level: 1 + equipment + lvl(l.speed),
+    level: 1 + total,
     // sandbox curves: 1.5^damageLevel, heavy x2 (constants.ts)
     damageMultiplier: Math.pow(1.5, lvl(l.damage)),
     heavyMultiplier: lvl(l.heavy) > 0 ? 2 : 1,
     reloadSeconds: Math.max(0.18, Number((FIRE_COOLDOWN * Math.pow(0.86, lvl(l.reload))).toFixed(3))),
     speedMultiplier: mobility * Math.pow(1.12, lvl(l.speed)),
-    shieldMax: lvl(l.shield) * 25,
+    shieldMax,
     turretMultiplier: 1 + 0.25 * Math.min(lvl(l.turret), UPGRADE_TRACKS.turret.maxLevel),
     mineCapacity: lvl(l.mines) * 2,
+    // maxHp/regen are deliberately outside the equipment-weight penalty.
+    maxHp: MAX_HP + lvl(l.maxHp) * 25,
+    hpRegenPerSecond: BASE_HP_REGEN_PER_S + lvl(l.regen) * HP_REGEN_PER_RANK,
+    shieldRegenPerSecond: shieldMax > 0 ? BASE_SHIELD_REGEN_PER_S + lvl(l.regen) * SHIELD_REGEN_PER_RANK : 0,
+    upgradesUsed: total,
+    upgradesRemaining: Math.max(0, MAX_TOTAL_UPGRADES - total),
   };
 }
 

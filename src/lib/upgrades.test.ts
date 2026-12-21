@@ -3,9 +3,12 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { FIRE_COOLDOWN } from '../constants';
 import {
-  POINTS_PER_SURVIVAL_TICK, SURVIVAL_TICK_S, UPGRADE_TRACKS,
+  BASE_HP_REGEN_PER_S, BASE_SHIELD_REGEN_PER_S, HP_REGEN_PER_RANK,
+  MAX_TOTAL_UPGRADES, POINTS_PER_SURVIVAL_TICK, SHIELD_REGEN_PER_RANK,
+  SURVIVAL_TICK_S, UPGRADE_TRACKS,
   awardPoints, bankSurvival, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades,
-  initialUpgrades, upgradeCost, type UpgradeTrack,
+  initialUpgrades, resetUpgradesOnDeath, totalUpgradeCount, upgradeCost,
+  type UpgradeState, type UpgradeTrack,
 } from './upgrades';
 
 describe('upgrade economy', () => {
@@ -45,17 +48,33 @@ describe('upgrade economy', () => {
   });
 
   it('derived stats: caps dominate nothing (damage < 3x base at max)', () => {
-    let s = awardPoints(initialUpgrades(), 1_000_000);
-    (Object.keys(UPGRADE_TRACKS) as UpgradeTrack[]).forEach((t) => {
-      for (let i = 0; i < 10; i++) s = buyUpgrade(s, t);
-    });
-    const d = deriveUpgrades(s);
+    // The 10-rank total build cap stops a naive max-everything loop long
+    // before every track tops out; pin the per-track maxima directly
+    // (levels can exceed buyable totals when supplied as raw state).
+    const maxed = {
+      ...initialUpgrades(),
+      levels: {
+        damage: UPGRADE_TRACKS.damage.maxLevel,
+        heavy: UPGRADE_TRACKS.heavy.maxLevel,
+        reload: UPGRADE_TRACKS.reload.maxLevel,
+        speed: UPGRADE_TRACKS.speed.maxLevel,
+        shield: UPGRADE_TRACKS.shield.maxLevel,
+        turret: UPGRADE_TRACKS.turret.maxLevel,
+        mines: UPGRADE_TRACKS.mines.maxLevel,
+        maxHp: UPGRADE_TRACKS.maxHp.maxLevel,
+        regen: UPGRADE_TRACKS.regen.maxLevel,
+      },
+    };
+    const d = deriveUpgrades(maxed);
     // sandbox curves at max: 34 * 1.5^2 * 2 = 153 (< 34*5, still < boss HP pools)
-    expect(gunDamageFromUpgrades(s)).toBeLessThan(34 * 5);
+    expect(gunDamageFromUpgrades(maxed)).toBeLessThan(34 * 5);
     expect(d.reloadSeconds).toBeGreaterThanOrEqual(0.18);
     expect(d.shieldMax).toBe(100);
     expect(d.turretMultiplier).toBe(1.5);
     expect(d.mineCapacity).toBe(6);
+    expect(d.maxHp).toBe(200);
+    expect(d.upgradesUsed).toBe(totalUpgradeCount(maxed));
+    expect(d.upgradesRemaining).toBe(0);
   });
 
   it('reload curve: level 0 matches stock FIRE_COOLDOWN, strictly faster per level', () => {
@@ -87,6 +106,98 @@ describe('upgrade economy', () => {
     expect(gs).not.toContain('survivalAccRef');
     // The pure helper itself still works for any other consumer.
     expect(bankSurvival(initialUpgrades(), SURVIVAL_TICK_S).points).toBe(POINTS_PER_SURVIVAL_TICK);
+  });
+
+  it('buying stops at MAX_TOTAL_UPGRADES even with abundant points', () => {
+    let s = awardPoints(initialUpgrades(), 10_000_000);
+    // Spend the build on speed/shield/reload/maxHp ranks up to the cap.
+    for (const track of ['speed', 'shield', 'reload', 'maxHp'] as UpgradeTrack[]) {
+      for (let i = 0; i < 10 && totalUpgradeCount(s) < MAX_TOTAL_UPGRADES; i++) {
+        s = buyUpgrade(s, track);
+      }
+    }
+    expect(totalUpgradeCount(s)).toBe(MAX_TOTAL_UPGRADES);
+    expect(deriveUpgrades(s).upgradesUsed).toBe(MAX_TOTAL_UPGRADES);
+    expect(deriveUpgrades(s).upgradesRemaining).toBe(0);
+    // Any further purchase — even an unmaxed, affordable track — is a no-op.
+    const before = s;
+    s = buyUpgrade(s, 'damage');
+    expect(s).toBe(before);
+    expect(totalUpgradeCount(s)).toBe(MAX_TOTAL_UPGRADES);
+  });
+
+  it('maxHp scales 100 -> 200 and regen scales HP + shield regen', () => {
+    const withLevels = (partial: Partial<Record<UpgradeTrack, number>>) => ({
+      ...initialUpgrades(),
+      levels: { ...initialUpgrades().levels, ...partial },
+    });
+    const maxHpAt = (rank: number) => deriveUpgrades(withLevels({ maxHp: rank })).maxHp;
+    expect([0, 1, 2, 3, 4].map(maxHpAt)).toEqual([100, 125, 150, 175, 200]);
+
+    expect(BASE_HP_REGEN_PER_S).toBe(1.0);
+    expect(HP_REGEN_PER_RANK).toBe(1.5);
+    expect(BASE_SHIELD_REGEN_PER_S).toBe(1.5);
+    expect(SHIELD_REGEN_PER_RANK).toBe(1.8);
+    const hpRegenAt = (rank: number) => deriveUpgrades(withLevels({ regen: rank })).hpRegenPerSecond;
+    expect([0, 1, 2, 3, 4].map(hpRegenAt)).toEqual([1.0, 2.5, 4.0, 5.5, 7.0]);
+    expect(deriveUpgrades(initialUpgrades()).hpRegenPerSecond).toBe(BASE_HP_REGEN_PER_S);
+
+    // No shield track -> no shield regen at any regen rank.
+    expect(deriveUpgrades(withLevels({ regen: 4 })).shieldRegenPerSecond).toBe(0);
+    expect(deriveUpgrades(initialUpgrades()).shieldRegenPerSecond).toBe(0);
+    // Shield present -> base rate at rank 0, scaling with regen rank.
+    const shieldRegenAt = (rank: number) => deriveUpgrades(withLevels({ regen: rank, shield: 1 })).shieldRegenPerSecond;
+    expect([0, 1, 2, 3, 4].map(shieldRegenAt)).toEqual([1.5, 3.3, 5.1, 6.9, 8.7]);
+    expect(shieldRegenAt(0)).toBeGreaterThan(0);
+  });
+
+  it('spentPoints accumulates exactly across purchases', () => {
+    expect(initialUpgrades().spentPoints).toBe(0);
+    expect(initialUpgrades().levels.maxHp).toBe(0);
+    expect(initialUpgrades().levels.regen).toBe(0);
+    let s = awardPoints(initialUpgrades(), 100_000);
+    const points0 = s.points;
+    let expectedSpent = 0;
+    for (const track of ['speed', 'shield', 'maxHp', 'regen', 'speed'] as UpgradeTrack[]) {
+      const cost = upgradeCost(track, s.levels[track]);
+      s = buyUpgrade(s, track);
+      expectedSpent += cost;
+      expect(s.spentPoints).toBe(expectedSpent);
+      expect(s.points).toBe(points0 - expectedSpent);
+    }
+    // Unaffordable / capped buys do not move the tally.
+    const broke = { ...initialUpgrades(), points: 0 };
+    expect(buyUpgrade(broke, 'speed').spentPoints).toBe(0);
+    const legacy = { ...s } as UpgradeState;
+    delete (legacy as { spentPoints?: number }).spentPoints;
+    const legacyBought = buyUpgrade({ ...legacy, points: 100_000 }, 'damage');
+    expect(legacyBought.spentPoints).toBe(upgradeCost('damage', 0));
+  });
+
+  it('resetUpgradesOnDeath halves points+spent (floored) and wipes the build', () => {
+    let s = awardPoints(initialUpgrades(), 1000);
+    s = buyUpgrade(s, 'speed');
+    s = buyUpgrade(s, 'maxHp');
+    const total = s.points + s.spentPoints;
+    const reset = resetUpgradesOnDeath(s);
+    expect(reset.points).toBe(Math.floor(total / 2));
+    expect(reset.spentPoints).toBe(0);
+    expect(reset.survivalBankS).toBe(0);
+    for (const track of Object.keys(UPGRADE_TRACKS) as UpgradeTrack[]) {
+      expect(reset.levels[track]).toBe(0);
+    }
+    expect(totalUpgradeCount(reset)).toBe(0);
+    expect(deriveUpgrades(reset).level).toBe(1);
+    expect(deriveUpgrades(reset).upgradesRemaining).toBe(MAX_TOTAL_UPGRADES);
+    // The rebuilt slot is spendable again under the cap.
+    expect(buyUpgrade({ ...reset, points: reset.points + 500 }, 'speed').levels.speed).toBe(1);
+
+    // Odd totals floor; NaN / negative / zero inputs stay clean at 0.
+    expect(resetUpgradesOnDeath({ ...initialUpgrades(), points: 101, spentPoints: 50 }).points).toBe(75);
+    expect(resetUpgradesOnDeath(initialUpgrades()).points).toBe(0);
+    expect(resetUpgradesOnDeath({ ...initialUpgrades(), points: -500, spentPoints: -10 }).points).toBe(0);
+    expect(resetUpgradesOnDeath({ ...initialUpgrades(), points: Number.NaN, spentPoints: Number.NaN }).points).toBe(0);
+    expect(resetUpgradesOnDeath({ ...initialUpgrades(), points: Number.POSITIVE_INFINITY, spentPoints: Number.POSITIVE_INFINITY }).points).toBe(0);
   });
 
   it('survival banking carries remainder across calls', () => {

@@ -1,12 +1,12 @@
 import { useEffect, type CSSProperties } from 'react';
-import { deriveUpgrades, UPGRADE_TRACKS, upgradeCost, type UpgradeState, type UpgradeTrack } from '../../lib/upgrades';
+import { MAX_TOTAL_UPGRADES, deriveUpgrades, UPGRADE_TRACKS, upgradeCost, type UpgradeState, type UpgradeTrack } from '../../lib/upgrades';
 import { HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR } from '../../constants';
 
 /** Wired tracks (2026-12-16): damage/heavy (sandbox curves), reload,
  *  speed, shield, turret-turn. mines track exists in data; its UI lands
  *  with its system — never sell an unwired purchase. */
 // eslint-disable-next-line react-refresh/only-export-components
-export const WIRED_TRACKS: UpgradeTrack[] = ['damage', 'heavy', 'reload', 'speed', 'shield', 'turret'];
+export const WIRED_TRACKS: UpgradeTrack[] = ['damage', 'heavy', 'reload', 'speed', 'shield', 'turret', 'maxHp', 'regen'];
 
 const LABELS: Record<UpgradeTrack, string> = {
   damage: 'Gun damage',
@@ -18,6 +18,8 @@ const LABELS: Record<UpgradeTrack, string> = {
   // player still aims manually, the turret barrel just slews faster.
   turret: 'Turret turn',
   mines: 'Mines',
+  maxHp: 'Max health',
+  regen: 'Regeneration',
 };
 
 const EFFECTS: Record<UpgradeTrack, string> = {
@@ -28,6 +30,8 @@ const EFFECTS: Record<UpgradeTrack, string> = {
   shield: '+25 shield / rank',
   turret: '+25% turn speed / rank',
   mines: '',
+  maxHp: '+25 max HP / rank',
+  regen: 'Faster HP & shield regen',
 };
 
 export function UpgradeMenu(props: {
@@ -147,7 +151,8 @@ export function UpgradeMenu(props: {
 
       <div style={{ padding: '10px 12px 12px' }}>
         <div style={{ fontSize: touchLayout ? 13 : 12, marginBottom: 10, lineHeight: 1.45, opacity: 0.85 }}>
-          Speed {Math.round(derived.speedMultiplier * 100)}% · Equipment adds weight.
+          <span data-testid="upgrade-slots">{`Build ${derived.upgradesUsed}/${MAX_TOTAL_UPGRADES}`}</span>
+          {' · '}Speed {Math.round(derived.speedMultiplier * 100)}% · Equipment adds weight.
           <br />Ram at high speed with 12+ shield to discharge it on impact.
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: touchLayout ? 8 : 6 }}>
@@ -157,7 +162,8 @@ export function UpgradeMenu(props: {
             const cost = upgradeCost(track, level);
             const maxed = level >= spec.maxLevel;
             const afford = eco.points >= cost;
-            const disabled = maxed || !afford;
+            const capReached = derived.upgradesRemaining <= 0;
+            const disabled = maxed || capReached || !afford;
             return (
               <div
                 key={track}
@@ -195,8 +201,8 @@ export function UpgradeMenu(props: {
                   data-testid={`buy-${track}`}
                   className="upg-btn"
                   disabled={disabled}
-                  aria-label={maxed ? `${LABELS[track]}, maximum level` : `Buy ${LABELS[track]}, level ${level + 1} of ${spec.maxLevel}, costs ${cost} points`}
-                  title={maxed ? 'Maximum level reached' : afford ? `Buy ${LABELS[track]} for ${cost} pts` : `Need ${cost} pts — you have ${eco.points} pts`}
+                  aria-label={maxed ? `${LABELS[track]}, maximum level` : capReached ? `${LABELS[track]}, upgrade limit reached — build cap ${derived.upgradesUsed}/${MAX_TOTAL_UPGRADES}` : `Buy ${LABELS[track]}, level ${level + 1} of ${spec.maxLevel}, costs ${cost} points`}
+                  title={maxed ? 'Maximum level reached' : capReached ? `Upgrade limit reached (${MAX_TOTAL_UPGRADES} total) — die to rebuild your build` : afford ? `Buy ${LABELS[track]} for ${cost} pts` : `Need ${cost} pts — you have ${eco.points} pts`}
                   onPointerDown={stop}
                   onMouseDown={stop}
                   onTouchStart={stop}
@@ -211,14 +217,14 @@ export function UpgradeMenu(props: {
                     padding: '8px 12px',
                     borderRadius: 999,
                     border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
-                    background: maxed ? '#cfd8dc' : afford ? '#ffffff' : '#eef1f4',
+                    background: maxed || capReached ? '#cfd8dc' : afford ? '#ffffff' : '#eef1f4',
                     color: HUD_PILL_TEXT_COLOR,
                     cursor: disabled ? 'default' : 'pointer',
                     opacity: disabled ? 0.55 : 1,
                     fontVariantNumeric: 'tabular-nums',
                   } satisfies CSSProperties}
                 >
-                  {maxed ? 'MAX' : `${cost} pts`}
+                  {maxed ? 'MAX' : capReached ? 'CAP' : `${cost} pts`}
                 </button>
               </div>
             );

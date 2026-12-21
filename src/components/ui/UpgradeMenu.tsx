@@ -4,6 +4,7 @@ import { HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_TEXT_COLOR }
 /** Wired tracks this slice (2026-12-16): damage/heavy (sandbox curves),
  *  reload, speed, shield. turret/mines tracks exist in data; their UI
  *  lands with their systems — never sell an unwired purchase. */
+// eslint-disable-next-line react-refresh/only-export-components
 export const WIRED_TRACKS: UpgradeTrack[] = ['damage', 'heavy', 'reload', 'speed', 'shield'];
 
 const LABELS: Record<UpgradeTrack, string> = {

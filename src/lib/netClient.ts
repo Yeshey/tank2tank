@@ -492,9 +492,11 @@ export function classifyLinkQuality(input: {
 }): 'none' | 'connecting' | 'good' | 'poor' {
   const { playerPeers, liveStatePeers, directWebrtcPeers, bestPeerRttMs, connEvidence } = input;
   if (playerPeers <= 0) return 'none';
-  if (liveStatePeers <= 0) return 'connecting';
   if (bestPeerRttMs != null && Number.isFinite(bestPeerRttMs) && bestPeerRttMs > GOOD_LINK_MAX_RTT_MS) return 'poor';
+  // A live direct WebRTC DataChannel with acceptable RTT is playable even when
+  // both simultaneous joiners are still inside the warmup pen (liveStatePeers=0).
   if (directWebrtcPeers > 0) return 'good';
+  if (liveStatePeers <= 0) return 'connecting';
   const relayExpiring = connEvidence?.some((e) =>
     !e.directWebrtc && e.limited && e.limitSecondsLeft !== null && e.limitSecondsLeft <= LOW_RELAY_LIMIT_SECONDS,
   );
@@ -1654,14 +1656,22 @@ export function filterUpgradeDialAddrs(
   protocol: string | undefined,
   caps?: BrowserCapabilities,
 ): string[] {
-  const preferred: string[] = [];
+  const publicPreferred: string[] = [];
+  const tailscalePreferred: string[] = [];
   const fallback: string[] = [];
   for (const addr of new Set(candidates)) {
     if (typeof addr !== 'string' || !addr.trim() || shouldDenyDial(addr, protocol, caps)) continue;
-    if (/\/(?:tls\/ws|wss|udp\/4101\/quic-v1\/webtransport)(?:\/|$)/.test(addr)) preferred.push(addr);
-    else fallback.push(addr);
+    if (/\/(?:tls\/ws|wss|udp\/4101\/quic-v1\/webtransport)(?:\/|$)/.test(addr)) {
+      // Publicly-routable relays (:443/tls/ws, :4101/webtransport) MUST come
+      // before Tailscale-only *.ts.net addrs so public-internet players never
+      // burn 75s waiting on an unreachable 100.x Tailscale IP before reaching :443.
+      if (/\.ts\.net\//.test(addr)) tailscalePreferred.push(addr);
+      else publicPreferred.push(addr);
+    } else {
+      fallback.push(addr);
+    }
   }
-  return [...preferred, ...fallback];
+  return [...publicPreferred, ...tailscalePreferred, ...fallback];
 }
 
 

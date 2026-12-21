@@ -2772,9 +2772,15 @@ describe('classifyLinkQuality', () => {
     limited: true, limitSecondsLeft: LOW_RELAY_LIMIT_SECONDS, limitBytesLeft: null,
   };
 
-  it('distinguishes an empty arena from discovered peers that have sent no gameplay state', () => {
+  it('distinguishes an empty arena, unverified relayed peers, and simultaneous direct WebRTC joiners', () => {
     expect(classifyLinkQuality({ playerPeers: 0, liveStatePeers: 0, directWebrtcPeers: 0 })).toBe('none');
-    expect(classifyLinkQuality({ ...liveRelay, liveStatePeers: 0, directWebrtcPeers: 1, bestPeerRttMs: 500 })).toBe('connecting');
+    // Relayed/ctrl-only peer with zero live gameplay state stays 'connecting'.
+    expect(classifyLinkQuality({ playerPeers: 1, liveStatePeers: 0, directWebrtcPeers: 0 })).toBe('connecting');
+    // Direct WebRTC established with acceptable RTT is playable even before first state frame (simultaneous joiners).
+    expect(classifyLinkQuality({ playerPeers: 1, liveStatePeers: 0, directWebrtcPeers: 1, bestPeerRttMs: 40 })).toBe('good');
+    expect(classifyLinkQuality({ playerPeers: 1, liveStatePeers: 0, directWebrtcPeers: 1, bestPeerRttMs: null })).toBe('good');
+    // High RTT degrades even a direct link to 'poor'.
+    expect(classifyLinkQuality({ playerPeers: 1, liveStatePeers: 0, directWebrtcPeers: 1, bestPeerRttMs: 500 })).toBe('poor');
   });
 
   it('uses the 250ms finite RTT boundary before checking for direct WebRTC', () => {
@@ -3708,16 +3714,16 @@ describe('filterUpgradeDialAddrs', () => {
   const deadWt = forPlayer('/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiA');
   const caps = { webTransport: true, rtcPeerConnection: true };
 
-  it('drops denied, empty and duplicate targets on HTTPS, including relayed Kubo addresses', () => {
-    const candidates = [insecure4, insecure6, deadWt, secure, wss, relayWt, secure, '', ' ', null as unknown as string];
-    expect(filterUpgradeDialAddrs(candidates, 'https:', caps)).toEqual([secure, wss, relayWt]);
+  it('drops denied, empty and duplicate targets on HTTPS, putting public relays ahead of Tailscale-only addrs', () => {
+    const candidates = [insecure4, insecure6, deadWt, wss, secure, relayWt, secure, '', ' ', null as unknown as string];
+    expect(filterUpgradeDialAddrs(candidates, 'https:', caps)).toEqual([secure, relayWt, wss]);
     expect(filterUpgradeDialAddrs(candidates, 'https:', { ...caps, webTransport: false })).toEqual([secure, wss]);
     expect(filterUpgradeDialAddrs(candidates, 'https:', { ...caps, rtcPeerConnection: false })).toEqual([]);
   });
 
-  it('keeps secure and proven targets ahead of plain WebSockets on HTTP', () => {
+  it('keeps public secure targets ahead of Tailscale-only WSS and plain WebSockets on HTTP', () => {
     expect(filterUpgradeDialAddrs([insecure4, wss, insecure6, relayWt, secure, deadWt], 'http:', caps))
-      .toEqual([wss, relayWt, secure, insecure4, insecure6]);
+      .toEqual([relayWt, secure, wss, insecure4, insecure6]);
   });
 });
 

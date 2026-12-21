@@ -47,6 +47,7 @@ export function UpgradeMenu(props: {
                   type="button"
                   data-testid={`buy-${track}`}
                   disabled={maxed || !afford}
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => onBuy(track)}
                   style={{ pointerEvents: 'auto', fontSize: 12, fontWeight: 700, padding: '8px 10px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: maxed ? '#cfd8dc' : '#fff', color: HUD_PILL_TEXT_COLOR, cursor: maxed || !afford ? 'default' : 'pointer', opacity: maxed || !afford ? 0.55 : 1 }}
                 >
@@ -60,10 +61,11 @@ export function UpgradeMenu(props: {
       <button
         type="button"
         data-testid="upgrade-toggle"
+        onPointerDown={(e) => e.stopPropagation()}
         onClick={onToggle}
         style={{ pointerEvents: 'auto', fontSize: 12, fontWeight: 700, padding: '10px 14px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: HUD_PILL_BACKGROUND_COLOR, color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}
       >
-        Upgrades ({eco.points})
+        Upgrades [U] ({eco.points})
       </button>
     </div>
   );

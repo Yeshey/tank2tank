@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  RAM_KNOCKBACK_IMPULSE_SCALE,
+  RAM_KNOCKBACK_MAX_IMPULSE,
+  RAM_KNOCKBACK_MIN_SPEED,
   RAM_MAX_CLOSING_SPEED,
   RAM_MAX_DAMAGE,
   RAM_MIN_CLOSING_SPEED,
   closingSpeed,
+  computeRamKnockback,
   ramClaimForContact,
   ramDamageForClosingSpeed,
+  remoteVelocityFromPose,
 } from './ramCollision';
 
 describe('ramDamageForClosingSpeed', () => {
@@ -43,6 +48,53 @@ describe('closingSpeed', () => {
     // unnormalized normal works; zero normal reads 0.
     expect(closingSpeed({ x: 3, z: 4 }, { x: 0, z: 0 }, { x: 10, z: 0 })).toBeCloseTo(3);
     expect(closingSpeed({ x: 3, z: 4 }, { x: 0, z: 0 }, { x: 0, z: 0 })).toBe(0);
+  });
+});
+
+describe('computeRamKnockback', () => {
+  it('soft taps below the minimum speed deliver no impulse', () => {
+    expect(computeRamKnockback({ x: 1, z: 0 }, 0)).toEqual({ x: 0, z: 0 });
+    expect(computeRamKnockback({ x: 1, z: 0 }, RAM_KNOCKBACK_MIN_SPEED - 0.01)).toEqual({ x: 0, z: 0 });
+    expect(computeRamKnockback({ x: 1, z: 0 }, RAM_KNOCKBACK_MIN_SPEED).x).toBeCloseTo(RAM_KNOCKBACK_MIN_SPEED * RAM_KNOCKBACK_IMPULSE_SCALE);
+  });
+
+  it('impulse scales with closing speed along the normalized normal, capped', () => {
+    const straight = computeRamKnockback({ x: 1, z: 0 }, 5);
+    expect(straight.x).toBeCloseTo(5 * RAM_KNOCKBACK_IMPULSE_SCALE);
+    expect(straight.z).toBeCloseTo(0);
+    const diagonal = computeRamKnockback({ x: 3, z: 4 }, 5);
+    expect(Math.hypot(diagonal.x, diagonal.z)).toBeCloseTo(5 * RAM_KNOCKBACK_IMPULSE_SCALE);
+    expect(diagonal.x).toBeCloseTo(3 * RAM_KNOCKBACK_IMPULSE_SCALE);
+    expect(diagonal.z).toBeCloseTo(4 * RAM_KNOCKBACK_IMPULSE_SCALE);
+    const capped = computeRamKnockback({ x: 0, z: -2 }, 999);
+    expect(Math.hypot(capped.x, capped.z)).toBeCloseTo(RAM_KNOCKBACK_MAX_IMPULSE);
+    expect(capped.z).toBeCloseTo(-RAM_KNOCKBACK_MAX_IMPULSE);
+  });
+
+  it('invalid normal or non-finite speed reads as no impulse', () => {
+    expect(computeRamKnockback({ x: 0, z: 0 }, 10)).toEqual({ x: 0, z: 0 });
+    expect(computeRamKnockback({ x: Number.NaN, z: 1 }, 10)).toEqual({ x: 0, z: 0 });
+    expect(computeRamKnockback({ x: 1, z: 0 }, Number.NaN)).toEqual({ x: 0, z: 0 });
+    expect(computeRamKnockback({ x: 1, z: 0 }, Infinity)).toEqual({ x: 0, z: 0 });
+    expect(computeRamKnockback({ x: 1, z: 0 }, -5)).toEqual({ x: 0, z: 0 });
+  });
+});
+
+describe('remoteVelocityFromPose', () => {
+  it('heading 0 drives +z, heading π/2 drives +x (wire yaw convention)', () => {
+    expect(remoteVelocityFromPose(0, 4)).toEqual({ x: 0, z: 4 });
+    const east = remoteVelocityFromPose(Math.PI / 2, 4);
+    expect(east.x).toBeCloseTo(4);
+    expect(east.z).toBeCloseTo(0);
+    const diag = remoteVelocityFromPose(Math.PI / 4, 2);
+    expect(Math.hypot(diag.x, diag.z)).toBeCloseTo(2);
+  });
+
+  it('zero speed and non-finite inputs read as no velocity', () => {
+    expect(remoteVelocityFromPose(1.2, 0)).toEqual({ x: 0, z: 0 });
+    expect(remoteVelocityFromPose(Number.NaN, 5)).toEqual({ x: 0, z: 0 });
+    expect(remoteVelocityFromPose(0.5, Number.NaN)).toEqual({ x: 0, z: 0 });
+    expect(remoteVelocityFromPose(Infinity, 5)).toEqual({ x: 0, z: 0 });
   });
 });
 

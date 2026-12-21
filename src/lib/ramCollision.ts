@@ -23,6 +23,12 @@ export const RAM_MAX_CLOSING_SPEED = 14;
 export const RAM_MAX_DAMAGE = 30;
 /** Minimum seconds between ram claims for the same pair (either direction). */
 export const RAM_CLAIM_COOLDOWN_S = 1.0;
+/** Closing speed (u/s) below which a ram delivers no knockback impulse. */
+export const RAM_KNOCKBACK_MIN_SPEED = 2.0;
+/** Knockback impulse scales at this multiple of the closing speed. */
+export const RAM_KNOCKBACK_IMPULSE_SCALE = 1.6;
+/** Hard cap on the ram knockback impulse magnitude. */
+export const RAM_KNOCKBACK_MAX_IMPULSE = 18;
 
 const finiteOr = (v: number, fallback: number): number =>
   typeof v === 'number' && Number.isFinite(v) ? v : fallback;
@@ -52,6 +58,40 @@ export function closingSpeed(
   const uz = nz / len;
   // A moving toward B (+along n) and B moving toward A (−along n) both close.
   return (velA.x - velB.x) * ux + (velA.z - velB.z) * uz;
+}
+
+/** Knockback impulse for a ram contact: `normalFromOtherToMe` (XZ,
+ *  need not be normalized) gives the push-away direction; magnitude is
+ *  `closingSpeed * RAM_KNOCKBACK_IMPULSE_SCALE` capped at
+ *  RAM_KNOCKBACK_MAX_IMPULSE. Soft taps (below
+ *  RAM_KNOCKBACK_MIN_SPEED), a zero/invalid normal, or a non-finite
+ *  closing speed all read as `{ x: 0, z: 0 }` — a hard tank-to-tank
+ *  hit delivers a crisp, punchy impulse instead of feeling sticky. */
+export function computeRamKnockback(
+  normalFromOtherToMe: { x: number; z: number },
+  closingSpeedVal: number,
+): { x: number; z: number } {
+  const speed = finiteOr(closingSpeedVal, 0);
+  if (speed < RAM_KNOCKBACK_MIN_SPEED) return { x: 0, z: 0 };
+  const nxRaw = normalFromOtherToMe?.x;
+  const nzRaw = normalFromOtherToMe?.z;
+  if (!Number.isFinite(nxRaw) || !Number.isFinite(nzRaw)) return { x: 0, z: 0 };
+  const nx = nxRaw as number;
+  const nz = nzRaw as number;
+  const len = Math.hypot(nx, nz);
+  if (len <= 0) return { x: 0, z: 0 };
+  const magnitude = Math.min(RAM_KNOCKBACK_MAX_IMPULSE, speed * RAM_KNOCKBACK_IMPULSE_SCALE);
+  return { x: (nx / len) * magnitude, z: (nz / len) * magnitude };
+}
+
+/** Velocity implied by a remote pose's hull heading + ground speed:
+ *  forward = (sin φ, cos φ) in XZ (the wire yaw convention). Lets
+ *  GameScene compute the exact closing speed on the very FIRST
+ *  collision frame instead of reading a not-yet-seeded `{0,0}` sampled
+ *  velocity. Non-finite inputs read as `{ x: 0, z: 0 }`. */
+export function remoteVelocityFromPose(hullYaw: number, speed: number): { x: number; z: number } {
+  if (!Number.isFinite(hullYaw) || !Number.isFinite(speed)) return { x: 0, z: 0 };
+  return { x: Math.sin(hullYaw) * speed, z: Math.cos(hullYaw) * speed };
 }
 
 export interface RamContact {

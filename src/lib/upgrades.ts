@@ -11,7 +11,7 @@
 // - No track dominates: damage is capped well below insta-kill vs
 //   bosses; speed/shield/reload each trade against points.
 
-import { SHELL_DAMAGE } from '../constants';
+import { FIRE_COOLDOWN, SHELL_DAMAGE } from '../constants';
 
 export interface UpgradeState {
   points: number;
@@ -108,7 +108,7 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
     // sandbox curves: 1.5^damageLevel, heavy x2 (constants.ts)
     damageMultiplier: Math.pow(1.5, lvl(l.damage)),
     heavyMultiplier: lvl(l.heavy) > 0 ? 2 : 1,
-    reloadSeconds: Math.max(0.35, 0.9 * Math.pow(0.85, lvl(l.reload))),
+    reloadSeconds: Math.max(0.18, Number((FIRE_COOLDOWN * Math.pow(0.86, lvl(l.reload))).toFixed(3))),
     speedMultiplier: Math.pow(1.12, lvl(l.speed)),
     shieldMax: lvl(l.shield) * 25,
     autoTurret: lvl(l.turret) > 0,

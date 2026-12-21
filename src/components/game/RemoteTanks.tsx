@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import type { RemoteWorld } from '../../lib/remoteWorld';
 import { angleDelta } from '../../lib/protocol';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_GROUND_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, hpBarView, MAX_HP, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, type SpringState } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_GROUND_Y, DEAD_TANK_PARK_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, hpBarView, MAX_HP, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, type SpringState } from '../../constants';
 import { setRemoteShadowActive } from '../../helpers/shadowActivity';
 
 const _rq = new THREE.Quaternion();
@@ -169,9 +169,18 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
       // against the dynamic local body — separation + impulse for free.
       // Yaw quaternion mirrors the visual (hullYaw - PI about Y).
       if (v.body) {
-        v.body.setNextKinematicTranslation({ x: pose.x, y: TANK_GROUND_Y, z: pose.z });
-        const half = (pose.hullYaw - Math.PI) / 2;
-        v.body.setNextKinematicRotation({ x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) });
+        if (!pose.alive) {
+          // Dead remote: disable + park the kinematic collider far below
+          // the arena so no invisible solid wall remains (mirror Tank.tsx
+          // parked-dead handling; Entities.tsx only setEnabled's).
+          v.body.setEnabled(false);
+          v.body.setNextKinematicTranslation({ x: pose.x, y: DEAD_TANK_PARK_Y, z: pose.z });
+        } else {
+          v.body.setEnabled(true);
+          v.body.setNextKinematicTranslation({ x: pose.x, y: TANK_GROUND_Y, z: pose.z });
+          const half = (pose.hullYaw - Math.PI) / 2;
+          v.body.setNextKinematicRotation({ x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) });
+        }
       }
       if (v.turret) v.turret.rotation.set(0, angleDelta(pose.hullYaw, pose.turretYaw), 0);
       // Cosmetic springs from interpolated velocity (#29953660) — the

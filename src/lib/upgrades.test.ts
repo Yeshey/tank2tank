@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { FIRE_COOLDOWN } from '../constants';
 import {
   POINTS_PER_SURVIVAL_TICK, SURVIVAL_TICK_S, UPGRADE_TRACKS,
   awardPoints, bankSurvival, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades,
@@ -49,10 +50,28 @@ describe('upgrade economy', () => {
     const d = deriveUpgrades(s);
     // sandbox curves at max: 34 * 1.5^2 * 2 = 153 (< 34*5, still < boss HP pools)
     expect(gunDamageFromUpgrades(s)).toBeLessThan(34 * 5);
-    expect(d.reloadSeconds).toBeGreaterThanOrEqual(0.35);
+    expect(d.reloadSeconds).toBeGreaterThanOrEqual(0.18);
     expect(d.shieldMax).toBe(100);
     expect(d.autoTurret).toBe(true);
     expect(d.mineCapacity).toBe(6);
+  });
+
+  it('reload curve: level 0 matches stock FIRE_COOLDOWN, strictly faster per level', () => {
+    expect(deriveUpgrades(initialUpgrades()).reloadSeconds).toBe(FIRE_COOLDOWN);
+    let prev = FIRE_COOLDOWN;
+    for (let level = 1; level <= UPGRADE_TRACKS.reload.maxLevel; level++) {
+      const state = { ...initialUpgrades(), levels: { ...initialUpgrades().levels, reload: level } };
+      const seconds = deriveUpgrades(state).reloadSeconds;
+      expect(seconds).toBeLessThan(prev);
+      expect(seconds).toBeGreaterThanOrEqual(0.18);
+      prev = seconds;
+    }
+    // Exact pinned curve (0.86^lvl × 0.38, 3dp): 0.327 / 0.281 / 0.242 / 0.208.
+    const at = (level: number) => deriveUpgrades({ ...initialUpgrades(), levels: { ...initialUpgrades().levels, reload: level } }).reloadSeconds;
+    expect(at(1)).toBe(0.327);
+    expect(at(2)).toBe(0.281);
+    expect(at(3)).toBe(0.242);
+    expect(at(4)).toBe(0.208);
   });
 
   it('survival banking carries remainder across calls', () => {

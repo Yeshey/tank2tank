@@ -55,7 +55,11 @@ interface ShellsProps {
   /** Arena wall hit (2026-12-16 destructible walls): wall id + damage
    *  for the wallHit/wallDown sync in GameScene. */
   onWallHit?: (wallId: string, damage: number, at: { x: number; y: number; z: number }, shellId: number) => void;
-  onImpact: (record: { at: { x: number; y: number; z: number }; color: string; victim?: string; shooter?: string; shellId?: number }) => void;
+  onImpact: (record: { at: { x: number; y: number; z: number }; color: string; victim?: string; shooter?: string; shellId?: number; damage?: number }) => void;
+  /** External burst queue (e.g. ram-impact sparks from GameScene):
+   *  `useFrame` drains it into the ref-owned burst pool each frame —
+   *  zero React render churn for the producer. */
+  extraBurstsRef?: React.RefObject<{ x: number; y: number; z: number; color: string }[]>;
   onKill: (victimKey: string) => void;
 }
 
@@ -66,7 +70,7 @@ const _targetPos = new THREE.Vector3(); // reused across shells×targets (#29953
 
 /** Steps shells deterministically against maze boxes + tank targets using the
  *  pure swept-segment tests in src/lib/combat.ts. */
-export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onSandboxHit, stashWalls: stashBoxes, onStashHit, onWallHit, onExpire, onImpact, onKill }: ShellsProps) {
+export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onSandboxHit, stashWalls: stashBoxes, onStashHit, onWallHit, onExpire, onImpact, onKill, extraBurstsRef }: ShellsProps) {
   const meshRefs = useRef(new Map<number, THREE.Mesh>());
   // Bursts are a ref-owned pool rendered by the instanced
   // ImpactBurstPool (#29953679 Lane 1, TOP MISSION B tail) — previously
@@ -95,6 +99,17 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
     // actually expired, matching pruneBursts' keep-identity contract).
     const live = pruneBursts(burstsRef.current, clock.elapsedTime);
     if (live !== burstsRef.current) burstsRef.current = live;
+    // Drain externally queued bursts (ram sparks etc.) into the pool.
+    const extra = extraBurstsRef?.current;
+    if (extra && extra.length > 0) {
+      for (const b of extra) {
+        burstsRef.current.push({ id: burstId.current++, x: b.x, y: b.y, z: b.z, color: b.color, bornAt: clock.elapsedTime });
+      }
+      extra.length = 0;
+      if (burstsRef.current.length > IMPACT_BURST_MAX) {
+        burstsRef.current.splice(0, burstsRef.current.length - IMPACT_BURST_MAX);
+      }
+    }
     if (!shells.length) return;
     const expired: number[] = [];
     const list = targets.current ?? [];
@@ -165,8 +180,9 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
         }
         const at = { x: _hit.x, y: _hit.y, z: _hit.z };
         if (hitTarget) {
-          const died = hitTarget.applyHit(shell.owner, shell.damage ?? SHELL_DAMAGE);
-          onImpact({ at, color, victim: hitTarget.key, shooter: shell.owner, shellId: shell.id });
+          const dmg = shell.damage ?? SHELL_DAMAGE;
+          const died = hitTarget.applyHit(shell.owner, dmg);
+          onImpact({ at, color, victim: hitTarget.key, shooter: shell.owner, shellId: shell.id, damage: dmg });
           if (died) onKill(hitTarget.key);
         } else if (hitStashId) {
           onStashHit?.(hitStashId, shell.damage ?? SHELL_DAMAGE);

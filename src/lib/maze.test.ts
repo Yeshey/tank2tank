@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, REGION_CHUNKS, REGION_CLASSES, SPAWN_CLEAR_RADIUS, WALL_EMIT_RATE, WALL_MIN_GAP, WALL_THICKNESS, WORLD_SEED, cellCenter, getChunkWalls, getChunksAround, isOpenBetween, regionDensityForChunk,
+  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, MAX_BLOCK_CACHE, MAX_CHUNK_WALLS_CACHE, REGION_CHUNKS, REGION_CLASSES, SPAWN_CLEAR_RADIUS, WALL_EMIT_RATE, WALL_MIN_GAP, WALL_THICKNESS, WORLD_SEED, cellCenter, clearMazeCachesForTests, getChunkWalls, getChunksAround, isOpenBetween, regionDensityForChunk,
 } from './maze';
 
 describe('regional density variation (2026-12-16)', () => {
@@ -282,5 +282,66 @@ describe('deterministic maze', () => {
     // scatters differently (the hash actually consumes the seed).
     expect(getChunkWalls(0, 0)).toEqual(getChunkWalls(0, 0));
     expect(getChunkWalls(0, 0, 42)).not.toEqual(getChunkWalls(0, 0, WORLD_SEED));
+  });
+});
+
+describe('chunk wall cache (round-2 FIFO)', () => {
+  it('pins cache bounds', () => {
+    expect(MAX_CHUNK_WALLS_CACHE).toBe(256);
+    expect(MAX_BLOCK_CACHE).toBe(512);
+  });
+
+  it('cold vs warm getChunkWalls deep-equal across 5x5 grid incl negatives and non-default seeds', () => {
+    const coords: [number, number][] = [];
+    for (let cx = -3; cx <= 1; cx++) for (let cz = -2; cz <= 2; cz++) coords.push([cx, cz]);
+    for (const seed of [WORLD_SEED, 42, 7]) {
+      clearMazeCachesForTests();
+      const cold = coords.map(([cx, cz]) => getChunkWalls(cx, cz, seed));
+      const warm = coords.map(([cx, cz]) => getChunkWalls(cx, cz, seed));
+      expect(warm).toEqual(cold);
+      // Byte-for-byte: serialized output identical cold vs warm.
+      expect(warm.map((w) => JSON.stringify(w))).toEqual(cold.map((w) => JSON.stringify(w)));
+      // Warm boxes are reused verbatim (same objects), arrays are copies.
+      for (let i = 0; i < coords.length; i++) {
+        expect(warm[i]).not.toBe(cold[i]);
+        for (let j = 0; j < cold[i].length; j++) expect(warm[i][j]).toBe(cold[i][j]);
+      }
+    }
+  });
+
+  it('caller array mutation (push/pop/sort/reverse) does not corrupt cached calls', () => {
+    clearMazeCachesForTests();
+    const [cx, cz] = [2, -1];
+    const first = getChunkWalls(cx, cz);
+    const pristine = first.map((w) => ({ ...w }));
+    const len = first.length;
+    first.push({ id: 'bogus', position: [0, 0, 0], size: [1, 1, 1] });
+    first.pop();
+    first.pop();
+    first.reverse();
+    first.sort((a, b) => (a.id < b.id ? 1 : -1));
+    const second = getChunkWalls(cx, cz);
+    expect(second).toHaveLength(len);
+    expect(second).toEqual(pristine);
+    // Mutating a warm hit likewise leaves the next call pristine.
+    second.length = 0;
+    expect(getChunkWalls(cx, cz)).toEqual(pristine);
+  });
+
+  it('bounded FIFO eviction: >300 distinct chunks never throws and stays deterministic', () => {
+    clearMazeCachesForTests();
+    const spots: [number, number][] = [[0, 0], [-2, 3], [5, -4]];
+    const baseline = spots.map(([cx, cz]) => getChunkWalls(cx, cz));
+    // Drive far past both caps (256 walls / 512 blocks) with distinct chunks.
+    for (let i = 0; i < 320; i++) {
+      const walls = getChunkWalls(100 + i, -100 - i);
+      expect(Array.isArray(walls)).toBe(true);
+    }
+    // Early chunks were evicted (FIFO, no clear cliff) — recompute is identical.
+    spots.forEach(([cx, cz], i) => expect(getChunkWalls(cx, cz)).toEqual(baseline[i]));
+    // And a still-recent chunk is a warm hit with identical geometry.
+    expect(getChunkWalls(100 + 319, -100 - 319)).toEqual(getChunkWalls(100 + 319, -100 - 319));
+    clearMazeCachesForTests();
+    spots.forEach(([cx, cz], i) => expect(getChunkWalls(cx, cz)).toEqual(baseline[i]));
   });
 });

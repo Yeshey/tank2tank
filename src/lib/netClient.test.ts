@@ -5,7 +5,7 @@ import { CID } from 'multiformats/cid';
 import { multiaddr } from '@multiformats/multiaddr';
 import { WebRTCDirect as WebRTCDirectMatcher, WebSockets as WebSocketsMatcher, WebSocketsSecure, WebTransport as WebTransportMatcher } from '@multiformats/multiaddr-matcher';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isKuboDeadWebTransportAddr, isUnclaimableWebTransportAddr, isUnclaimableWebRtcDirectAddr, isUnclaimableWebSocketAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, canDialWebRtcViaRelay, shouldStayOnlineAfterRelayRelease, parseBootstrapMeta, claimGreeterSeq, claimPeerIntroSeq, claimEntityAttestSeq, claimEntityChallengeSeq, claimUpgradeManifestSeq, CTRL_TOPIC, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isKuboDeadWebTransportAddr, isUnclaimableWebTransportAddr, isUnclaimableWebRtcDirectAddr, isUnclaimableWebSocketAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, canDialWebRtcViaRelay, shouldStayOnlineAfterRelayRelease, parseBootstrapMeta, claimGreeterSeq, claimPeerIntroSeq, claimEntityAttestSeq, claimEntityChallengeSeq, claimUpgradeManifestSeq, CTRL_TOPIC, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS, DISCOVERY_BROADCAST_INTERVAL_MS, PEER_INTRO_COOLDOWN_MS, PEER_INTRO_MAP_CAP, shouldSendPeerIntro } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -3626,5 +3626,82 @@ describe('Phase-1 integration: S3 gate + binding/dedup + meta + relay release', 
     expect(src).toContain('prefetchUpgradeCid(ipfsHandleRef.current?.helia, m.rootCid)');
     expect(src).toContain('verifyManifestSignature(manifest, authorityPubkey)');
     expect(CTRL_TOPIC).toBe('tank2tank/ctrl/v1');
+  });
+});
+
+// Round-2 control-plane scaling: the 2s global pubsub-peer-discovery
+// flood on the skyloft Kubo forwarder is throttled to 15s (join stays
+// instant — upstream broadcasts on afterStart), and active greeters
+// now publish real peerIntro introductions for newcomers.
+describe('Round-2 discovery throttle + active greeter peerIntro (scaling)', () => {
+  it('pins DISCOVERY_BROADCAST_INTERVAL_MS = 15_000 and PEER_INTRO_COOLDOWN_MS = 10_000', () => {
+    expect(DISCOVERY_BROADCAST_INTERVAL_MS).toBe(15_000);
+    expect(PEER_INTRO_COOLDOWN_MS).toBe(10_000);
+    expect(PEER_INTRO_MAP_CAP).toBe(256);
+  });
+
+  it('shouldSendPeerIntro: first call true, within cooldown false, after cooldown true', () => {
+    const sent = new Map<string, number>();
+    expect(shouldSendPeerIntro(sent, 'peer-a', 1_000)).toBe(true);
+    expect(sent.get('peer-a')).toBe(1_000);
+    expect(shouldSendPeerIntro(sent, 'peer-a', 1_001)).toBe(false); // within cooldown
+    expect(shouldSendPeerIntro(sent, 'peer-a', 1_000 + PEER_INTRO_COOLDOWN_MS - 1)).toBe(false);
+    expect(sent.get('peer-a')).toBe(1_000); // blocked calls never re-stamp
+    expect(shouldSendPeerIntro(sent, 'peer-a', 1_000 + PEER_INTRO_COOLDOWN_MS)).toBe(true); // boundary: cooldown elapsed
+    expect(sent.get('peer-a')).toBe(11_000);
+    expect(shouldSendPeerIntro(sent, 'peer-b', 11_001)).toBe(true); // per-target independence
+    expect(shouldSendPeerIntro(sent, 'peer-b', 11_002, 5)).toBe(false); // explicit short cooldown honoured
+    expect(shouldSendPeerIntro(sent, 'peer-b', 11_010, 5)).toBe(true);
+  });
+
+  it('shouldSendPeerIntro: fails closed on junk, and caps the map (oldest evicted)', () => {
+    const sent = new Map<string, number>();
+    expect(shouldSendPeerIntro(sent, '', 1_000)).toBe(false);
+    expect(shouldSendPeerIntro(sent, 'peer-a', NaN)).toBe(false);
+    expect(shouldSendPeerIntro(sent, 'peer-a', Infinity)).toBe(false);
+    expect(shouldSendPeerIntro(sent, 'peer-a', 1_000, -1)).toBe(false);
+    expect(sent.size).toBe(0); // junk never stamps
+    for (let i = 0; i < PEER_INTRO_MAP_CAP + 5; i++) {
+      expect(shouldSendPeerIntro(sent, `peer-${i}`, 10_000 + i)).toBe(true);
+    }
+    expect(sent.size).toBeLessThanOrEqual(PEER_INTRO_MAP_CAP);
+    expect(sent.has('peer-0')).toBe(false); // oldest evicted
+    expect(sent.has(`peer-${PEER_INTRO_MAP_CAP + 4}`)).toBe(true); // newest retained
+  });
+
+  it('wiring guards: pubsubPeerDiscovery uses DISCOVERY_BROADCAST_INTERVAL_MS, never interval: 2000', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('interval: DISCOVERY_BROADCAST_INTERVAL_MS');
+    expect(src).not.toContain('interval: 2000');
+    expect(src).toContain('export const DISCOVERY_BROADCAST_INTERVAL_MS = 15_000');
+    expect(src).toContain('pubsubPeerDiscovery({');
+  });
+
+  it('wiring guards: active greeter peerIntro publishing is wired (picker, helpers, all three call sites)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('pickPeerIntroCandidates');
+    expect(src).toContain("kind: 'peerIntro'");
+    expect(src).toContain('export const shouldSendPeerIntro');
+    expect(src).toContain('export const PEER_INTRO_COOLDOWN_MS = 10_000');
+    expect(src).toContain('const peerIntroSentAt = new Map<string, number>()');
+    expect(src).toContain('peerIntroSeqCounter');
+    expect(src).toContain('shouldSendPeerIntro(peerIntroSentAt, targetPeerId, Date.now())');
+    expect(src).toContain('const maybeIntroduceNewcomer = (targetPeerIdRaw: string)');
+    // peer:discovery listener introduces the newly discovered peer
+    expect(src).toContain('maybeIntroduceNewcomer(canonDisc)');
+    // incoming state handler introduces the live sender
+    expect(src).toContain('maybeIntroduceNewcomer(from)');
+    // incoming greeter handler introduces the announcing peer
+    expect(src).toContain('maybeIntroduceNewcomer(bound.msg.peerId)');
+    // gated on the greeter role at every call site / inside the helper
+    expect(src).toContain("greeterPool.currentRole === 'greeter-active'");
+    expect(src).toContain('bootstrapPeerIds.has(targetPeerId)');
+    // stop() clears the rate-limit state
+    expect(src).toContain('peerIntroSentAt.clear()');
+    // BUG-39 guard stays intact alongside the new wiring (no unguarded
+    // receiver introduced by maybeIntroduceNewcomer)
+    for (const m of src.matchAll(/(\w+)\.includes\(/g)) {
+      expect(['s', 'v', 'labels', 'out', 'addr'].includes(m[1]) || m[0].startsWith('addrString') || m[0].startsWith('protocols'), m[0]).toBe(true);
+    }
   });
 });

@@ -38,7 +38,7 @@ import { decodeMessage, encodeMessageBinary, type NetMessage } from './protocol'
 import { multiaddr } from '@multiformats/multiaddr';
 import { canonicalPeerId, peerIdFromAny } from './peerId';
 import { VicinityMesh, shouldBroadcastDiscovery } from './vicinityMesh';
-import { GreeterPool, regionKeyFor, GREETER_MAX_FAN_IN } from './greeters';
+import { GreeterPool, regionKeyFor, GREETER_MAX_FAN_IN, pickPeerIntroCandidates } from './greeters';
 import { ManifestTracker, verifyManifestSignature } from './upgradeManifest';
 
 export const GAME_TOPIC = 'tank2tank/v1';
@@ -68,6 +68,49 @@ export const CTRL_TOPIC = 'tank2tank/ctrl/v1';
  *  Pinned here as ONE pure constant so the browser client, the stress
  *  generator and the S2 probe share the exact channel set. */
 export const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub';
+
+/** Round-2 control-plane scaling: `pubsubPeerDiscovery` broadcasts the
+ *  `_peer-discovery._p2p._pubsub` advertisement on this interval. The
+ *  old 2s cadence flooded every peer (and the skyloft Kubo forwarder)
+ *  with a global discovery broadcast every 2 seconds forever — the
+ *  dominant steady-state control-plane fan-out. At 15s it drops 7.5x;
+ *  join latency is unchanged because the service broadcasts
+ *  IMMEDIATELY on `afterStart()` (upstream) and greeter/close-peer
+ *  paths cover the gap. Pure constant, unit-pinned. */
+export const DISCOVERY_BROADCAST_INTERVAL_MS = 15_000;
+
+/** Per-newcomer greeter-intro cooldown: a greeter introduces the same
+ *  newcomer at most once per this window. Pure constant. */
+export const PEER_INTRO_COOLDOWN_MS = 10_000;
+
+/** Cap on remembered intro stamps (one per newcomer target) — the
+ *  oldest-stamped entry is pruned once the map exceeds this. */
+export const PEER_INTRO_MAP_CAP = 256;
+
+/** Rate-limit gate for active greeter `peerIntro` publishing: returns
+ *  true (and stamps `nowMs`) only when this target was not introduced
+ *  within `cooldownMs`. Stamping mutates the caller's map by design
+ *  (the client owns it); on overflow past `PEER_INTRO_MAP_CAP` the
+ *  oldest entry is evicted so a long session cannot grow it unbounded.
+ *  Junk inputs fail closed (false, nothing stamped). Pure + unit-tested. */
+export const shouldSendPeerIntro = (map: Map<string, number>, targetPeerId: string, nowMs: number, cooldownMs: number = PEER_INTRO_COOLDOWN_MS): boolean => {
+  try {
+    if (!map || typeof targetPeerId !== 'string' || !targetPeerId) return false;
+    if (!Number.isFinite(nowMs) || !Number.isFinite(cooldownMs) || cooldownMs < 0) return false;
+    const last = map.get(targetPeerId);
+    if (typeof last === 'number' && Number.isFinite(last) && nowMs - last < cooldownMs) return false;
+    map.set(targetPeerId, nowMs);
+    if (map.size > PEER_INTRO_MAP_CAP) {
+      let oldestKey: string | undefined;
+      let oldestAt = Number.POSITIVE_INFINITY;
+      for (const [k, v] of map) {
+        if (typeof v === 'number' && v < oldestAt) { oldestAt = v; oldestKey = k; }
+      }
+      if (oldestKey !== undefined) map.delete(oldestKey);
+    }
+    return true;
+  } catch { return false; }
+};
 
 export const discoveryTopicsFor = (gameTopic: string = GAME_TOPIC): string[] => {
   const t = typeof gameTopic === 'string' && gameTopic.length > 0 ? gameTopic : GAME_TOPIC;
@@ -3298,6 +3341,11 @@ export function createNetClient(
   const manifestTracker = new ManifestTracker();
   const pendingUpgradeTimers = new Set<ReturnType<typeof setTimeout>>();
   let greeterSeqCounter = 0;
+  // Round-2 active greeter intros: per-newcomer stamp (rate-limit via
+  // shouldSendPeerIntro) + monotonic peerIntro seq counter. Both are
+  // session state only — cleared/reset in stop().
+  const peerIntroSentAt = new Map<string, number>();
+  let peerIntroSeqCounter = 0;
   let lastDiscoveryBroadcastMs = 0;
   const spatialPos = (): { x: number; z: number } | null => {
     if (!spatialPosition) return null;
@@ -3907,6 +3955,80 @@ export function createNetClient(
   // registered at construction, cleared in stop() (identity-checked
   // like its RTT sibling so a remount never deletes a newer probe).
   const probeConnEvidence = (): PeerConnEvidence[] => client.connEvidence();
+  // Round-2 active greeter introductions: when this peer is an active
+  // greeter and a newcomer appears (peer:discovery, or a live
+  // greeter/state message from it), hand the newcomer up to 3 nearby
+  // regional peers it can dial directly — instead of waiting for the
+  // newcomer to find them through the relay alone. Rate-limited per
+  // newcomer (shouldSendPeerIntro), best-effort, never throws into the
+  // discovery/message handlers. Candidates need a dialable multiaddr
+  // for pickPeerIntroCandidates to keep them (its contract), so direct
+  // connection addrs are gathered FIRST, then the nearest-3 picked;
+  // the publish then carries up to 4 known addrs per candidate (the
+  // wire allows 1..8 — addr-less candidates are skipped by the picker,
+  // so every published peerIntro is wire-valid).
+  const maybeIntroduceNewcomer = (targetPeerIdRaw: string) => {
+    try {
+      if (!node || stopped) return;
+      if (greeterPool.currentRole !== 'greeter-active' && greeterPool.currentRole !== 'greeter-draining') return;
+      const targetPeerId = canonicalPeerId(typeof targetPeerIdRaw === 'string' ? targetPeerIdRaw : '');
+      if (!targetPeerId) return;
+      const selfId = canonicalPeerId(node.peerId.toString());
+      if (!selfId || targetPeerId === selfId) return;
+      if (bootstrapPeerIds.has(targetPeerId)) return;
+      if (!shouldSendPeerIntro(peerIntroSentAt, targetPeerId, Date.now())) return;
+      // Known multiaddrs per direct connection peer (remoteAddr strings
+      // via the BUG-39 safe reader — never a raw .toString() on an
+      // unsettled addr).
+      const addrsByPeer = new Map<string, string[]>();
+      for (const c of node.getConnections()) {
+        const rid = canonicalPeerId(connPeerIdString(c));
+        if (!rid || rid === selfId || rid === targetPeerId || bootstrapPeerIds.has(rid)) continue;
+        const s = connAddrString(c);
+        if (!s) continue;
+        const list = addrsByPeer.get(rid) ?? [];
+        if (list.indexOf(s) < 0) list.push(s);
+        addrsByPeer.set(rid, list);
+      }
+      // Candidate pool: vicinity-known positions merged with direct
+      // peers (0,0 fallback / newcomer-position fallback when the mesh
+      // has no coordinates yet). Exclude target + self.
+      const posByPeer = new Map<string, { x: number; z: number }>();
+      for (const n of vicinityMesh.nearestPeers()) {
+        const pid = canonicalPeerId(n.peerId);
+        if (!pid || pid === selfId || pid === targetPeerId) continue;
+        posByPeer.set(pid, { x: n.x, z: n.z });
+      }
+      for (const rid of addrsByPeer.keys()) {
+        if (!posByPeer.has(rid)) posByPeer.set(rid, { x: 0, z: 0 });
+      }
+      const knownPeers: { peerId: string; x: number; z: number; multiaddrs: string[] }[] = [];
+      for (const [pid, pos] of posByPeer) {
+        knownPeers.push({ peerId: pid, x: pos.x, z: pos.z, multiaddrs: addrsByPeer.get(pid) ?? [] });
+      }
+      if (knownPeers.length === 0) return;
+      const targetPos = posByPeer.get(targetPeerId);
+      const candidates = pickPeerIntroCandidates(targetPeerId, targetPos ?? null, knownPeers, 3);
+      const region = regionKeyFor(targetPos?.x ?? 0, targetPos?.z ?? 0);
+      void region; // regional grouping is distance-driven in the picker; kept for parity with the greeter region key
+      for (const cand of candidates) {
+        if (!cand || typeof cand.peerId !== 'string' || !cand.peerId) continue;
+        const multiaddrs = (Array.isArray(cand.multiaddrs) ? cand.multiaddrs : []).slice(0, 4);
+        if (multiaddrs.length === 0) continue; // wire requires 1..8 addrs
+        peerIntroSeqCounter += 1;
+        client.publish({
+          kind: 'peerIntro',
+          peerId: node.peerId.toString(),
+          targetPeerId,
+          introducedPeerId: cand.peerId,
+          seq: peerIntroSeqCounter,
+          t: Date.now(),
+          multiaddrs,
+          ...(Number.isFinite(cand.x) && Number.isFinite(cand.z) ? { x: cand.x, z: cand.z } : {}),
+        });
+      }
+    } catch { /* intro publishing is best-effort; never break discovery/state handling */ }
+  };
   try {
     if (typeof window !== 'undefined') {
       (window as unknown as { __tank2tankConnEvidence?: typeof probeConnEvidence }).__tank2tankConnEvidence = probeConnEvidence;
@@ -3939,7 +4061,7 @@ export function createNetClient(
           bootstrap({ list: bootstrapList, tagName: 'tank-bootstrap', tagValue: 50, tagTTL: Infinity }),
           pubsubPeerDiscovery({
             topics: options.discoveryTopics ?? discoveryTopicsFor(topic),
-            interval: 2000,
+            interval: DISCOVERY_BROADCAST_INTERVAL_MS,
           } as Parameters<typeof pubsubPeerDiscovery>[0]),
         ] as never,
         services: {
@@ -4240,6 +4362,11 @@ export function createNetClient(
         if (discId) {
           const canonDisc = canonicalPeerId(discId);
           recordDiscoveredPlayer(canonDisc);
+          // Round-2: an active greeter proactively introduces a newly
+          // discovered peer to its nearest regional peers.
+          if (greeterPool.currentRole === 'greeter-active' || greeterPool.currentRole === 'greeter-draining') {
+            maybeIntroduceNewcomer(canonDisc);
+          }
           tryUpgradeToWebRTC(canonDisc);
         }
         // BUG-12: do NOT dial advertised addrs here. The old blanket
@@ -4487,6 +4614,11 @@ export function createNetClient(
         // signed-manifest gossip + scheduled prefetch.
         if (bound.msg.kind === 'state') {
           vicinityMesh.updatePeerPosition(from, bound.msg.x, bound.msg.z, Date.now());
+          // Round-2: an active greeter introduces a live newcomer
+          // (state sender) to nearby peers as soon as it appears.
+          if (greeterPool.currentRole === 'greeter-active' || greeterPool.currentRole === 'greeter-draining') {
+            maybeIntroduceNewcomer(from);
+          }
         }
         if (bound.msg.kind === 'bye') {
           discoveredPlayerPeers.delete(canonicalPeerId(bound.msg.peerId));
@@ -4503,6 +4635,11 @@ export function createNetClient(
             multiaddrs: bound.msg.multiaddrs,
             lastSeenMs: Date.now(),
           });
+          // Round-2: an active greeter introduces a newly-announced
+          // greeter/newcomer to its nearest regional peers.
+          if (greeterPool.currentRole === 'greeter-active' || greeterPool.currentRole === 'greeter-draining') {
+            maybeIntroduceNewcomer(bound.msg.peerId);
+          }
           // Cold-start fast path: under-cap greeters are dialed for a
           // direct WebRTC upgrade immediately (<3 direct peers).
           if (currentDirectPeerIds().length < 3 && !bound.msg.draining && bound.msg.directPeers < bound.msg.maxFanIn) {
@@ -4681,6 +4818,8 @@ export function createNetClient(
       // taken slot, bounded-stops the surplus node, and throws.
       allocateNodeStartSlot<Libp2p | 'stopped'>(nodeStartSlot, 'stopped');
       bootstrapDialInFlight.clear();
+      peerIntroSentAt.clear();
+      peerIntroSeqCounter = 0;
       discoveredPlayerPeers.clear();
       lastDiagEmitMs = -Infinity;
       bootstrapFailedPeers.clear();

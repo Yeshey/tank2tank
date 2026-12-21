@@ -130,12 +130,8 @@ import {
   WHEEL_HUB_COLOR,
   WHEEL_HUB_RADIUS,
   WHEEL_HUB_THICKNESS,
-  WHEEL_BOLT_COLOR,
-  WHEEL_BOLT_RADIUS,
-  WHEEL_BOLT_THICKNESS,
-  WHEEL_BOLT_OFFSET,
   WHEEL_RADIUS,
-  WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS_FACTOR, WHEEL_CORNER_SPIN_PER_SPEED, TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_PANEL_RADIUS, wheelSpinPerSpeedForIndex, wheelRadiusForIndex, WHEEL_CORNER_HUB_RADIUS, WHEEL_CORNER_BOLT_OFFSET,
+  WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS_FACTOR, WHEEL_CORNER_SPIN_PER_SPEED, TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_PANEL_RADIUS, wheelSpinPerSpeedForIndex, wheelRadiusForIndex, WHEEL_CORNER_HUB_RADIUS,
   WHEEL_THICKNESS,
   WHEEL_X_OFFSET,
   TREAD_HEIGHT,
@@ -1931,8 +1927,6 @@ describe('road wheels legible at overview zoom (QA P3 @0c27431)', () => {
     // at spawn zoom (QA @9e8ec89); mid-grey #9aa3ab (lum 0.634) keeps a
     // >0.35 gap to tread/hub AND reads as discrete grey discs like ref.
     expect(WHEEL_COLOR).toBe('#9aa3ab'); // #29953755 mid-grey ref discs (was '#e8ecf0' white-strip merge, QA @9e8ec89)
-    expect(WHEEL_BOLT_OFFSET).toBeCloseTo(WHEEL_RADIUS * 0.72, 12); // #29953755 (was 0.68)
-    expect(WHEEL_CORNER_BOLT_OFFSET).toBeCloseTo(WHEEL_CORNER_RADIUS * 0.72, 12); // #29953755 (was 0.68)
     expect(luminance(WHEEL_COLOR) - luminance(TREAD_COLOR)).toBeGreaterThan(0.3); // LINEAR lum (THREE.Color): mid-grey 0.360-0.028=0.332 (was >0.4 near-white)
     expect(luminance(WHEEL_COLOR) - luminance(WHEEL_HUB_COLOR)).toBeGreaterThan(0.28); // LINEAR: 0.360-0.050=0.310
   });
@@ -2984,7 +2978,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     for (const n of ['MUZZLE_RIM_RADIUS_FACTOR', 'MUZZLE_RIM_THICKNESS', 'MUZZLE_RIM_SEGMENTS']) expect(tm2, `TankModel must consume ${n}`).toContain(n);
     expect(tm2, 'TankModel must not consume the retired pale rim paint (#29953701)').not.toContain('MUZZLE_RIM_COLOR');
   });
-  it('road wheels resolve at overview zoom: proud matte discs + orbiting bolt dot (#29953689, QA @e7a5561 P3)', () => {
+  it('road wheels resolve at overview zoom: proud matte discs, staggered middles, no bolt dots (#29953689, retired 2026-12-22)', () => {
     // QA @e7a5561 P3: "5 road wheels/side still do not resolve at spawn
     // zoom (pods read as solid dark blocks)" — even after the #29953686
     // pitch/gap split. Side-by-side vs arena-view.jpg the discs were
@@ -3004,20 +2998,17 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(discFaceFromCentre - podFaceFromCentre).toBeGreaterThanOrEqual(0.1);
     expect(WHEEL_METALNESS).toBe(0); // matte paint keeps the pale read
     expect(WHEEL_ROUGHNESS).toBeGreaterThanOrEqual(0.8);
-    // Bolt dot: inside the rim, outside the hub cap, on the disc face —
-    // orbits under spin so wheel rotation is visible while driving.
-    expect(WHEEL_BOLT_OFFSET).toBeGreaterThan(WHEEL_HUB_RADIUS + WHEEL_BOLT_RADIUS);
-    expect(WHEEL_BOLT_OFFSET + WHEEL_BOLT_RADIUS).toBeLessThan(WHEEL_RADIUS);
-    // #29953710 (QA Nit-3 carry): bolt 0.035 = 2.6px at 720p spawn zoom —
-    // measured it merges into the hub at overview. Pin r>=0.05 (>=3.7px)
-    // AND the containment above (0.156+0.055 < 0.23 rim, hub+bolt < offset).
-    expect(WHEEL_BOLT_RADIUS).toBe(0.05); // #29953744 scaled for r0.20 middles (hub 0.076+0.05<offset 0.136); was 0.045 #29953741
-    expect(WHEEL_BOLT_THICKNESS).toBeGreaterThan(0);
-    const lum = (hex: string): number => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
-    expect(lum(WHEEL_COLOR) - lum(WHEEL_BOLT_COLOR)).toBeGreaterThan(0.28); // #29953755 LINEAR: 0.332 (was >0.4 near-white)
-    const tm3 = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
-    for (const n of ['WHEEL_BOLT_COLOR', 'WHEEL_BOLT_RADIUS', 'WHEEL_BOLT_THICKNESS', 'WHEEL_BOLT_OFFSET']) expect(tm3, `TankModel must consume ${n}`).toContain(n);
-    expect(tm3).toContain('geos.bolt'); // dot mesh present in the spin group
+    // Bolt dots retired (2026-12-22 human feel pass): the dark dot on
+    // each pale disc read as strange at overview zoom. Wheel spin now
+    // reads from the moving track shoes (TrackShoes in Tank) and the
+    // middle wheels sit lower than the tall corners (reference read),
+    // in both the spinning groups and the merged static wheels.
+    const model = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    expect(model).not.toContain('geos.bolt');
+    expect(model).not.toContain('staticBolts');
+    expect(model).toContain('isCorner ? 0 : WHEEL_CORNER_RADIUS - WHEEL_RADIUS');
+    const tankSrc = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
+    expect(tankSrc).toContain('<TrackShoes motion={juiceRef} />');
   });
   it('diamond tiles: two tiles per maze cell', () => {
     expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(2);

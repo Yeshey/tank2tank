@@ -1,16 +1,16 @@
-import { useEffect, type CSSProperties } from 'react';
-import { MAX_TOTAL_UPGRADES, deriveUpgrades, UPGRADE_TRACKS, upgradeCost, type UpgradeState, type UpgradeTrack } from '../../lib/upgrades';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { BULLET_UPGRADE_TRACKS, MAX_TOTAL_UPGRADES, TANK_UPGRADE_TRACKS, deriveUpgrades, UPGRADE_TRACKS, upgradeCost, type UpgradeState, type UpgradeTrack } from '../../lib/upgrades';
 import { HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR } from '../../constants';
 
-/** Wired tracks (2026-12-16): damage/heavy (sandbox curves), reload,
- *  speed, shield, turret-turn. mines track exists in data; its UI lands
+/** Wired tracks (2026-12-16): the Tank & Turret and Bullets sections
+ *  partition every wired track. mines exists in data; its UI lands
  *  with its system — never sell an unwired purchase. */
 // eslint-disable-next-line react-refresh/only-export-components
-export const WIRED_TRACKS: UpgradeTrack[] = ['damage', 'heavy', 'reload', 'speed', 'shield', 'turret', 'maxHp', 'regen'];
+export const WIRED_TRACKS: UpgradeTrack[] = [...TANK_UPGRADE_TRACKS, ...BULLET_UPGRADE_TRACKS];
 
 const LABELS: Record<UpgradeTrack, string> = {
-  damage: 'Gun damage',
-  heavy: 'Heavy slug',
+  damage: 'Bullet damage',
+  heavy: 'Heavy bullet',
   reload: 'Reload',
   speed: 'Speed',
   shield: 'Shield',
@@ -20,11 +20,14 @@ const LABELS: Record<UpgradeTrack, string> = {
   mines: 'Mines',
   maxHp: 'Max health',
   regen: 'Regeneration',
+  maneuver: 'Maneuverability',
+  bodyDamage: 'Body damage',
+  ricochet: 'Wall bounce',
 };
 
 const EFFECTS: Record<UpgradeTrack, string> = {
-  damage: '+50% shell damage / rank',
-  heavy: 'Shell damage ×2 (1 rank)',
+  damage: '+50% bullet damage / rank',
+  heavy: 'Bullet damage ×2 (1 rank)',
   reload: 'Reload −14% / rank',
   speed: '+12% top speed / rank',
   shield: '+25 shield / rank',
@@ -32,6 +35,9 @@ const EFFECTS: Record<UpgradeTrack, string> = {
   mines: '',
   maxHp: '+25 max HP / rank',
   regen: 'Faster HP & shield regen',
+  maneuver: '+22% turn speed / rank',
+  bodyDamage: '+35% ram damage / rank',
+  ricochet: '+1 wall bounce / rank',
 };
 
 export function UpgradeMenu(props: {
@@ -45,6 +51,7 @@ export function UpgradeMenu(props: {
 }) {
   const { eco, open, onToggle, onBuy, touchLayout = false } = props;
   const shortLandscape = props.shortLandscape;
+  const [activeSection, setActiveSection] = useState<'tank' | 'bullets'>('tank');
 
   // Escape closes the panel (desktop keyboard) without toggling twice.
   useEffect(() => {
@@ -59,6 +66,14 @@ export function UpgradeMenu(props: {
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 
   const derived = deriveUpgrades(eco);
+  const rankOf = (track: UpgradeTrack) => {
+    const v = eco.levels[track];
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  };
+  const investedIn = (tracks: UpgradeTrack[]) => tracks.reduce((sum, track) => sum + rankOf(track), 0);
+  const tankInvested = investedIn(TANK_UPGRADE_TRACKS);
+  const bulletInvested = investedIn(BULLET_UPGRADE_TRACKS);
+  const visibleTracks = activeSection === 'tank' ? TANK_UPGRADE_TRACKS : BULLET_UPGRADE_TRACKS;
   const panelMaxHeight = touchLayout ? 'calc(100dvh - 32px)' : 'calc(100dvh - 150px)';
 
   const panel = (
@@ -149,14 +164,68 @@ export function UpgradeMenu(props: {
         </span>
       </div>
 
+      <div
+        role="tablist"
+        aria-label="Upgrade sections"
+        style={{
+          display: 'flex',
+          gap: 4,
+          margin: '10px 12px 0',
+          padding: 4,
+          borderRadius: 999,
+          border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
+          background: 'rgba(255,255,255,0.55)',
+          boxSizing: 'border-box',
+        }}
+      >
+        {([['tank', 'Tank & Turret', tankInvested], ['bullets', 'Bullets', bulletInvested]] as const).map(([section, label, invested]) => {
+          const active = activeSection === section;
+          return (
+            <button
+              key={section}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={section === 'tank' ? 'upgrade-tab-tank' : 'upgrade-tab-bullets'}
+              className="upg-tab"
+              onPointerDown={stop}
+              onMouseDown={stop}
+              onTouchStart={stop}
+              onClick={() => setActiveSection(section)}
+              style={{
+                pointerEvents: 'auto',
+                flex: '1 1 0',
+                minWidth: 0,
+                minHeight: touchLayout ? 40 : 34,
+                fontSize: touchLayout ? 13 : 12,
+                fontWeight: 700,
+                padding: '7px 10px',
+                borderRadius: 999,
+                border: `1px solid ${active ? HUD_PILL_BORDER_COLOR : 'transparent'}`,
+                background: active ? '#ffffff' : 'transparent',
+                color: HUD_PILL_TEXT_COLOR,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {invested > 0 ? `${label} (${invested})` : label}
+            </button>
+          );
+        })}
+      </div>
+
       <div style={{ padding: '10px 12px 12px' }}>
         <div style={{ fontSize: touchLayout ? 13 : 12, marginBottom: 10, lineHeight: 1.45, opacity: 0.85 }}>
           <span data-testid="upgrade-slots">{`Build ${derived.upgradesUsed}/${MAX_TOTAL_UPGRADES}`}</span>
-          {' · '}Speed {Math.round(derived.speedMultiplier * 100)}% · Equipment adds weight.
+          {' · '}Speed {Math.round(derived.speedMultiplier * 100)}% · Turn {Math.round(derived.turnMultiplier * 100)}% · Size {derived.tankScale.toFixed(2)}×
+          <br />Equipment adds weight.
           <br />Ram at high speed with 12+ shield to discharge it on impact.
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: touchLayout ? 8 : 6 }}>
-          {WIRED_TRACKS.map((track) => {
+          {visibleTracks.map((track) => {
             const spec = UPGRADE_TRACKS[track];
             const level = eco.levels[track];
             const cost = upgradeCost(track, level);
@@ -257,7 +326,7 @@ export function UpgradeMenu(props: {
 
   return (
     <>
-      <style>{`.upg-btn:focus-visible,.upg-toggle:focus-visible,.upg-close:focus-visible{outline:2px solid #2b7fb8;outline-offset:2px}`}</style>
+      <style>{`.upg-btn:focus-visible,.upg-toggle:focus-visible,.upg-close:focus-visible,.upg-tab:focus-visible{outline:2px solid #2b7fb8;outline-offset:2px}`}</style>
       {open && touchLayout && panel}
       <div
         onPointerDown={stop}

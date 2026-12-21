@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
-  damageEntity, entityAnchors, entityAuthority, entityVictimId, initialEntityState, stepEntity,
-  type EntityPlayerPose,
+  ENTITY_KIND_SPEED, chunkEntities, damageEntity, entityAnchors, entityAuthority, entityVictimId,
+  initialEntityState, stepEntity, stepEntityDeterministic,
+  type EntityPlayerPose, type EntityState,
 } from './entities';
+import { isSpawnClear } from './maze';
+import { hashEntityState } from './aiConsensus';
+import type { EntityMessage } from './protocol';
+import { EntityWorld } from './entityWorld';
 
 const P = (peerId: string, x: number, z: number): EntityPlayerPose => ({ peerId, x, z });
 
@@ -82,5 +87,113 @@ describe('stepEntity', () => {
 
   it('victim id shape for hit-claim routing', () => {
     expect(entityVictimId('boss-bugcub')).toBe('entity:boss-bugcub');
+  });
+});
+
+describe('ENTITY_KIND_SPEED', () => {
+  it('matches the sim speed limits used by witnesses', () => {
+    expect(ENTITY_KIND_SPEED).toEqual({ polygon: 0.6, ai: 5.2, boss: 3.2 });
+  });
+});
+
+describe('stepEntityDeterministic', () => {
+  it('two primaries A/B with sub-0.25u jitter converge to the same quantized trajectory/hash', () => {
+    const mk = (): EntityState => initialEntityState({ entityId: 'ai-0', kind: 'ai', x: 200, z: 0, level: 3 });
+    const a = mk();
+    const b = mk();
+    // Fixed broadcast pose on the 0.25u grid; each peer's received copy
+    // carries sub-grid jitter that quantization must erase identically.
+    const jitter = (dx: number, dz: number) => [P('p1', 220 + dx, 0 + dz)];
+    for (let i = 0; i < 600; i++) {
+      stepEntityDeterministic(a, 1 / 60, jitter(0.05, -0.04));
+      stepEntityDeterministic(b, 1 / 60, jitter(-0.06, 0.03));
+    }
+    expect(b.x).toBeCloseTo(a.x, 6);
+    expect(b.z).toBeCloseTo(a.z, 6);
+    expect(hashEntityState({ entityId: b.entityId, tick: b.seq, x: b.x, z: b.z, hp: b.hp, maxHp: b.maxHp, alive: b.alive }))
+      .toBe(hashEntityState({ entityId: a.entityId, tick: a.seq, x: a.x, z: a.z, hp: a.hp, maxHp: a.maxHp, alive: a.alive }));
+  });
+});
+
+describe('chunkEntities', () => {
+  it('deterministic, ≤1 per chunk, never in spawn plaza/avenue, clear of central anchors', () => {
+    const anchors = entityAnchors();
+    let spawned = 0;
+    for (let cx = -6; cx <= 6; cx++) {
+      for (let cz = -6; cz <= 6; cz++) {
+        const got = chunkEntities(cx, cz);
+        expect(got).toEqual(chunkEntities(cx, cz));
+        expect(got.length).toBeLessThanOrEqual(1);
+        for (const e of got) {
+          spawned++;
+          expect(isSpawnClear(e.x, e.z)).toBe(false);
+          expect(Math.hypot(e.x - 0, e.z - 0)).toBeGreaterThan(20);
+          // inside its own chunk (chunk = 48u)
+          expect(Math.floor(e.x / 48)).toBe(cx);
+          expect(Math.floor(e.z / 48)).toBe(cz);
+          for (const a of anchors) expect(Math.hypot(a.x - e.x, a.z - e.z)).toBeGreaterThanOrEqual(24);
+          expect(['polygon', 'ai']).toContain(e.kind);
+        }
+      }
+    }
+    expect(spawned).toBeGreaterThan(0); // ambient life exists somewhere in the sweep
+  });
+
+  it('pure function of (chunk, seed): different seed may differ, same seed stable', () => {
+    expect(chunkEntities(3, -2, 999)).toEqual(chunkEntities(3, -2, 999));
+  });
+});
+
+const emsg = (over: Partial<EntityMessage> = {}): EntityMessage => ({
+  kind: 'entity', peerId: 'auth-1', entityId: 'boss-bugcub', entityKind: 'boss', name: 'Bug Cube',
+  seq: 1, t: 10_000, x: 420, z: -260, hullYaw: 0, turretYaw: 0, speed: 0,
+  hp: 900, maxHp: 900, alive: true, level: 8, scale: 2.2, value: 400, ...over,
+});
+
+describe('EntityWorld authority failover', () => {
+  it('new publisher takes over cleanly (authorityOf switches, poses keep flowing)', () => {
+    let now = 10_000;
+    const w = new EntityWorld(() => now);
+    w.applyEntity(emsg({ seq: 1, t: now }));
+    now += 16; w.applyEntity(emsg({ seq: 2, t: now, x: 421 }));
+    expect(w.authorityOf('boss-bugcub')).toBe('auth-1');
+    // Failover: auth-1 untrusted/gone; witness auth-2 seeds from latest seen pose.
+    now += 16; w.applyEntity(emsg({ peerId: 'auth-2', seq: 3, t: now, x: 422 }));
+    expect(w.authorityOf('boss-bugcub')).toBe('auth-2');
+    const poses = w.poses(now);
+    expect(poses.length).toBe(1);
+    expect(poses[0].entityId).toBe('boss-bugcub');
+    expect(poses[0].name).toBe('Bug Cube');
+  });
+
+  it('applyEntityWithValidation admits honest successor snapshots, rejects teleport/heal/wrong-authority', () => {
+    let now = 10_000;
+    const w = new EntityWorld(() => now);
+    expect(w.applyEntityWithValidation(emsg({ seq: 1, t: now }), 'auth-1')).toEqual({ accepted: true });
+    now += 500;
+    expect(w.applyEntityWithValidation(emsg({ seq: 2, t: now, x: 421, hp: 850 }), 'auth-1').accepted).toBe(true);
+    // Teleport: 500u in 16ms.
+    now += 16;
+    const tele = w.applyEntityWithValidation(emsg({ seq: 3, t: now, x: 900, hp: 850 }), 'auth-1');
+    expect(tele.accepted).toBe(false);
+    expect(tele.violation).toBe('speed-teleport');
+    expect(w.get('boss-bugcub')?.x).toBe(421); // state untouched by rejection
+    // Heal spoof while alive.
+    now += 16;
+    expect(w.applyEntityWithValidation(emsg({ seq: 3, t: now, x: 421, hp: 900 }), 'auth-1').violation).toBe('hp-heal');
+    // Wrong publisher vs the elected authority.
+    expect(w.applyEntityWithValidation(emsg({ peerId: 'rogue', seq: 3, t: now, x: 421 }), 'auth-1'))
+      .toEqual({ accepted: false, violation: 'unexpected-authority' });
+    // Failover: new elected primary admitted with a reset buffer (seq may continue).
+    expect(w.applyEntityWithValidation(emsg({ peerId: 'auth-2', seq: 3, t: now, x: 421.5, hp: 850 }), 'auth-2').accepted).toBe(true);
+    expect(w.authorityOf('boss-bugcub')).toBe('auth-2');
+  });
+
+  it('applyEntity stays backwards-compatible for same-publisher feeds', () => {
+    const w = new EntityWorld(() => 5000);
+    w.applyEntity(emsg({ seq: 1, t: 5000 }));
+    w.applyEntity(emsg({ seq: 2, t: 5016, x: 421 }));
+    expect(w.authorityOf('boss-bugcub')).toBe('auth-1');
+    expect(w.poses(5016).length).toBe(1);
   });
 });

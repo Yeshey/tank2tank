@@ -2,8 +2,19 @@
 // fed by admitted `entity` messages (authority-bound in netClient:
 // first admitted publisher owns the entityId; seq-deduped there too).
 // Mirrors RemoteWorld's discipline for player state.
+//
+// Authority FAILOVER (aiConsensus): when the elected Primary changes —
+// epoch rotation, or the old Primary was marked untrusted — the new
+// authority's snapshots must be accepted cleanly: the entry's publisher
+// switches and the SnapshotBuffer resets so the failover seq can restart
+// (or continue) without the entity staying locked to a dead/cheating
+// first publisher. `applyEntityWithValidation` additionally runs the
+// shadow invariant check (aiConsensus.verifyEntityTransition) against
+// the last accepted snapshot before admitting a successor snapshot.
 
-import { SnapshotBuffer, type EntityMessage, type PoseSnapshot } from './protocol';
+import { SnapshotBuffer, type EntityKind, type EntityMessage, type PoseSnapshot } from './protocol';
+import { verifyEntityTransition } from './aiConsensus';
+import { ENTITY_KIND_SPEED } from './entities';
 
 export interface EntityPose extends PoseSnapshot {
   entityId: string;
@@ -30,16 +41,51 @@ export class EntityWorld {
 
   /** Feed an admitted entity snapshot. Wrong-authority snapshots were
    *  already dropped at the netClient boundary; seq order additionally
-   *  enforced by SnapshotBuffer.push. */
+   *  enforced by SnapshotBuffer.push. Authority failover: a snapshot from
+   *  a DIFFERENT publisher than the current entry owner takes over the
+   *  entity (buffer reset, seq continuity the new authority's problem —
+   *  it seeds from the latest snapshot it has seen). Backwards-compatible
+   *  with the previous first-publisher-wins behaviour for same-peer feeds. */
   applyEntity(m: EntityMessage): void {
     let e = this.entities.get(m.entityId);
     if (!e) {
       e = { msg: m, buffer: new SnapshotBuffer(), lastSeenMs: 0 };
       this.entities.set(m.entityId, e);
+    } else if (e.msg.peerId !== m.peerId) {
+      // Authority failover: new publisher owns the entity now.
+      e.buffer = new SnapshotBuffer();
     }
     e.msg = m;
     e.lastSeenMs = this.now();
     e.buffer.push(m as never);
+  }
+
+  /** Validating feed for consensus-aware consumers: admits `m` only when
+   *  (a) it advances seq over the last accepted snapshot (same publisher),
+   *  (b) it passes the shadow invariant check vs that snapshot, and
+   *  (c) when `expectedAuthority` is given, the publisher IS the expected
+   *  authority (e.g. the elected committee Primary from aiConsensus).
+   *  A publisher change with no expected authority is a failover admit
+   *  (buffer reset). Rejections change no state. */
+  applyEntityWithValidation(
+    m: EntityMessage,
+    expectedAuthority?: string | null,
+  ): { accepted: boolean; violation?: string } {
+    if (expectedAuthority != null && m.peerId !== expectedAuthority) {
+      return { accepted: false, violation: 'unexpected-authority' };
+    }
+    const e = this.entities.get(m.entityId);
+    if (e && e.msg.peerId === m.peerId) {
+      const verdict = verifyEntityTransition(
+        { x: e.msg.x, z: e.msg.z, hp: e.msg.hp, maxHp: e.msg.maxHp, alive: e.msg.alive, seq: e.msg.seq, t: e.msg.t },
+        { x: m.x, z: m.z, hp: m.hp, maxHp: m.maxHp, alive: m.alive, seq: m.seq, t: m.t },
+        m.entityKind as EntityKind,
+        ENTITY_KIND_SPEED[m.entityKind as EntityKind] ?? 5.2,
+      );
+      if (!verdict.valid) return { accepted: false, violation: verdict.reason };
+    }
+    this.applyEntity(m);
+    return { accepted: true };
   }
 
   poses(nowMs = this.now()): EntityPose[] {

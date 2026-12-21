@@ -104,6 +104,11 @@ export function initialEntityState(a: { entityId: string; kind: EntityKind; x: n
 }
 
 const KIND_SPEED: Record<EntityKind, number> = { polygon: 0.6, ai: 5.2, boss: 3.2 };
+
+/** Shared speed limits (world units/s) per kind — single source of truth
+ *  for both the authority sim above and shadow-witness transition
+ *  verification in aiConsensus.ts / entityWorld.ts. */
+export const ENTITY_KIND_SPEED: Record<EntityKind, number> = KIND_SPEED;
 const KIND_AGGRO_R: Record<EntityKind, number> = { polygon: 26, ai: 55, boss: 80 };
 const KIND_FIRE_PERIOD_S: Record<EntityKind, number> = { polygon: 0, ai: 1.6, boss: 1.1 };
 const KIND_RESPAWN_S: Record<EntityKind, number> = { polygon: 12, ai: 20, boss: 90 };
@@ -244,6 +249,72 @@ export function damageEntity(e: EntityState, damageRaw: number): boolean {
     return true;
   }
   return false;
+}
+
+/** Deterministic fixed-tick stepping for shadow-witness consensus:
+ *  player poses are quantized to a 0.25u grid before targeting so the
+ *  Primary and every Shadow Witness replaying the same tick compute
+ *  identical trajectories (hashEntityState in aiConsensus.ts tolerates
+ *  the remaining sub-0.5u drift). Tick dt should be fixed (e.g. 1/60)
+ *  by the caller for bit-identical stepping. */
+export function stepEntityDeterministic(
+  e: EntityState,
+  tickDtS: number,
+  players: readonly EntityPlayerPose[],
+  events?: SimEvents,
+): void {
+  const quantized = players.map((p) => ({
+    peerId: p.peerId,
+    x: Math.round(p.x * 4) / 4,
+    z: Math.round(p.z * 4) / 4,
+  }));
+  stepEntity(e, tickDtS, quantized, events);
+}
+
+/** Chunk size in world units (mirrors maze CELL * CHUNK_CELLS = 48). */
+const ENTITY_CHUNK_UNITS = 48;
+
+function chunkHash32(seed: number, chunkX: number, chunkZ: number, salt: number): number {
+  let h = (seed >>> 0) ^ 0x9e3779b9;
+  h = Math.imul(h ^ (chunkX >>> 0), 0x85ebca6b);
+  h = Math.imul(h ^ (chunkZ >>> 0), 0xc2b2ae35);
+  h = Math.imul(h ^ (salt >>> 0), 0x27d4eb2f);
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x2c1b3c6d);
+  h ^= h >>> 12;
+  return h >>> 0;
+}
+
+/** Deterministic ambient entity for one maze chunk (0 or 1): polygons and
+ *  AI scouts sprinkled across the infinite world so exploration anywhere
+ *  encounters life. Pure function of (chunkX, chunkZ, seed) — every peer
+ *  computes the same spawn without communication. Spawn-plaza/avenue safe
+ *  (isSpawnClear rejected, retried with salted candidates), kept clear of
+ *  the central entityAnchors() ring, and inset from chunk edges so the
+ *  entity never spawns half-inside a neighbouring chunk. Bosses stay on
+ *  the central ring only. */
+export function chunkEntities(
+  chunkX: number,
+  chunkZ: number,
+  seed: number = WORLD_SEED,
+): { entityId: string; kind: EntityKind; x: number; z: number; level: number }[] {
+  const roll = chunkHash32(seed, chunkX, chunkZ, 0);
+  // ~1 in 3 chunks hosts an ambient entity: cheap, everywhere, not cluttered.
+  if (roll % 3 !== 0) return [];
+  const anchors = entityAnchors(seed);
+  const originX = chunkX * ENTITY_CHUNK_UNITS;
+  const originZ = chunkZ * ENTITY_CHUNK_UNITS;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const h = chunkHash32(seed, chunkX, chunkZ, attempt + 1);
+    const x = originX + 8 + ((h % 1000) / 1000) * (ENTITY_CHUNK_UNITS - 16);
+    const z = originZ + 8 + (((h >>> 10) % 1000) / 1000) * (ENTITY_CHUNK_UNITS - 16);
+    if (isSpawnClear(x, z)) continue;
+    if (anchors.some((a) => Math.hypot(a.x - x, a.z - z) < 24)) continue;
+    const kind: EntityKind = h % 10 < 7 ? 'polygon' : 'ai';
+    const level = kind === 'polygon' ? 1 + (h % 5) : 2 + (h % 6);
+    return [{ entityId: `chunk-${chunkX}-${chunkZ}`, kind, x, z, level }];
+  }
+  return [];
 }
 
 /** World-anchor cell for spawn-clear checks (re-exported convenience). */

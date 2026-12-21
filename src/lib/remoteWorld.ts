@@ -106,8 +106,13 @@ export class RemoteWorld {
     t.color = m.color;
     t.hp = m.hp;
     t.alive = m.alive;
-    t.lastSeenMs = this.now();
-    t.buffer.push(m);
+    // One receive-time read serves both liveness and clock alignment:
+    // the buffer translates the sender's `performance.now()` domain
+    // into ours (see SnapshotBuffer.push) so `sample(now)` never
+    // compares two tabs' unrelated clocks.
+    const now = this.now();
+    t.lastSeenMs = now;
+    t.buffer.push(m, now);
   }
 
   remove(peerId: string): boolean {

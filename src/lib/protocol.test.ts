@@ -3,6 +3,8 @@ import {
   SnapshotBuffer,
   decodeMessage,
   encodeMessage,
+  encodeMessageBinary,
+  isBinaryStateFrame,
   isNetMessage,
   lerpAngle,
   type NetMessage,
@@ -42,6 +44,16 @@ describe('message codec', () => {
       { kind: 'fx' as const, peerId: 'p', fx: 'crack' as const, targetId: 'w:0,0:h:6:0', seq: 8, t: 52, at: { x: 0, y: 0.5, z: 0 } },
       { kind: 'hit' as const, victim: 'v', shooter: 's', shooterName: 'S', damage: 34, seq: 9 },
       { kind: 'bye' as const, peerId: 'p' },
+      // Scaling / verifiable-AI / upgrade kinds round-trip over JSON.
+      { kind: 'greeter' as const, peerId: 'p', region: 'eu-west', seq: 1, t: 2, directPeers: 3, maxFanIn: 10, draining: false, multiaddrs: ['/ip4/1.2.3.4/tcp/4001'] },
+      { kind: 'greeter' as const, peerId: 'p', region: 'local', seq: 2, t: 3, directPeers: 0, maxFanIn: 1, draining: true, multiaddrs: [] },
+      { kind: 'peerIntro' as const, peerId: 'p', targetPeerId: 't', introducedPeerId: 'i', seq: 1, t: 2, multiaddrs: ['/ip4/1.2.3.4/tcp/4001', '/webrtc'] },
+      { kind: 'peerIntro' as const, peerId: 'p', targetPeerId: 't', introducedPeerId: 'i', seq: 2, t: 3, multiaddrs: ['/dns4/x/tcp/1'], x: 10, z: -20 },
+      { kind: 'entityAttest' as const, peerId: 'p', entityId: 'boss-1', epoch: 3, tick: 99, event: 'kill' as const, winnerPeerId: 'w', stateHash: 'hash-abc', seq: 5, t: 6 },
+      { kind: 'entityAttest' as const, peerId: 'p', entityId: 'poly-1', epoch: 0, tick: 0, event: 'checkpoint' as const, stateHash: 'hash-def', seq: 6, t: 7 },
+      { kind: 'entityChallenge' as const, peerId: 'p', accusedPeerId: 'a', entityId: 'boss-1', epoch: 3, tick: 99, reason: 'hash mismatch', expectedHash: 'hash-exp', observedHash: 'hash-obs', seq: 7, t: 8 },
+      { kind: 'upgradeManifest' as const, peerId: 'p', version: '1.2.3', rootCid: 'bafy-root', configCid: 'bafy-cfg', minProtocol: 1, rolloutWindowS: 3600, issuedAt: 123, sig: 'sig-1', seq: 8, t: 9 },
+      { kind: 'upgradeManifest' as const, peerId: 'p', version: '2.0.0', rootCid: 'bafy-root2', minProtocol: 0, rolloutWindowS: 0, issuedAt: 0, sig: 'sig-2', seq: 9, t: 10 },
     ];
     for (const m of msgs) expect(decodeMessage(encodeMessage(m))).toEqual(m);
   });
@@ -220,15 +232,16 @@ describe('SnapshotBuffer', () => {
     expect(pose!.extrapolating).toBe(false);
   });
 
-  it('extrapolates past the newest snapshot, capped at 1s', () => {
+  it('extrapolates past the newest snapshot, capped at 250ms (was 1s)', () => {
     const buf = new SnapshotBuffer(120);
     // heading yaw=PI/2 => forward +X, speed 10
     buf.push(state({ seq: 1, t: 1000, x: 0, z: 0, hullYaw: Math.PI / 2, speed: 10 }));
-    const pose = buf.sample(1500); // target 1380 => 0.38s of extrapolation
-    expect(pose!.x).toBeCloseTo(3.8);
+    const pose = buf.sample(1500); // target 1380 => 0.38s requested, 0.25s applied
+    expect(pose!.x).toBeCloseTo(2.5);
     expect(pose!.extrapolating).toBe(true);
+    expect(pose!.speed).toBe(10); // extrapolation carries the newest speed
     const far = buf.sample(999999);
-    expect(far!.x).toBeCloseTo(10); // capped
+    expect(far!.x).toBeCloseTo(2.5); // capped: vanished tanks freeze, no wall-ghosting
   });
 
   it('drops out-of-order and duplicate sequences', () => {
@@ -251,6 +264,307 @@ describe('SnapshotBuffer', () => {
 
   it('returns null when empty', () => {
     expect(new SnapshotBuffer().sample(0)).toBeNull();
+  });
+
+  it('interpolates speed between snapshots (ram velocity reads pose.speed)', () => {
+    const buf = new SnapshotBuffer(100);
+    buf.push(state({ seq: 1, t: 1000, speed: 0 }));
+    buf.push(state({ seq: 2, t: 1100, speed: 12 }));
+    const pose = buf.sample(1150); // target 1050, halfway
+    expect(pose!.speed).toBeCloseTo(6);
+  });
+
+  it('default delay is 60ms (was 120ms)', () => {
+    const buf = new SnapshotBuffer();
+    buf.push(state({ seq: 1, t: 1000, x: 0 }));
+    buf.push(state({ seq: 2, t: 1040, x: 4 }));
+    // sample at 1090: with a 60ms delay the target is 1030 -> f=0.75 -> x=3.
+    // (The old 120ms delay would target 970, clamp to the first snapshot.)
+    expect(buf.sample(1090)!.x).toBeCloseTo(3);
+    expect(buf.sample(1090)!.extrapolating).toBe(false);
+  });
+
+  // Cross-browser clock skew: the sender stamps `t` from ITS tab's
+  // performance.now() (since ITS navigation). A receiver that opened
+  // 60s later used to render the sender 60s+ in the past (frozen at the
+  // oldest snapshot); a receiver opened 60s EARLIER extrapolated 60s
+  // into the future (through walls). push(m, receivedAtMs) aligns the
+  // sender domain into the receiver's before any comparison.
+  it('clock skew +60s (sender tab older): receiver still interpolates at ~60ms delay', () => {
+    const buf = new SnapshotBuffer(); // default 60ms delay
+    // Sender clock = receiver clock + 60000. Two snapshots 100ms apart in
+    // sender time, received 100ms apart in receiver time (10ms transit).
+    buf.push(state({ seq: 1, t: 1_060_010, x: 0 }), 1_000_020);
+    buf.push(state({ seq: 2, t: 1_060_110, x: 10 }), 1_000_120);
+    // Alignment uses the first-received offset (-59990): localTs are
+    // rx 1000020 and 1000120 (the 10ms transit rides along, as it must).
+    const pose = buf.sample(1_000_130); // target = now-60 = rx 1_000_070 = halfway
+    expect(pose).not.toBeNull();
+    expect(pose!.x).toBeCloseTo(5);
+    expect(pose!.extrapolating).toBe(false);
+  });
+
+  it('clock skew -60s (sender tab younger): no 60s extrapolation into the future', () => {
+    const buf = new SnapshotBuffer();
+    // Sender clock = receiver clock - 60000.
+    buf.push(state({ seq: 1, t: 940_010, x: 0, hullYaw: Math.PI / 2, speed: 10 }), 1_000_020);
+    buf.push(state({ seq: 2, t: 940_110, x: 10, hullYaw: Math.PI / 2, speed: 10 }), 1_000_120);
+    const pose = buf.sample(1_000_130); // target = halfway between the two aligned snapshots
+    expect(pose!.x).toBeCloseTo(5);
+    expect(pose!.extrapolating).toBe(false);
+    // And past the newest aligned snapshot the ghost-drive stays capped
+    // at 250ms worth of travel (x=10 + 2.5), not 60s worth.
+    const far = buf.sample(1_060_000);
+    expect(far!.x).toBeCloseTo(12.5);
+  });
+
+  it('tab-sleep jump (>2s offset change) resyncs instead of EMA-ing across the lie', () => {
+    const buf = new SnapshotBuffer(0);
+    buf.push(state({ seq: 1, t: 1000, x: 0 }), 1010); // offset +10
+    buf.push(state({ seq: 2, t: 1100, x: 10 }), 1110);
+    // Sender tab slept/resumed weirdly: its clock jumped +5000 while only
+    // 100ms of receiver time passed. Offset sample is now ~+5010 — a >2s
+    // disagreement with the smoothed +10 must SNAP, not blend.
+    buf.push(state({ seq: 3, t: 6200, x: 20 }), 1210);
+    // Aligned: localT(3) = 6200 + 5010 = 11210?? No — resync sets
+    // offset = 1210 - 6200 = -4990, so localT(3) = 1210, exactly its
+    // receive time. Sampling at 1210 (delay 0) lands on seq 3.
+    expect(buf.sample(1210)!.x).toBeCloseTo(20);
+    expect(buf.sample(1210)!.extrapolating).toBe(false);
+    // Halfway between seq2 (localT 1110) and seq3 (localT 1210):
+    expect(buf.sample(1160)!.x).toBeCloseTo(15);
+  });
+
+  it('small clock drift is EMA-smoothed, not snapped (jitter does not move poses)', () => {
+    const buf = new SnapshotBuffer(0);
+    buf.push(state({ seq: 1, t: 1000, x: 0 }), 1000); // offset 0
+    buf.push(state({ seq: 2, t: 1100, x: 10 }), 1110); // sample +10 -> offset 1.0
+    buf.push(state({ seq: 3, t: 1200, x: 20 }), 1120); // sample -80 -> offset -7.1
+    // seq3 localT = 1200 - 7.1 = 1192.9 (smoothed), NOT 1120 (raw receive
+    // time) and NOT 1201 (snapped-to-sample). Sampling at 1192.9 hits x=20.
+    expect(buf.sample(1192.9)!.x).toBeCloseTo(20);
+    expect(buf.sample(1120)!.x).toBeLessThan(20); // still interpolating toward it
+  });
+
+  it('non-finite receivedAtMs falls back to the legacy same-domain path', () => {
+    const buf = new SnapshotBuffer(0);
+    buf.push(state({ seq: 1, t: 1000, x: 0 }), Number.NaN);
+    buf.push(state({ seq: 2, t: 1100, x: 10 }), Number.POSITIVE_INFINITY);
+    expect(buf.sample(1050)!.x).toBeCloseTo(5);
+  });
+
+  it('latest still returns the original StateMessage (sender timestamps untouched)', () => {
+    const buf = new SnapshotBuffer();
+    const m = state({ seq: 1, t: 1_060_010, x: 7 });
+    buf.push(m, 1_000_020);
+    expect(buf.latest).toBe(m);
+    expect(buf.latest!.t).toBe(1_060_010);
+  });
+
+  it('clear() also resets the smoothed clock offset', () => {
+    const buf = new SnapshotBuffer(0);
+    buf.push(state({ seq: 1, t: 1000, x: 0 }), 61_000); // offset +60000
+    buf.clear();
+    expect(buf.size).toBe(0);
+    // After clear, a same-domain push must not inherit the stale +60s offset.
+    buf.push(state({ seq: 1, t: 2000, x: 5 }), 2000);
+    expect(buf.sample(2000)!.x).toBe(5);
+  });
+});
+
+describe('binary state codec (encodeMessageBinary)', () => {
+  // Values chosen exactly representable in float32 so round-trip is exact.
+  const binState = state({ seq: 42, t: 1234.5, x: 1.5, z: -2.25, hullYaw: 0.5, turretYaw: -0.25, speed: 3.5, hp: 66, alive: true });
+
+  it('round-trips a state message and is far smaller than JSON', () => {
+    const bin = encodeMessageBinary(binState);
+    expect(bin[0]).toBe(0x54); // 'T'
+    expect(bin[1]).toBe(0x32); // '2'
+    expect(bin[2]).toBe(0x01); // v1
+    expect(isBinaryStateFrame(bin)).toBe(true);
+    expect(bin.length).toBeLessThan(encodeMessage(binState).length / 2);
+    expect(decodeMessage(bin)).toEqual(binState);
+  });
+
+  it('round-trips dead (alive=false) and unicode strings', () => {
+    const dead = state({ seq: 7, t: 9000, name: 'Tänker 🚀', color: '#ff0000', hp: 0, alive: false });
+    expect(decodeMessage(encodeMessageBinary(dead))).toEqual(dead);
+    // alive rides in flags bit 0 only:
+    expect(encodeMessageBinary(dead)[3] & 1).toBe(0);
+    expect(encodeMessageBinary(binState)[3] & 1).toBe(1);
+  });
+
+  it('float32 fields round-trip at float32 precision', () => {
+    const m = state({ x: 0.1, z: 1 / 3, hullYaw: Math.PI, speed: 7.123456, hp: 33.333 });
+    const out = decodeMessage(encodeMessageBinary(m)) as StateMessage;
+    expect(out).not.toBeNull();
+    expect(out.x).toBeCloseTo(Math.fround(0.1), 6);
+    expect(out.speed).toBeCloseTo(Math.fround(7.123456), 6);
+    expect(out.kind).toBe('state');
+    expect(out.seq).toBe(m.seq);
+    expect(out.t).toBe(m.t); // t is float64: exact
+  });
+
+  it('non-state kinds fall back to JSON (leading 0x7b) and still decode', () => {
+    const fire: NetMessage = { kind: 'fire', peerId: 'p', name: 'A', seq: 1, t: 0, from: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: -1 } };
+    const enc = encodeMessageBinary(fire);
+    expect(enc[0]).toBe(0x7b); // '{'
+    expect(isBinaryStateFrame(enc)).toBe(false);
+    expect(decodeMessage(enc)).toEqual(fire);
+    const greeter: NetMessage = { kind: 'greeter', peerId: 'p', region: 'eu', seq: 1, t: 2, directPeers: 1, maxFanIn: 2, draining: false, multiaddrs: [] };
+    expect(decodeMessage(encodeMessageBinary(greeter))).toEqual(greeter);
+  });
+
+  it('JSON encodeMessage still decodes (100% back-compat)', () => {
+    expect(decodeMessage(encodeMessage(binState))).toEqual(binState);
+    expect(isBinaryStateFrame(encodeMessage(binState))).toBe(false);
+  });
+
+  it('rejects truncated / corrupted binary frames (null, never throws)', () => {
+    const bin = encodeMessageBinary(binState);
+    // every strict prefix is a truncation
+    for (const len of [0, 1, 2, 3, 4, 10, 39, 40, bin.length - 1]) {
+      expect(decodeMessage(bin.subarray(0, len))).toBeNull();
+    }
+    // trailing garbage byte
+    expect(decodeMessage(new Uint8Array([...bin, 0xff]))).toBeNull();
+    // unknown flag bits set (not a v1 frame)
+    const badFlags = new Uint8Array(bin);
+    badFlags[3] |= 0xfe;
+    expect(decodeMessage(badFlags)).toBeNull();
+    // invalid UTF-8 in the peerId payload (first string starts at 41)
+    const badUtf8 = new Uint8Array(bin);
+    badUtf8[41] = 0xff;
+    badUtf8[42] = 0xff;
+    expect(decodeMessage(badUtf8)).toBeNull();
+    // NaN payload in x (f32 bits all-ones exponent) fails isNetMessage
+    const badX = new Uint8Array(bin);
+    new DataView(badX.buffer).setFloat32(16, Number.NaN, true);
+    expect(decodeMessage(badX)).toBeNull();
+    // out-of-range speed in the binary payload fails isNetMessage
+    const badSpeed = new Uint8Array(bin);
+    new DataView(badSpeed.buffer).setFloat32(32, 500, true);
+    expect(decodeMessage(badSpeed)).toBeNull();
+    // length prefix claiming more bytes than remain
+    const badLen = new Uint8Array(bin);
+    badLen[40] = 250;
+    expect(decodeMessage(badLen)).toBeNull();
+  });
+
+  it('honours byteOffset on pooled/slab buffers', () => {
+    const bin = encodeMessageBinary(binState);
+    const slab = new Uint8Array(bin.length + 16);
+    slab.set(bin, 8);
+    const view = slab.subarray(8, 8 + bin.length);
+    expect(decodeMessage(view)).toEqual(binState);
+  });
+
+  it('falls back to JSON when a string exceeds the u8 length prefix', () => {
+    // 100 rockets = 200 JS chars (<= 256-char peerId cap, so the message
+    // is wire-valid) but 400 UTF-8 bytes > the 255-byte u8 prefix max.
+    const m = state({ peerId: '🚀'.repeat(100) });
+    const enc = encodeMessageBinary(m);
+    expect(enc[0]).toBe(0x7b); // JSON fallback, not a truncated binary frame
+    expect(decodeMessage(enc)).toEqual(m);
+  });
+});
+
+describe('scaling wire types validation (greeter/peerIntro/attest/challenge/upgrade)', () => {
+  const greeter = { kind: 'greeter', peerId: 'p', region: 'eu-west', seq: 1, t: 2, directPeers: 3, maxFanIn: 10, draining: false, multiaddrs: ['/ip4/1.2.3.4/tcp/4001'] };
+  const intro = { kind: 'peerIntro', peerId: 'p', targetPeerId: 't', introducedPeerId: 'i', seq: 1, t: 2, multiaddrs: ['/dns4/x/tcp/1'] };
+  const attest = { kind: 'entityAttest', peerId: 'p', entityId: 'boss-1', epoch: 1, tick: 2, event: 'kill', winnerPeerId: 'w', stateHash: 'h1', seq: 3, t: 4 };
+  const challenge = { kind: 'entityChallenge', peerId: 'p', accusedPeerId: 'a', entityId: 'boss-1', epoch: 1, tick: 2, reason: 'bad hash', expectedHash: 'h-exp', observedHash: 'h-obs', seq: 3, t: 4 };
+  const manifest = { kind: 'upgradeManifest', peerId: 'p', version: '1.2.3', rootCid: 'bafyroot', configCid: 'bafycfg', minProtocol: 1, rolloutWindowS: 60, issuedAt: 100, sig: 'sig', seq: 3, t: 4 };
+
+  it('greeter: valid shapes and caps', () => {
+    expect(isNetMessage(greeter)).toBe(true);
+    expect(isNetMessage({ ...greeter, multiaddrs: [] })).toBe(true); // 0 allowed (draining greeter may advertise none)
+    expect(isNetMessage({ ...greeter, directPeers: 0, maxFanIn: 1 })).toBe(true);
+    expect(isNetMessage({ ...greeter, directPeers: 1000, maxFanIn: 200 })).toBe(true);
+    expect(isNetMessage({ ...greeter, directPeers: 1001 })).toBe(false);
+    expect(isNetMessage({ ...greeter, directPeers: -1 })).toBe(false);
+    expect(isNetMessage({ ...greeter, maxFanIn: 0 })).toBe(false);
+    expect(isNetMessage({ ...greeter, maxFanIn: 201 })).toBe(false);
+    expect(isNetMessage({ ...greeter, draining: 'no' })).toBe(false);
+    expect(isNetMessage({ ...greeter, region: '' })).toBe(false);
+    expect(isNetMessage({ ...greeter, region: 'r'.repeat(65) })).toBe(false); // region <= 64 chars
+    expect(isNetMessage({ ...greeter, peerId: '' })).toBe(false);
+    expect(isNetMessage({ ...greeter, seq: -1 })).toBe(false);
+    expect(isNetMessage({ ...greeter, multiaddrs: 'x' })).toBe(false);
+    expect(isNetMessage({ ...greeter, multiaddrs: ['a', ''] })).toBe(false); // empty addr
+    expect(isNetMessage({ ...greeter, multiaddrs: ['a'.repeat(513)] })).toBe(false);
+    expect(isNetMessage({ ...greeter, multiaddrs: Array.from({ length: 9 }, () => '/a') })).toBe(false); // >8 addrs
+    expect(isNetMessage({ ...greeter, multiaddrs: [42] })).toBe(false);
+  });
+
+  it('peerIntro: ids, 1..8 multiaddrs, optional bounded x/z', () => {
+    expect(isNetMessage(intro)).toBe(true);
+    expect(isNetMessage({ ...intro, x: 0, z: 0 })).toBe(true);
+    expect(isNetMessage({ ...intro, x: 1e6, z: -1e6 })).toBe(true);
+    expect(isNetMessage({ ...intro, x: 1e6 + 1 })).toBe(false);
+    expect(isNetMessage({ ...intro, z: Number.NaN })).toBe(false);
+    expect(isNetMessage({ ...intro, x: '5' })).toBe(false);
+    expect(isNetMessage({ ...intro, multiaddrs: [] })).toBe(false); // an intro with no addr introduces nothing
+    expect(isNetMessage({ ...intro, multiaddrs: Array.from({ length: 8 }, () => '/a') })).toBe(true);
+    expect(isNetMessage({ ...intro, multiaddrs: Array.from({ length: 9 }, () => '/a') })).toBe(false);
+    expect(isNetMessage({ ...intro, targetPeerId: '' })).toBe(false);
+    expect(isNetMessage({ ...intro, introducedPeerId: 9 })).toBe(false);
+    expect(isNetMessage({ ...intro, peerId: undefined })).toBe(false);
+  });
+
+  it('entityAttest: event enum, epoch/tick bounds, optional winner', () => {
+    expect(isNetMessage(attest)).toBe(true);
+    expect(isNetMessage({ ...attest, winnerPeerId: undefined })).toBe(true); // checkpoint attestations omit the winner
+    expect(isNetMessage({ ...attest, event: 'checkpoint' })).toBe(true);
+    expect(isNetMessage({ ...attest, event: 'win' })).toBe(false);
+    expect(isNetMessage({ ...attest, event: 1 })).toBe(false);
+    expect(isNetMessage({ ...attest, epoch: -1 })).toBe(false);
+    expect(isNetMessage({ ...attest, epoch: Number.MAX_SAFE_INTEGER })).toBe(true);
+    expect(isNetMessage({ ...attest, tick: Number.MAX_SAFE_INTEGER + 1 })).toBe(false); // 2^53: not a safe integer counter
+    expect(isNetMessage({ ...attest, winnerPeerId: '' })).toBe(false);
+    expect(isNetMessage({ ...attest, winnerPeerId: 7 })).toBe(false);
+    expect(isNetMessage({ ...attest, stateHash: '' })).toBe(false);
+    expect(isNetMessage({ ...attest, stateHash: 'h'.repeat(257) })).toBe(false);
+    expect(isNetMessage({ ...attest, entityId: '' })).toBe(false);
+    expect(isNetMessage({ ...attest, t: -5 })).toBe(false);
+  });
+
+  it('entityChallenge: ids, reason text cap, hash ids', () => {
+    expect(isNetMessage(challenge)).toBe(true);
+    expect(isNetMessage({ ...challenge, reason: '' })).toBe(true); // empty reason is still text-shaped
+    expect(isNetMessage({ ...challenge, reason: 'x'.repeat(64) })).toBe(true);
+    expect(isNetMessage({ ...challenge, reason: 'x'.repeat(65) })).toBe(false);
+    expect(isNetMessage({ ...challenge, reason: 42 })).toBe(false);
+    expect(isNetMessage({ ...challenge, accusedPeerId: '' })).toBe(false);
+    expect(isNetMessage({ ...challenge, expectedHash: '' })).toBe(false);
+    expect(isNetMessage({ ...challenge, observedHash: 'h'.repeat(257) })).toBe(false);
+    expect(isNetMessage({ ...challenge, epoch: -1 })).toBe(false);
+    expect(isNetMessage({ ...challenge, seq: undefined })).toBe(false);
+  });
+
+  it('upgradeManifest: cid/sig ids, protocol + window bounds, optional configCid', () => {
+    expect(isNetMessage(manifest)).toBe(true);
+    expect(isNetMessage({ ...manifest, configCid: undefined })).toBe(true);
+    expect(isNetMessage({ ...manifest, minProtocol: 0, rolloutWindowS: 0 })).toBe(true);
+    expect(isNetMessage({ ...manifest, minProtocol: 10000, rolloutWindowS: 86400 })).toBe(true);
+    expect(isNetMessage({ ...manifest, minProtocol: 10001 })).toBe(false);
+    expect(isNetMessage({ ...manifest, minProtocol: -1 })).toBe(false);
+    expect(isNetMessage({ ...manifest, rolloutWindowS: 86401 })).toBe(false);
+    expect(isNetMessage({ ...manifest, rolloutWindowS: -1 })).toBe(false);
+    expect(isNetMessage({ ...manifest, version: '' })).toBe(false);
+    expect(isNetMessage({ ...manifest, rootCid: '' })).toBe(false);
+    expect(isNetMessage({ ...manifest, configCid: '' })).toBe(false);
+    expect(isNetMessage({ ...manifest, sig: 12345 })).toBe(false);
+    expect(isNetMessage({ ...manifest, issuedAt: -1 })).toBe(false);
+    expect(isNetMessage({ ...manifest, peerId: 'p'.repeat(257) })).toBe(false);
+  });
+
+  it('all five kinds survive JSON decode (and bogus variants do not)', () => {
+    for (const m of [greeter, intro, attest, challenge, manifest]) {
+      expect(decodeMessage(encodeMessage(m as NetMessage))).toEqual(m);
+    }
+    expect(decodeMessage(new TextEncoder().encode(JSON.stringify({ ...greeter, directPeers: -3 })))).toBeNull();
+    expect(decodeMessage(new TextEncoder().encode(JSON.stringify({ ...manifest, rolloutWindowS: 999999 })))).toBeNull();
   });
 });
 

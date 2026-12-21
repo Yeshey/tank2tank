@@ -181,6 +181,98 @@ export interface FxMessage {
   at: Vec3Wire;
 }
 
+// --- Scaling / verifiable-AI / upgrade wire types (Lane 0 owns the wire).
+// Same gauntlet as every kind above: `isNetMessage` shape + semantic
+// range validation before any consumer sees the payload. These are
+// typed and validated here; sender-binding/dedup at the netClient
+// boundary is the consuming lane's follow-up (the messages are
+// inert until a consumer subscribes — admitting them at the codec
+// layer only means `decodeMessage` no longer drops them).
+
+/** A greeter/bootstrap relay's self-advertisement: region, how many
+ *  peers it can reach directly, its fan-in cap, whether it is
+ *  draining, and the multiaddrs a client should dial to reach it. */
+export interface GreeterMessage {
+  kind: 'greeter';
+  peerId: string;
+  region: string;
+  seq: number;
+  t: number;
+  directPeers: number;
+  maxFanIn: number;
+  draining: boolean;
+  multiaddrs: string[];
+}
+
+/** A peer introduction: the introducer (`peerId`, sender-bound)
+ *  vouches that `introducedPeerId` is reachable at `multiaddrs`,
+ *  optionally with its last known position (`x`/`z`) so the target
+ *  can pick a sensible approach. `targetPeerId` is the intended
+ *  recipient (informational at the codec layer). */
+export interface PeerIntroMessage {
+  kind: 'peerIntro';
+  peerId: string;
+  targetPeerId: string;
+  introducedPeerId: string;
+  seq: number;
+  t: number;
+  multiaddrs: string[];
+  x?: number;
+  z?: number;
+}
+
+/** A signed attestation by an authority that an entity event
+ *  (`kill` of / `checkpoint` by) happened at (`epoch`, `tick`),
+ *  binding the outcome to `stateHash` so verifiers can replay.
+ *  `winnerPeerId` is present on kill attestations. */
+export interface EntityAttestMessage {
+  kind: 'entityAttest';
+  peerId: string;
+  entityId: string;
+  epoch: number;
+  tick: number;
+  event: 'kill' | 'checkpoint';
+  winnerPeerId?: string;
+  stateHash: string;
+  seq: number;
+  t: number;
+}
+
+/** A challenge to someone's attestation: the challenger claims the
+ *  hash at (`epoch`, `tick`) should have been `expectedHash`, not
+ *  the `observedHash` in the attested state. */
+export interface EntityChallengeMessage {
+  kind: 'entityChallenge';
+  peerId: string;
+  accusedPeerId: string;
+  entityId: string;
+  epoch: number;
+  tick: number;
+  reason: string;
+  expectedHash: string;
+  observedHash: string;
+  seq: number;
+  t: number;
+}
+
+/** An incremental-upgrade manifest: which build (`version` /
+ *  `rootCid`, optional `configCid`) peers should roll to, the
+ *  minimum protocol they must speak, over what rollout window,
+ *  issued at `issuedAt`, authenticated by `sig`. */
+export interface UpgradeManifestMessage {
+  kind: 'upgradeManifest';
+  peerId: string;
+  version: string;
+  rootCid: string;
+  configCid?: string;
+  minProtocol: number;
+  rolloutWindowS: number;
+  issuedAt: number;
+  sig: string;
+  seq: number;
+  t: number;
+}
+
 export type NetMessage =
   | StateMessage
   | FireMessage
@@ -190,7 +282,12 @@ export type NetMessage =
   | WallDownMessage
   | RamMessage
   | EntityMessage
-  | FxMessage;
+  | FxMessage
+  | GreeterMessage
+  | PeerIntroMessage
+  | EntityAttestMessage
+  | EntityChallengeMessage
+  | UpgradeManifestMessage;
 
 /** Wire-shape guards (#29953659 Lane 0): gossipsub is an untrusted
  *  boundary — any peer (or a future Kubo-forwarded sender) can publish
@@ -244,6 +341,11 @@ const MAX_WIRE_LEVEL = 1000;
 const ENTITY_KINDS: readonly string[] = ['ai', 'boss', 'polygon'];
 const FX_KINDS: readonly string[] = ['impact', 'crack', 'death', 'spawn', 'spark'];
 const isSeqField = (v: unknown): boolean => inRange(v, 0, Number.MAX_SAFE_INTEGER);
+const isMultiaddrList = (v: unknown, min: number, max: number): v is string[] =>
+  Array.isArray(v) &&
+  v.length >= min &&
+  v.length <= max &&
+  v.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 512);
 const isWireId = (v: unknown): v is string => isNonEmptyStr(v) && v.length <= MAX_WIRE_ID_LEN;
 const isWireText = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_WIRE_TEXT_LEN;
 const inRange = (v: unknown, lo: number, hi: number): v is number =>
@@ -338,6 +440,65 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
         isSeqField(m.seq) && isSeqField(m.t) &&
         isVec3Wire(m.at, MAX_WIRE_COORD)
       );
+    // Scaling / verifiable-AI / upgrade kinds: same spoof posture —
+    // every id length-capped, every count/coord bounded, optionals
+    // validated when present (an absent optional is fine; a present
+    // garbage optional is not).
+    case 'greeter':
+      return (
+        isWireId(m.peerId) &&
+        isWireId(m.region) && m.region.length <= 64 &&
+        isSeqField(m.seq) && isSeqField(m.t) &&
+        inRange(m.directPeers, 0, 1000) &&
+        inRange(m.maxFanIn, 1, 200) &&
+        typeof m.draining === 'boolean' &&
+        isMultiaddrList(m.multiaddrs, 0, 8)
+      );
+    case 'peerIntro':
+      return (
+        isWireId(m.peerId) &&
+        isWireId(m.targetPeerId) &&
+        isWireId(m.introducedPeerId) &&
+        isSeqField(m.seq) && isSeqField(m.t) &&
+        isMultiaddrList(m.multiaddrs, 1, 8) &&
+        (m.x === undefined || inRange(m.x, -MAX_WIRE_COORD, MAX_WIRE_COORD)) &&
+        (m.z === undefined || inRange(m.z, -MAX_WIRE_COORD, MAX_WIRE_COORD))
+      );
+    case 'entityAttest':
+      return (
+        isWireId(m.peerId) &&
+        isWireId(m.entityId) &&
+        inRange(m.epoch, 0, Number.MAX_SAFE_INTEGER) &&
+        inRange(m.tick, 0, Number.MAX_SAFE_INTEGER) &&
+        (m.event === 'kill' || m.event === 'checkpoint') &&
+        (m.winnerPeerId === undefined || isWireId(m.winnerPeerId)) &&
+        isWireId(m.stateHash) &&
+        isSeqField(m.seq) && isSeqField(m.t)
+      );
+    case 'entityChallenge':
+      return (
+        isWireId(m.peerId) &&
+        isWireId(m.accusedPeerId) &&
+        isWireId(m.entityId) &&
+        inRange(m.epoch, 0, Number.MAX_SAFE_INTEGER) &&
+        inRange(m.tick, 0, Number.MAX_SAFE_INTEGER) &&
+        isWireText(m.reason) &&
+        isWireId(m.expectedHash) &&
+        isWireId(m.observedHash) &&
+        isSeqField(m.seq) && isSeqField(m.t)
+      );
+    case 'upgradeManifest':
+      return (
+        isWireId(m.peerId) &&
+        isWireId(m.version) &&
+        isWireId(m.rootCid) &&
+        (m.configCid === undefined || isWireId(m.configCid)) &&
+        inRange(m.minProtocol, 0, 10000) &&
+        inRange(m.rolloutWindowS, 0, 86400) &&
+        isSeqField(m.issuedAt) &&
+        isWireId(m.sig) &&
+        isSeqField(m.seq) && isSeqField(m.t)
+      );
     default:
       return false;
   }
@@ -346,8 +507,119 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
 export const encodeMessage = (m: NetMessage): Uint8Array =>
   new TextEncoder().encode(JSON.stringify(m));
 
+// --- Compact binary codec for the hot-path `state` message -------------
+// `state` is published at ~20 Hz per peer and carried everything-hot:
+// JSON costs ~230 B + stringify/parse GC per peer per tick on every
+// receiver. v1 layout (little-endian throughout):
+//   magic     3 B   [0x54, 0x32, 0x01] = 'T','2',v1
+//   flags     1 B   bit 0 = alive (other bits reserved, must be 0
+//                   when decoding — a future flag bit is a new version)
+//   seq       u32   (wraps at 2^32 — seq is only an ordering/dedup key
+//                    within a session; SnapshotBuffer drops seq <= last
+//                    so a wrapped publisher simply stops advancing,
+//                    exactly the JSON path's behaviour past u32 too)
+//   t         f64   sender performance.now() ms
+//   x, z, hullYaw, turretYaw, speed, hp   6 x f32
+//   peerId, name, color  u8-length-prefixed UTF-8 (lengths are BYTE
+//                    lengths; the encoder rejects strings that cannot
+//                    fit or would fail `isNetMessage`)
+// That is 3+1+4+8+24 = 40 B fixed + strings (~60-100 B total for a
+// real 52-char peer id). Any other kind falls back to JSON UTF-8
+// (leading 0x7b '{'), so the wire stays 100% JSON-interoperable for
+// everything except `state`, and `decodeMessage` auto-detects.
+// `encodeMessage` above stays JSON for back-compat (existing tests
+// and any external JSON consumers keep working byte-for-byte).
+const STATE_MAGIC = [0x54, 0x32, 0x01] as const;
+const STATE_FIXED_LEN = 3 + 1 + 4 + 8 + 6 * 4; // magic+flags+seq+t+6xf32
+const STATE_FLAG_ALIVE = 0x01;
+
+/** Binary-encode a message: compact v1 for `state`, JSON otherwise. */
+export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
+  if (m.kind !== 'state') return encodeMessage(m);
+  const enc = new TextEncoder();
+  const parts = [enc.encode(m.peerId), enc.encode(m.name), enc.encode(m.color)];
+  // A string whose UTF-8 length exceeds the u8 prefix cannot be
+  // represented; `isNetMessage` caps peerId at 256 chars / name+color
+  // at 64 chars, and multi-byte chars expand <=4x, so 256-char ids of
+  // 4-byte runes could overflow — fall back to JSON rather than
+  // truncate (the decoder would reject the result anyway).
+  if (parts.some((p) => p.length > 255)) return encodeMessage(m);
+  const total = STATE_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0);
+  const out = new Uint8Array(total);
+  const view = new DataView(out.buffer);
+  out.set(STATE_MAGIC, 0);
+  out[3] = m.alive ? STATE_FLAG_ALIVE : 0;
+  view.setUint32(4, m.seq >>> 0, true);
+  view.setFloat64(8, m.t, true);
+  view.setFloat32(16, m.x, true);
+  view.setFloat32(20, m.z, true);
+  view.setFloat32(24, m.hullYaw, true);
+  view.setFloat32(28, m.turretYaw, true);
+  view.setFloat32(32, m.speed, true);
+  view.setFloat32(36, m.hp, true);
+  let off = STATE_FIXED_LEN;
+  for (const p of parts) {
+    out[off] = p.length;
+    out.set(p, off + 1);
+    off += 1 + p.length;
+  }
+  return out;
+};
+
+/** Decode a v1 binary `state`; null on any truncation/corruption. */
+const decodeStateBinary = (data: Uint8Array): StateMessage | null => {
+  if (data.length < STATE_FIXED_LEN + 3) return null; // fixed + 3 length bytes minimum
+  const flags = data[3];
+  if (flags & ~STATE_FLAG_ALIVE) return null; // unknown flag bits: not v1
+  // DataView over the caller's buffer honours byteOffset (pooled slabs).
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const seq = view.getUint32(4, true);
+  const t = view.getFloat64(8, true);
+  const x = view.getFloat32(16, true);
+  const z = view.getFloat32(20, true);
+  const hullYaw = view.getFloat32(24, true);
+  const turretYaw = view.getFloat32(28, true);
+  const speed = view.getFloat32(32, true);
+  const hp = view.getFloat32(36, true);
+  const dec = new TextDecoder('utf-8', { fatal: true });
+  const strings: string[] = [];
+  let off = STATE_FIXED_LEN;
+  try {
+    for (let i = 0; i < 3; i++) {
+      if (off >= data.length) return null;
+      const len = data[off];
+      off += 1;
+      if (off + len > data.length) return null;
+      strings.push(dec.decode(data.subarray(off, off + len)));
+      off += len;
+    }
+  } catch {
+    return null; // invalid UTF-8
+  }
+  if (off !== data.length) return null; // trailing bytes: not a v1 frame
+  const m: StateMessage = {
+    kind: 'state',
+    peerId: strings[0],
+    seq,
+    t,
+    name: strings[1],
+    color: strings[2],
+    x, z, hullYaw, turretYaw, speed, hp,
+    alive: (flags & STATE_FLAG_ALIVE) !== 0,
+  };
+  // Same gauntlet as JSON: f32 rounding can push a borderline value
+  // out of range (and NaN payloads decode to NaN) — validate before
+  // returning so a hostile/corrupt frame never reaches consumers.
+  return isNetMessage(m) ? m : null;
+};
+
+/** True if `data` carries the v1 binary-state magic. */
+export const isBinaryStateFrame = (data: Uint8Array): boolean =>
+  data.length >= 3 && data[0] === STATE_MAGIC[0] && data[1] === STATE_MAGIC[1] && data[2] === STATE_MAGIC[2];
+
 export const decodeMessage = (data: Uint8Array): NetMessage | null => {
   try {
+    if (isBinaryStateFrame(data)) return decodeStateBinary(data);
     const parsed: unknown = JSON.parse(new TextDecoder().decode(data));
     return isNetMessage(parsed) ? parsed : null;
   } catch {
@@ -361,6 +633,10 @@ export interface PoseSnapshot {
   z: number;
   hullYaw: number;
   turretYaw: number;
+  /** interpolated speed (extrapolation: the newest snapshot's) —
+   *  ram-collision velocity math reads the remote tank's speed from
+   *  the sampled pose instead of re-deriving it from pose deltas. */
+  speed: number;
   hp: number;
   alive: boolean;
   /** true when extrapolating past the newest snapshot */
@@ -368,7 +644,27 @@ export interface PoseSnapshot {
 }
 
 const MAX_SNAPSHOTS = 24;
-const DEFAULT_DELAY_MS = 120;
+/** Render delay: sample this far behind the newest snapshot. 60ms
+ *  (was 120ms): at the 20 Hz publish cadence two snapshots span the
+ *  window with margin, and the tank you see lags ~1 tick, not ~2. */
+const DEFAULT_DELAY_MS = 60;
+/** Extrapolation cap past the newest snapshot (was 1000ms): a peer
+ *  that just went silent freezes after 250ms of ghost-driving
+ *  instead of sailing through walls for a full second. */
+const MAX_EXTRAPOLATION_MS = 250;
+/** Clock-offset resync threshold: if a fresh (receivedAt - t) sample
+ *  disagrees with the smoothed offset by more than this (tab
+ *  sleep/resume, clock-domain jump), snap to the new sample instead
+ *  of EMA-ing across a multi-second lie. */
+const CLOCK_RESYNC_MS = 2000;
+
+interface SnapshotEntry {
+  msg: StateMessage;
+  /** Sender timestamp translated into THIS peer's performance.now()
+   *  domain (when the receiver supplied a receive time); equals
+   *  `msg.t` verbatim on the legacy no-receive-time path. */
+  localT: number;
+}
 
 /** Shortest-arc angle lerp. */
 export function lerpAngle(a: number, b: number, t: number): number {
@@ -380,20 +676,55 @@ export function lerpAngle(a: number, b: number, t: number): number {
 
 /**
  * Ring buffer of `state` snapshots for one remote peer. `sample(now)` renders
- * ~120ms in the past (standard snapshot interpolation), linearly blending the
+ * ~60ms in the past (standard snapshot interpolation), linearly blending the
  * surrounding snapshots; past the newest snapshot it extrapolates briefly
  * along the last velocity before freezing. Pure and clock-injectable so it
  * can be unit-tested deterministically.
+ *
+ * Clock skew (the cross-browser bug this fixes): senders stamp `t` with
+ * THEIR OWN `performance.now()` — monotonic since that tab's navigation,
+ * totally unrelated to the receiver's clock. Comparing `m.t` against the
+ * receiver's `nowMs` made a tab opened 30s earlier render its peer ~2s in
+ * the past, and the younger tab's peer extrapolate a second into the
+ * future (through walls). `push(m, receivedAtMs)` therefore translates
+ * every sender timestamp into the receiver's clock domain via a smoothed
+ * offset: the snapshots all carry `localT` (= `m.t + clockOffsetMs`), and
+ * `sample()` only ever compares against `localT`. Without `receivedAtMs`
+ * the legacy behaviour is preserved verbatim (`localT = m.t`) so unit
+ * tests that inject a single synthetic clock domain keep working.
  */
 export class SnapshotBuffer {
-  private snaps: StateMessage[] = [];
+  private snaps: SnapshotEntry[] = [];
+  /** Smoothed (receiver clock − sender clock) offset in ms; null until
+   *  the first receive-time-stamped push. */
+  private clockOffsetMs: number | null = null;
 
   constructor(private readonly delayMs = DEFAULT_DELAY_MS) {}
 
-  push(m: StateMessage): void {
+  push(m: StateMessage, receivedAtMs?: number): void {
     const last = this.snaps[this.snaps.length - 1];
-    if (last && m.seq <= last.seq) return; // out-of-order / duplicate
-    this.snaps.push(m);
+    if (last && m.seq <= last.msg.seq) return; // out-of-order / duplicate
+    let localT: number;
+    if (receivedAtMs !== undefined && Number.isFinite(receivedAtMs)) {
+      const sampledOffset = receivedAtMs - m.t;
+      if (this.clockOffsetMs === null || Math.abs(sampledOffset - this.clockOffsetMs) > CLOCK_RESYNC_MS) {
+        // First sample, or a >2s disagreement (tab sleep/resume, jump):
+        // trust the fresh sample outright instead of EMA-ing across it.
+        this.clockOffsetMs = sampledOffset;
+      } else {
+        // Steady state: network jitter moves the estimate by ~1 tick at
+        // a time; the 0.9/0.1 EMA keeps `localT` from jittering with it.
+        this.clockOffsetMs = this.clockOffsetMs * 0.9 + sampledOffset * 0.1;
+      }
+      localT = m.t + this.clockOffsetMs;
+    } else {
+      localT = m.t;
+    }
+    // Monotonicity: the smoothed offset can nudge `localT` backwards by
+    // a hair between two pushes; binary search needs strictly rising
+    // timestamps, so clamp to last+1ms instead of reordering.
+    if (last && localT <= last.localT) localT = last.localT + 1;
+    this.snaps.push({ msg: m, localT });
     if (this.snaps.length > MAX_SNAPSHOTS) this.snaps.shift();
   }
 
@@ -402,11 +733,12 @@ export class SnapshotBuffer {
   }
 
   get latest(): StateMessage | null {
-    return this.snaps[this.snaps.length - 1] ?? null;
+    return this.snaps[this.snaps.length - 1]?.msg ?? null;
   }
 
   clear(): void {
     this.snaps = [];
+    this.clockOffsetMs = null;
   }
 
   sample(nowMs: number): PoseSnapshot | null {
@@ -415,41 +747,44 @@ export class SnapshotBuffer {
     const newest = this.snaps[n - 1];
     const target = nowMs - this.delayMs;
 
-    if (n === 1 || target >= newest.t) {
+    if (n === 1 || target >= newest.localT) {
       // At/past the newest snapshot: extrapolate along heading by speed,
       // capped so a vanished peer freezes instead of driving forever.
-      const ageMs = Math.max(0, target - newest.t);
-      const capped = Math.min(ageMs, 1000) / 1000;
-      const vx = Math.sin(newest.hullYaw) * newest.speed;
-      const vz = Math.cos(newest.hullYaw) * newest.speed;
+      const ageMs = Math.max(0, target - newest.localT);
+      const capped = Math.min(ageMs, MAX_EXTRAPOLATION_MS) / 1000;
+      const vx = Math.sin(newest.msg.hullYaw) * newest.msg.speed;
+      const vz = Math.cos(newest.msg.hullYaw) * newest.msg.speed;
       return {
-        x: newest.x + vx * capped,
-        z: newest.z + vz * capped,
-        hullYaw: newest.hullYaw,
-        turretYaw: newest.turretYaw,
-        hp: newest.hp,
-        alive: newest.alive,
+        x: newest.msg.x + vx * capped,
+        z: newest.msg.z + vz * capped,
+        hullYaw: newest.msg.hullYaw,
+        turretYaw: newest.msg.turretYaw,
+        speed: newest.msg.speed,
+        hp: newest.msg.hp,
+        alive: newest.msg.alive,
         extrapolating: ageMs > 0,
       };
     }
 
-    // Find surrounding pair (binary search on t).
+    // Find surrounding pair (binary search on localT).
     let lo = 0;
     let hi = n - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (this.snaps[mid].t <= target) lo = mid + 1;
+      if (this.snaps[mid].localT <= target) lo = mid + 1;
       else hi = mid;
     }
-    const b = this.snaps[lo];
-    const a = this.snaps[Math.max(0, lo - 1)];
-    const span = b.t - a.t;
-    const f = span > 0 ? Math.max(0, Math.min(1, (target - a.t) / span)) : 0;
+    const b = this.snaps[lo].msg;
+    const aEntry = this.snaps[Math.max(0, lo - 1)];
+    const a = aEntry.msg;
+    const span = this.snaps[lo].localT - aEntry.localT;
+    const f = span > 0 ? Math.max(0, Math.min(1, (target - aEntry.localT) / span)) : 0;
     return {
       x: a.x + (b.x - a.x) * f,
       z: a.z + (b.z - a.z) * f,
       hullYaw: lerpAngle(a.hullYaw, b.hullYaw, f),
       turretYaw: lerpAngle(a.turretYaw, b.turretYaw, f),
+      speed: a.speed + (b.speed - a.speed) * f,
       hp: b.hp,
       alive: b.alive,
       extrapolating: false,

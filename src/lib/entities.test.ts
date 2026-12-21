@@ -4,7 +4,7 @@ import {
   initialEntityState, stepEntity, stepEntityDeterministic,
   type EntityPlayerPose, type EntityState,
 } from './entities';
-import { isSpawnClear } from './maze';
+import { isSpawnClear, type WallBox } from './maze';
 import { hashEntityState } from './aiConsensus';
 import type { EntityMessage } from './protocol';
 import { EntityWorld } from './entityWorld';
@@ -71,6 +71,167 @@ describe('stepEntity', () => {
     }
     expect(volleys).toBeGreaterThan(2);
     expect(total).toBeGreaterThan(volleys); // sprays add shells beyond 1/volley
+  });
+
+  it.each([30, 60, 120])('boss volleys track shots at %i fps, with a safe gap in the radial pattern', (fps) => {
+    for (const id of ['boss-bugcub', 'boss-siege']) {
+      const boss = initialEntityState({ entityId: id, kind: 'boss', x: 420, z: -260, level: 8 });
+      const volleys: number[][] = [];
+      const target = P('driver', 435, -260);
+      for (let tick = 0; tick < fps * 12; tick++) {
+        const rays: number[] = [];
+        stepEntity(boss, 1 / fps, [target], {
+          onFire: (_, dir) => rays.push(Math.atan2(dir.x, dir.z)),
+        });
+        if (rays.length) volleys.push(rays);
+      }
+      expect(volleys.slice(0, 3).map((shots) => shots.length)).toEqual([1, 1, id === 'boss-siege' ? 8 : 3]);
+      expect(new Set(volleys[2]).size).toBe(volleys[2].length);
+    }
+  });
+
+  it('locks the turret during windup so a last-second dodge works', () => {
+    const ai = initialEntityState({ entityId: 'ai-0', kind: 'ai', x: 200, z: 0, level: 3 });
+    ai.fireInS = 0.3;
+    const shots: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      stepEntity(ai, 1 / 60, [P('driver', 212, 10)], { onFire: (_, d) => shots.push(d.x) });
+    }
+    expect(shots).toEqual([0]);
+  });
+
+  describe('events.walls (intact-wall collision + muzzle clamping)', () => {
+    const wall = (minX: number, maxX: number, minZ: number, maxZ: number): WallBox => ({
+      id: 'test-wall',
+      position: [(minX + maxX) / 2, 1, (minZ + maxZ) / 2],
+      size: [maxX - minX, 2, maxZ - minZ],
+    });
+    // True circle-vs-AABB overlap (the expanded-square test would falsely
+    // flag the free notch beside a wall corner).
+    const insideExpanded = (x: number, z: number, w: WallBox, r: number) => {
+      const cx = Math.max(w.position[0] - w.size[0] / 2, Math.min(w.position[0] + w.size[0] / 2, x));
+      const cz = Math.max(w.position[2] - w.size[2] / 2, Math.min(w.position[2] + w.size[2] / 2, z));
+      return Math.hypot(x - cx, z - cz) < r - 1e-9;
+    };
+
+    it('AI flank/chase cannot drive through an intact wall (and wall-blind stepping still can)', () => {
+      const w = wall(3.5, 4.5, -10, 10);
+      const ai = initialEntityState({ entityId: 'ai-0', kind: 'ai', x: 0, z: 0, level: 3 });
+      ai.fireInS = 999; // stay in the moving/flanking phase
+      for (let i = 0; i < 600; i++) {
+        stepEntity(ai, 1 / 60, [P('p1', 20, 0)], { walls: [w] });
+        expect(insideExpanded(ai.x, ai.z, w, 0.84)).toBe(false);
+      }
+      expect(ai.x).toBeGreaterThan(2.4); // approached the wall...
+      expect(ai.x).toBeLessThan(3.5 - 0.84 + 1e-6); // ...and stopped at its face
+      // Negative control: without walls the same chase crosses the wall line.
+      const blind = initialEntityState({ entityId: 'ai-0', kind: 'ai', x: 0, z: 0, level: 3 });
+      blind.fireInS = 999;
+      for (let i = 0; i < 600; i++) stepEntity(blind, 1 / 60, [P('p1', 20, 0)]);
+      expect(blind.x).toBeGreaterThan(4.5);
+    });
+
+    it('AI slides along the wall face and navigates around its end instead of sticking', () => {
+      const w = wall(3.5, 4.5, -10, 2); // gap at z > 2
+      const ai = initialEntityState({ entityId: 'ai-0', kind: 'ai', x: 0, z: 0, level: 3 });
+      ai.fireInS = 999;
+      let crossed = false;
+      let pastEnd = false;
+      for (let i = 0; i < 1800; i++) {
+        stepEntity(ai, 1 / 60, [P('p1', 20, 6)], { walls: [w] });
+        expect(insideExpanded(ai.x, ai.z, w, 0.84)).toBe(false);
+        if (ai.x > 4.5) crossed = true;
+        if (ai.z > 2 + 0.84) pastEnd = true; // cleared the wall end + hull radius
+      }
+      expect(crossed).toBe(true); // slid past the wall end, then through the gap
+      expect(pastEnd).toBe(true);
+    });
+
+    it('boss flank cannot drive through an intact wall either', () => {
+      const w = wall(5.5, 6.5, -12, 12);
+      const boss = initialEntityState({ entityId: 'boss-siege', kind: 'boss', x: 0, z: 0, level: 10 });
+      boss.fireInS = 999;
+      for (let i = 0; i < 900; i++) {
+        stepEntity(boss, 1 / 60, [P('p1', 30, 0)], { walls: [w] });
+        expect(insideExpanded(boss.x, boss.z, w, 2.31)).toBe(false);
+      }
+      expect(boss.x).toBeGreaterThan(2.8);
+      expect(boss.x).toBeLessThan(5.5 - 2.31 + 1e-6);
+    });
+
+    it('polygon wander drift is blocked by an intact wall', () => {
+      const w = wall(3.5, 4.5, -10, 10);
+      const poly = initialEntityState({ entityId: 'poly-0', kind: 'polygon', x: 0, z: 0, level: 1 });
+      poly.wanderX = 12; poly.wanderZ = 0;
+      for (let i = 0; i < 1200; i++) {
+        stepEntity(poly, 1 / 60, [P('p1', 900, 900)], { walls: [w] });
+        expect(insideExpanded(poly.x, poly.z, w, 1.05)).toBe(false);
+      }
+      expect(poly.x).toBeGreaterThan(2.2);
+      expect(poly.x).toBeLessThan(3.5 - 1.05 + 1e-6);
+    });
+
+    it('muzzle spawns on the near side of cover instead of inside the wall', () => {
+      const near = wall(1.2, 3, -5, 5); // face inside the nominal 1.76u muzzle
+      const ai = initialEntityState({ entityId: 'ai-0', kind: 'ai', x: 0, z: 0, level: 3 });
+      ai.turretYaw = Math.PI / 2; ai.fireInS = 0.01;
+      const shots: { x: number; z: number }[] = [];
+      stepEntity(ai, 1 / 60, [P('p1', 12, 0)], { walls: [near], onFire: (f) => shots.push(f) });
+      expect(shots.length).toBe(1);
+      expect(shots[0].x).toBeGreaterThan(0);
+      expect(shots[0].x).toBeLessThan(1.2); // near side of the cover face
+      expect(shots[0].z).toBeCloseTo(0, 6);
+      // Cover beyond the nominal muzzle: spawn unchanged, shell flies to it.
+      const far = wall(3, 4, -5, 5);
+      const ai2 = initialEntityState({ entityId: 'ai-0', kind: 'ai', x: 0, z: 0, level: 3 });
+      ai2.turretYaw = Math.PI / 2; ai2.fireInS = 0.01;
+      const shots2: number[] = [];
+      stepEntity(ai2, 1 / 60, [P('p1', 12, 0)], { walls: [far], onFire: (f) => shots2.push(f.x) });
+      expect(shots2.length).toBe(1);
+      expect(shots2[0]).toBeCloseTo(1.76, 9);
+      // Boss special side shells are clamped too.
+      const boss = initialEntityState({ entityId: 'boss-bugcub', kind: 'boss', x: 0, z: 0, level: 8 });
+      boss.turretYaw = Math.PI / 2; boss.fireInS = 0.01; boss.volley = 2; // next volley is special
+      const bossShots: number[] = [];
+      stepEntity(boss, 1 / 60, [P('p1', 15, 0)], { walls: [wall(3, 4, -5, 5)], onFire: (f) => bossShots.push(f.x) });
+      expect(bossShots.length).toBe(3);
+      for (const sx of bossShots) expect(sx).toBeLessThan(3);
+    });
+
+    it('deterministic stepping with walls: identical inputs converge bit-identically', () => {
+      const walls = [wall(3.5, 4.5, -10, 2)];
+      const mk = (): EntityState => {
+        const e = initialEntityState({ entityId: 'ai-1', kind: 'ai', x: 0, z: 0, level: 4 });
+        e.fireInS = 999;
+        return e;
+      };
+      const a = mk(), b = mk();
+      for (let i = 0; i < 600; i++) {
+        stepEntityDeterministic(a, 1 / 60, [P('p1', 20.03, 6.02)], { walls });
+        stepEntityDeterministic(b, 1 / 60, [P('p1', 19.97, 5.98)], { walls });
+      }
+      expect(b.x).toBeCloseTo(a.x, 6);
+      expect(b.z).toBeCloseTo(a.z, 6);
+      expect(insideExpanded(a.x, a.z, walls[0], 0.84)).toBe(false);
+    });
+  });
+
+  it('siege radial rings alternate offset between consecutive specials', () => {
+    const boss = initialEntityState({ entityId: 'boss-siege', kind: 'boss', x: 420, z: -260, level: 8 });
+    // Offset of each radial ring measured against the (locked) turret yaw
+    // at the firing tick: first special = 0, second = half-step (π/8).
+    const offsets: number[] = [];
+    for (let tick = 0; tick < 60 * 30 && offsets.length < 2; tick++) {
+      const rays: number[] = [];
+      stepEntity(boss, 1 / 60, [P('driver', 435, -260)], { onFire: (_, dir) => rays.push(Math.atan2(dir.x, dir.z)) });
+      if (rays.length >= 8) {
+        const d = rays[0] - boss.turretYaw;
+        offsets.push(((d % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2));
+      }
+    }
+    expect(offsets.length).toBe(2);
+    expect(offsets[0]).toBeCloseTo(0, 5);
+    expect(offsets[1]).toBeCloseTo(Math.PI / 8, 5); // half-step offset
   });
 
   it('damage → death → respawn cycle', () => {

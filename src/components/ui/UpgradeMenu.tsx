@@ -1,11 +1,12 @@
-import { UPGRADE_TRACKS, upgradeCost, type UpgradeState, type UpgradeTrack } from '../../lib/upgrades';
-import { HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_TEXT_COLOR } from '../../constants';
+import { useEffect, type CSSProperties } from 'react';
+import { deriveUpgrades, UPGRADE_TRACKS, upgradeCost, type UpgradeState, type UpgradeTrack } from '../../lib/upgrades';
+import { HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR } from '../../constants';
 
-/** Wired tracks this slice (2026-12-16): damage/heavy (sandbox curves),
- *  reload, speed, shield. turret/mines tracks exist in data; their UI
- *  lands with their systems — never sell an unwired purchase. */
+/** Wired tracks (2026-12-16): damage/heavy (sandbox curves), reload,
+ *  speed, shield, turret-turn. mines track exists in data; its UI lands
+ *  with its system — never sell an unwired purchase. */
 // eslint-disable-next-line react-refresh/only-export-components
-export const WIRED_TRACKS: UpgradeTrack[] = ['damage', 'heavy', 'reload', 'speed', 'shield'];
+export const WIRED_TRACKS: UpgradeTrack[] = ['damage', 'heavy', 'reload', 'speed', 'shield', 'turret'];
 
 const LABELS: Record<UpgradeTrack, string> = {
   damage: 'Gun damage',
@@ -13,44 +14,209 @@ const LABELS: Record<UpgradeTrack, string> = {
   reload: 'Reload',
   speed: 'Speed',
   shield: 'Shield',
-  turret: 'Auto-turret',
+  // Turret turn speed only (+25% per rank) — NOT an auto-turret: the
+  // player still aims manually, the turret barrel just slews faster.
+  turret: 'Turret turn',
   mines: 'Mines',
 };
 
-/** Arena upgrade menu (toggle with U / button): points + per-track
- *  level pips + buy buttons. Touch-friendly sizes; pure view over
- *  UpgradeState (GameScene owns buys). */
+const EFFECTS: Record<UpgradeTrack, string> = {
+  damage: '+50% shell damage / rank',
+  heavy: 'Shell damage ×2 (1 rank)',
+  reload: 'Reload −14% / rank',
+  speed: '+12% top speed / rank',
+  shield: '+25 shield / rank',
+  turret: '+25% turn speed / rank',
+  mines: '',
+};
+
 export function UpgradeMenu(props: {
   eco: UpgradeState;
   open: boolean;
+  /** phones/tablets with thumbsticks: lifted toggle slot + sheet panel */
+  touchLayout?: boolean;
+  shortLandscape?: boolean;
   onToggle: () => void;
   onBuy: (track: UpgradeTrack) => void;
 }) {
-  const { eco, open, onToggle, onBuy } = props;
-  return (
-    <div style={{ position: 'absolute', right: 12, bottom: 64, zIndex: 30, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-      {open && (
-        <div data-testid="upgrade-menu" style={{ background: HUD_PILL_BACKGROUND_COLOR, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, borderRadius: 14, padding: 12, color: HUD_PILL_TEXT_COLOR, minWidth: 230, boxShadow: '0 6px 24px rgba(0,0,0,0.25)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <strong style={{ fontSize: 13 }}>Upgrades</strong>
-            <span data-testid="upgrade-points" style={{ fontSize: 13, fontWeight: 700 }}>{eco.points} pts</span>
-          </div>
+  const { eco, open, onToggle, onBuy, touchLayout = false } = props;
+  const shortLandscape = props.shortLandscape;
+
+  // Escape closes the panel (desktop keyboard) without toggling twice.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onToggle();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onToggle]);
+
+  const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+
+  const derived = deriveUpgrades(eco);
+  const panelMaxHeight = touchLayout ? 'calc(100dvh - 32px)' : 'calc(100dvh - 150px)';
+
+  const panel = (
+    <div
+      id="upgrade-menu"
+      data-testid="upgrade-menu"
+      role="dialog"
+      aria-modal="false"
+      aria-label="Upgrades"
+      onPointerDown={stop}
+      onMouseDown={stop}
+      onTouchStart={stop}
+      style={{
+        pointerEvents: 'auto',
+        background: HUD_PILL_BACKGROUND_COLOR,
+        backdropFilter: 'blur(8px)',
+        border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
+        borderRadius: 18,
+        color: HUD_PILL_TEXT_COLOR,
+        boxShadow: '0 10px 32px rgba(60,70,90,0.28)',
+        fontFamily: 'system-ui, sans-serif',
+        ...(touchLayout
+          ? {
+              position: 'fixed' as const,
+              left: '50%',
+              transform: 'translate(-50%, -50%)',
+              top: '50%',
+              width: 'min(94vw, 380px)',
+              zIndex: 121,
+            }
+          : { width: 'min(92vw, 330px)' }),
+        maxHeight: panelMaxHeight,
+        overflowY: 'auto',
+        touchAction: 'pan-y',
+        overscrollBehavior: 'contain',
+        boxSizing: 'border-box',
+      }}
+    >
+      <div
+        style={{
+          position: 'sticky',
+          top: 0,
+          zIndex: 1,
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: 8,
+          padding: touchLayout ? '10px 12px 8px' : '12px 12px 8px',
+          background: HUD_PILL_BACKGROUND_COLOR,
+          backdropFilter: 'blur(8px)',
+          borderBottom: `1px solid ${HUD_PILL_BORDER_COLOR}`,
+          borderRadius: '18px 18px 0 0',
+        }}
+      >
+        <strong style={{ fontSize: touchLayout ? 15 : 13, letterSpacing: 0.3 }}>Upgrades</strong>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span data-testid="upgrade-points" style={{ fontSize: touchLayout ? 14 : 13, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+            {eco.points} pts
+          </span>
+          <button
+            type="button"
+            data-testid="upgrade-close"
+            className="upg-close"
+            aria-label="Close upgrades"
+            title="Close upgrades (Esc)"
+            autoFocus
+            onPointerDown={stop}
+            onMouseDown={stop}
+            onTouchStart={stop}
+            onClick={onToggle}
+            style={{
+              pointerEvents: 'auto',
+              flex: '0 0 auto',
+              width: touchLayout ? 36 : 30,
+              height: touchLayout ? 36 : 30,
+              borderRadius: 999,
+              border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
+              background: '#ffffff',
+              color: HUD_PILL_TEXT_COLOR,
+              fontSize: 16,
+              lineHeight: 1,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            ×
+          </button>
+        </span>
+      </div>
+
+      <div style={{ padding: '10px 12px 12px' }}>
+        <div style={{ fontSize: touchLayout ? 13 : 12, marginBottom: 10, lineHeight: 1.45, opacity: 0.85 }}>
+          Speed {Math.round(derived.speedMultiplier * 100)}% · Equipment adds weight.
+          <br />Ram at high speed with 12+ shield to discharge it on impact.
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: touchLayout ? 8 : 6 }}>
           {WIRED_TRACKS.map((track) => {
             const spec = UPGRADE_TRACKS[track];
             const level = eco.levels[track];
             const cost = upgradeCost(track, level);
             const maxed = level >= spec.maxLevel;
             const afford = eco.points >= cost;
+            const disabled = maxed || !afford;
             return (
-              <div key={track} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
-                <span style={{ fontSize: 12 }}>{LABELS[track]} {'●'.repeat(level)}{'○'.repeat(Math.max(0, spec.maxLevel - level))}</span>
+              <div
+                key={track}
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'minmax(0, 1fr) auto',
+                  alignItems: 'center',
+                  gap: 10,
+                  padding: touchLayout ? '8px 10px' : '6px 8px',
+                  borderRadius: 14,
+                  border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
+                  background: 'rgba(255,255,255,0.55)',
+                }}
+              >
+                <span style={{ minWidth: 0 }}>
+                  <span style={{ display: 'block', fontSize: touchLayout ? 14 : 12, fontWeight: 700, overflowWrap: 'break-word' }}>
+                    {LABELS[track]}
+                  </span>
+                  <span style={{ display: 'block', fontSize: touchLayout ? 12 : 11, opacity: 0.65, marginTop: 1 }}>
+                    {EFFECTS[track]}
+                  </span>
+                  <span style={{ display: 'block', fontSize: touchLayout ? 13 : 12, letterSpacing: 1.5, marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
+                    <span aria-hidden="true">{'●'.repeat(level)}{'○'.repeat(Math.max(0, spec.maxLevel - level))}</span>
+                    <span
+                      role="img"
+                      aria-label={`Level ${level} of ${spec.maxLevel}`}
+                      style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', clipPath: 'inset(50%)', whiteSpace: 'nowrap' }}
+                    >
+                      {`Level ${level} of ${spec.maxLevel}`}
+                    </span>
+                  </span>
+                </span>
                 <button
                   type="button"
                   data-testid={`buy-${track}`}
-                  disabled={maxed || !afford}
-                  onPointerDown={(e) => e.stopPropagation()}
+                  className="upg-btn"
+                  disabled={disabled}
+                  aria-label={maxed ? `${LABELS[track]}, maximum level` : `Buy ${LABELS[track]}, level ${level + 1} of ${spec.maxLevel}, costs ${cost} points`}
+                  title={maxed ? 'Maximum level reached' : afford ? `Buy ${LABELS[track]} for ${cost} pts` : `Need ${cost} pts — you have ${eco.points} pts`}
+                  onPointerDown={stop}
+                  onMouseDown={stop}
+                  onTouchStart={stop}
                   onClick={() => onBuy(track)}
-                  style={{ pointerEvents: 'auto', fontSize: 12, fontWeight: 700, padding: '8px 10px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: maxed ? '#cfd8dc' : '#fff', color: HUD_PILL_TEXT_COLOR, cursor: maxed || !afford ? 'default' : 'pointer', opacity: maxed || !afford ? 0.55 : 1 }}
+                  style={{
+                    pointerEvents: 'auto',
+                    flex: '0 0 auto',
+                    minWidth: touchLayout ? 76 : 64,
+                    minHeight: touchLayout ? 44 : 36,
+                    fontSize: touchLayout ? 14 : 12,
+                    fontWeight: 700,
+                    padding: '8px 12px',
+                    borderRadius: 999,
+                    border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
+                    background: maxed ? '#cfd8dc' : afford ? '#ffffff' : '#eef1f4',
+                    color: HUD_PILL_TEXT_COLOR,
+                    cursor: disabled ? 'default' : 'pointer',
+                    opacity: disabled ? 0.55 : 1,
+                    fontVariantNumeric: 'tabular-nums',
+                  } satisfies CSSProperties}
                 >
                   {maxed ? 'MAX' : `${cost} pts`}
                 </button>
@@ -58,16 +224,91 @@ export function UpgradeMenu(props: {
             );
           })}
         </div>
-      )}
-      <button
-        type="button"
-        data-testid="upgrade-toggle"
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={onToggle}
-        style={{ pointerEvents: 'auto', fontSize: 12, fontWeight: 700, padding: '10px 14px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: HUD_PILL_BACKGROUND_COLOR, color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}
-      >
-        Upgrades [U] ({eco.points})
-      </button>
+      </div>
     </div>
+  );
+
+  const toggleStyle: CSSProperties = touchLayout
+    ? shortLandscape
+      ? {
+          position: 'fixed',
+          right: 'max(102px, calc(env(safe-area-inset-right) + 94px))',
+          top: 'max(116px, calc(env(safe-area-inset-top) + 102px))',
+          zIndex: 120,
+        }
+      : {
+          position: 'fixed',
+          left: 'max(14px, env(safe-area-inset-left))',
+          top: 'max(60px, calc(env(safe-area-inset-top) + 46px))',
+          zIndex: 120,
+        }
+    : {
+        position: 'absolute',
+        left: 'max(14px, env(safe-area-inset-left))',
+        bottom: 'max(80px, calc(env(safe-area-inset-bottom) + 72px))',
+        zIndex: 101,
+      };
+
+  return (
+    <>
+      <style>{`.upg-btn:focus-visible,.upg-toggle:focus-visible,.upg-close:focus-visible{outline:2px solid #2b7fb8;outline-offset:2px}`}</style>
+      {open && touchLayout && panel}
+      <div
+        onPointerDown={stop}
+        onMouseDown={stop}
+        onTouchStart={stop}
+        style={touchLayout ? undefined : { position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 101, fontFamily: 'system-ui, sans-serif' }}
+      >
+        {!touchLayout && open && (
+          <div style={{ position: 'absolute', left: 'max(14px, env(safe-area-inset-left))', bottom: 'calc(max(80px, env(safe-area-inset-bottom) + 72px) + 48px)', pointerEvents: 'none' }}>
+            {panel}
+          </div>
+        )}
+        {/* Touch + open: the sticky × in the panel header is the close
+            affordance (always reachable while scrolling); rendering the
+            toggle too would let it paint over the panel's buy buttons. */}
+        {!(touchLayout && open) && (
+        <button
+          type="button"
+          data-testid="upgrade-toggle"
+          className="upg-toggle"
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          aria-controls="upgrade-menu"
+          aria-label={open ? `Close upgrades, ${eco.points} points` : `Open upgrades, ${eco.points} points`}
+          title={touchLayout ? 'Upgrades' : 'Upgrades [U]'}
+          onPointerDown={stop}
+          onMouseDown={stop}
+          onTouchStart={stop}
+          onClick={onToggle}
+          style={{
+            ...toggleStyle,
+            ...(touchLayout ? {} : { marginTop: 6 }),
+            pointerEvents: 'auto',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            minHeight: touchLayout ? 44 : 38,
+            fontSize: 12,
+            fontWeight: 700,
+            fontFamily: 'system-ui, sans-serif',
+            padding: touchLayout ? '8px 10px' : '10px 14px',
+            borderRadius: 999,
+            border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
+            background: HUD_PILL_BACKGROUND_COLOR,
+            backdropFilter: 'blur(6px)',
+            boxShadow: HUD_PILL_BOX_SHADOW,
+            color: HUD_PILL_TEXT_COLOR,
+            cursor: 'pointer',
+            fontVariantNumeric: 'tabular-nums',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <span aria-hidden="true">▲</span>
+          {touchLayout ? `Upgrades (${eco.points})` : `Upgrades [U] (${eco.points})`}
+        </button>
+        )}
+      </div>
+    </>
   );
 }

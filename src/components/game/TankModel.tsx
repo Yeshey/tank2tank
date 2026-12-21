@@ -59,10 +59,17 @@ interface TankModelProps extends React.ComponentPropsWithoutRef<'group'> {
  *  process-lifetime pooled (#29953664 Lane 1) — identical parameters to the
  *  old drei/JSX minting, shared across the local + remote tanks instead of
  *  ~26 fresh allocations per mount; never disposed (see pooledGeometry.ts). */
+const barrelExtension = 0.6;
+const barrelScale: [number, number, number] = [0.55, 1, 0.55];
+const turretLift = 0.18;
+const gunHeight = BARREL_Y_OFFSET + turretLift;
+const muzzleTip = BARREL_Z_OFFSET - BARREL_LENGTH / 2 - barrelExtension;
+
 export const TankModel = forwardRef<THREE.Group, TankModelProps>(
   ({ turretRef, muzzleRef, barrelRef, wheelRefs, hpBarRef, hpBarFillRef, color = TANK_HULL_COLOR, ...props }, ref) => {
     const geos = useMemo(() => ({
-      hull: pooledRoundedBoxGeometry(BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_SMOOTHNESS, BODY_EDGE_RADIUS),
+      hull: pooledRoundedBoxGeometry(BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH * 1.38, BODY_SMOOTHNESS, BODY_EDGE_RADIUS * 0.6),
+      deck: pooledRoundedBoxGeometry(BODY_WIDTH * 1.43, 0.16, BODY_DEPTH * 1.45, 2, 0.07),
       // Continuous track loop per side (#29953728): stadium RING whose
       // arc centres are the end-wheel centres (±2·pitch) and whose
       // outer radius is cornerR + bandWidth — the band wraps the tall
@@ -72,7 +79,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       // the wheels so gaps read deep charcoal, never see-through.
       trackBand: pooledTrackLoopGeometry(2 * WHEEL_ZS[WHEEL_ZS.length - 1] / 2, WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH, TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_CURVE_SEGMENTS),
       trackPanel: pooledTrackLoopGeometry(2 * WHEEL_ZS[WHEEL_ZS.length - 1] / 2, TRACK_PANEL_RADIUS, TRACK_PANEL_RADIUS, TRACK_PANEL_THICKNESS, TRACK_CURVE_SEGMENTS),
-      turret: pooledRoundedBoxGeometry(TURRET_RADIUS * TURRET_WIDTH_FACTOR, TURRET_HEIGHT, TURRET_RADIUS * TURRET_DEPTH_FACTOR, TURRET_SMOOTHNESS, TURRET_EDGE_RADIUS),
+      turret: pooledRoundedBoxGeometry(TURRET_RADIUS * TURRET_WIDTH_FACTOR * 1.62, TURRET_HEIGHT, TURRET_RADIUS * TURRET_DEPTH_FACTOR * 1.65, TURRET_SMOOTHNESS, TURRET_EDGE_RADIUS * 0.72),
       // Hemisphere cap (#29953680): thetaLength just past the equator so
       // the rim tucks into the turret box — a true dome, not the old
       // full squashed sphere whose lower half merged into a mushroom disc.
@@ -82,7 +89,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       hub: pooledCylinderGeometry(WHEEL_HUB_RADIUS, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS),
       cornerHub: pooledCylinderGeometry(WHEEL_CORNER_HUB_RADIUS, WHEEL_CORNER_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS),
       bolt: pooledCylinderGeometry(WHEEL_BOLT_RADIUS, WHEEL_BOLT_RADIUS, WHEEL_BOLT_THICKNESS, WHEEL_BOLT_SEGMENTS),
-      barrel: pooledCylinderGeometry(BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH, BARREL_SEGMENTS),
+      barrel: pooledCylinderGeometry(BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH + barrelExtension, BARREL_SEGMENTS),
       bore: pooledCylinderGeometry(BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS),
       // Pale muzzle rim lip (#29953686): short wider ring at the tip so
       // rim+black-bore reads as a hollow muzzle at overview zoom.
@@ -127,6 +134,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
     return (
     <group ref={ref} {...props}>
       <mesh geometry={geos.hull} material={mats.hull} castShadow receiveShadow />
+      <mesh geometry={geos.deck} material={mats.hull} position={[0, 0.27, 0]} castShadow receiveShadow />
 
       {/* Floating HP bar (#29953745 Lane 1) — billboard group whose
           quaternion the OWNER copies from the camera every frame
@@ -152,7 +160,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
           panel are centred on the wheel-centre line; the panel is
           recessed inboard so the wheels stand proud of it. */}
       {[-1, 1].map((side) => (
-        <group key={side}>
+        <group key={side} scale={[1, 0.63, 0.76]} position={[0, -0.12, 0]}>
           <mesh geometry={geos.trackBand} material={mats.tread}
             position={[side * (BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET), WHEEL_Y_OFFSET - TREAD_Y_DROP, 0]}
             castShadow receiveShadow
@@ -217,22 +225,22 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             sphere equation in constants.ts. Inner-squash frame: the
             dome mesh squash applies only to the dome, hatch Y is
             already squash-corrected. */}
-        <mesh geometry={geos.hatch} material={mats.hatch} position={[TURRET_HATCH_X_OFFSET, TURRET_HATCH_Y_OFFSET, TURRET_HATCH_Z_OFFSET]} />
-        <mesh geometry={geos.turret} material={mats.turret} castShadow receiveShadow />
-        <mesh geometry={geos.barrel} material={mats.barrel} castShadow position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]} />
+        <mesh geometry={geos.hatch} material={mats.hatch} scale={[1.6, 2, 1.6]} position={[TURRET_HATCH_X_OFFSET, TURRET_HATCH_Y_OFFSET, TURRET_HATCH_Z_OFFSET]} />
+        <mesh geometry={geos.turret} material={mats.turret} castShadow receiveShadow position={[0, turretLift, 0]} />
+        <mesh geometry={geos.barrel} scale={barrelScale} material={mats.barrel} castShadow position={[0, gunHeight, BARREL_Z_OFFSET - barrelExtension / 2]} rotation={[Math.PI / 2, 0, 0]} />
         {/* Mantlet collar (#29953699): blue ring at the barrel root on the
             dome face (same turret material, no shadow cast — root detail). */}
-        <mesh geometry={geos.mantlet} material={mats.turret} position={[0, BARREL_Y_OFFSET, MANTLET_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]} />
+        <mesh geometry={geos.mantlet} scale={barrelScale} material={mats.turret} position={[0, gunHeight, MANTLET_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]} />
         {/* hollow muzzle: pale rim lip + inset black bore (#29953686) */}
-        <mesh geometry={geos.rim} material={mats.rim}
-          position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET - BARREL_LENGTH / 2 + MUZZLE_RIM_THICKNESS / 2]}
+        <mesh geometry={geos.rim} scale={barrelScale} material={mats.rim}
+          position={[0, gunHeight, muzzleTip + MUZZLE_RIM_THICKNESS / 2]}
           rotation={[Math.PI / 2, 0, 0]}
         />
-        <mesh geometry={geos.bore} material={mats.bore}
-          position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET - BARREL_LENGTH / 2 - MUZZLE_BORE_INSET]}
+        <mesh geometry={geos.bore} scale={barrelScale} material={mats.bore}
+          position={[0, gunHeight, muzzleTip - MUZZLE_BORE_INSET]}
           rotation={[Math.PI / 2, 0, 0]}
         />
-        <group ref={muzzleRef ?? undefined} position={[0, BARREL_Y_OFFSET, BARREL_Z_OFFSET - BARREL_LENGTH / 2]} />
+        <group ref={muzzleRef ?? undefined} position={[0, gunHeight, muzzleTip]} />
        </group>
        </group>
       </group>

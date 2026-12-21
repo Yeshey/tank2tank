@@ -1,3 +1,4 @@
+import { Fractures } from './Fractures';
 // Sealed stash room renderer (Lane 14 `world-events` slice 1,
 // #29956563). Placement/economy live in src/lib/worldEvents.ts
 // (pure, seeded); this component streams the same 3x3 chunks as
@@ -13,7 +14,7 @@
 // Damage plumbing is GameScene's (shell hits on the weak wall's id
 // route through the same earliest-t sweep as sandbox pen walls);
 // this component only renders state it is handed down.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import { CELL, WALL_HEIGHT, getChunkWalls, getChunksAround } from '../../lib/maze';
@@ -34,7 +35,6 @@ const _eventPos = new THREE.Vector3();
  *  blastable wall reads at overview distance (still in the
  *  reference's grey family — not a neon marker). */
 const WEAK_WALL_COLOR = '#8f8a80';
-const CRACK_COLORS = ['', '#6b7178', '#4c5258', '#22262b'];
 const LOOT_CRATE_COLOR = '#c9973f';
 
 /** One plain chamber slab (pooled flat-top geometry spanning
@@ -45,7 +45,7 @@ function StashSlab({ x, z, axis, len }: { x: number; z: number; axis: 'x' | 'z';
     : [STASH_WALL_THICKNESS, WALL_HEIGHT, len];
   const p = wallPresentationSize(size);
   const geo = pooledWallSlabGeometry(p[0], p[1], p[2], wallCornerRadius(p), WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS);
-  const mat = pooledStandardMaterial({ color: WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS, envMapIntensity: WALL_ENVMAP_INTENSITY });
+  const mat = pooledStandardMaterial({ color: WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS, vertexColors: true, envMapIntensity: WALL_ENVMAP_INTENSITY });
   return (
     <group>
       <mesh geometry={geo} material={mat} position={[x, 0, z]} castShadow receiveShadow />
@@ -64,26 +64,12 @@ function StashWeakWall({ stash, hpLeft }: { stash: StashRoom; hpLeft: number }) 
   const size: [number, number, number] = [STASH_WALL_THICKNESS, WALL_HEIGHT, len];
   const p = wallPresentationSize(size);
   const geo = pooledWallSlabGeometry(p[0], p[1], p[2], wallCornerRadius(p), WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS);
-  const mat = pooledStandardMaterial({ color: crack > 0 ? CRACK_COLORS[crack] : WEAK_WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS, envMapIntensity: WALL_ENVMAP_INTENSITY });
-  const crackMat = pooledStandardMaterial({ color: '#15181c', roughness: 1 });
-  const lines = useMemo(() => {
-    if (crack === 0) return [] as { y: number; z: number; rz: number }[];
-    const n = crack * 2;
-    return Array.from({ length: n }, (_, i) => ({
-      y: 0.5 + (i % 3) * 0.45,
-      z: stash.weakWall.z + ((i + 0.5) / n - 0.5) * len * 0.7,
-      rz: (i % 2 ? 1 : -1) * 0.5,
-    }));
-  }, [crack, len, stash.weakWall.z]);
+  const mat = pooledStandardMaterial({ color: WEAK_WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS, vertexColors: true, envMapIntensity: WALL_ENVMAP_INTENSITY });
   if (hpLeft <= 0) return null;
   return (
     <group>
       <mesh geometry={geo} material={mat} position={[stash.weakWall.x, 0, stash.weakWall.z]} castShadow receiveShadow />
-      {lines.map((l, i) => (
-        <mesh key={i} position={[stash.weakWall.x + STASH_WALL_THICKNESS / 2 + 0.03, l.y, l.z]} rotation={[0.35, 0, l.rz]} material={crackMat}>
-          <boxGeometry args={[0.04, 0.9, 0.06]} />
-        </mesh>
-      ))}
+      {crack > 0 && <Fractures x={stash.weakWall.x} z={stash.weakWall.z} width={p[0]} depth={p[2]} severity={crack / 3} />}
       <RigidBody type="fixed" colliders={false} position={[stash.weakWall.x, WALL_HEIGHT / 2, stash.weakWall.z]}>
         <CuboidCollider args={[size[0] / 2, size[1] / 2, size[2] / 2]} />
       </RigidBody>

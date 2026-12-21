@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import * as THREE from 'three';
 import { InfiniteGridHelper } from '../../helpers/InfiniteGridHelper'; // ADJUST PATH AS NEEDED
-import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect, cameraOffsetForAspect, GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE, SUN_INITIAL_POSITION, SUN_LIGHT_INTENSITY, AMBIENT_LIGHT_INTENSITY, SUN_SHADOW_MAP_SIZE, SUN_SHADOW_BIAS, SUN_SHADOW_RADIUS, HEMISPHERE_SKY_COLOR, HEMISPHERE_GROUND_COLOR, HEMISPHERE_LIGHT_INTENSITY, ENVIRONMENT_BLUR, PHYSICS_GROUND_HALF_THICKNESS, PHYSICS_GROUND_Y, RAYCAST_PLANE_Y, GRID_HELPER_Y, shadowRefreshDue, nowSeconds } from '../../constants';
+import { PHYSICS_GROUND_SIDE_LENGTH, RAYCAST_PLANE_SIDE_LENGTH, SUN_SHADOW_FAR, sunRigForTarget, sunShadowHalfExtentForAspect, CAMERA_DESIGN_ASPECT, GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE, SUN_INITIAL_POSITION, SUN_LIGHT_INTENSITY, AMBIENT_LIGHT_INTENSITY, SUN_SHADOW_MAP_SIZE, SUN_SHADOW_BIAS, SUN_SHADOW_RADIUS, HEMISPHERE_SKY_COLOR, HEMISPHERE_GROUND_COLOR, HEMISPHERE_LIGHT_INTENSITY, ENVIRONMENT_BLUR, PHYSICS_GROUND_HALF_THICKNESS, PHYSICS_GROUND_Y, RAYCAST_PLANE_Y, GRID_HELPER_Y, shadowRefreshDue, nowSeconds } from '../../constants';
 import { angleDelta } from '../../lib/protocol';
 import { remoteShadowActive } from '../../helpers/shadowActivity';
 import { shellShadowActive } from '../game/Shells';
@@ -33,12 +33,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
         // generated locally, zero network requests.
         const gl = useThree((st) => st.gl);
         const scene = useThree((st) => st.scene);
-        // Shadow box sized to the ACTUAL viewport aspect AND the live
-        // (possibly portrait-pulled-back, #29953605) camera offset: the
-        // helper derives half-extents from the passed offset, so a 390x844
-        // phone's wider footprint stays shadow-covered too.
-        const aspectNow = useThree((st) => st.size.width / Math.max(st.size.height, 1));
-        const shadowHalfExtent = sunShadowHalfExtentForAspect(aspectNow, cameraOffsetForAspect(aspectNow));
+        const shadowHalfExtent = sunShadowHalfExtentForAspect(CAMERA_DESIGN_ASPECT);
         const envMap = useMemo(() => {
             const pmrem = new THREE.PMREMGenerator(gl);
             const tex = pmrem.fromScene(new RoomEnvironment(), ENVIRONMENT_BLUR).texture;
@@ -55,13 +50,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
         }, [scene, envMap]);
 
         const gridHelper = useMemo(() => {
-            // ... Grid helper creation ...
-            // QA BUG-7: reference grid is faint light-gray — lighter colour
-            // (#d3d8de vs bluer/heavier #c4c9d1) so lines recede under walls/tank.
-            // Finer cell-aligned tiles (#29953606, refined #29953613): 0.75u
-            // minor lines (8 per 6u maze cell, QA @002970d "grid still
-            // coarser than ref") under 6u major cell-edge lines — replaces
-            // the coarse (2u, 12u) pairing QA flagged as too sparse (P3).
+
             const helper = new InfiniteGridHelper(
                 GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE
             );
@@ -80,6 +69,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
         // the origin: past spawn every wall/tank shadow silently vanished.
         // Snap the rig to a 1u grid (sunRigForTarget) so shadows stay crisp
         // around the player and do not crawl/shimmer while driving.
+        const floorRef = useRef<THREE.Mesh>(null);
         const sunRef = useRef<THREE.DirectionalLight>(null!);
         const sunTargetRef = useRef<THREE.Object3D>(null!);
         const sunRigKey = useRef('');
@@ -96,6 +86,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
             const group = tankRef?.current?.group;
             if (!light || !target || !group) return;
             group.getWorldPosition(sunWorldPos.current);
+            if (sunWorldPos.current.y < -10) return;
             const sp = shadowPrev.current;
             const now = nowSeconds();
             const dx = sp.seeded ? sunWorldPos.current.x - sp.x : 1;
@@ -119,6 +110,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
             // getWorldPosition (exactly as CameraRig does).
             group.getWorldPosition(sunWorldPos.current);
             const p = sunWorldPos.current;
+            floorRef.current?.position.set(p.x, 0, p.z);
             const key = `${Math.round(p.x)}:${Math.round(p.z)}`;
             if (key === sunRigKey.current) return;
             // Rig crossed a snap cell: force the map (shadowRefreshDue
@@ -185,6 +177,7 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
                     shadow-camera-top={shadowHalfExtent}
                     shadow-camera-bottom={-shadowHalfExtent}
                     shadow-bias={SUN_SHADOW_BIAS}
+                    shadow-normalBias={0.035}
                     shadow-radius={SUN_SHADOW_RADIUS}
                 />
                 {/* sun target object, moved with the light by the rig above */}
@@ -197,7 +190,12 @@ export const SceneSetup = forwardRef<THREE.Mesh, SceneSetupProps>(
                     ref={gridPrimitiveRef} // Assign ref if needed elsewhere
                 />
 
-                {/* ... Physics Ground ... */}
+                {/* Only the shadow is composited over the white tiles. The receiver
+                    follows the camera focus so its edge never enters the arena. */}
+                <mesh ref={floorRef} rotation={[-Math.PI / 2, 0, 0]} receiveShadow renderOrder={1}>
+                    <planeGeometry args={[320, 320]} />
+                    <shadowMaterial color="#486387" opacity={0.29} transparent depthWrite={false} />
+                </mesh>
                 <RigidBody type="fixed" colliders="cuboid" name="physicsGround">
                     {/* Use the constant for CuboidCollider args (half-extents) */}
                     <CuboidCollider 

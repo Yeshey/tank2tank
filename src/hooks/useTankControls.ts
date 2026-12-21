@@ -141,6 +141,14 @@ export function useTankControls(
     // quaternion — kept in _worldForwardDir so _forwardDir stays local
     // for the impulse applications below (BUG-29 double-rotation).
     _worldForwardDir.set(0, 0, -1).applyQuaternion(_worldQuat);
+    // Tracks resist crosswise sliding while still letting the hull pivot.
+    // Exponential grip is stable across variable render rates.
+    const slip = _velocity.x * _worldForwardDir.z - _velocity.z * _worldForwardDir.x;
+    if (Math.abs(slip) > 0.01) {
+      const grip = slip * (1 - Math.exp(-5 * delta)) * rb.mass();
+      _impulse.set(-_worldForwardDir.z * grip, 0, _worldForwardDir.x * grip);
+      rb.applyImpulse(_impulse, true);
+    }
     const stick = screenRelativeDriveAxes(
       touchInput.drive,
       { x: _worldForwardDir.x, z: _worldForwardDir.z },

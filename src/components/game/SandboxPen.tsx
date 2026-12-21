@@ -1,3 +1,4 @@
+import { Fractures } from './Fractures';
 // Sandbox pen (human 2026-12-15 ~16:35 CET, 0a2 slice 2, Lane 1):
 // while the join gate is locked the player drives/fires inside a
 // sealed pen of destructible walls around spawn instead of being
@@ -32,8 +33,6 @@ interface SandboxPenProps {
   dissolved?: boolean;
 }
 
-// Crack overlay colour per quartile (0 pristine = no overlay).
-const CRACK_COLORS = ['', '#6b7178', '#4c5258', '#22262b'];
 
 /** One standing pen/ext wall: pooled flat-top slab + fixed collider.
  *  The slab geometry spans y∈[0,h] (MazeField convention), so it sits
@@ -45,32 +44,11 @@ export function SandboxWall({ def, crack }: { def: SandboxWallDef; crack: number
   const p = wallPresentationSize(size);
   const radius = wallCornerRadius(p);
   const geo = pooledWallSlabGeometry(p[0], p[1], p[2], radius, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS);
-  const mat = pooledStandardMaterial({ color: crack > 0 ? CRACK_COLORS[crack] : WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS, envMapIntensity: WALL_ENVMAP_INTENSITY });
-  // Crack lines: a few thin dark boxes proud of the inner face, count
-  // grows with the quartile (cheap, pooled — no texture churn).
-  const crackLines = useMemo(() => {
-    if (crack === 0) return [] as { x: number; y: number; z: number; ry: number }[];
-    const n = crack * 2;
-    const out: { x: number; y: number; z: number; ry: number }[] = [];
-    for (let i = 0; i < n; i++) {
-      const t = (i + 0.5) / n - 0.5;
-      const along = t * def.len * 0.7;
-      const y = 0.5 + (i % 3) * 0.45;
-      out.push(def.axis === 'x'
-        ? { x: def.x + along, y, z: def.z + SANDBOX_WALL_THICKNESS / 2 + 0.03, ry: (i % 2 ? 1 : -1) * 0.5 }
-        : { x: def.x + SANDBOX_WALL_THICKNESS / 2 + 0.03, y, z: def.z + along, ry: (i % 2 ? 1 : -1) * 0.5 });
-    }
-    return out;
-  }, [crack, def]);
-  const crackGeo = pooledStandardMaterial({ color: '#15181c', roughness: 1 });
+  const mat = pooledStandardMaterial({ color: WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS, vertexColors: true, envMapIntensity: WALL_ENVMAP_INTENSITY });
   return (
     <group>
       <mesh geometry={geo} material={mat} position={[def.x, 0, def.z]} castShadow receiveShadow />
-      {crackLines.map((c, i) => (
-        <mesh key={i} position={[c.x, c.y, c.z]} rotation={[0, c.ry, 0.35]} material={crackGeo}>
-          <boxGeometry args={[0.06, 0.9, 0.04]} />
-        </mesh>
-      ))}
+      {crack > 0 && <Fractures x={def.x} z={def.z} width={p[0]} depth={p[2]} severity={crack / 3} />}
       <RigidBody type="fixed" colliders={false} position={[def.x, WALL_HEIGHT / 2, def.z]}>
         <CuboidCollider args={[size[0] / 2, size[1] / 2, size[2] / 2]} />
       </RigidBody>

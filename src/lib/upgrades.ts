@@ -93,25 +93,30 @@ export function awardPoints(state: UpgradeState, amountRaw: number): UpgradeStat
 
 /** Effective derived stats (pure). Feed GameScene's gun/move/shield code. */
 export interface DerivedUpgrades {
+  level: number;
   damageMultiplier: number;
   heavyMultiplier: number;
   reloadSeconds: number;
   speedMultiplier: number;
   shieldMax: number;
-  autoTurret: boolean;
+  turretMultiplier: number;
   mineCapacity: number;
 }
 
 export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
   const l = state.levels;
+  const equipment = lvl(l.damage) + lvl(l.heavy) + lvl(l.shield) + lvl(l.reload) + lvl(l.turret) + lvl(l.mines);
+  // Equipment adds weight, with a floor so a full build can still dodge.
+  const mobility = 1 - Math.min(0.16, equipment * 0.012 + lvl(l.heavy) * 0.025);
   return {
+    level: 1 + equipment + lvl(l.speed),
     // sandbox curves: 1.5^damageLevel, heavy x2 (constants.ts)
     damageMultiplier: Math.pow(1.5, lvl(l.damage)),
     heavyMultiplier: lvl(l.heavy) > 0 ? 2 : 1,
     reloadSeconds: Math.max(0.18, Number((FIRE_COOLDOWN * Math.pow(0.86, lvl(l.reload))).toFixed(3))),
-    speedMultiplier: Math.pow(1.12, lvl(l.speed)),
+    speedMultiplier: mobility * Math.pow(1.12, lvl(l.speed)),
     shieldMax: lvl(l.shield) * 25,
-    autoTurret: lvl(l.turret) > 0,
+    turretMultiplier: 1 + 0.25 * Math.min(lvl(l.turret), UPGRADE_TRACKS.turret.maxLevel),
     mineCapacity: lvl(l.mines) * 2,
   };
 }

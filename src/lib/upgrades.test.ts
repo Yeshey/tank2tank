@@ -52,7 +52,7 @@ describe('upgrade economy', () => {
     expect(gunDamageFromUpgrades(s)).toBeLessThan(34 * 5);
     expect(d.reloadSeconds).toBeGreaterThanOrEqual(0.18);
     expect(d.shieldMax).toBe(100);
-    expect(d.autoTurret).toBe(true);
+    expect(d.turretMultiplier).toBe(1.5);
     expect(d.mineCapacity).toBe(6);
   });
 
@@ -82,4 +82,13 @@ describe('upgrade economy', () => {
     expect(s.points).toBe(POINTS_PER_SURVIVAL_TICK);
     expect(s.survivalBankS).toBe(1);
   });
+});
+
+it('equipment adds weight while a speed upgrade still enables a shield charge', () => {
+  let state = awardPoints(initialUpgrades(), 10000);
+  state = buyUpgrade(state, 'shield');
+  expect(deriveUpgrades(state).speedMultiplier).toBeLessThan(1);
+  state = buyUpgrade(state, 'speed');
+  expect(deriveUpgrades(state).speedMultiplier * 12).toBeGreaterThan(12.4);
+  expect(deriveUpgrades(state).level).toBe(3);
 });

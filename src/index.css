@@ -103,3 +103,11 @@ canvas {
   display: block; /* Good practice */
   touch-action: none; /* thumbsticks over the canvas must not scroll/zoom */
 }
+/* Fit the same arena between controls in either orientation. A tall
+   tablet can use the regular touch layout while already in landscape. */
+@media (orientation: landscape) {
+  .landscape-prompt { display: none; }
+}
+@media (orientation: portrait) and (min-height: 760px) {
+  .touch-arena { transform: translateY(-10dvh); }
+}

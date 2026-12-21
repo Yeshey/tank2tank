@@ -7,7 +7,7 @@ import { TankModel } from './TankModel';
 import type { EntityWorld } from '../../lib/entityWorld';
 import {
   BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_COLLIDER_HALF_WIDTH_PAD,
-  TANK_GROUND_Y, DEAD_TANK_PARK_Y, CAMERA_X_OFFSET, CAMERA_Z_OFFSET, nowSeconds, nowMs, hpBarView, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT,
+  DEAD_TANK_PARK_Y, CAMERA_X_OFFSET, CAMERA_Z_OFFSET, nowSeconds, nowMs, hpBarView, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT,
   HP_BAR_TRACK_COLOR, HP_BAR_OPACITY,
   PLAYER_COLORS,
 } from '../../constants';
@@ -41,6 +41,7 @@ interface EntVisual {
    *  pure `hpBarView` colour instead of allocating a hex string via
    *  `m.color.getHexString()` + `.replace('#','')` every frame. */
   lastHpColor: string;
+  warning?: THREE.Group | null;
 }
 
 /** Renders simulated entities (AI tanks / bosses / wild polygons) from
@@ -74,7 +75,7 @@ export function Entities({ world }: { world: EntityWorld }) {
     for (const pose of world.poses(nowMsV)) {
       const v = visuals.current.get(pose.entityId);
       if (!v?.group) continue;
-      const y = TANK_GROUND_Y;
+      const y = pose.kind === 'polygon' ? 0 : 0.34 * pose.scale;
       v.group.position.set(pose.x, y, pose.z);
       v.group.rotation.set(0, pose.hullYaw - Math.PI, 0);
       if (v.turret) v.turret.rotation.set(0, pose.turretYaw - pose.hullYaw, 0);
@@ -105,6 +106,13 @@ export function Entities({ world }: { world: EntityWorld }) {
       if (lod === 'culled') {
         v.group.visible = false;
         continue;
+      }
+      if (v.warning) {
+        // The authority holds still and locks aim before each volley.
+        // This cue follows the same speed and heading on every client.
+        v.warning.visible = pose.alive && pose.speed < 0.05 && lod === 'near';
+        v.warning.rotation.y = pose.turretYaw - pose.hullYaw;
+        v.warning.scale.x = 1 + 0.2 * Math.sin(state.clock.elapsedTime * 28);
       }
       const hb = v.hpBar;
       const fill = v.hpBarFill;
@@ -149,12 +157,30 @@ export function Entities({ world }: { world: EntityWorld }) {
             </RigidBody>
             <group ref={(g: THREE.Group | null) => setVisual(e.entityId, { group: g })} scale={s}>
               {isTank ? (
+                <>
                 <TankModel
                   turretRef={(t: THREE.Group | null) => setVisual(e.entityId, { turret: t })}
                   hpBarRef={(g: THREE.Group | null) => setVisual(e.entityId, { hpBar: g })}
                   hpBarFillRef={(m: THREE.Mesh | null) => setVisual(e.entityId, { hpBarFill: m })}
-                  color={KIND_COLOR[e.entityKind] ?? PLAYER_COLORS[1]}
+                  color={e.entityId === 'boss-siege' ? '#572b87' : KIND_COLOR[e.entityKind] ?? PLAYER_COLORS[1]}
                 />
+                <group ref={(warning) => setVisual(e.entityId, { warning })} visible={false}>
+                  <mesh geometry={pooledPlaneGeometry(1, 1)} rotation={[-Math.PI / 2, 0, 0]}
+                    scale={[0.09, 6, 1]} position={[0, 0.07, -5.3]}
+                    material={pooledBasicMaterial({ color: '#ff451a', transparent: true, opacity: 0.58, depthWrite: false })} />
+                  <mesh position={[0, 0.5, -2.35]} geometry={pooledRoundedBoxGeometry(0.33, 0.33, 0.33, 2, 0.16)}
+                    material={pooledBasicMaterial({ color: '#ffbb36' })} />
+                </group>
+                {e.entityKind === 'boss' && (
+                  <group>
+                    {[-1, 1].map((side) => (
+                      <mesh key={side} position={[side * 1.07, 0.48, 0.15]} castShadow receiveShadow
+                        geometry={pooledRoundedBoxGeometry(0.46, 0.37, e.entityId === 'boss-siege' ? 2.3 : 1.25, 2, 0.08)}
+                        material={pooledStandardMaterial({ color: e.entityId === 'boss-siege' ? '#322841' : '#572637', roughness: 0.55 })} />
+                    ))}
+                  </group>
+                )}
+                </>
               ) : (
                 <EntityPolygon kind={e.entityKind} level={e.level} hpBarRef={(g: THREE.Group | null) => setVisual(e.entityId, { hpBar: g })} hpBarFillRef={(m: THREE.Mesh | null) => setVisual(e.entityId, { hpBarFill: m })} />
               )}

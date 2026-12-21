@@ -1,27 +1,28 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-// Import constant
-import { useEffect } from 'react';
-import { TURRET_ROTATE_SPEED, TOUCH_TURRET_ROTATE_SPEED, touchAimDirection, decideTurretAim } from '../constants'; // Adjust path if needed
+import { TURRET_ROTATE_SPEED, viewElevationSin, touchAimDirection, decideTurretAim } from '../constants';
 import { touchInput } from '../helpers/touchInput';
 
-// Helper vectors/quaternions (keep these)
 const targetPoint = new THREE.Vector3();
+const aimPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.55);
 const turretWorldPos = new THREE.Vector3();
 const tankWorldQuat = new THREE.Quaternion();
 const targetWorldQuat = new THREE.Quaternion();
 const parentInverseQuat = new THREE.Quaternion();
-const targetLocalQuat = new THREE.Quaternion();
+
 const yAxis = new THREE.Vector3(0, 1, 0);
-const epsilon = 1e-5; // Keep epsilon
 
 export function useTurretAiming(
     turretRef: React.RefObject<THREE.Group | null>,
     tankVisualRef: React.RefObject<THREE.Group | null>,
-    groundPlaneRef: React.RefObject<THREE.Mesh | null> // Needs to be the raycast plane mesh
+    groundPlaneRef: React.RefObject<THREE.Mesh | null>,
+    turretMultiplier: number,
 ) {
     const { camera, raycaster, pointer } = useThree();
+    const heading = useRef(new THREE.Quaternion());
+    const tracking = useRef(false);
+    const heldDirection = useRef<{x: number; z: number} | null>(null);
 
     // Hybrid reclaim: a REAL mouse move hands aim back to the mouse
     // after touch-aim latched a hold (see decideTurretAim). Filtered
@@ -40,28 +41,20 @@ export function useTurretAiming(
     // Shared by mouse aim (raycast point -> direction) and the touch aim
     // stick (direction straight from the stick) so both paths turn the
     // turret with identical speed/epsilon behaviour.
-    const rotateTowardDirection = useCallback((dx: number, dz: number, delta: number, speed: number = TURRET_ROTATE_SPEED) => {
+    const rotateTowardDirection = useCallback((dx: number, dz: number, delta: number) => {
         if (!turretRef.current || !tankVisualRef.current) return;
-        turretRef.current.getWorldPosition(turretWorldPos);
         tankVisualRef.current.getWorldQuaternion(tankWorldQuat);
-
-        // --- Correction: Add Math.PI for 180-degree offset ---
-        // This assumes the barrel points down local -Z when turret rotation is 0
-        const targetWorldAngleY = Math.atan2(dx, dz) + Math.PI;
-
-        targetWorldQuat.setFromAxisAngle(yAxis, targetWorldAngleY);
-        parentInverseQuat.copy(tankWorldQuat).invert();
-        targetLocalQuat.copy(parentInverseQuat).multiply(targetWorldQuat);
-
-        const step = speed * delta;
-        const currentQuat = turretRef.current.quaternion;
-        const angleDiff = currentQuat.angleTo(targetLocalQuat);
-
-        if (angleDiff > epsilon) {
-            const rotateStep = Math.min(step, angleDiff); // Prevent overshooting
-            currentQuat.rotateTowards(targetLocalQuat, rotateStep);
+        // Keep a world-space heading so turning the chassis cannot speed
+        // up a wide swing or pull a settled barrel off its target.
+        if (!tracking.current) {
+            turretRef.current.getWorldQuaternion(heading.current);
+            tracking.current = true;
         }
-    }, [turretRef, tankVisualRef]);
+        targetWorldQuat.setFromAxisAngle(yAxis, Math.atan2(dx, dz) + Math.PI);
+        heading.current.rotateTowards(targetWorldQuat, TURRET_ROTATE_SPEED * turretMultiplier * delta);
+        parentInverseQuat.copy(tankWorldQuat).invert();
+        turretRef.current.quaternion.copy(parentInverseQuat).multiply(heading.current);
+    }, [turretRef, tankVisualRef, turretMultiplier]);
 
     const updateAiming = useCallback((delta: number) => {
         if (!turretRef.current || !tankVisualRef.current || !groundPlaneRef.current) {
@@ -86,19 +79,28 @@ export function useTurretAiming(
             // listener above) is what reclaims the mouse path.
             touchInput.aimTouched = true;
             touchInput.mouseMovedSinceTouch = false;
-            const dir = touchAimDirection(touchInput.aim);
-            // ~300 deg/s on the touch stick (was the shared 90 deg/s:
-            // human playtest 2026-12-14 called touch aiming broken).
-            if (dir) rotateTowardDirection(dir.x, dir.z, delta, TOUCH_TURRET_ROTATE_SPEED);
+            // Compensate for the foreshortened vertical axis of the floor.
+            const dir = touchAimDirection({ x: touchInput.aim.x, y: touchInput.aim.y / viewElevationSin });
+            heldDirection.current = dir;
+            if (dir) rotateTowardDirection(dir.x, dir.z, delta);
             return;
         }
-        if (source === 'hold') return; // turret keeps its last heading verbatim
+        if (source === 'hold') {
+            // Complete short flicks at the physical slew rate even after
+            // the thumb lifts, stabilizing aim while the hull turns.
+            const dir = touchInput.aimTouched && heldDirection.current;
+            if (dir) rotateTowardDirection(dir.x, dir.z, delta);
+            return;
+        }
 
+        // A fresh canvas has a synthetic centre pointer. Keep the gun
+        // aligned to the hull until the first intentional aim input.
+        if (!touchInput.mouseMovedSinceTouch || (pointer.x === 0 && pointer.y === 0)) {
+            tracking.current = false;
+            return;
+        }
         raycaster.setFromCamera(pointer, camera);
-        const intersects = raycaster.intersectObject(groundPlaneRef.current);
-
-        if (intersects.length > 0) {
-            targetPoint.copy(intersects[0].point);
+        if (raycaster.ray.intersectPlane(aimPlane, targetPoint)) {
             turretRef.current.getWorldPosition(turretWorldPos);
             rotateTowardDirection(
                 targetPoint.x - turretWorldPos.x,

@@ -4,7 +4,6 @@ import { getChunkWalls, getChunksAround, type WallBox } from './lib/maze';
 import { formatJoinDiagLines, type JoinDiag } from './lib/joinDiag';
 
 export const SHOW_FPS_STATS = false; // drei Stats overlay — OFF in production (QA BUG-5); set true locally to profile
-export const USE_ASPECT_RATIO_FOR_PAN = true; // NEW: Set to false to ignore aspect ratio for panning reach
 
 // =====================================================================
 // World Dimensions (NEW)
@@ -33,7 +32,7 @@ export const RAYCAST_PLANE_SIDE_LENGTH = 10000; // e.g., 10km, can be same or la
 // as literals here (not an import of CELL) so constants stays
 // dependency-free; the unit test pins the 4-tiles-per-cell
 // relationship against maze.CELL.
-export const GRID_MINOR_SIZE = 0.75; // #29953741 Lane 1 QA @a324115 BUG-QA-A324-1: 1.5 (4/cell) still read as coarse graph lines vs ref fine diamonds (lower-right ref floor tile ~0.55u screen-projected); 0.75 = 8/cell keeps ~14px lanes @720p, majors on cell edges. Was 1.5 (#29953731).
+export const GRID_MINOR_SIZE = 3;
 export const GRID_MAJOR_SIZE = 6; // world units between major lines (= one maze cell; was 12u, #29953731)
 export const GRID_COLOR = 0xb9c0c6; // #29953697 neutral-warm step (see SCENE_CLEAR_COLOR census): lum 0.749 (gap 0.198 vs ref fill 0.947, still >0.18 pinned) at B-R 13 vs #a7b4c2 lum 0.699 B-R 27
 export const GRID_FADE_DISTANCE = 140; // shader fade-to-transparent range
@@ -1316,19 +1315,8 @@ export const MAX_ANGULAR_VELOCITY = 2.5; // Increased from 2.0
 // =====================================================================
 // Turret Aiming
 // =====================================================================
-/** Mouse-aim turret slew (rad/s): 180 deg/s. Was pi/2 (90 deg/s) — QA
- *  @eb795a2 BUG-33 measured the fallout: a near-180deg re-aim needs the
- *  full 2s dwell at 90 deg/s, so fixed-dwell aim loops (and real players
- *  flicking across the arena) fired before the barrel arrived. 180 deg/s
- *  halves the worst-case swing to ~1s while staying calmer than touch. */
-export const TURRET_ROTATE_SPEED = Math.PI;
-
-/** Touch-aim turret speed (rad/s): ~300 deg/s. The old shared 90 deg/s
- *  crawled on mobile (a 180 deg flick took 2s — human playtest
- *  2026-12-14 called touch aiming broken). Touch stays faster than the
- *  180 deg/s mouse slew above: thumb flicks are blunt compared with a
- *  fine mouse point (see useTurretAiming). */
-export const TOUCH_TURRET_ROTATE_SPEED = (Math.PI * 300) / 180;
+/** A half turn takes 0.8 seconds on either input, before upgrades. */
+export const TURRET_ROTATE_SPEED = Math.PI * 1.25;
 
 /** Which aim source owns the turret this frame (pure decision, see
  *  `decideTurretAim` — the hook wiring lives in useTurretAiming). */
@@ -1371,47 +1359,23 @@ export function decideTurretAim(args: {
 
 // =====================================================================
 // Camera Settings - No changes needed unless physics changes warrant them
-// =====================================================================
-// ... (keep existing camera constants) ...
-// src/constants.ts
-
-// =====================================================================
-// Camera Settings
-// =====================================================================
-// Spacious 45° diagonal isometric overview (human directive 2026-12-14,
-// cf. docs/reference/arena-view.jpg): the old (0,10,8) FOV42 rig sat
-// straight-behind the tank ~12.8u away, filling the frame with the hull
-// roof and hiding the surrounding maze. The reference instead orbits at
-// a 45° azimuth with corridors and chunky rounded walls readable on all
-// four sides, grid lines running diagonally, and the tank only ~8-10% of
-// frame height. Offset (19,16,19): azimuth atan2(19,19)=45°, elevation
-// atan(16/hypot(19,19))≈31°, distance ≈31.4u. At FOV 38 the vertical
-// span at the tank is ≈21.6u (≈3.5 maze cells of 6u vertically, ~6 cells
-// horizontally at 16:9) — wide enough to read the maze, tight enough
-// that the 2.2u hull + turret still read at ~8-10% of frame height.
-// #29953721 (TOP MISSION A, same-pose measurement): the reference's
-// floor diamonds measure V/H≈0.58 (native-res tile lattice diagonals
-// 76×44px) => elevation ≈30°, NOT the ~44° this rig carried — at 44°
-// our slab faces flatten to planks and wheels squash to ellipses,
-// which is exactly the "fat blobby bar" read QA kept flagging while
-// albedo/geometry steps never moved it. Same distance + FOV + azimuth
-// (tank fraction/span unchanged); only the ray tilts down to the
-// reference elevation so upright slab faces and round wheels read.
-export const CAMERA_X_OFFSET = 23; // #29953738: 26->23 along-ray (~0.88x distance) so the tank silhouette (loop/wheels/barrel) legibly fills more of the spawn frame (QA BUG-QA-BCA-2) while keeping the open-plaza read (~5-6 slabs). Y/Z scale with it below.
-export const CAMERA_Y_OFFSET = 19.5; // #29953738: 22->19.5 along the same 45°/31° ray (0.88x)
-export const CAMERA_Z_OFFSET = 23; // #29953738: 26->23 (see CAMERA_X_OFFSET). Was (26,22,26) #29953735 along-ray pullback; tank fraction ~0.11->~0.13 (still in the 8-10% shipped band's upper edge, maze corridors visible on all sides verified in the spawn shot)
+// A long lens keeps near and far tiles close in scale. At 16:9 this
+// frames about 33 world units vertically on the same 45° azimuth.
+export const CAMERA_X_OFFSET = 44;
+export const CAMERA_Y_OFFSET = 47;
+export const CAMERA_Z_OFFSET = 44;
 /** Design viewport aspect (16:9) the landscape framing was tuned at.
  *  Single source (#29953624 Lane 1): `cameraViewHalfExtents`' default
  *  argument and `sunShadowHalfExtentForAspect`'s invalid-aspect
  *  fallback used to restate `16 / 9` privately — a re-tune would have
  *  silently drifted the shadow-box fallback away from the framing. */
 export const CAMERA_DESIGN_ASPECT = 16 / 9;
-export const CAMERA_FOV = 38; // narrow-ish: mild perspective, near-iso feel
+export const CAMERA_FOV = 24;
 // Single source of truth for both the Canvas camera and CameraRig.
 export const BASE_CAMERA_OFFSET = new THREE.Vector3(CAMERA_X_OFFSET, CAMERA_Y_OFFSET, CAMERA_Z_OFFSET);
 
 /** Camera geometry derived from BASE_CAMERA_OFFSET + CAMERA_FOV: 45°
- *  azimuth, ~31° elevation (#29953721 tile-lattice measurement), and the ground-plane half-extents of the
+ *  azimuth, ~37° elevation (#29953721 tile-lattice measurement), and the ground-plane half-extents of the
  *  visible frame at a given aspect. The vertical (screen) axis is
  *  foreshortened on the ground by 1/sin(elevation), so the ground
  *  footprint is taller than the perpendicular frustum span — the sun
@@ -1462,37 +1426,23 @@ export function cameraPanBasis(offset: THREE.Vector3 = BASE_CAMERA_OFFSET, out?:
 }
 export const LOOK_AT_OFFSET = new THREE.Vector3(0, 0.2, 0); // Vertical offset for look-at target from tank base
 
-// Portrait/narrow (phone) viewports: the landscape-tuned 21.8u vertical
-// span is FOV-anchored, so at 390x844 (aspect ~0.46) the horizontal span
-// collapses to ~10u (<2 maze cells) — only a sliver of corridor ahead
-// is readable, whatever the 45° azimuth (probe #29953605: worldPoints
-// for ±6u lateral at portrait landed OFF-SCREEN at the fixed offset).
-// Reference framing is a *ground-area* promise, so narrow viewports
-// pull the camera back along the SAME 45° ray just enough to restore
-// a minimum horizontal span (CAMERA_MIN_HORIZONTAL_SPAN = 24u ≈ 4 maze
-// cells) — landscape at/above the design aspect (horizontal ≥38.8u)
-// needs scale ≤1 and stays pixel-identical to the shipped framing.
-// The 3x3 streamed blocks span ±72u and the sun box already grows
-// per-aspect, so no maze/shadow change covers the wider footprint
-// (ground half-extents at scale 2.4 ≈ 47u horiz / 38u vert in the
-// shadow camera's rotated frame — sunShadowHalfExtentForAspect keys
-// off cameraViewHalfExtents(off) so it follows the pulled offset).
-// Invalid aspect -> scale 1 (design framing).
-export const CAMERA_MIN_HORIZONTAL_SPAN = 24;
-export const CAMERA_PORTRAIT_MAX_PULLBACK = 3.2;
-export function cameraPullbackForAspect(aspectRatio: number): number {
-  if (!Number.isFinite(aspectRatio) || !(aspectRatio > 0)) return 1;
-  // Horizontal span = verticalSpan × aspect × scale; solve for the
-  // scale that reaches CAMERA_MIN_HORIZONTAL_SPAN, floored at 1 (this
-  // depends only on the vertical span, so it stays FOV-consistent).
-  const scale = CAMERA_MIN_HORIZONTAL_SPAN / (aspectRatio * cameraViewMetrics().verticalSpanAtTank);
-  return Math.min(Math.max(scale, 1), CAMERA_PORTRAIT_MAX_PULLBACK);
+// Fix the orthographic projection in world units. The canvas fits this
+// rectangle with letterboxing, regardless of CSS viewport or DPR.
+export const ARENA_VIEW_HEIGHT = cameraViewMetrics().verticalSpanAtTank;
+export const ARENA_VIEW_WIDTH = ARENA_VIEW_HEIGHT * CAMERA_DESIGN_ASPECT;
+export const MAX_WORLD_PAN_DISTANCE = 3;
+
+export function aimPan(x: number, y: number, out: THREE.Vector3): THREE.Vector3 {
+  const basis = viewBasis;
+  const dx = x * CAMERA_DESIGN_ASPECT;
+  const up = -y / viewElevationSin;
+  const scale = MAX_WORLD_PAN_DISTANCE * Math.min(1, Math.hypot(x, y)) / (Math.hypot(dx, up) || 1);
+  return out.set((dx * basis.right[0] + up * basis.screenUp[0]) * scale, 0,
+    (dx * basis.right[1] + up * basis.screenUp[1]) * scale);
 }
-/** BASE_CAMERA_OFFSET scaled along its own ray for `aspectRatio`
- *  (fresh vector; azimuth/elevation unchanged, distance × pullback). */
-export function cameraOffsetForAspect(aspectRatio: number): THREE.Vector3 {
-  return BASE_CAMERA_OFFSET.clone().multiplyScalar(cameraPullbackForAspect(aspectRatio));
-}
+const viewBasis = cameraPanBasis();
+export const viewElevationSin = BASE_CAMERA_OFFSET.y / BASE_CAMERA_OFFSET.length();
+
 // Tank readability proxy for framing math (the convention the shipped
 // framing test already used): hull length + turret-to-muzzle stack.
 export const TANK_FRAMING_HEIGHT = BODY_DEPTH + BODY_HEIGHT + TURRET_HEIGHT;
@@ -1542,18 +1492,11 @@ export function steppedAdaptiveDpr(current: number, direction: 'incline' | 'decl
 }
 /** Tank height as a fraction of the visible vertical span at the tank
  *  for a camera `offset` at `fovDegrees` — the reference's ~8-10%
- *  readability band, usable at any aspect via cameraOffsetForAspect. */
+ *  readability band, calibrated at the fixed arena aspect. */
 export function tankFrameFraction(offset: THREE.Vector3 = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV): number {
   const { verticalSpanAtTank } = cameraViewMetrics(offset, fovDegrees);
   return verticalSpanAtTank > 0 ? TANK_FRAMING_HEIGHT / verticalSpanAtTank : 0;
 }
-
-export const MIN_CAMERA_Z_OFFSET_FOR_FULL_PAN = 8.0; // Below this CZO, Z-pan will be scaled down.
-export const Z_PAN_SCALING_AT_MIN_CZO = 0.5;     // At CZO=0 (or very small), Z-pan is scaled by this (e.g., 50%)
-
-// (The commented-out MOUSE_PAN_FACTOR was deleted — dead since the
-// cameraPanBasis-based mouse pan replaced it, #29953622 Lane 1.)
-export const MAX_WORLD_PAN_DISTANCE = 3.0; // NEW: Max distance (world units) mouse pan can shift the view center. Scaled up with the pulled-back overview (~14% of the 21.6u vertical span).
 
 // Frame-rate-independent camera damping. The rig used to lerp by a fixed
 // per-frame factor (0.05 / 0.07): identical feel at 60fps, but at 20fps
@@ -1772,11 +1715,7 @@ export const SUN_SHADOW_MAX_ASPECT = 32 / 9;
  *  `SUN_SHADOW_HALF_EXTENT` at ordinary aspects, grown for wider
  *  viewports so wall/tank shadows still cover the frame corners
  *  (the horizontal ground half-extent at 32:9 is ~38.7u — past the
- *  static ±30u box, which silently clipped shadows there), and for
- *  the portrait pull-back offset (SceneSetup passes
- *  cameraOffsetForAspect(aspect) so a phone's wider footprint —
- *  ground half-extents ≈47u/38u in the shadow camera's rotated frame
- *  at 390x844 — stays covered). Capped at SUN_SHADOW_MAX_ASPECT;
+ *  static ±30u box). Capped at SUN_SHADOW_MAX_ASPECT;
  *  an invalid aspect (≤0 / NaN / ±∞) falls back to the 16:9 design
  *  aspect. Always ≥ SUN_SHADOW_HALF_EXTENT. */
 export function sunShadowHalfExtentForAspect(aspectRatio: number, offset: THREE.Vector3 = BASE_CAMERA_OFFSET): number {
@@ -1802,8 +1741,6 @@ export function sunRigForTarget(x: number, z: number): {
   };
 }
 
-export const USE_ORTHOGRAPHIC_CAMERA = false;
-export const ORTHO_CAMERA_ZOOM = 38; // tighter iso framing, matching the perspective path's closer view
 export const ORTHO_NEAR_CLIP = 0.1;
 export const ORTHO_FAR_CLIP = 1000;
 
@@ -2077,121 +2014,19 @@ export const COLLIDER_Y_OFFSET = 0; // Collider center aligns with body center
 // at the shipped 45° overview the reference proportion is the pale slab.
 export const WALL_COLOR = '#a2a8ab'; // #29953710 census step: HEAD fps frame flanks median (210,214,219) B-R+9 vs ref flanks ~203-210 B-R~8; tops median 247 vs ref ~240 (2.4% clipped). One albedo step at same B-R band: #a9b0b4 lum .676 -> #a2a8ab lum .652 (rendered ~ -6 lum: flanks ~206, tops ~241). Prior #29953697: neutral-warm de-blue from #9fb0c0 at SAME 0.68 luminance.
 
-/** RENDERED wall thickness (world units) — the visual-slim split
- *  (#29953679 Lane 1 follow-up, side-by-side vs arena-view.jpg): every
- *  prior slice noted the slabs still read as fat bars because the
- *  rendered footprint equalled the generator's 1.4u collider thickness.
- *  The reference slabs are slim uprights — narrow face, flat top, ends
- *  pillowed — spanning well under half a maze cell. 0.9u is ~64% of the
- *  collider footprint (and ~15% of the 6u cell): slim against the tank
- *  (1.62u hull width / 2.05u hull depth) and the 21.8u camera span,
- *  while the corner radius below (0.55 clamped to half-thickness = 0.45
- *  effective) still leaves straight flank runs. The thin axis is the
- *  SMALLER of sx/sz (walls are always axis-aligned runs), so the
- *  centreline and the long run length are preserved exactly — the
- *  visual sits centred on the collider centreline. #29953691:
- *  0.9->0.72u (51% of the 1.4u collider, 0.34u inset/side) — at the
- *  45° overview the 0.9u face (top+side projected) still read as a
- *  fat bar vs the reference's narrow upright slabs; 0.72 keeps the
- *  bullnose clamp (radius 0.36 = half-face, ends pillowed). #29953720
- *  Lane 1 (TOP MISSION A re-measure, side-by-side fps-13125a3 vs
- *  arena-view.jpg): QA still flags the slabs cream/chunkier than the
- *  reference's slim grey uprights — at the shipped 45° overview the
- *  0.72u face (top + flank projected) still reads ~2x the reference
- *  slab face against the 1.62u hull. 0.72->0.60u (43% of the 1.4u
- *  collider, 0.40u inset/side, 10% of the 6u cell) — still well inside
- *  the collider face, centreline + run length exact. PRESENTATION ONLY:
- *  colliders (MazeField RigidBody/CuboidCollider from the full
- *  generator box), shells and the radar all keep the 1.4u box
- *  (maze.ts is Lane-0 owned; radar reads WallBox directly), and the
- *  rendered face stays INSIDE the collider face on both sides
- *  (0.25u inset per side), so the maze stays honest — a tank or shell
- *  still stops 0.25u before the visible face, never pokes through it.
- *  A degenerate/zero thin axis stays degenerate (falls back to the
- *  sharp-box path in wallPresentationSize), never grows a wall.
- *  Single-sourced here like WALL_COLOR so the look is unit-pinnable.
- *  #29953725 Lane 1 (TOP MISSION A, crops vs arena-view.jpg): step
- *  back 0.6->0.9u paired with WALL_PRESENTATION_SEGMENT_LENGTH — the
- *  0.6u endless run read as a tall thin SLAT whose end face
- *  (~0.36xheight, a vertical slit) dominated the read, while the
- *  reference foreground slab is a near-square-faced BLOCK (thickness
- *  ~0.8xheight, visible flat end). 0.9u is still 64% of the 1.4u
- *  collider (0.25u inset/side), so nothing pokes through the face. */
-export const WALL_PRESENTATION_THICKNESS = 0.75; // #29953741 Lane 1 QA @a324115 (human #1 directive tail): 0.9x1.65 end face (0.55 ratio) read as thick towering bars vs ref slim slabs (~0.5x height, flat end). 0.75x1.5 (0.50 ratio), still 54% of the 1.4 collider. Was 0.9 (#29953725).
+/** Match the solid maze footprint so shell contact, shadows and the visible
+ *  face agree. One full tile of cover reads as a single cast slab. */
+export const WALL_PRESENTATION_THICKNESS = 1.4;
+export const WALL_CORNER_RADIUS = 0.15;
+export const WALL_PRESENTATION_HEIGHT = 3;
+export const WALL_PRESENTATION_SEGMENT_LENGTH = 8;
+export const WALL_PRESENTATION_SEGMENT_GAP = 0.045;
 
-/** Footprint corner radius of maze walls (world units). Same-pose
- *  discriminator crop (#29953711 Lane 1, ref wall ends in the top band +
- *  foreground lower-right slab vs our fresh HEAD frame): the reference
- *  end faces are FLAT slabs with only a small corner radius (~15-20% of
- *  the face thickness) and a thin bright bevel rim under a wide flat
- *  top — every end reads as a cut rectangular block. Ours clamped the
- *  old 0.55 cap to half the slim 0.72u face (=0.36), turning every end
- *  into a semicircular pill/capsule end — the 'fat blobby bars' read.
- *  0.18 restores flat end faces with gently rounded corners, well
- *  inside both the 0.72u presentation face (25%) and the 1.4u collider
- *  (13%); the #29953672 'chunky bullnose' reading was at the old camera
- *  where the 1.4u collider footprint rendered and ends were compared
- *  at thumbnail scale. Applies to the XZ footprint corners only (the
- *  top stays flat — see WALL_BEVEL_SIZE). Presentation only: colliders
- *  and radar keep the full generator box. #29953720: 0.18->0.09 (15% of
- *  the new 0.60u face) paired with the halved bevel below — the ref end
- *  faces are near-square cut blocks, and at 0.18 the arc still read as
- *  a pillowed capsule end in the fps-13125a3 side-by-side.
- *  #29953725: 0.09->0.18 (20% of the restored 0.9u face) — the 0.09
- *  cap on the 0.6u slat made ends read as sharp cut sticks; at 0.18
- *  the block ends pillow gently like the reference cut blocks. */
-export const WALL_CORNER_RADIUS = 0.15; // #29953741: 0.18->0.15 (20% of the new 0.75u face — keep the flat-end proportion, never pill). Was 0.18 (#29953725).
-
-/** PRESENTATION height of rendered maze walls (world units). QA P3
- *  @002970d (screenshot vs docs/reference/arena-view.jpg): the walls
- *  read as low pale kerbs around the tank instead of the reference's
- *  chunky waist-high studio blocks — the reference wall faces stand
- *  ~0.40 of a 6u maze cell tall (~2.4u face + ~0.35u soft shadow throw
- *  ≈ 50px of a 1125px frame) while ours rendered at maze.WALL_HEIGHT
- *  2.2u (≈28px of 800px incl. shadow), PLUS the RoundedBox corner
- *  radius eats the top of that short face. 3.2u restores the reference
- *  proportion (face ≈0.53 of a cell; measured tank silhouette stays
- *  ≈8–10% of frame height because walls never overlap the tank proxy
- *  — see the framing test). PRESENTATION ONLY: the physics collider
- *  and radar keep using the generator's WallBox size (maze.ts is
- *  Lane-0/net-ipfs owned) — RoundedWall sits the taller visual on the
- *  SAME ground footprint (y centre = presentationHeight/2), so shells
- *  still stop exactly at the visible wall footprint and the maze
- *  stays honest. Taller than the 2.2u generator box is safe: nothing
- *  flies over walls, and the extra height only reads as mass.
- *  (The #29953679 visual-slim split — WALL_PRESENTATION_THICKNESS —
- *  applies the same presentation-only logic on the thin axis: the
- *  rendered slab is slimmer than its collider, centred on the same
- *  centreline. Heights here are unchanged at 1.65u ≈ 1.5× tank.) */
-export const WALL_PRESENTATION_HEIGHT = 1.5; // #29953741: 1.65->1.5 (1.22x tank silhouette BODY_HEIGHT+TURRET_HEIGHT=1.23 — inside the 1.2-1.6x ref slab band, lower edge; was 1.34x towering). Presentation only (collider/radar keep generator box).
-
-/** Presentation segment length (#29953725 Lane 1, TOP MISSION A): the
- *  reference maze reads as SHORT BLOCKS (~2.4x their face thickness,
- *  near-square end faces, shadow seams between blocks) — see the
- *  foreground right slab in arena-view.jpg — never as one endless
- *  bar. The generator merges runs across cells, so a single rendered
- *  wall could read as a 12u+ bar. `wallPresentationSegmentLengths`
- *  splits the LONG axis into <=3u blocks with a 0.25u gap (reads as a
- *  shadow seam, never a passable corridor: colliders keep the full
- *  generator run, so a tank still stops at the invisible seam — the
- *  visual gap is far narrower than a tank). PRESENTATION ONLY:
- *  MazeField colliders, shells and radar keep the full box; segment
- *  order/total span is preserved exactly (segments tile the run).
- *  Segment count is rounded so blocks stay near-equal instead of one
- *  full block + a stub. Pure — unit-pinned. */
-export const WALL_PRESENTATION_SEGMENT_LENGTH = 3;
-export const WALL_PRESENTATION_SEGMENT_GAP = 0.25;
-
-/** Long-axis block breaks for a rendered wall run of length `run`:
- *  segment lengths (sum + gaps = run), each <=
- *  WALL_PRESENTATION_SEGMENT_LENGTH, near-equal. Degenerate runs
- *  (non-finite/<=0) keep one segment at the presentation thickness
- *  (same fallback class as wallPresentationSize). */
 export function wallPresentationSegmentLengths(run: number): number[] {
   if (!Number.isFinite(run) || run <= 0) return [WALL_PRESENTATION_THICKNESS];
   const maxLen = WALL_PRESENTATION_SEGMENT_LENGTH;
   const gap = WALL_PRESENTATION_SEGMENT_GAP;
-  const n = Math.max(1, Math.round((run + gap) / (maxLen + gap)));
+  const n = Math.max(1, Math.ceil((run + gap) / (maxLen + gap)));
   if (n === 1) return [run];
   const seg = (run - (n - 1) * gap) / n;
   if (!(seg > 0)) return [run];
@@ -2232,23 +2067,10 @@ export const WALL_CAP_CURVE_SEGMENTS = 6;
  *  wide flat top + one bright rim line, like the reference slabs.
  *  WALL_BEVEL_SEGMENTS is now actually threaded through
  *  pooledWallSlabGeometry (was a dead pin — the pool hardcoded 3). */
-export const WALL_BEVEL_SIZE = 0.06;
-export const WALL_BEVEL_SEGMENTS = 1;
+export const WALL_BEVEL_SIZE = 0.115;
+export const WALL_BEVEL_SEGMENTS = 3;
 
-/** Rendered size for a generator wall `size` [sx, sy, sz]: height
- *  replaced by WALL_PRESENTATION_HEIGHT and the THIN axis (the smaller
- *  of sx/sz — maze runs are axis-aligned) replaced by
- *  WALL_PRESENTATION_THICKNESS, centred on the same centreline
- *  (visual-slim split, #29953679 Lane 1). The long run axis passes
- *  through unchanged, so wall ends/run lengths stay exact and only
- *  the fat-bar face narrows (0.25u inset per side vs the collider).
- *  Pure — any non-finite altitude input is irrelevant; degenerate
- *  footprints (a non-finite/non-positive axis) keep the old fallback
- *  shape with that axis at the presentation thickness instead of
- *  propagating NaN into the geometry — a degenerate wall renders
- *  sharp/small rather than vanishing or exploding. A wall thinner
- *  than the presentation thickness is never fattened: min() keeps
- *  the smaller true thickness. */
+/** Preserve thinner pen and stash walls and the length of every run. */
 export function wallPresentationSize(size: readonly [number, number, number]): [number, number, number] {
   const [sx, , sz] = size;
   const safeSx = Number.isFinite(sx) && sx > 0 ? sx : WALL_PRESENTATION_THICKNESS;

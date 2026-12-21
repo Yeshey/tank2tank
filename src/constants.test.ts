@@ -92,10 +92,7 @@ import {
   CAMERA_Z_OFFSET,
   BASE_CAMERA_OFFSET,
   CAMERA_DESIGN_ASPECT,
-  CAMERA_MIN_HORIZONTAL_SPAN,
-  CAMERA_PORTRAIT_MAX_PULLBACK,
-  cameraPullbackForAspect,
-  cameraOffsetForAspect,
+  aimPan, ARENA_VIEW_HEIGHT, ARENA_VIEW_WIDTH, MAX_WORLD_PAN_DISTANCE,
   TANK_FRAMING_HEIGHT,
   tankFrameFraction,
   cameraViewMetrics,
@@ -120,7 +117,6 @@ import {
   touchAimDirection,
   decideTurretAim,
   screenRelativeDriveAxes,
-  TOUCH_TURRET_ROTATE_SPEED,
   TURRET_ROTATE_SPEED,
   SCREEN_RELATIVE_TURN_GAIN,
   touchStickVector,
@@ -352,72 +348,24 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
   });
 
   it('camera is a spacious 45° diagonal isometric overview (reference framing)', () => {
-    expect(CAMERA_X_OFFSET).toBe(23); // #29953738: 26->23 along-ray, tank legible at spawn zoom (QA BUG-QA-BCA-2)
-    expect(CAMERA_Y_OFFSET).toBe(19.5); // #29953738: 22->19.5 (same 45°/31° ray, 0.88x)
-    expect(CAMERA_Z_OFFSET).toBe(23); // #29953738: 26->23
+    expect(BASE_CAMERA_OFFSET.toArray()).toEqual([CAMERA_X_OFFSET, CAMERA_Y_OFFSET, CAMERA_Z_OFFSET]);
     const m = cameraViewMetrics();
-    expect(Math.abs(m.azimuthDegrees - 45)).toBeLessThan(1);
-    // #29953721: reference tile lattices measure elevation ≈30°
-    // (diamond diagonals 76×44px, V/H≈0.58); at the old ~44° the slab
-    // faces flattened to planks and wheels squashed to ellipses.
-    expect(m.elevationDegrees).toBeGreaterThan(28);
-    expect(m.elevationDegrees).toBeLessThan(34);
-    expect(m.distance).toBeGreaterThan(36); // #29953738: ~38u at (23,19.5,23) (was >40 at (26,22,26))
-    // Tank (~2.2u hull + ~1.1u turret) reads ~8-10% of frame height at
-    // the ~21.8u span instead of filling the frame at the old framing.
-    expect(m.verticalSpanAtTank).toBeGreaterThan(23);
-    expect(m.verticalSpanAtTank).toBeLessThan(30); // #29953738: ~26u span at (23,19.5,23) (was 26-34 at (26,22,26))
-    const tankFraction = (2.2 + 1.1) / m.verticalSpanAtTank;
-    expect(tankFraction).toBeGreaterThan(0.06);
-    expect(tankFraction).toBeLessThan(0.18);
-    expect(BASE_CAMERA_OFFSET.toArray()).toEqual([23, 19.5, 23]); // #29953738
+    expect(m.azimuthDegrees).toBeCloseTo(45);
+    expect(m.elevationDegrees).toBeGreaterThan(35);
+    expect(m.elevationDegrees).toBeLessThan(39);
+    expect(ARENA_VIEW_WIDTH / ARENA_VIEW_HEIGHT).toBeCloseTo(CAMERA_DESIGN_ASPECT);
+    expect(ARENA_VIEW_WIDTH).toBeCloseTo(59, 0);
+    expect(tankFrameFraction()).toBeCloseTo(TANK_FRAMING_HEIGHT / ARENA_VIEW_HEIGHT);
   });
 
-  it('portrait pull-back restores a readable horizontal span without touching landscape (#29953605)', () => {
-    // Design framing at/above 16:9 is pixel-identical to the shipped rig:
-    // pullback floors at 1, offset is BASE_CAMERA_OFFSET itself.
-    expect(CAMERA_DESIGN_ASPECT).toBeCloseTo(16 / 9);
-    for (const aspect of [16 / 9, 21 / 9, 32 / 9, 4 / 3]) {
-      expect(cameraPullbackForAspect(aspect)).toBe(1);
-      expect(cameraOffsetForAspect(aspect).toArray()).toEqual(BASE_CAMERA_OFFSET.toArray());
+  it('limits aim look-ahead to the same radius even diagonally or outside the frame', () => {
+    const v = new THREE.Vector3();
+    for (const [x, y] of [[1, 0], [0, -1], [1, 1], [-2, 0.6]]) {
+      expect(aimPan(x, y, v).length()).toBeCloseTo(MAX_WORLD_PAN_DISTANCE);
     }
-    // 390x844 portrait: the fixed offset's horizontal span collapses to
-    // ~10u (<2 cells); pull-back (~2.39x along the same 45° ray) restores
-    // >= CAMERA_MIN_HORIZONTAL_SPAN (~4 cells) while the tank proxy stays
-    // in the reference readability band's reachable range (>=5% of frame).
-    const portrait = 390 / 844;
-    const fixedSpan = cameraViewHalfExtents(portrait).horizontal * 2;
-    expect(fixedSpan).toBeGreaterThan(8);
-    expect(fixedSpan).toBeLessThan(14);
-    const scale = cameraPullbackForAspect(portrait);
-    expect(scale).toBeGreaterThan(1.5); // #29953738: ~1.99x at (23,19.5,23) (was ~1.76x at (26,22,26))
-    expect(scale).toBeLessThan(CAMERA_PORTRAIT_MAX_PULLBACK);
-    const off = cameraOffsetForAspect(portrait);
-    // Same ray: azimuth/elevation unchanged, distance scaled.
-    expect(cameraViewMetrics(off).azimuthDegrees).toBeCloseTo(45, 5);
-    expect(cameraViewMetrics(off).elevationDegrees).toBeCloseTo(cameraViewMetrics().elevationDegrees, 5);
-    expect(cameraViewMetrics(off).distance).toBeCloseTo(cameraViewMetrics().distance * scale, 3);
-    const wideSpan = cameraViewHalfExtents(portrait, off).horizontal * 2;
-    expect(wideSpan).toBeGreaterThanOrEqual(CAMERA_MIN_HORIZONTAL_SPAN - 1e-6);
-    expect(tankFrameFraction(off)).toBeGreaterThan(0.05);
-    expect(tankFrameFraction(off)).toBeLessThan(tankFrameFraction());
-    // Square-ish viewports pull back only as far as the span rule needs.
-    // #29953735: at (26,22,26) the square span already clears the 24u
-    // minimum (horizontal span ~28u), so pullback floors at 1 — still
-    // <= the portrait scale, which is the actual invariant.
-    expect(cameraPullbackForAspect(1)).toBeGreaterThanOrEqual(1);
-    expect(cameraPullbackForAspect(1)).toBeLessThanOrEqual(scale);
-    // Invalid aspects never poison the rig.
-    for (const bad of [0, -1, NaN, Infinity, -Infinity]) {
-      expect(cameraPullbackForAspect(bad)).toBe(1);
-    }
-    expect(TANK_FRAMING_HEIGHT).toBeCloseTo(BODY_DEPTH + BODY_HEIGHT + TURRET_HEIGHT, 12); // remodel (#29953659): 2.05+0.62+0.55
-    // Sun box follows the pulled offset so portrait shadows cover the
-    // widened footprint (half-extents from the pulled offset, +5 margin).
-    const { horizontal: ph, groundVertical: pv } = cameraViewHalfExtents(portrait, off);
-    const ext = sunShadowHalfExtentForAspect(portrait, off);
-    expect(ext).toBeGreaterThanOrEqual(Math.max(ph, pv) + 5);
-    expect(ext).toBeGreaterThan(sunShadowHalfExtentForAspect(portrait));
+    expect(aimPan(0, 0, v).length()).toBe(0);
+    expect(aimPan(-0.5, 0, v).length()).toBeCloseTo(MAX_WORLD_PAN_DISTANCE / 2);
+    expect(aimPan(0, -1, v).x).toBeLessThan(0);
   });
 
   it('mouse-pan basis is azimuth-aware (45° diagonal) and preserves the legacy 0° basis', () => {
@@ -1160,17 +1108,8 @@ describe('screenRelativeDriveAxes (2026-12-14 mobile fix: stick-up = up-screen)'
     expect(Number.isFinite(poisoned.throttle) && Number.isFinite(poisoned.turn)).toBe(true);
     expect(screenRelativeDriveAxes({ x: 1, y: 0 }, { x: NaN, z: NaN }, basis)).toEqual({ throttle: 0, turn: 0 });
   });
-  it('touch turret speed ~300 deg/s, roughly 3x the shared mouse speed (human playtest)', () => {
-    expect(TOUCH_TURRET_ROTATE_SPEED).toBeGreaterThan((Math.PI * 270) / 180);
-    expect(TOUCH_TURRET_ROTATE_SPEED).toBeLessThanOrEqual((Math.PI * 360) / 180);
-    expect(TOUCH_TURRET_ROTATE_SPEED).toBeGreaterThan(TURRET_ROTATE_SPEED * 1.4);
-  });
-  it('mouse turret slew is 180 deg/s (BUG-33: 90 deg/s made 180deg re-aims take 2s)', () => {
-    expect(TURRET_ROTATE_SPEED).toBeCloseTo(Math.PI, 12);
-    // Worst-case 180deg swing resolves in ~1s, not 2s.
-    expect(Math.PI / TURRET_ROTATE_SPEED).toBeLessThanOrEqual(1.01);
-    // Touch stays the fast path; mouse stays calmer than touch.
-    expect(TURRET_ROTATE_SPEED).toBeLessThan(TOUCH_TURRET_ROTATE_SPEED);
+  it('uses the same base half-turn time on mouse and touch', () => {
+    expect(Math.PI / TURRET_ROTATE_SPEED).toBeCloseTo(0.8);
   });
 });
 
@@ -1839,7 +1778,7 @@ describe('touchFireHeld / touchFiring (FIRE button pointer-set discipline)', () 
 });
 
 describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
-  it('major lines sit on maze cell edges; 4 minor tiles per cell', () => {
+  it('major lines sit on maze cell edges; two minor tiles per cell', () => {
     // QA P3 @0c27431: the old (2u, 12u) pairing put majors every TWO
     // cells and the fine grid was near-invisible at gameplay zoom.
     // #29953705 over-corrected to 16/cell (0.375u) on a cross-frame
@@ -1851,8 +1790,8 @@ describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
     // grey-hazy floor vs ref near-white (239,240,245)). Hence 4/cell
     // = 1.5u: ~28px tiles at 720p overview, fully-resolved lines.
     expect(GRID_MAJOR_SIZE).toBe(CELL);
-    expect(GRID_MINOR_SIZE).toBeCloseTo(CELL / 8); // 0.75u (#29953741 fine ref diamonds; was CELL/4)
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(8); // (#29953741 8 minors/cell; was 4)
+    expect(GRID_MINOR_SIZE).toBeCloseTo(CELL / 2);
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(2);
     expect(GRID_MINOR_SIZE).toBeGreaterThan(CELL / 16); // #29953741 above the retired 0.375u micro-mesh (CELL/16)
   });
   it('InfiniteGridHelper carries the configured sizes/colour/fade', () => {
@@ -2633,7 +2572,7 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     expect(Math.abs(alongRight) / Math.abs(alongUp)).toBeCloseTo(SUN_SHADOW_SCREEN_RIGHT / SUN_SHADOW_SCREEN_DOWN, 6);
     // Throw for a 1.65u wall: 1.65 * 12/17 ≈ 1.16u (#29953696 reference
     // long gradient; was 0.83u at height 24 — short hard block).
-    expect((WALL_PRESENTATION_HEIGHT * mag) / SUN_HEIGHT).toBeCloseTo(1.06, 1); // #29953741 1.5u wall (was 1.16 at 1.65u)
+    expect((WALL_PRESENTATION_HEIGHT * mag) / SUN_HEIGHT).toBeCloseTo(2.12, 2);
     expect((WALL_PRESENTATION_HEIGHT * mag) / SUN_HEIGHT).toBeGreaterThan(1.0);
     expect(SUN_OFFSET[1]).toBeGreaterThan(mag); // elevation steep enough the shadow camera stays sane
     // Pure derivation agrees with the exported offset (no hand drift).
@@ -2868,11 +2807,11 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(CANVAS_DPR).toEqual([1, 1.5]);
     expect(CANVAS_DPR[1]).toBeLessThan(2);
   });
-  it('walls are slim slabs ~1.2-1.6x tank height at presentation, not fat bars', () => {
-    expect(WALL_PRESENTATION_HEIGHT).toBe(1.5); // #29953741 ~1.22x tank height (1.2-1.6x gate, was 1.65/1.34x towering)
+  it('walls rise to the full height of their solid cover', () => {
+    expect(WALL_PRESENTATION_HEIGHT).toBe(3);
     const tankH = BODY_HEIGHT + TURRET_HEIGHT;
-    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
-    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.8);
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(2.4);
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(2.5);
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(1.4 / 2);
     // visual-slim split (#29953679 Lane 1): rendered thin axis is the slim
     // presentation thickness (0.60u, #29953720); corner radius is the small
@@ -3024,8 +2963,8 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     for (const n of ['WHEEL_BOLT_COLOR', 'WHEEL_BOLT_RADIUS', 'WHEEL_BOLT_THICKNESS', 'WHEEL_BOLT_OFFSET']) expect(tm3, `TankModel must consume ${n}`).toContain(n);
     expect(tm3).toContain('geos.bolt'); // dot mesh present in the spin group
   });
-  it('diamond tiles: 8 minor tiles per 6u maze cell (#29953741 fine ref diamonds)', () => {
-    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(8); // (#29953741 8 minors/cell; was 4)
+  it('diamond tiles: two tiles per maze cell', () => {
+    expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(2);
     // Line colour measured vs reference (arena-view.jpg floor crop): fill lum ~0.947,
     // line pixels ~0.67. Previous #c9d1db (lum 0.816) blended to gap 0.16 vs ref 0.24
     // and read near-white at overview; #a7b4c2 (lum ~0.70) restores the ref gap.
@@ -3046,7 +2985,7 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     // diamond tiles invisible. Uniform max(g1,g2) weight now; pin against
     // reintroducing the dimming (negative control: old shader fails).
     const gh = readFileSync(resolve(process.cwd(), 'src/helpers/InfiniteGridHelper.ts'), 'utf8');
-    expect(gh).toContain('max(g1, g2)');
+    expect(gh).toContain('max(getGrid(uSize1), getGrid(uSize2))');
     expect(gh).not.toContain('mix(0.5 * gl_FragColor.a');
   });
   it('GameScene consumes CANVAS_DPR (no private [1,2] restatement)', () => {
@@ -3400,16 +3339,11 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
   });
 });
 
-describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright slabs, presentation only)', () => {
-  it('canonical walls slim the thin axis to 0.60u in BOTH orientations; long axis + centreline length preserved; height unchanged', () => {
-    expect(WALL_PRESENTATION_THICKNESS).toBe(0.75); // #29953741 slim slab end (was 0.9 #29953725 thick-bar read)
-    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 0.75]); // horiz run (#29953741)
-    expect(wallPresentationSize([1.4, 2.2, 6])).toEqual([0.75, WALL_PRESENTATION_HEIGHT, 6]); // vert run (#29953741)
-    // slim share of the 1.4u collider footprint: ~51%, inside the collider on both sides (0.34u inset/side) so nothing pokes through the visible face
-    expect(WALL_PRESENTATION_THICKNESS / 1.4).toBeCloseTo(0.75 / 1.4);
-    expect(WALL_PRESENTATION_THICKNESS).toBeLessThan(1.4);
-    expect((1.4 - WALL_PRESENTATION_THICKNESS) / 2).toBeCloseTo(0.325); // #29953741
-    // small flat-end radius (#29953711): 0.18 cap, straight end faces survive
+describe('solid cover', () => {
+  it('maze walls align both visible faces with their colliders', () => {
+    expect(WALL_PRESENTATION_THICKNESS).toBe(1.4);
+    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, 1.4]);
+    expect(wallPresentationSize([1.4, 2.2, 6])).toEqual([1.4, WALL_PRESENTATION_HEIGHT, 6]);
     expect(wallCornerRadius(wallPresentationSize([6, 2.2, 1.4]))).toBeCloseTo(0.15); // #29953741
     expect(wallCornerRadius(wallPresentationSize([1.4, 2.2, 6]))).toBeCloseTo(0.15);
   });
@@ -3425,8 +3359,8 @@ describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright sla
     const horiz = wallGeometryBucketKey([6, 2.2, 1.4]);
     const vert = wallGeometryBucketKey([1.4, 2.2, 6]);
     expect(horiz).not.toBe(vert); // orientation in the key
-    expect(horiz).toContain('6x1.5x0.75r0.15'); // long run + presentation height + slim thickness + flat-end radius (#29953741)
-    expect(vert).toContain('0.75x1.5x6'); // (#29953741)
+    expect(horiz).toContain(`6x${WALL_PRESENTATION_HEIGHT}x1.4r0.15`); // long run + presentation height + slim thickness + flat-end radius (#29953741)
+    expect(vert).toContain(`1.4x${WALL_PRESENTATION_HEIGHT}x6`); // (#29953741)
     expect(wallGeometryBucketKey([6, 2.2, 1.41])).toBe(horiz); // generator thickness never leaks into the rendered bucket
   });
   it('colliders + radar keep the full generator box: MazeField collides on w.size, MiniMap draws w.size — slimming is presentation-only', () => {
@@ -3460,9 +3394,9 @@ describe('visual-slim wall thickness (#29953679 Lane 1 — reference upright sla
 });
 
 describe('segmented wall blocks (#29953725 Lane 1 — TOP MISSION A reference short slabs)', () => {
-  it('long runs tile into <=3u blocks with 0.25u seams, span preserved exactly; short runs stay whole', () => {
-    expect(WALL_PRESENTATION_SEGMENT_LENGTH).toBe(3);
-    expect(WALL_PRESENTATION_SEGMENT_GAP).toBe(0.25);
+  it('a full cell stays whole and longer runs keep their exact footprint', () => {
+    expect(WALL_PRESENTATION_SEGMENT_LENGTH).toBe(8);
+    expect(WALL_PRESENTATION_SEGMENT_GAP).toBe(0.045);
     const tile = (run: number) => {
       const segs = wallPresentationSegmentLengths(run);
       const total = segs.reduce((a, b) => a + b, 0) + (segs.length - 1) * WALL_PRESENTATION_SEGMENT_GAP;
@@ -3472,10 +3406,9 @@ describe('segmented wall blocks (#29953725 Lane 1 — TOP MISSION A reference sh
     };
     expect(tile(2.5)).toEqual([2.5]); // short wall: single block, no seam churn
     expect(tile(3)).toEqual([3]);
-    expect(tile(6)).toHaveLength(2); // two near-equal blocks, no stub
-    expect(tile(14.8)).toHaveLength(5);
-    expect(tile(6)[0]).toBeCloseTo(tile(6)[1], 6); // near-equal
-    // the 0.9u face on a <=3u block reads near-square-faced like the ref slab (end face = thickness x height)
+    expect(tile(7.4)).toEqual([7.4]);
+    expect(tile(14.8)).toHaveLength(2);
+    expect(tile(14.8)[0]).toBeCloseTo(tile(14.8)[1], 6);
     expect(WALL_PRESENTATION_THICKNESS / WALL_PRESENTATION_HEIGHT).toBeGreaterThan(0.45);
     expect(WALL_PRESENTATION_THICKNESS).toBeLessThan(WALL_PRESENTATION_HEIGHT); // never a square pillar
   });
@@ -3505,7 +3438,7 @@ describe('instanced maze walls (#29953663 Lane 1 — TOP MISSION B)', () => {
     expect(wallGeometryBucketKey([7.4, 2.2, 1.4])).toBe(horiz); // stable
     // float-noise lengths from merged runs still bucket together
     expect(wallGeometryBucketKey([7.40004, 2.2, 1.4])).toBe(horiz);
-    expect(horiz).toContain('1.5'); // presentation height in the key (#29953741)
+    expect(horiz).toContain(`x${WALL_PRESENTATION_HEIGHT}x`); // presentation height in the key (#29953741)
     // degenerate footprint never shares the canonical bucket (sharp fallback)
     expect(wallGeometryBucketKey([0, 2.2, 1.4])).not.toBe(horiz);
   });
@@ -3561,7 +3494,10 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(fx).not.toContain('new THREE.SphereGeometry');
     expect(fx).not.toContain('new THREE.RingGeometry');
     expect(fx).not.toContain('new THREE.PlaneGeometry');
-    expect(fx).not.toMatch(/sphereGeo\.dispose|ringGeo\.dispose|geo\.dispose/);
+    expect(fx).not.toMatch(/pooled\w+Geometry\([^;]*\)\.dispose/);
+    expect(fx).toContain('for (const g of geometry.values()) g.dispose()');
+    expect(fx).toContain('pool.set(`s:${color}`, sphere)');
+    expect(fx).toContain('pool.set(`r:${color}`, ring)');
     // retained single-pair ImpactBurst/TreadMark materials stay per-instance
     // (each fades on its own clock) and still disposed; the live pools
     // (#29953678/#29953679) serve fade materials from the pool instead.
@@ -3569,7 +3505,7 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(fx).toMatch(/sphereMat\.dispose\(\)/);
     expect(fx).toMatch(/mat\.dispose\(\)/);
   });
-  it('reference wall remodel (#29953670 Lane 1): flat-top extruded slabs, slim 1.65u, pooled, floor-seated', () => {
+  it('reference wall remodel (#29953670 Lane 1): flat-top extruded slabs, full-height, pooled, floor-seated', () => {
     // Geometry contract (bullnose follow-up, #29953672): floor-based, flat
     // top at exactly the presentation height, footprint PRESERVED despite
     // the bevel (shape inset by WALL_BEVEL_SIZE compensates three.js's
@@ -3594,16 +3530,16 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(topMaxZ - topMinZ).toBeCloseTo(1.4 - 2 * WALL_BEVEL_SIZE, 3);
     // no-bevel call stays available (sharp slab) and distinct; pooled identity per key
     expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS)).toBe(slab);
-    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, 3)).not.toBe(slab); // bevelSegments in pool key (#29953720)
+    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, 1)).not.toBe(slab); // bevelSegments in pool key (#29953720)
     expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS)).not.toBe(slab);
     expect(pooledWallSlabGeometry(0, WALL_PRESENTATION_HEIGHT, 1.4, 0, WALL_CAP_CURVE_SEGMENTS)).not.toBe(slab);
-    // height = ~1.5x the real tank silhouette (brief: upright slabs 1.2-1.6x)
+    // Taller slabs retain the same footprint and sight lines between corridors.
     const tankH = BODY_HEIGHT + TURRET_HEIGHT;
-    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
-    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.6);
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(2.4);
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(2.5);
     expect(WALL_CAP_CURVE_SEGMENTS).toBe(6);
-    expect(WALL_BEVEL_SIZE).toBe(0.06); // #29953720 (was 0.12 rolled rim)
-    expect(WALL_BEVEL_SEGMENTS).toBe(1); // #29953720 single-segment chamfer, threaded through pool (was dead pin)
+    expect(WALL_BEVEL_SIZE).toBe(0.115);
+    expect(WALL_BEVEL_SEGMENTS).toBe(3);
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.7);
     expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS]);
     // wiring: flat-top slab geometry serves both the single wall and the
@@ -3829,10 +3765,9 @@ describe('zero-alloc 60Hz camera path (#29953669 Lane 1, TOP MISSION B tail)', (
 
   it('CameraRig/GameScene/MazeField consume the reused temps — no per-frame Vector3 or diag object', () => {
     const rig = readFileSync(resolve(process.cwd(), 'src/components/scene/CameraRig.tsx'), 'utf8');
-    expect(rig).toContain('cameraPanBasis(BASE_CAMERA_OFFSET, _panBasis)');
-    expect(rig).toContain('_cameraDiag.offset[0]');
-    expect(rig).toContain('_cameraDiag.pan[0]');
-    const useFrameBody = rig.slice(rig.indexOf('useFrame((_, delta)'));
+    expect(rig).toContain('rig.pan.toArray(rig.diag.pan)');
+    expect(rig).toContain('useFrame((_, dt)');
+    const useFrameBody = rig.slice(rig.indexOf('useFrame((_, dt)'));
     expect(useFrameBody).not.toContain('new THREE.Vector3()');
     expect(useFrameBody).not.toContain('.clone()');
     expect(useFrameBody).not.toMatch(/const diag[^=]*=\s*\{/);
@@ -4262,8 +4197,8 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(BODY_EDGE_RADIUS).toBeGreaterThanOrEqual(0.3); // #29953751 chunky toy fillet 0.32 (was >=0.25)
     // walls stay 1.2-1.6x the (now taller) tank silhouette
     const tankH = BODY_HEIGHT + TURRET_HEIGHT;
-    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(1.2);
-    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(1.6);
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(2.4);
+    expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(2.5);
     // TankModel wires the dome theta + matte materials (no steel-blue barrel restatement)
     const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
     expect(tm).toContain('TURRET_DOME_THETA_FACTOR');

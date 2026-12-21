@@ -52,17 +52,12 @@ export class InfiniteGridHelper extends THREE.Mesh {
                     return 1.0 - min(line, 1.0);
                  }
                  void main() {
-                    float d = 1.0 - min(distance(cameraPosition.${planeAxes}, worldPosition.${planeAxes}) / uDistance, 1.0);
-                    float g1 = getGrid(uSize1);
-                    float g2 = getGrid(uSize2);
-                    // #29953686 Lane 1 (QA @e216088 P3 "coarse square graph-paper
-                    // vs ref fine diamond tiles"): minor+major lines at UNIFORM
-                    // weight — the old 0.5x minor dimming made only the 6u cell
-                    // majors read, so at overview zoom the floor showed coarse
-                    // graph paper and the 0.5u diamond tiles vanished. The
-                    // reference tiles are one uniform thin line weight.
-                    gl_FragColor = vec4(uColor.rgb, max(g1, g2) * pow(d, 3.0));
-                    if ( gl_FragColor.a <= 0.0 ) discard;
+                    float line = max(getGrid(uSize1), getGrid(uSize2));
+                    vec2 tile = floor(worldPosition.${planeAxes} / uSize1);
+                    float grain = fract(52.982 * fract(dot(tile, vec2(0.06711, 0.00584))));
+                    // A very small tile-to-tile variation keeps white highlights intact.
+                    float shade = grain * 0.036;
+                    gl_FragColor = vec4(uColor, line * 0.32 + shade);
                  }
                 `,
         } );

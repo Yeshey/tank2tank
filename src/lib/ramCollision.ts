@@ -94,6 +94,17 @@ export function remoteVelocityFromPose(hullYaw: number, speed: number): { x: num
   return { x: Math.sin(hullYaw) * speed, z: Math.cos(hullYaw) * speed };
 }
 
+// A charge needs real momentum into the target. An oncoming opponent
+// cannot trigger a stationary shield's bonus by supplying the speed.
+export const CHARGE_SPEED = 12.4;
+export const CHARGE_COST = 12;
+
+export function shieldRamDamage(approach: number, closing: number, shield: number): number {
+  if (!Number.isFinite(approach) || !Number.isFinite(closing) || !Number.isFinite(shield)) return 0;
+  if (approach < CHARGE_SPEED || closing < 10 || shield < CHARGE_COST) return 0;
+  return Math.round(Math.min(180, 100 + (approach - CHARGE_SPEED) * 15));
+}
+
 export interface RamContact {
   /** canonical peer id of the OTHER tank (the victim of our claim) */
   victimPeerId: string;

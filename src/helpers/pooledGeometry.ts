@@ -122,6 +122,17 @@ export function pooledWallSlabGeometry(width: number, height: number, depth: num
       : new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments });
     if (core > 0) geo.translate(0, 0, core); // bevel extends z to −core…depth+core → now 0…h
     geo.rotateX(-Math.PI / 2); // extrusion +Z → +Y; shape plane → XZ ground
+    // Cool indirect light at the foot of the wall, white at the bevel.
+    // Baked per pooled vertex, independent of chunk count.
+    const positions = geo.getAttribute('position');
+    const shades = new Float32Array(positions.count * 3);
+    for (let i = 0; i < positions.count; i++) {
+      const t = Math.max(0, Math.min(1, positions.getY(i) / h));
+      shades[3 * i] = 0.62 + 0.54 * t;
+      shades[3 * i + 1] = 0.73 + 0.44 * t;
+      shades[3 * i + 2] = 0.87 + 0.35 * t;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(shades, 3));
     geo.computeVertexNormals();
     return geo;
   }) as THREE.BufferGeometry;
@@ -166,7 +177,7 @@ export function pooledTrackLoopGeometry(halfStraight: number, outerRadius: numbe
 }
 
 export function pooledStandardMaterial(params: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial {
-  const key = `std:${params.color}|${params.metalness}|${params.roughness}|${params.envMapIntensity}|${params.emissive}|${params.emissiveIntensity}`;
+  const key = `std:${params.color}|${params.metalness}|${params.roughness}|${params.envMapIntensity}|${params.emissive}|${params.emissiveIntensity}|${params.vertexColors}`;
   return pooled(standardMaterialCache, key, () => new THREE.MeshStandardMaterial(params));
 }
 

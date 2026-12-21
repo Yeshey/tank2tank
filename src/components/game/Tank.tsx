@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import type { RapierRigidBody, CollisionEnterPayload } from '@react-three/rapier';
+import { Shield } from './Shield';
 import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { useTankControls } from '../../hooks/useTankControls';
@@ -65,6 +66,9 @@ interface TankProps {
   onColliderCollisionEnter?: (payload: CollisionEnterPayload) => void;
   /** Arena speed upgrade multiplier (2026-12-16); dummies omit. */
   speedMultiplier?: number;
+  turretMultiplier?: number;
+  shield?: React.RefObject<number>;
+  approachVelocity?: React.RefObject<{ x: number; z: number }>;
 }
 
 const _v = new THREE.Vector3();
@@ -73,7 +77,7 @@ const _hq = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export const Tank = forwardRef<TankRef, TankProps>(
-  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, hpBarAlways = false, onColliderCollisionEnter, speedMultiplier = 1 }, ref) => {
+  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, hpBarAlways = false, onColliderCollisionEnter, shield, approachVelocity, turretMultiplier = 1, speedMultiplier = 1 }, ref) => {
     const rigidBodyRef = useRef<RapierRigidBody>(null);
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);
@@ -121,7 +125,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
     // between the Rapier body and the turret): inverting a pitched/rolled
     // visual quat would leak up to ~0.14 rad of tilt into turret yaw under
     // hard accel (#29953660). The wrapper's world quat is the body's.
-    const { updateAiming } = useTurretAiming(turretRef, juiceGroupRef, groundPlaneRef);
+    const { updateAiming } = useTurretAiming(turretRef, juiceGroupRef, groundPlaneRef, turretMultiplier);
     // Alive-flip stamp (performance clock, same as PlayerNameTag): the
     // model eases to/from scale 0 over DESTROYED_FADE_SECONDS instead
     // of popping — or, before this slice, never reacting to death.
@@ -277,6 +281,13 @@ export const Tank = forwardRef<TankRef, TankProps>(
       // recoil group + wheel spins). Parked/dead tanks ease to rest.
       const j = juiceRef.current;
       const vel = rb.linvel();
+      // Rapier drains contact events after ALL fixed substeps. Sample the
+      // incoming velocity once after input, before the next physics batch.
+      // Later substeps would otherwise overwrite it with post-impact zero.
+      if (approachVelocity) {
+        approachVelocity.current.x = vel.x;
+        approachVelocity.current.z = vel.z;
+      }
       // Teleport resync (BUG-QA82D-1): after any un-park/respawn write
       // this frame is a FRESH seed — the parked velocity memory and
       // pre-teleport yaw must not read as a vehicle spike. Zero the
@@ -291,7 +302,9 @@ export const Tank = forwardRef<TankRef, TankProps>(
         jPrevVelRef.current = { x: vel.x, z: vel.z };
         jPrevYawRef.current = null;
       }
-      const dt = Math.min(Math.max(delta, 0), 0.05);
+      // Measure acceleration over the rendered interval. Integrate the
+      // springs in small steps so low-FPS clients still settle on time.
+      const dt = Math.min(Math.max(delta, 0), 0.5);
       // Yaw from the physics quaternion (juice-free): forward (sinφ,cosφ).
       const yawNow = hullYawFromQuaternion(_q.copy(rb.rotation()));
       // Defensive: a yaw jumping >90deg in one frame, or a speed
@@ -320,11 +333,15 @@ export const Tank = forwardRef<TankRef, TankProps>(
       springTargetsInto(j.tgt, fwdAcc, latAcc, speed);
       // In-place steps (#29953676): the allocating springStep minted a
       // fresh {x,v} per spring per tank per frame (5×60Hz×tanks).
-      springStepInto(j.pitch, j.pitch, j.tgt.pitch, dt);
-      springStepInto(j.roll, j.roll, j.tgt.roll, dt);
-      springStepInto(j.bob, j.bob, j.tgt.bob, dt);
-      springStepInto(j.recoil, j.recoil, 0, dt, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
-      springStepInto(j.squash, j.squash, 0, dt, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA);
+      const steps = Math.max(1, Math.ceil(dt * 60));
+      const step = dt / steps;
+      for (let i = 0; i < steps; i++) {
+        springStepInto(j.pitch, j.pitch, j.tgt.pitch, step);
+        springStepInto(j.roll, j.roll, j.tgt.roll, step);
+        springStepInto(j.bob, j.bob, j.tgt.bob, step);
+        springStepInto(j.recoil, j.recoil, 0, step, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA);
+        springStepInto(j.squash, j.squash, 0, step, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA);
+      }
       // Differential track spin (#29953712): signed forward speed ±
       // yaw-rate×half-track per side (reverse = negative, pivot =
       // opposite signs) instead of unsigned scalar speed on both.
@@ -341,7 +358,10 @@ export const Tank = forwardRef<TankRef, TankProps>(
       }
       const jg = juiceGroupRef.current;
       if (jg) { jg.rotation.set(j.pitch.x, 0, j.roll.x); jg.position.set(0, j.bob.x, 0); }
-      if (barrelRef.current) barrelRef.current.rotation.set(j.recoil.x, 0, 0);
+      if (barrelRef.current) {
+        barrelRef.current.rotation.set(j.recoil.x, 0, 0);
+        barrelRef.current.position.z = Math.max(0, j.recoil.x) * 0.85;
+      }
       for (let wi = 0; wi < wheelRefs.current.length; wi++) {
         const w = wheelRefs.current[wi];
         if (!w) continue;
@@ -413,6 +433,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         ccd={true}
         userData={rigidBodyUserData}
       >
+        {shield && !dead && <Shield body={rigidBodyRef} pool={shield} />}
         <group ref={juiceGroupRef}>
           <TankModel ref={visualGroupRef} turretRef={turretRef} muzzleRef={muzzleRef} barrelRef={barrelRef} wheelRefs={wheelRefCbs} hpBarRef={hpBarGroupRef} hpBarFillRef={hpBarFillRef} color={color}>
             <PlayerNameTag name={name} visible={!isMoving && !dead} />

@@ -17,7 +17,7 @@
 // named in the killing claim/local hit.
 
 import { angleDelta, type EntityKind } from './protocol';
-import { WORLD_SEED, cellCenter, chunkOfWorld, isSpawnClear } from './maze';
+import { WORLD_SEED, cellCenter, chunkOfWorld, isSpawnClear, type WallBox } from './maze';
 
 export interface EntityState {
   entityId: string;
@@ -46,6 +46,8 @@ export interface EntityState {
   anchorZ: number;
   /** fire cooldown remaining (authority-local) */
   fireInS: number;
+  volley?: number;
+  combatTime?: number;
 }
 
 export interface EntityPlayerPose { peerId: string; x: number; z: number }
@@ -93,7 +95,7 @@ export function entityAnchors(seed = WORLD_SEED): { entityId: string; kind: Enti
 }
 
 export function initialEntityState(a: { entityId: string; kind: EntityKind; x: number; z: number; level: number }): EntityState {
-  const base = a.kind === 'boss' ? { hp: 900 + a.level * 120, scale: 2.2, value: 400 } : a.kind === 'ai' ? { hp: 120 + a.level * 40, scale: 0.8, value: 60 + a.level * 15 } : { hp: 60 + a.level * 20, scale: 1, value: 25 + a.level * 5 };
+  const base = a.kind === 'boss' ? { hp: 540 + a.level * 70, scale: 2.2, value: 400 } : a.kind === 'ai' ? { hp: 110 + a.level * 20, scale: 0.8, value: 60 + a.level * 15 } : { hp: 60 + a.level * 20, scale: 1, value: 25 + a.level * 5 };
   return {
     entityId: a.entityId, kind: a.kind,
     name: a.entityId === 'boss-bugcub' ? 'Bug Cube' : a.entityId === 'boss-siege' ? 'Siege Turtle' : a.kind === 'ai' ? `Rogue-${a.level}` : `Polygon ${a.level}`,
@@ -109,8 +111,8 @@ const KIND_SPEED: Record<EntityKind, number> = { polygon: 0.6, ai: 5.2, boss: 3.
  *  for both the authority sim above and shadow-witness transition
  *  verification in aiConsensus.ts / entityWorld.ts. */
 export const ENTITY_KIND_SPEED: Record<EntityKind, number> = KIND_SPEED;
-const KIND_AGGRO_R: Record<EntityKind, number> = { polygon: 26, ai: 55, boss: 80 };
-const KIND_FIRE_PERIOD_S: Record<EntityKind, number> = { polygon: 0, ai: 1.6, boss: 1.1 };
+const KIND_AGGRO_R: Record<EntityKind, number> = { polygon: 26, ai: 34, boss: 42 };
+const KIND_FIRE_PERIOD_S: Record<EntityKind, number> = { polygon: 0, ai: 1.85, boss: 1.65 };
 const KIND_RESPAWN_S: Record<EntityKind, number> = { polygon: 12, ai: 20, boss: 90 };
 
 /** Deterministic authority: nearest player pose to the anchor; tie →
@@ -126,6 +128,14 @@ export function entityAuthority(anchor: { x: number; z: number }, players: reado
 }
 
 export interface SimEvents {
+  /** Nearby INTACT maze walls (XZ AABBs) for collision + muzzle clamping.
+   *  The caller passes only the local set (e.g. walls of the chunks around
+   *  the entity) — this is never an all-world scan, and movement/fire
+   *  tests are O(passed walls) with zero allocation. Omit/empty preserves
+   *  the legacy wall-blind stepping exactly. Deterministic witnesses must
+   *  all receive the same list (chunk walls are seed-derived, so peers
+   *  naturally agree). */
+  walls?: readonly WallBox[];
   /** authority fired a shell at `targetPeerId` from muzzle pos/dir */
   onFire?: (from: { x: number; y: number; z: number }, dir: { x: number; y: number; z: number }, targetPeerId: string) => void;
   /** entity died (authority-local kill credit handled by caller via claim) */
@@ -160,11 +170,12 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
   }
   const aggro = target !== null && targetD <= KIND_AGGRO_R[e.kind];
   const maxSpeed = KIND_SPEED[e.kind];
+  const walls = events?.walls?.length ? events.walls : undefined;
   if (e.kind === 'polygon') {
     // Slow drift toward wander point; inside aggro, creep toward player.
     const tx = aggro && target ? target.x : e.wanderX;
     const tz = aggro && target ? target.z : e.wanderZ;
-    e.speed = moveToward(e, tx, tz, maxSpeed * (aggro ? 1 : 0.5), dt);
+    e.speed = moveToward(e, tx, tz, maxSpeed * (aggro ? 1 : 0.5), dt, walls);
     if (!aggro && Math.hypot(e.wanderX - e.x, e.wanderZ - e.z) < 3) {
       // deterministic retarget ring around the ANCHOR (leash: no drift)
       const a = ((e.seq * 2654435761) >>> 0) / 4294967296 * Math.PI * 2;
@@ -172,67 +183,193 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
       e.wanderZ = e.anchorZ + Math.sin(a) * 30;
     }
   } else {
-    // ai / boss: chase with strafe oscillation when in weapons range.
-    const want = aggro && target ? targetD : 0;
-    let tx = e.wanderX, tz = e.wanderZ;
-    if (aggro && target) {
-      const strafe = e.kind === 'ai' && targetD < 26 ? Math.sin(e.seq * 0.05) * 10 : 0;
-      const dx = target.x - e.x, dz = target.z - e.z;
-      const inv = targetD > 0.001 ? 1 / targetD : 0;
-      tx = target.x - dx * inv * 14 + -dz * inv * strafe;
-      tz = target.z - dz * inv * 14 + dx * inv * strafe;
+    const boss = e.kind === 'boss';
+    const siege = e.entityId === 'boss-siege';
+    const windup = boss ? 0.62 : 0.32;
+    if (!aggro || !target) {
+      // A new engagement always gives the player a reaction window.
+      e.fireInS = Math.max(e.fireInS, windup + 0.6);
+      e.speed = moveToward(e, e.wanderX, e.wanderZ, maxSpeed * 0.55, dt, walls);
+      if (Math.hypot(e.wanderX - e.x, e.wanderZ - e.z) < 4) {
+        const a = ((e.seq * 40503) >>> 0) / 4294967296 * Math.PI * 2;
+        e.wanderX = e.anchorX + Math.cos(a) * 24;
+        e.wanderZ = e.anchorZ + Math.sin(a) * 24;
+      }
+      return;
     }
-    e.speed = moveToward(e, tx, tz, maxSpeed, dt);
-    if (!aggro && Math.hypot(e.wanderX - e.x, e.wanderZ - e.z) < 4) {
-      const a = ((e.seq * 40503) >>> 0) / 4294967296 * Math.PI * 2;
-      e.wanderX = e.anchorX + Math.cos(a) * 40;
-      e.wanderZ = e.anchorZ + Math.sin(a) * 40;
-    }
-    // Turret tracks target.
-    if (target) {
-      const wantYaw = Math.atan2(target.x - e.x, target.z - e.z);
-      e.turretYaw += angleDelta(e.turretYaw, wantYaw) * Math.min(1, dt * 3.2);
-    }
-    // Fire control.
+    const enraged = boss && e.hp <= e.maxHp / 2;
+    e.combatTime = (e.combatTime ?? 0) + dt;
     e.fireInS -= dt;
-    const period = KIND_FIRE_PERIOD_S[e.kind];
-    if (period > 0 && e.fireInS <= 0 && aggro && target && targetD <= KIND_AGGRO_R[e.kind] * 1.15) {
-      e.fireInS = period * (0.85 + ((e.seq * 97) % 10) / 33);
-      const dir = { x: Math.sin(e.turretYaw), y: 0, z: Math.cos(e.turretYaw) };
-      const from = { x: e.x + dir.x * 1.6 * e.scale, y: 1.1, z: e.z + dir.z * 1.6 * e.scale };
+    if (e.fireInS > windup) {
+      // Flank between shots, then stop and commit to the displayed aim.
+      const distance = siege ? 19 : boss ? 15 : 12;
+      const strafe = siege ? 0 : Math.sin(e.combatTime * (boss ? 2.3 : 1.4) + e.level) * (boss ? 12 : 7);
+      const dx = target.x - e.x, dz = target.z - e.z;
+      const inv = 1 / Math.max(0.01, targetD);
+      const tx = target.x - (dx * distance + dz * strafe) * inv;
+      const tz = target.z - (dz * distance - dx * strafe) * inv;
+      e.speed = moveToward(e, tx, tz, siege ? maxSpeed * 0.6 : maxSpeed, dt, walls);
+      e.turretYaw += angleDelta(e.turretYaw, Math.atan2(dx, dz)) * (1 - Math.exp(-5.4 * dt));
+      return;
+    }
+    e.speed = 0;
+    if (e.fireInS > 0) return;
+    e.volley = (e.volley ?? 0) + 1;
+    const special = boss && e.volley % (enraged ? 2 : 3) === 0;
+    e.fireInS += KIND_FIRE_PERIOD_S[e.kind] * (enraged ? 0.88 : 1) + (special ? 0.45 : 0);
+    const shoot = (angle: number) => {
+      const dir = { x: Math.sin(angle), y: 0, z: Math.cos(angle) };
+      // Start the shell on the NEAR side of any cover the muzzle segment
+      // would penetrate, instead of spawning it inside/beyond the wall.
+      const dist = muzzleDistance(e, dir.x, dir.z, walls);
+      const from = { x: e.x + dir.x * dist, y: 0.4 + 0.55 * e.scale, z: e.z + dir.z * dist };
       events?.onFire?.(from, dir, target.peerId);
-      // Bug Cube spray: every 3rd volley, two side shells.
-      if (e.entityId === 'boss-bugcub' && e.seq % 3 === 0) {
-        for (const s of [-0.35, 0.35]) {
-          const yaw = e.turretYaw + s;
-          const d2 = { x: Math.sin(yaw), y: 0, z: Math.cos(yaw) };
-          events?.onFire?.({ x: e.x + d2.x * 1.6 * e.scale, y: 1.1, z: e.z + d2.z * 1.6 * e.scale }, d2, target.peerId);
-        }
-      }
-      // Siege Turtle radial burst every 4th volley.
-      if (e.entityId === 'boss-siege' && e.seq % 4 === 0) {
-        for (let k = 0; k < 6; k++) {
-          const yaw = e.turretYaw + (k / 6) * Math.PI * 2;
-          const d2 = { x: Math.sin(yaw), y: 0, z: Math.cos(yaw) };
-          events?.onFire?.({ x: e.x, y: 1.1, z: e.z }, d2, target.peerId);
+    };
+    if (special && siege) {
+      // Alternate rings by SPECIAL index (half-step on odd specials), so
+      // consecutive radial bursts never repeat the same rays. The old
+      // `volley % 4` test fired only every 4th special (volleys 12, 24…
+      // are the first multiples of 3/2 divisible by 4) and repeated the
+      // identical ring on all other specials.
+      const count = enraged ? 10 : 8;
+      const period = enraged ? 2 : 3;
+      const specialIndex = Math.floor(e.volley / period) - 1; // 0-based: 1st special straight, 2nd offset…
+      const offset = (specialIndex % 2 === 1 ? Math.PI : 0) / count;
+      for (let k = 0; k < count; k++) shoot(e.turretYaw + offset + k * Math.PI * 2 / count);
+    } else {
+      shoot(e.turretYaw);
+      if (special) {
+        shoot(e.turretYaw - 0.26);
+        shoot(e.turretYaw + 0.26);
+        if (enraged) {
+          shoot(e.turretYaw - 0.52);
+          shoot(e.turretYaw + 0.52);
         }
       }
     }
-    void want;
   }
 }
 
-/** Move toward (tx,tz) capped by maxSpeed; updates hullYaw/speed. Returns actual speed. */
-function moveToward(e: EntityState, tx: number, tz: number, maxSpeed: number, dt: number): number {
+/** Hull collision radius (world units): proportional to the visual scale
+ *  (AI 0.8→0.84, polygon 1→1.05, boss 2.2→2.31), approximating the tank
+ *  body so the hull circle can never overlap an intact wall box. */
+function entityHullRadius(e: EntityState): number {
+  const s = clampNum(e.scale, 1);
+  return s > 0 ? 1.05 * s : 1.05;
+}
+
+/** Deepest penetration of the hull circle (centre x,z, radius r) into any
+ *  wall box; 0 = free. Centre-inside depth includes the distance to the
+ *  nearest face so escaping moves strictly reduce penetration. Pure
+ *  loop, no allocation; far boxes reject on the clamped-distance test. */
+function wallPenetration(x: number, z: number, r: number, walls: readonly WallBox[]): number {
+  let pen = 0;
+  const r2 = r * r;
+  for (const w of walls) {
+    const minX = w.position[0] - w.size[0] / 2;
+    const maxX = w.position[0] + w.size[0] / 2;
+    const minZ = w.position[2] - w.size[2] / 2;
+    const maxZ = w.position[2] + w.size[2] / 2;
+    const cx = x < minX ? minX : x > maxX ? maxX : x;
+    const cz = z < minZ ? minZ : z > maxZ ? maxZ : z;
+    const ddx = x - cx, ddz = z - cz;
+    const d2 = ddx * ddx + ddz * ddz;
+    if (d2 >= r2) continue;
+    let p: number;
+    if (d2 === 0) {
+      const edge = Math.min(x - minX, maxX - x, z - minZ, maxZ - z);
+      p = r + edge;
+    } else {
+      p = r - Math.sqrt(d2);
+    }
+    if (p > pen) pen = p;
+  }
+  return pen;
+}
+
+/** Muzzle distance along (dirX,dirZ): the nominal 2.2*scale, shortened so
+ *  the spawn point stops just before the first wall face the muzzle
+ *  segment would enter. Walls entirely beyond the nominal muzzle (the
+ *  normal case: shell flies on and hits cover in flight) leave the
+ *  distance unchanged. No allocation. */
+function muzzleDistance(e: EntityState, dirX: number, dirZ: number, walls: readonly WallBox[] | undefined): number {
+  const sc = clampNum(e.scale, 1);
+  const desired = 2.2 * (sc > 0 ? sc : 1);
+  if (!walls) return desired;
+  let best = desired;
+  for (const w of walls) {
+    const minX = w.position[0] - w.size[0] / 2;
+    const maxX = w.position[0] + w.size[0] / 2;
+    const minZ = w.position[2] - w.size[2] / 2;
+    const maxZ = w.position[2] + w.size[2] / 2;
+    // Broadphase: closest point of the box to the entity centre.
+    const cx = e.x < minX ? minX : e.x > maxX ? maxX : e.x;
+    const cz = e.z < minZ ? minZ : e.z > maxZ ? maxZ : e.z;
+    const cdx = cx - e.x, cdz = cz - e.z;
+    if (cdx * cdx + cdz * cdz > desired * desired) continue;
+    // Slab test for ray entry distance along the (unit) muzzle direction.
+    let tmin = 0, tmax = desired, hit = true;
+    if (Math.abs(dirX) < 1e-9) {
+      if (e.x < minX || e.x > maxX) hit = false;
+    } else {
+      let t1 = (minX - e.x) / dirX, t2 = (maxX - e.x) / dirX;
+      if (t1 > t2) { const t = t1; t1 = t2; t2 = t; }
+      if (t1 > tmin) tmin = t1;
+      if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) hit = false;
+    }
+    if (hit) {
+      if (Math.abs(dirZ) < 1e-9) {
+        if (e.z < minZ || e.z > maxZ) hit = false;
+      } else {
+        let t1 = (minZ - e.z) / dirZ, t2 = (maxZ - e.z) / dirZ;
+        if (t1 > t2) { const t = t1; t1 = t2; t2 = t; }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) hit = false;
+      }
+    }
+    if (hit && tmin < best) best = tmin;
+  }
+  if (best >= desired) return desired;
+  // Near side of cover: stop just short of the entry face. The floor keeps
+  // a degenerate spawn (centre already inside a box) from collapsing the
+  // muzzle to the entity centre; movement collision prevents that case.
+  const clearance = 0.12;
+  const floor = 0.6 * (sc > 0 ? sc : 1);
+  return Math.max(floor, best - clearance);
+}
+
+/** Move toward (tx,tz) capped by maxSpeed; updates hullYaw/speed. Returns actual speed.
+ *  With walls: axis-separated sliding — try the full step, then X-only,
+ *  then Z-only — accepting the first candidate whose hull penetration
+ *  does not exceed the current one (0 when free). This blocks driving
+ *  through intact walls, slides along a face toward a corner/gap, and
+ *  still lets an entity that somehow starts embedded move back out.
+ *  Without walls the trajectory is bit-identical to the legacy step. */
+function moveToward(e: EntityState, tx: number, tz: number, maxSpeed: number, dt: number, walls?: readonly WallBox[]): number {
   const dx = tx - e.x, dz = tz - e.z;
   const dist = Math.hypot(dx, dz);
   if (dist < 0.05 || maxSpeed <= 0) { e.speed = 0; return 0; }
   const wantYaw = Math.atan2(dx, dz);
   e.hullYaw += angleDelta(e.hullYaw, wantYaw) * Math.min(1, dt * 4);
   const step = Math.min(dist, maxSpeed * dt);
-  e.x += (dx / dist) * step;
-  e.z += (dz / dist) * step;
-  e.speed = step / dt;
+  const mx = (dx / dist) * step;
+  const mz = (dz / dist) * step;
+  let ax = mx, az = mz;
+  if (walls && walls.length) {
+    const r = entityHullRadius(e);
+    const curPen = wallPenetration(e.x, e.z, r, walls);
+    if (wallPenetration(e.x + mx, e.z + mz, r, walls) > curPen) {
+      if (wallPenetration(e.x + mx, e.z, r, walls) <= curPen) { az = 0; }
+      else if (wallPenetration(e.x, e.z + mz, r, walls) <= curPen) { ax = 0; }
+      else { ax = 0; az = 0; }
+    }
+  }
+  e.x += ax;
+  e.z += az;
+  const moved = Math.hypot(ax, az);
+  e.speed = dt > 0 ? moved / dt : 0;
   return e.speed;
 }
 
@@ -256,7 +393,9 @@ export function damageEntity(e: EntityState, damageRaw: number): boolean {
  *  Primary and every Shadow Witness replaying the same tick compute
  *  identical trajectories (hashEntityState in aiConsensus.ts tolerates
  *  the remaining sub-0.5u drift). Tick dt should be fixed (e.g. 1/60)
- *  by the caller for bit-identical stepping. */
+ *  by the caller for bit-identical stepping. `events.walls` (nearby
+ *  intact chunk walls) is forwarded unchanged — every witness must pass
+ *  the same list, which seed-derived chunk walls guarantee. */
 export function stepEntityDeterministic(
   e: EntityState,
   tickDtS: number,

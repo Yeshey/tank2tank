@@ -1,3 +1,18 @@
+## Arena rendering and input (2026-12-21)
+
+- The arena uses one orthographic 16:9 rectangle in world units on every client. Extra screen space holds controls or margins. Aim shifts both ends of the viewing ray together by at most 3 units. See the [libGDX fit viewport discussion](https://libgdx.com/wiki/graphics/viewports) and [MDN orientation lock support](https://developer.mozilla.org/en-US/docs/Web/API/ScreenOrientation/lock). Fullscreen landscape is opt-in on supporting phones. A fitted portrait view keeps the game accessible elsewhere.
+- The turret traverses at 225°/s on mouse and touch. Each of two ranks adds 25% of base speed. Hold and drag FIRE to steer the gun while firing. The right stick alone still aims without firing.
+- Rendering stays in Three.js r176. One instanced quad batch draws local glow and projectile trails, avoiding a fullscreen bloom pass. AI and projectiles query the same wall index. The firing peer resolves each sweep, with victims applying damage claims. Remote projectile copies are visual only. Existing peer messages carry no shield or gun-upgrade fields, so the detailed shield and ammo effects are local.
+- Chromium measured the same normalized position for a point 10 units to the right of the player at 1280×720, 1110×460, 960×540, 844×390 and 390×844. The two-browser ram test used a local relay. These checks cover unmodified clients and do not enforce field of view on a modified client.
+
+### Handoff for the arena branch
+
+- Base is the performance work in `d027dab`. No relay, Kubo, deployment, transport, or wire format changes. The taller cover keeps the old XZ collision footprint and seeded density classes. See [desktop](docs/screenshots/ref-pose.png) and [landscape](docs/screenshots/arena-landscape.png).
+- Browser checks passed individually for fair projection and touch fire, dummy combat and respawn, AI combat, two-browser ram damage, and a charged shield kill with full attacker HP. The local boss probe damaged Bug Cube from 1100 to 760 HP and Siege Turtle from 1240 to 1002 HP. Both fired back. Human playtesting is still needed for balance.
+- **Open check** — run `nix develop -c npx playwright test tests/smoke.spec.ts --timeout=300000` alone, ideally on hyrulecastle. SSH to that GPU machine timed out. On local ARM Chromium with software rendering, the turret reached the opposite direction in 2450 ms including browser input and polling. The test at `tests/smoke.spec.ts:555` requires less than 1750 ms. Compare frame times with the world-space slew in `src/hooks/useTurretAiming.ts` before changing the limit. The current base half-turn target is 800 ms. The remainder of the smoke run after this assertion is unverified.
+- **Second open check** — `nix develop -c npx playwright test tests/world-events.spec.ts` cracked and opened the weak wall with real shells, then timed out waiting for `looted` at line 187. Check the last player pose against the room bounds and review the test steering and lateral grip before changing game logic. Build, ESLint and all 1,131 unit tests passed.
+- Run `nix develop -c npx playwright test tests/arena-framing.spec.ts tests/shield-charge.spec.ts tests/ram-collision.spec.ts` to exercise the new cases. A full cross-host, mobile device and IPFS load pass is still outstanding. The final desktop feed placement and the test's explicit wait for the joining overlay were adjusted after screenshots.
+
 spawnSync git ENOBUFS
 
 ## Kubo-tuned relay replaces Go daemon (2026-12-16, human-directed)

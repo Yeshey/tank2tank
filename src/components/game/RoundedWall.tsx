@@ -25,7 +25,7 @@ interface RoundedWallProps {
 export function RoundedWall({ position, size }: RoundedWallProps) {
   const presentationSize = wallPresentationSize(size);
   const radius = wallCornerRadius(presentationSize);
-  // Segmented blocks (#29953725): long runs render as <=3u blocks with
+  // Segmented blocks (#29953725): long runs render as full-cell slabs with
   // shadow-seam gaps (presentation only; the full-run collider stays in
   // MazeField, so seams never open a corridor). Short walls render as
   // the single block they always were. Geometries pooled/process-lifetime.
@@ -41,7 +41,7 @@ export function RoundedWall({ position, size }: RoundedWallProps) {
         cursor += len + WALL_PRESENTATION_SEGMENT_GAP;
         return (
           <mesh key={i} geometry={geometries[i]} position={horizontal ? [position[0] + off, 0, position[2]] : [position[0], 0, position[2] + off]} castShadow receiveShadow>
-            <meshStandardMaterial color={WALL_COLOR} metalness={WALL_METALNESS} roughness={WALL_ROUGHNESS} envMapIntensity={WALL_ENVMAP_INTENSITY} />
+            <meshStandardMaterial color={WALL_COLOR} metalness={WALL_METALNESS} roughness={WALL_ROUGHNESS} vertexColors envMapIntensity={WALL_ENVMAP_INTENSITY} />
           </mesh>
         );
       })}
@@ -66,17 +66,17 @@ const _s = new THREE.Vector3(1, 1, 1);
  *  within a chunk, so the matrices are written once per walls-array
  *  change — zero per-frame work. Same material, cast+receive shadows. */
 export function WallInstances({ walls }: { walls: WallBox[] }) {
+  const contacts = useRef<THREE.InstancedMesh>(null);
   const meshRefs = useRef<Map<string, THREE.InstancedMesh>>(new Map());
   const buckets = useMemo(() => {
     const byKey = new Map<string, { size: [number, number, number]; radius: number; positions: [number, number, number][] }>();
     for (const w of walls) {
       const p = wallPresentationSize(w.size);
-      const radius = wallCornerRadius(p);
       // Segmented blocks (#29953725 Lane 1, TOP MISSION A): split the long
-      // axis into <=3u blocks (0.25u shadow seams) so endless merged runs
+      // axis into full-cell slabs (fine shadow seams) so endless merged runs
       // read as the reference's short slabs, never as one endless bar.
       // Presentation only — colliders/radar keep the full generator box,
-      // so a seam never opens a corridor (0.25u << tank width).
+      // so a seam never opens a corridor (gap << tank width).
       const horizontal = p[0] >= p[2];
       const runLen = horizontal ? p[0] : p[2];
       const segs = wallPresentationSegmentLengths(runLen);
@@ -96,7 +96,6 @@ export function WallInstances({ walls }: { walls: WallBox[] }) {
         if (b) b.positions.push(pos);
         else byKey.set(key, { size: segSize, radius: segRadius, positions: [pos] });
       }
-      void radius;
     }
     return [...byKey.entries()].map(([key, b]) => ({ key, ...b }));
   }, [walls]);
@@ -106,9 +105,22 @@ export function WallInstances({ walls }: { walls: WallBox[] }) {
   // every chunk stream-in — recreating identical slab geometry
   // buffers the pool already held. InstancedMesh args recompute from the
   // pooled instances per render; counts still come from the effect below.
-  const material = pooledStandardMaterial({ color: WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS, envMapIntensity: WALL_ENVMAP_INTENSITY });
+  const material = pooledStandardMaterial({ color: WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS, vertexColors: true, envMapIntensity: WALL_ENVMAP_INTENSITY });
   const geometries = new Map(buckets.map((b) => [b.key, pooledWallSlabGeometry(b.size[0], b.size[1], b.size[2], b.radius, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS)]));
-  // Write instance matrices once buckets (or their counts) change.
+  // Contact shadows soften the base of each slab without a screen-space
+  // occlusion pass. All footprints share one ground-aligned draw.
+  useEffect(() => {
+    const mesh = contacts.current;
+    if (!mesh) return;
+    walls.forEach((wall, i) => {
+      _m.makeScale(wall.size[0] + 2, 1, wall.size[2] + 2);
+      _m.setPosition(wall.position[0], 0.008, wall.position[2]);
+      mesh.setMatrixAt(i, _m);
+    });
+    mesh.count = walls.length;
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  }, [walls]);
   useEffect(() => {
     for (const b of buckets) {
       const mesh = meshRefs.current.get(b.key);
@@ -129,6 +141,29 @@ export function WallInstances({ walls }: { walls: WallBox[] }) {
   }, [buckets]);
   return (
     <>
+      <instancedMesh ref={contacts} args={[undefined, undefined, Math.max(1, walls.length)]} frustumCulled={false} renderOrder={1}>
+        <planeGeometry />
+        <shaderMaterial transparent depthWrite={false} side={THREE.DoubleSide}
+          vertexShader={`
+            varying vec2 offset;
+            varying vec2 halfSize;
+            void main() {
+              vec2 size = vec2(instanceMatrix[0].x, instanceMatrix[2].z);
+              offset = position.xy * size;
+              halfSize = size * .5 - 1.;
+              gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position.x, 0., position.y, 1.);
+            }
+          `}
+          fragmentShader={`
+            varying vec2 offset;
+            varying vec2 halfSize;
+            void main() {
+              vec2 d = abs(offset) - halfSize + .16;
+              float r = max(0., length(max(d, 0.)) - .16);
+              gl_FragColor = vec4(.17, .24, .33, .28 * exp(-4.6 * r));
+            }
+          `} />
+      </instancedMesh>
       {buckets.map((b) => (
         <instancedMesh
           key={b.key}

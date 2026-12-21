@@ -230,7 +230,8 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
           background: active ? TOUCH_STICK_BACKGROUND_ACTIVE_COLOR : TOUCH_STICK_BACKGROUND_IDLE_COLOR,
           border: `1.5px solid ${TOUCH_STICK_BORDER_COLOR}`,
           boxShadow: TOUCH_STICK_BOX_SHADOW,
-          backdropFilter: 'blur(6px)',
+          opacity: active ? 0.96 : 0.68,
+          transition: 'opacity 100ms',
           pointerEvents: 'none',
         }}
       >
@@ -293,6 +294,9 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
   // never cancel another finger's hold on the button (QA LOW).
   const firePointerIdsRef = useRef<Set<number>>(new Set());
 
+  const fireDrag = useRef<{ id: number; x: number; y: number; aiming: boolean } | null>(null);
+  const aimStickHeld = useRef(false);
+
   const syncFiring = useCallback(() => {
     // FIRE button ONLY: aiming to the rim never fires (2026-12-14).
     touchInput.firing = touchFiring(touchFireHeld(firePointerIdsRef.current));
@@ -305,6 +309,8 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
   }, []);
 
   const onAim = useCallback((x: number, y: number, _magnitude: number, active: boolean) => {
+    aimStickHeld.current = active;
+    if (active && fireDrag.current) fireDrag.current.aiming = false;
     touchInput.aim.x = x;
     touchInput.aim.y = y;
     touchInput.aim.active = active;
@@ -321,10 +327,26 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
     if (isJoiningUpgradeButton(document.elementFromPoint(e.clientX, e.clientY))) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
+    if (!fireDrag.current) fireDrag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, aiming: false };
     firePointerIdsRef.current.add(e.pointerId);
     syncFiring();
   };
+  const fireMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = fireDrag.current;
+    if (!drag || drag.id !== e.pointerId || aimStickHeld.current) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.aiming && dx * dx + dy * dy < 100) return; // tap jitter
+    drag.aiming = true;
+    const v = touchStickVector(dx, dy, stickTravelPx);
+    touchInput.aim.x = v.x;
+    touchInput.aim.y = v.y;
+    touchInput.aim.active = true;
+  };
   const fireUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (fireDrag.current?.id === e.pointerId) {
+      if (fireDrag.current.aiming && !aimStickHeld.current) onAim(0, 0, 0, false);
+      fireDrag.current = null;
+    }
     firePointerIdsRef.current.delete(e.pointerId);
     syncFiring();
   };
@@ -333,9 +355,7 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
   // must drop that id or FIRE latches on. Idempotent per id, so the
   // lostpointercapture that follows every normal pointerup is a no-op.
   const fireLostCapture = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (!firePointerIdsRef.current.has(e.pointerId)) return;
-    firePointerIdsRef.current.delete(e.pointerId);
-    syncFiring();
+    if (firePointerIdsRef.current.has(e.pointerId)) fireUp(e);
   };
 
   // Tank died / component unmounts: never leave a stick stuck on.
@@ -345,6 +365,8 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
   useEffect(() => {
     if (!enabled) {
       firePointerIdsRef.current.clear();
+      fireDrag.current = null;
+      aimStickHeld.current = false;
       resetTouchInput();
     }
   }, [enabled]);
@@ -367,6 +389,8 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
   useEffect(() => {
     const clearHeld = () => {
       firePointerIdsRef.current.clear();
+      fireDrag.current = null;
+      aimStickHeld.current = false;
       resetTouchInput();
     };
     const onVisibility = () => { if (document.visibilityState === 'hidden') clearHeld(); };
@@ -417,6 +441,7 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
         data-testid="fire-button"
         aria-label="Fire"
         onPointerDown={fireDown}
+        onPointerMove={fireMove}
         onPointerUp={fireUp}
         onPointerCancel={fireUp}
         onPointerLeave={fireUp}
@@ -424,7 +449,7 @@ export function TouchControls({ enabled, stickBasePx = BASE_PX, stickTravelPx = 
         onContextMenu={(e) => e.preventDefault()}
         style={{
           position: 'absolute',
-          left: '50%',
+          left: 'clamp(50%, calc(100% - 190px), 78%)',
           transform: 'translateX(-50%)',
           bottom: 'max(28px, env(safe-area-inset-bottom))',
           width: firePx,

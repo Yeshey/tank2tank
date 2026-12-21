@@ -270,6 +270,9 @@ export function TreadTrail({ strips }: { strips: readonly TreadStripRecord[] }) 
  *  materials + TWO useFrame drivers while shells flew. Colour is the
  *  wall-amber / tank-red class string already resolved by the caller. */
 export interface BurstRecord {
+  energy?: number;
+  dx?: number;
+  dz?: number;
   id: number;
   x: number;
   y: number;
@@ -312,15 +315,18 @@ function burstFadeMaterial(color: string): THREE.MeshBasicMaterial {
 export function ImpactBurstPool({ burstsRef }: { burstsRef: { current: readonly BurstRecord[] } }) {
   const meshRefs = useRef(new Map<string, THREE.InstancedMesh>());
   const count = IMPACT_BURST_MAX;
-  const sphereGeo = useMemo(() => {
-    const g = pooledSphereGeometry(IMPACT_SPHERE_RADIUS, IMPACT_SPHERE_WIDTH_SEGMENTS, IMPACT_SPHERE_HEIGHT_SEGMENTS).clone();
-    g.setAttribute('aFade', new THREE.InstancedBufferAttribute(new Float32Array(count), 1));
-    return g;
-  }, [count]);
-  const ringGeo = useMemo(() => {
-    const g = pooledRingGeometry(IMPACT_RING_INNER_RADIUS, IMPACT_RING_OUTER_RADIUS, IMPACT_RING_SEGMENTS).clone();
-    g.setAttribute('aFade', new THREE.InstancedBufferAttribute(new Float32Array(count), 1));
-    return g;
+  // Every draw starts at instance zero. Give simultaneous wall and tank
+  // hits independent fade buffers so a new hit cannot revive an old one.
+  const geometry = useMemo(() => {
+    const pool = new Map<string, THREE.BufferGeometry>();
+    for (const color of [BURST_TANK_COLOR, BURST_WALL_COLOR]) {
+      const sphere = pooledSphereGeometry(IMPACT_SPHERE_RADIUS, IMPACT_SPHERE_WIDTH_SEGMENTS, IMPACT_SPHERE_HEIGHT_SEGMENTS).clone();
+      const ring = pooledRingGeometry(IMPACT_RING_INNER_RADIUS, IMPACT_RING_OUTER_RADIUS, IMPACT_RING_SEGMENTS).clone();
+      for (const g of [sphere, ring]) g.setAttribute('aFade', new THREE.InstancedBufferAttribute(new Float32Array(count), 1));
+      pool.set(`s:${color}`, sphere);
+      pool.set(`r:${color}`, ring);
+    }
+    return pool;
   }, [count]);
   // One shared fade material per (layer, colour class): sphere/ring
   // layers carry different base opacities, so they never share.
@@ -332,8 +338,14 @@ export function ImpactBurstPool({ burstsRef }: { burstsRef: { current: readonly 
     () => new Map([BURST_TANK_COLOR, BURST_WALL_COLOR].map((c) => [c, burstFadeMaterial(c)])),
     [],
   );
+  useEffect(() => () => {
+    for (const g of geometry.values()) g.dispose();
+    for (const mat of sphereMats.values()) mat.dispose();
+    for (const mat of ringMats.values()) mat.dispose();
+  }, [geometry, sphereMats, ringMats]);
+  const perClass = useMemo(() => new Map<string, number>(), []);
   useFrame(({ clock }) => {
-    const perClass = new Map<string, number>();
+    perClass.clear();
     let total = 0;
     for (const b of burstsRef.current) {
       const cls = b.color === BURST_WALL_COLOR ? BURST_WALL_COLOR : BURST_TANK_COLOR;
@@ -346,28 +358,28 @@ export function ImpactBurstPool({ burstsRef }: { burstsRef: { current: readonly 
       _burstP.set(b.x, b.y, b.z);
       const sm = meshRefs.current.get(`s:${cls}`);
       if (sm) {
-        _burstS.setScalar(Math.max(IMPACT_SPHERE_MIN_SCALE, v.sphereScale));
+        _burstS.setScalar(Math.max(IMPACT_SPHERE_MIN_SCALE, v.sphereScale * (b.energy ?? 1)));
         _burstM.compose(_burstP, _burstQ, _burstS);
         sm.setMatrixAt(i, _burstM);
-        const arr = (sphereGeo.getAttribute('aFade') as THREE.InstancedBufferAttribute | undefined)?.array as Float32Array | undefined;
+        const arr = (sm.geometry.getAttribute('aFade') as THREE.InstancedBufferAttribute | undefined)?.array as Float32Array | undefined;
         if (arr) burstAlphaStep(arr, i, age, IMPACT_SPHERE_BASE_OPACITY, IMPACT_BURST_LIFE_SECONDS);
       }
       const rm = meshRefs.current.get(`r:${cls}`);
       if (rm) {
-        _burstS.setScalar(v.ringScale);
+        _burstS.setScalar(v.ringScale * (b.energy ?? 1));
         _burstM.compose(_burstP, _ringQ, _burstS);
         rm.setMatrixAt(i, _burstM);
-        const arr = (ringGeo.getAttribute('aFade') as THREE.InstancedBufferAttribute | undefined)?.array as Float32Array | undefined;
+        const arr = (rm.geometry.getAttribute('aFade') as THREE.InstancedBufferAttribute | undefined)?.array as Float32Array | undefined;
         if (arr) burstAlphaStep(arr, i, age, IMPACT_RING_BASE_OPACITY, IMPACT_BURST_LIFE_SECONDS);
       }
     }
     for (const [key, mesh] of meshRefs.current) {
       const cls = key.slice(2);
       mesh.count = perClass.get(cls) ?? 0;
+      if (mesh.count === 0) continue;
       mesh.instanceMatrix.needsUpdate = true;
+      mesh.geometry.getAttribute('aFade').needsUpdate = true;
     }
-    (sphereGeo.getAttribute('aFade') as THREE.InstancedBufferAttribute).needsUpdate = true;
-    (ringGeo.getAttribute('aFade') as THREE.InstancedBufferAttribute).needsUpdate = true;
     // Diagnostic surface for the smoke E2E (same class as the tread/wall
     // surfaces): live burst count must track the pool, never exceed MAX.
     if (typeof window !== 'undefined') {
@@ -383,7 +395,7 @@ export function ImpactBurstPool({ burstsRef }: { burstsRef: { current: readonly 
             if (mesh) meshRefs.current.set(`s:${color}`, mesh);
             else meshRefs.current.delete(`s:${color}`);
           }}
-          args={[sphereGeo, mat, count]}
+          args={[geometry.get(`s:${color}`), mat, count]}
           frustumCulled={false}
           renderOrder={2}
           castShadow={false}
@@ -397,7 +409,7 @@ export function ImpactBurstPool({ burstsRef }: { burstsRef: { current: readonly 
             if (mesh) meshRefs.current.set(`r:${color}`, mesh);
             else meshRefs.current.delete(`r:${color}`);
           }}
-          args={[ringGeo, mat, count]}
+          args={[geometry.get(`r:${color}`), mat, count]}
           frustumCulled={false}
           renderOrder={2}
           castShadow={false}

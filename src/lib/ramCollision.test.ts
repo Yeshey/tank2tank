@@ -5,6 +5,7 @@ import {
   RAM_KNOCKBACK_MIN_SPEED,
   RAM_MAX_CLOSING_SPEED,
   RAM_MAX_DAMAGE,
+  shieldRamDamage,
   RAM_MIN_CLOSING_SPEED,
   closingSpeed,
   computeRamKnockback,
@@ -105,5 +106,16 @@ describe('ramClaimForContact', () => {
     expect(ramClaimForContact(contact, 10.5, 10)).toBeNull(); // inside cooldown
     expect(ramClaimForContact(contact, 11.1, 10)).not.toBeNull(); // cooldown elapsed
     expect(ramClaimForContact({ victimPeerId: 'peer-b', closingSpeed: 1 }, 10, undefined)).toBeNull(); // tap
+  });
+});
+
+describe('shield charge', () => {
+  it('requires momentum from the attacker, real closing speed and enough shield', () => {
+    expect(shieldRamDamage(0, 19, 100)).toBe(0);
+    expect(shieldRamDamage(12, 24, 100)).toBe(0);
+    expect(shieldRamDamage(16, 3, 80)).toBe(0);
+    expect(shieldRamDamage(16, 16, 11)).toBe(0);
+    expect(shieldRamDamage(13, 13, 12)).toBeGreaterThanOrEqual(100);
+    expect(shieldRamDamage(50, 50, 100)).toBe(180);
   });
 });

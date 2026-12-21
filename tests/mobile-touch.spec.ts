@@ -1,3 +1,4 @@
+import { ARENA_VIEW_WIDTH } from '../src/constants';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
@@ -214,7 +215,7 @@ async function expectNonOverlappingHud(page: Page, width: number, height: number
   // (scoreboard + hp-pill + hint included — the landscape radar used to
   // slide under the scoreboard in the 390px-tall frame).
   const overlap = await page.evaluate(() => {
-    const ids = ['drive-stick', 'aim-stick', 'fire-button', 'radar', 'p2p-pill', 'scoreboard', 'hp-pill', 'controls-hint-pill'];
+    const ids = ['drive-stick', 'aim-stick', 'fire-button', 'radar', 'p2p-pill', 'scoreboard', 'hp-pill', 'controls-hint-pill', 'upgrade-toggle', 'landscape-prompt'];
     const boxes: { id: string; r: DOMRect }[] = [];
     for (const id of ids) {
       const el = document.querySelector(`[data-testid="${id}"]`);
@@ -271,24 +272,14 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   expect(hpBox.width, `HP pill shrunk below its 168px touch width on 390x844: ${hpBox.width}`).toBeGreaterThanOrEqual(167);
   expect(hpBox.height, `HP pill collapsed on 390x844: ${hpBox.height}`).toBeGreaterThanOrEqual(40);
 
-  // Portrait camera pull-back (#29953605, gate fixed #29953737 BUG-QA-BCA-1):
-  // at 390x844 the fixed landscape offset's horizontal span collapses
-  // (≈13u <2 maze cells at the (23,19.5,23) framing #29953738) — probe showed
-  // ±6u lateral world points landed OFF-SCREEN. The rig must pull back
-  // along the same 45° ray until the live offset's horizontal span covers
-  // ≥24u (CAMERA_MIN_HORIZONTAL_SPAN), and world points 10u either side of
-  // the player along the camera-right ground axis must project INSIDE the
-  // viewport (mouse parked at centre so pan=0). Gate tracks the shipped
-  // camera: at (23,19.5,23) the solver yields ≈1.99x (unit-pinned >1.5 in
-  // constants.test.ts #29953735) — the old >2 gate was written for
-  // (19,16,19) and deterministically blocked the span/projection asserts
-  // below. Negative control: a scale-1 rig still fails the span asserts.
+  // Portrait uses the same fitted 16:9 arena as landscape, without revealing
+  // extra map above or below the player.
   await page.evaluate(() => { const w = window as unknown as { __tank2tankCamera?: unknown }; delete w.__tank2tankCamera; });
   await page.mouse.move(195, 422); // centre: pan ~0
   await expect.poll(async () => page.evaluate(() => {
     const w = window as unknown as { __tank2tankCamera?: { pullback?: number } };
     return w.__tank2tankCamera?.pullback ?? 0;
-  }), { timeout: 30_000 }).toBeGreaterThan(1.5);
+  }), { timeout: 30_000 }).toBe(1);
   const framing = await page.evaluate(() => {
     const w = window as unknown as {
       __tank2tankCamera?: { aspect: number; pullback: number; offset: number[]; pan: number[] };
@@ -308,14 +299,14 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
     });
     return { aspect: cam.aspect, pts };
   });
-  expect(framing.aspect, 'camera aspect diag mismatched viewport').toBeCloseTo(390 / 844, 2);
+  expect(framing.aspect).toBeCloseTo(16 / 9, 2);
   for (const p of framing.pts) {
     expect(p.x, `world point ${p.s}u lateral projected off-screen (x=${p.x.toFixed(0)})`).toBeGreaterThan(0);
     expect(p.x, `world point ${p.s}u lateral projected off-screen (x=${p.x.toFixed(0)})`).toBeLessThan(390);
     expect(p.y, `world point ${p.s}u lateral projected off-screen (y=${p.y.toFixed(0)})`).toBeGreaterThan(0);
     expect(p.y, `world point ${p.s}u lateral projected off-screen (y=${p.y.toFixed(0)})`).toBeLessThan(844);
   }
-  expect(Math.abs(framing.pts[1].x - framing.pts[0].x)).toBeGreaterThan(200); // ≥24u span covers ≥half the viewport width
+  expect(Math.abs(framing.pts[1].x - framing.pts[0].x)).toBeCloseTo(390 * 20 / ARENA_VIEW_WIDTH, 0);
 
   const drive = await boxWhenReady(page, 'drive-stick'); const aim = await boxWhenReady(page, 'aim-stick'); const fireBtn = await boxWhenReady(page, 'fire-button');
   // Human playtest (2026-12-14): FIRE must be an easy thumb target —

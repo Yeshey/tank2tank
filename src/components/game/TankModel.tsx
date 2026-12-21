@@ -1,4 +1,4 @@
-import { forwardRef, useMemo } from 'react';
+import { forwardRef, useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import {
   pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledTrackLoopGeometry,
@@ -120,6 +120,10 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
     // green/amber/red colour the owner writes per frame; pooled would
     // share one colour across every tank. Colour starts healthy.
     const hpFillMat = useMemo(() => new THREE.MeshBasicMaterial({ transparent: true, opacity: HP_BAR_OPACITY, depthWrite: false }), []);
+    // Per-tank fill material is NOT pooled (it owns this tank's HP colour),
+    // so the pool's never-dispose policy does not cover it: release it on
+    // unmount or every departed remote/dummy leaks a GPU material.
+    useEffect(() => () => { hpFillMat.dispose(); }, [hpFillMat]);
     return (
     <group ref={ref} {...props}>
       <mesh geometry={geos.hull} material={mats.hull} castShadow receiveShadow />

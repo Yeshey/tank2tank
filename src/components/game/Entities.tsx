@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import type { RapierRigidBody } from '@react-three/rapier';
@@ -7,10 +7,12 @@ import { TankModel } from './TankModel';
 import type { EntityWorld } from '../../lib/entityWorld';
 import {
   BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_COLLIDER_HALF_WIDTH_PAD,
-  TANK_GROUND_Y, nowSeconds, nowMs, hpBarView, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT,
+  TANK_GROUND_Y, DEAD_TANK_PARK_Y, CAMERA_X_OFFSET, CAMERA_Z_OFFSET, nowSeconds, nowMs, hpBarView, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT,
+  HP_BAR_TRACK_COLOR, HP_BAR_OPACITY,
   PLAYER_COLORS,
 } from '../../constants';
-import { pooledRoundedBoxGeometry, pooledStandardMaterial } from '../../helpers/pooledGeometry';
+import { classifyRenderLod, distSqToCameraFocus } from '../../lib/renderLod';
+import { pooledRoundedBoxGeometry, pooledStandardMaterial, pooledPlaneGeometry, pooledBasicMaterial } from '../../helpers/pooledGeometry';
 
 const _rq = new THREE.Quaternion();
 const _rhq = new THREE.Quaternion();
@@ -35,6 +37,10 @@ interface EntVisual {
   turret: THREE.Group | null;
   hpBar: THREE.Group | null;
   hpBarFill: THREE.Mesh | null;
+  /** Last HP-bar fill colour applied ('' = never): compared against the
+   *  pure `hpBarView` colour instead of allocating a hex string via
+   *  `m.color.getHexString()` + `.replace('#','')` every frame. */
+  lastHpColor: string;
 }
 
 /** Renders simulated entities (AI tanks / bosses / wild polygons) from
@@ -45,9 +51,23 @@ interface EntVisual {
 export function Entities({ world }: { world: EntityWorld }) {
   const visuals = useRef(new Map<string, EntVisual>());
   const setVisual = (entityId: string, patch: Partial<EntVisual>) => {
-    const cur = visuals.current.get(entityId) ?? { group: null, body: null, turret: null, hpBar: null, hpBarFill: null };
+    const cur = visuals.current.get(entityId) ?? { group: null, body: null, turret: null, hpBar: null, hpBarFill: null, lastHpColor: '' };
     visuals.current.set(entityId, { ...cur, ...patch });
   };
+
+  const entries = world.list();
+  const activeIds = entries.map((e) => e.entityId).join(',');
+  // Leak fix (Round-2): departed entities used to linger forever in the
+  // per-frame visual map and the module-level body userData cache.
+  useEffect(() => {
+    const live = new Set(activeIds ? activeIds.split(',') : []);
+    for (const id of Array.from(visuals.current.keys())) {
+      if (!live.has(id)) visuals.current.delete(id);
+    }
+    for (const id of Array.from(entityBodyUserDataCache.keys())) {
+      if (!live.has(id)) entityBodyUserDataCache.delete(id);
+    }
+  }, [activeIds]);
 
   useFrame((state) => {
     const nowMsV = nowMs();
@@ -58,17 +78,38 @@ export function Entities({ world }: { world: EntityWorld }) {
       v.group.position.set(pose.x, y, pose.z);
       v.group.rotation.set(0, pose.hullYaw - Math.PI, 0);
       if (v.turret) v.turret.rotation.set(0, pose.turretYaw - pose.hullYaw, 0);
+      // Distance LOD (Round-2, mirrors RemoteTanks): collider only in
+      // 'near'; dead entities park at DEAD_TANK_PARK_Y (matching
+      // RemoteTanks — previously only setEnabled, leaving a parked-at-
+      // arena translation behind); 'culled' hides the group;
+      // 'coarse'/'dead' skip the HP-bar billboard.
+      const lod = classifyRenderLod(
+        distSqToCameraFocus(pose.x, pose.z, state.camera.position.x, state.camera.position.z, CAMERA_X_OFFSET, CAMERA_Z_OFFSET),
+        pose.alive,
+      );
       if (v.body) {
         const s = Math.max(0.2, pose.scale);
-        v.body.setNextKinematicTranslation({ x: pose.x, y, z: pose.z });
-        const half = (pose.hullYaw - Math.PI) / 2;
-        v.body.setNextKinematicRotation({ x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) });
-        v.body.setEnabled(pose.alive);
+        if (lod === 'dead') {
+          v.body.setEnabled(false);
+          v.body.setNextKinematicTranslation({ x: pose.x, y: DEAD_TANK_PARK_Y, z: pose.z });
+        } else if (lod === 'near') {
+          v.body.setNextKinematicTranslation({ x: pose.x, y, z: pose.z });
+          const half = (pose.hullYaw - Math.PI) / 2;
+          v.body.setNextKinematicRotation({ x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) });
+          v.body.setEnabled(true);
+        } else {
+          v.body.setEnabled(false);
+        }
         void s;
+      }
+      if (lod === 'culled') {
+        v.group.visible = false;
+        continue;
       }
       const hb = v.hpBar;
       const fill = v.hpBarFill;
-      if (hb && fill) {
+      if ((lod === 'coarse' || lod === 'dead') && hb) hb.visible = false;
+      if (hb && fill && lod !== 'coarse' && lod !== 'dead') {
         const view = hpBarView(pose.hp, pose.maxHp, true);
         hb.visible = view.visible && pose.alive;
         if (hb.visible) {
@@ -79,14 +120,13 @@ export function Entities({ world }: { world: EntityWorld }) {
           fill.scale.set(HP_BAR_WIDTH * view.fraction, HP_BAR_FILL_HEIGHT, 1);
           fill.position.x = -(HP_BAR_WIDTH * (1 - view.fraction)) / 2;
           const m = fill.material as THREE.MeshBasicMaterial;
-          if (m && m.color.getHexString() !== view.color.replace('#', '')) m.color.set(view.color);
+          if (m && v.lastHpColor !== view.color) { m.color.set(view.color); v.lastHpColor = view.color; }
         }
       }
       v.group.visible = pose.alive;
     }
   });
 
-  const entries = world.list();
   return (
     <group>
       {entries.map((e) => {
@@ -128,20 +168,26 @@ export function Entities({ world }: { world: EntityWorld }) {
 
 function EntityPolygon(props: { kind: string; level: number; hpBarRef: (g: THREE.Group | null) => void; hpBarFillRef: (m: THREE.Mesh | null) => void }) {
   // Pooled geometry/materials only — no per-mount allocation (FPS gate).
+  // The old JSX <planeGeometry>/<meshBasicMaterial> minted fresh GPU
+  // resources per polygon and R3F never disposed them on unmount.
   const geo = pooledRoundedBoxGeometry(1.6, 1.2, 1.6, 2, 0.12);
   const mat = pooledStandardMaterial({ color: KIND_COLOR.polygon, roughness: 0.8, metalness: 0.1 });
+  const planeGeo = pooledPlaneGeometry(1, 1);
+  const trackMat = pooledBasicMaterial({ color: HP_BAR_TRACK_COLOR, transparent: true, opacity: HP_BAR_OPACITY, depthTest: false, depthWrite: false });
+  // Per-entity fill material (owns this polygon's HP colour, written by
+  // the Entities useFrame): NOT pooled, so dispose on unmount.
+  const fillMat = useMemo(
+    () => new THREE.MeshBasicMaterial({ color: '#7cb342', transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }),
+    [],
+  );
+  useEffect(() => () => { fillMat.dispose(); }, [fillMat]);
+  void props.level;
   return (
     <group position={[0, 0.6, 0]}>
       <mesh geometry={geo} material={mat} castShadow receiveShadow />
       <group ref={props.hpBarRef} position={[0, 1.5, 0]}>
-        <mesh>
-          <planeGeometry args={[HP_BAR_WIDTH * 2, HP_BAR_FILL_HEIGHT]} />
-          <meshBasicMaterial color="#263238" transparent opacity={0.75} depthTest={false} />
-        </mesh>
-        <mesh ref={props.hpBarFillRef} position={[0, 0, 0.01]}>
-          <planeGeometry args={[HP_BAR_WIDTH * 2, HP_BAR_FILL_HEIGHT]} />
-          <meshBasicMaterial color="#7cb342" transparent opacity={0.95} depthTest={false} />
-        </mesh>
+        <mesh geometry={planeGeo} material={trackMat} scale={[HP_BAR_WIDTH * 2, HP_BAR_FILL_HEIGHT, 1]} />
+        <mesh ref={props.hpBarFillRef} geometry={planeGeo} material={fillMat} position={[0, 0, 0.01]} scale={[HP_BAR_WIDTH * 2, HP_BAR_FILL_HEIGHT, 1]} />
       </group>
     </group>
   );

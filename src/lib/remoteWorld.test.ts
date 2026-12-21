@@ -263,6 +263,105 @@ describe('RemoteWorld', () => {
     expect(pose.extrapolating).toBe(false);
   });
 
+  // Round-2 zero-alloc sampling: `poses()` must keep allocating fresh
+  // poses (callers hold them — GameScene `.find()?.pose`), while
+  // `posesInto`/`forEachPose` reuse scratch slots for per-frame loops
+  // with identical values.
+  it('poses() returns fresh, independent snapshots (held poses never mutate)', () => {
+    let now = 1000;
+    const w = new RemoteWorld(() => now);
+    w.applyState(state({ seq: 1, t: 1000, x: 0 }));
+    now = 1100;
+    w.applyState(state({ seq: 2, t: 1100, x: 10 }));
+    const first = w.poses(1170); // target 1110 -> extrapolating at seq2
+    const held = first[0].pose;
+    const heldObj = first[0];
+    expect(held.x).toBeCloseTo(10);
+    now = 2000;
+    w.applyState(state({ seq: 3, t: 2000, x: 50 }));
+    const second = w.poses(2060);
+    expect(second[0]).not.toBe(heldObj); // fresh entry
+    expect(second[0].pose).not.toBe(held); // fresh pose
+    expect(held.x).toBeCloseTo(10); // previously returned snapshot untouched
+    expect(second[0].pose.x).toBeCloseTo(50);
+  });
+
+  it('posesInto matches poses() values and reuses entries/scratch poses across calls', () => {
+    let now = 1000;
+    const w = new RemoteWorld(() => now);
+    w.applyState(state({ peerId: 'peer-a', seq: 1, t: 1000, x: 0 }));
+    w.applyState(state({ peerId: 'peer-b', seq: 1, t: 1000, x: 100 }));
+    now = 1100;
+    w.applyState(state({ peerId: 'peer-a', seq: 2, t: 1100, x: 10 }));
+    w.applyState(state({ peerId: 'peer-b', seq: 2, t: 1100, x: 110 }));
+    const expected = w.poses(1170);
+    const out = w.posesInto(1170);
+    expect(out).toHaveLength(expected.length);
+    for (let i = 0; i < expected.length; i++) {
+      expect(out[i].tank).toBe(expected[i].tank);
+      expect(out[i].pose).toEqual(expected[i].pose);
+    }
+    // Second call with a caller-held array reuses the SAME array,
+    // entry objects and per-tank scratch poses (zero churn).
+    const entry0 = out[0];
+    const pose0 = out[0].pose;
+    const again = w.posesInto(1170, out);
+    expect(again).toBe(out);
+    expect(again[0]).toBe(entry0);
+    expect(again[0].pose).toBe(pose0);
+    // A new peer grows the reused array; a removal shrinks its length
+    // (stale trailing entries are truncated, not leaked).
+    w.applyState(state({ peerId: 'peer-c', seq: 1, t: 1100, x: 5 }));
+    expect(w.posesInto(1170, out)).toHaveLength(3);
+    expect(w.posesInto(1170, out)).toHaveLength(3);
+    w.remove('peer-c');
+    expect(w.posesInto(1170, out)).toHaveLength(2);
+    expect(out).toHaveLength(2);
+  });
+
+  it('posesInto scratch poses do not alias poses() snapshots', () => {
+    let now = 1000;
+    const w = new RemoteWorld(() => now);
+    w.applyState(state({ seq: 1, t: 1000, x: 0 }));
+    now = 1100;
+    w.applyState(state({ seq: 2, t: 1100, x: 10 }));
+    const held = w.poses(1170)[0].pose;
+    w.posesInto(1170);
+    w.posesInto(2060); // later frame, extrapolated far pose
+    expect(held.x).toBeCloseTo(10); // poses() snapshot unaffected by scratch reuse
+  });
+
+  it('forEachPose iterates the same (tank, pose) values as poses(), at explicit and implicit times', () => {
+    let now = 1000;
+    const w = new RemoteWorld(() => now);
+    w.applyState(state({ peerId: 'peer-a', seq: 1, t: 1000, x: 0 }));
+    w.applyState(state({ peerId: 'peer-b', seq: 1, t: 1000, x: 100 }));
+    now = 1100;
+    w.applyState(state({ peerId: 'peer-a', seq: 2, t: 1100, x: 10 }));
+    w.applyState(state({ peerId: 'peer-b', seq: 2, t: 1100, x: 110 }));
+    const expected = new Map(w.poses(1170).map((p) => [p.tank.peerId, p.pose]));
+    const seen = new Map<string, unknown>();
+    w.forEachPose(1170, (tank, pose) => { seen.set(tank.peerId, { ...pose }); });
+    expect(seen.size).toBe(expected.size);
+    for (const [id, pose] of expected) expect(seen.get(id)).toEqual(pose);
+    // fn-only overload uses the world clock (now() = 1170 here)
+    now = 1170;
+    const seen2 = new Map<string, unknown>();
+    w.forEachPose((tank, pose) => { seen2.set(tank.peerId, { ...pose }); });
+    for (const [id, pose] of expected) expect(seen2.get(id)).toEqual(pose);
+    // posesInto(atMs) with the clock default likewise matches poses().
+    expect(w.posesInto()).toEqual(w.poses());
+  });
+
+  it('forEachPose/posesInto on an empty world are no-ops (no phantom entries)', () => {
+    const w = new RemoteWorld(() => 1000);
+    let calls = 0;
+    w.forEachPose(1000, () => { calls += 1; });
+    expect(calls).toBe(0);
+    expect(w.posesInto(1000)).toEqual([]);
+    expect(w.posesInto(1000, [])).toHaveLength(0);
+  });
+
   it('removes on bye', () => {
     let now = 0;
     const w = new RemoteWorld(() => now);

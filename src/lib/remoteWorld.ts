@@ -68,8 +68,21 @@ export function decidePrune(silentMs: number, connected: boolean, timeoutMs: num
   return silentMs - timeoutMs > graceMs ? 'connected-grace-expired' : 'connected-deferred';
 }
 
+export interface RemotePose {
+  tank: RemoteTank;
+  pose: PoseSnapshot;
+}
+
 export class RemoteWorld {
   private tanks = new Map<string, RemoteTank>();
+  /** Per-tank scratch poses for the zero-alloc paths (`posesInto` /
+   *  `forEachPose`): reused every frame so a render loop allocates
+   *  nothing. Keyed by canonical peerId; slots for pruned peers are
+   *  dropped in `prune`/`remove`/`clear` so the map stays roster-sized.
+   *  NEVER handed out by `poses()` — that legacy path allocates fresh
+   *  objects because existing callers hold the returned pose past the
+   *  frame (GameScene reads `.find(...)?.pose` after building the list). */
+  private poseScratch = new Map<string, PoseSnapshot>();
 
   constructor(private readonly now: () => number = () => performance.now()) {}
 
@@ -116,7 +129,9 @@ export class RemoteWorld {
   }
 
   remove(peerId: string): boolean {
-    return this.tanks.delete(canonicalPeerId(peerId));
+    const key = canonicalPeerId(peerId);
+    this.poseScratch.delete(key);
+    return this.tanks.delete(key);
   }
 
   /** Newest prune verdicts (BUG-QA-19-2 diagnostics): one entry per
@@ -151,6 +166,7 @@ export class RemoteWorld {
           continue;
         }
         this.tanks.delete(id);
+        this.poseScratch.delete(id);
         gone.push(id);
         decisions.push({ peerId: id, removed: true, reason, silentMs, conn });
       } else {
@@ -161,14 +177,66 @@ export class RemoteWorld {
     return gone;
   }
 
-  /** All currently known remote tanks with a sampled pose (null while empty). */
-  poses(nowMs = this.now()): { tank: RemoteTank; pose: PoseSnapshot }[] {
-    const out: { tank: RemoteTank; pose: PoseSnapshot }[] = [];
+  /** All currently known remote tanks with a sampled pose (null while empty).
+   *  Allocates a fresh array + fresh pose objects on every call — kept
+   *  deliberately: existing callers (GameScene `.find()?.pose`, RemoteTanks
+   *  frame loop) may hold a returned pose past the call, so reusing the
+   *  scratch slots here would silently mutate their snapshots. Per-frame
+   *  render loops that consume poses synchronously should use
+   *  `forEachPose` (or `posesInto`) instead — zero allocation. */
+  poses(nowMs = this.now()): RemotePose[] {
+    const out: RemotePose[] = [];
     for (const tank of this.tanks.values()) {
       const pose = tank.buffer.sample(nowMs);
       if (pose) out.push({ tank, pose });
     }
     return out;
+  }
+
+  private scratchPose(tank: RemoteTank): PoseSnapshot {
+    let pose = this.poseScratch.get(tank.peerId);
+    if (!pose) {
+      pose = {} as PoseSnapshot;
+      this.poseScratch.set(tank.peerId, pose);
+    }
+    return pose;
+  }
+
+  /** Zero-allocation variant of `poses()`: samples into per-tank scratch
+   *  pose slots (and, when `out` is given, reuses its entry objects,
+   *  growing it only when the roster outgrows it) and returns the filled
+   *  array. The returned entries/poses are REUSED next call — consume
+   *  them synchronously; do not retain across frames (use `poses()`
+   *  when a pose must outlive the call). */
+  posesInto(atMs = this.now(), out?: RemotePose[]): RemotePose[] {
+    const result = out ?? [];
+    let i = 0;
+    for (const tank of this.tanks.values()) {
+      const pose = tank.buffer.sample(atMs, this.scratchPose(tank));
+      if (!pose) continue;
+      const entry = result[i] ?? ({} as RemotePose);
+      entry.tank = tank;
+      entry.pose = pose;
+      result[i] = entry;
+      i += 1;
+    }
+    result.length = i;
+    return result;
+  }
+
+  /** Zero-allocation iteration over sampled poses: `fn(tank, pose)` runs
+   *  synchronously per tank with a reused scratch pose per peer. The
+   *  pose is only valid inside the callback. Same values as `poses()`. */
+  forEachPose(atMs: number, fn: (tank: RemoteTank, pose: PoseSnapshot) => void): void;
+  forEachPose(fn: (tank: RemoteTank, pose: PoseSnapshot) => void): void;
+  forEachPose(atMsOrFn: number | ((tank: RemoteTank, pose: PoseSnapshot) => void), fn?: (tank: RemoteTank, pose: PoseSnapshot) => void): void {
+    const atMs = typeof atMsOrFn === 'number' ? atMsOrFn : this.now();
+    const cb = typeof atMsOrFn === 'function' ? atMsOrFn : fn;
+    if (!cb) return;
+    for (const tank of this.tanks.values()) {
+      const pose = tank.buffer.sample(atMs, this.scratchPose(tank));
+      if (pose) cb(tank, pose);
+    }
   }
 
   list(): RemoteTank[] {
@@ -185,5 +253,6 @@ export class RemoteWorld {
 
   clear(): void {
     this.tanks.clear();
+    this.poseScratch.clear();
   }
 }

@@ -5,7 +5,8 @@ import { bootstrapQuery, startTestRelay, type TestRelay } from './relay';
 import { realConsoleErrors } from './e2e-errors';
 
 // Mobile playability (human directive 2026-12-14): 390x844 touch viewport
-// must show the twin thumbsticks + FIRE, drive + aim + fire with
+// must show the twin thumbsticks (right = unified AIM · FIRE, no separate
+// FIRE button), drive + aim + auto-fire with
 // simultaneous multi-touch (two dispatchTouchEvent streams at once),
 // keep the HUD/radar non-overlapping, and boot with zero page errors.
 
@@ -215,7 +216,7 @@ async function expectNonOverlappingHud(page: Page, width: number, height: number
   // (scoreboard + hp-pill + hint included — the landscape radar used to
   // slide under the scoreboard in the 390px-tall frame).
   const overlap = await page.evaluate(() => {
-    const ids = ['drive-stick', 'aim-stick', 'fire-button', 'radar', 'p2p-pill', 'scoreboard', 'hp-pill', 'controls-hint-pill', 'upgrade-toggle', 'landscape-prompt'];
+    const ids = ['drive-stick', 'aim-stick', 'radar', 'p2p-pill', 'scoreboard', 'hp-pill', 'controls-hint-pill', 'upgrade-toggle', 'landscape-prompt'];
     const boxes: { id: string; r: DOMRect }[] = [];
     for (const id of ids) {
       const el = document.querySelector(`[data-testid="${id}"]`);
@@ -252,7 +253,9 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   await expect(page.getByTestId('touch-controls')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 }); // mounts after <Suspense> under SwiftShader — generous like smoke
   await expect(page.getByTestId('aim-stick')).toBeVisible({ timeout: 30_000 }); // mounts after <Suspense> under SwiftShader — generous like smoke
-  await expect(page.getByTestId('fire-button')).toBeVisible({ timeout: 15_000 });
+  // Unified AIM · FIRE (human directive): NO separate FIRE button.
+  await expect(page.getByTestId('fire-button')).toHaveCount(0);
+  await expect(page.getByTestId('aim-stick')).toContainText('AIM · FIRE');
   await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 }); // mounts after <Suspense> under SwiftShader — generous like smoke
   await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
 
@@ -308,12 +311,7 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   }
   expect(Math.abs(framing.pts[1].x - framing.pts[0].x)).toBeCloseTo(390 * 20 / ARENA_VIEW_WIDTH, 0);
 
-  const drive = await boxWhenReady(page, 'drive-stick'); const aim = await boxWhenReady(page, 'aim-stick'); const fireBtn = await boxWhenReady(page, 'fire-button');
-  // Human playtest (2026-12-14): FIRE must be an easy thumb target —
-  // measured live box, not just the touchLayoutCss constant (1px
-  // tolerance for sub-pixel rounding; design size is 96px border-box).
-  expect(fireBtn!.width, 'FIRE button narrower than 96px design size').toBeGreaterThanOrEqual(95);
-  expect(fireBtn!.height, 'FIRE button shorter than 96px design size').toBeGreaterThanOrEqual(95);
+  const drive = await boxWhenReady(page, 'drive-stick'); const aim = await boxWhenReady(page, 'aim-stick');
 
   // Shell spy (same MutationObserver pattern as smoke.spec).
   await page.evaluate(() => {
@@ -329,10 +327,9 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
 
   // Simultaneous multi-touch: dispatchTouchEvent with TWO active touch
   // points — left thumb holds drive-stick UP (screen-up), right thumb
-  // holds aim-stick pushed fully UP-RIM. Per the 2026-12-14 human
-  // playtest, pushing the aim stick to the rim must NEVER fire (shots
-  // are FIRE-button-only) — asserted negatively here, then the real
-  // shots come from FIRE below.
+  // holds aim-stick pushed fully UP-RIM. Unified AIM · FIRE: holding
+  // the right stick aims AND auto-fires — asserted positively below
+  // (shell spy trips while held, stops on release).
   const cdp = await page.context().newCDPSession(page);
   const touch = (pts: { id: number; x: number; y: number }[], type: string) =>
     cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
@@ -386,7 +383,7 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   // up-screen-majority vs tank-relative's <= 0.
   await page.waitForTimeout(1000);
   const firedBySticks = await page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true);
-  expect(firedBySticks, 'aim-stick rim push fired without the FIRE button (push-to-fire must be removed)').toBe(false);
+  expect(firedBySticks, 'holding the unified AIM · FIRE stick must auto-fire while held').toBe(true);
   // Screen-relative drive (2026-12-14): stick-up held for 2.5s above
   // must move the tank UP-SCREEN regardless of hull heading. The
   // camera tracks the tank, so its own projected position stays
@@ -457,38 +454,47 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   const flickMs = Date.now() - t0;
   expect(flickMs, `180 deg touch-aim flick took ${flickMs}ms (300 deg/s expects ~600ms; old 90 deg/s needs >=2000ms pure slew)`).toBeLessThan(1500);
   await touch([{ id: 2, x: acx, y: acy + 48 }], 'touchEnd');
-  // Isolated FIRE-button path: wait out cooldown (0.38s) + shell life
-  // (2.2s) so no in-flight shell can trip the spy, reset it, then
-  // hold FIRE alone via CDP touch. (Fingers 1+2 already ended above;
-  // a second touchEnd with no active touch is a CDP protocol error.)
+  // Isolated unified AIM · FIRE path: wait out cooldown (0.38s) + shell
+  // life (2.2s) so no in-flight shell can trip the spy, reset it, then
+  // hold the right stick alone via CDP touch. (Fingers 1+2 already
+  // ended above; a second touchEnd with no active touch is a CDP
+  // protocol error.) Release must stop firing immediately.
   await page.waitForTimeout(3000);
   await page.evaluate(() => { (window as unknown as { __shellSeen: boolean }).__shellSeen = false; });
-  const fcx = fireBtn!.x + fireBtn!.width / 2, fcy = fireBtn!.y + fireBtn!.height / 2;
+  const fcx = acx, fcy = acy;
   await touch([{ id: 3, x: fcx, y: fcy }], 'touchStart');
+  await touch([{ id: 3, x: fcx, y: fcy - 40 }], 'touchMove');
   await page.waitForTimeout(900);
-  await touch([{ id: 3, x: fcx, y: fcy }], 'touchEnd');
+  await touch([{ id: 3, x: fcx, y: fcy - 40 }], 'touchEnd');
+  await expect.poll(
+    () => page.evaluate(() => {
+      const t = (window as unknown as { __tank2tankTouchInput?: { firing: boolean } }).__tank2tankTouchInput;
+      return t ? t.firing === false : false;
+    }),
+    { timeout: 5_000 },
+  ).toBe(true);
   await expect.poll(
     () => page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true),
     { timeout: 10_000 },
   ).toBe(true);
 
-  // Two-finger FIRE hold (QA @4157c6b LOW: the button tracked a single
-  // boolean, pointerId-less — ANY finger's release stopped firing).
-  // Finger A holds FIRE; finger B taps FIRE and lifts off; firing must
-  // continue from A alone (new shell after B's release). Note CDP
-  // `touchEnd` ends ALL points in that dispatch, so B's release is a
-  // touchMove listing only A (B gone from the active set), then A ends.
+  // Two-finger AIM hold: finger A owns the right stick; finger B taps
+  // the same zone (ignored — single-owner stick) and lifts off; firing
+  // must continue from A alone (shell spy trips after B's release).
+  // Note CDP `touchEnd` ends ALL points in that dispatch, so B's
+  // release is a touchMove listing only A, then A ends.
   await page.waitForTimeout(3000); // drain in-flight shell + cooldown
   await page.evaluate(() => { (window as unknown as { __shellSeen: boolean }).__shellSeen = false; });
   await touch([{ id: 10, x: fcx, y: fcy }], 'touchStart');
   await touch([{ id: 10, x: fcx, y: fcy }, { id: 11, x: fcx + 12, y: fcy }], 'touchStart');
+  await touch([{ id: 10, x: fcx, y: fcy - 40 }, { id: 11, x: fcx + 12, y: fcy }], 'touchMove');
   await page.waitForTimeout(500);
-  await touch([{ id: 10, x: fcx, y: fcy }], 'touchMove'); // B lifted, A still down
+  await touch([{ id: 10, x: fcx, y: fcy - 40 }], 'touchMove'); // B lifted, A still down
   await expect.poll(
     () => page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true),
     { timeout: 10_000 },
   ).toBe(true);
-  await touch([{ id: 10, x: fcx, y: fcy }], 'touchEnd');
+  await touch([{ id: 10, x: fcx, y: fcy - 40 }], 'touchEnd');
 
   // Lost-focus fail-safe (#29953592): holding a stick across a blur
   // (call / app-switch) must not leave the tank driving forever —
@@ -519,16 +525,23 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
     { timeout: 5_000 },
   ).toBe(true);
   await page.waitForTimeout(1200);
+  // Steady-state travel AFTER the release gate above (the tank coasts
+  // ~7u on momentum between the pre-blur snapshot and the poll gate
+  // under SwiftShader load — the singleton gate is the deterministic
+  // contract; this only proves it actually braked afterwards).
+  const coasted = await readRigEarly();
+  expect(coasted, 'sun rig missing after touch-blur coast phase').not.toBeNull();
+  await page.waitForTimeout(1200);
   const afterBlur = await readRigEarly();
   expect(afterBlur, 'sun rig missing after touch-blur phase').not.toBeNull();
-  const blurTravel = Math.hypot(afterBlur![0] - beforeBlur![0], afterBlur![2] - beforeBlur![2]);
+  const blurTravel = Math.hypot(afterBlur![0] - coasted![0], afterBlur![2] - coasted![2]);
   expect(blurTravel, `tank kept driving after lost-focus touch (travel=${blurTravel.toFixed(1)}u)`).toBeLessThan(6);
   await touch([{ id: 20, x: dcx, y: dcy - 48 }], 'touchEnd'); // physical lift after the fact; stick already released
 
   // Lost-pointer-capture fail-safe: capture dropped with NO pointerup
   // (browser gesture interrupt / element disabled mid-hold) must
   // release too — the same latch shape as blur, via the one event
-  // that always follows a capture drop. Hold drive+FIRE, fire
+  // that always follows a capture drop. Hold drive+AIM·FIRE, fire
   // lostpointercapture at both controls (no touchEnd first), and
   // assert the singleton reads released while fingers are still down.
   await page.waitForTimeout(3000); // drain shells/cooldown first
@@ -545,12 +558,12 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
       // `<id>-zone` half-band element (visual is pointer-events:none);
       // normalise zone -> stick id for the probe.
       const norm = testId?.replace(/-zone$/, '');
-      if (norm === 'drive-stick' || norm === 'fire-button')
+      if (norm === 'drive-stick' || norm === 'aim-stick')
         w.__tank2tankProbePointerIds!.push({ testId: norm, pointerId: (e as PointerEvent).pointerId });
     }, true);
   });
   await touch([{ id: 30, x: dcx, y: dcy }, { id: 31, x: fcx, y: fcy }], 'touchStart');
-  await touch([{ id: 30, x: dcx, y: dcy - 48 }, { id: 31, x: fcx, y: fcy }], 'touchMove');
+  await touch([{ id: 30, x: dcx, y: dcy - 48 }, { id: 31, x: fcx, y: fcy - 40 }], 'touchMove');
   await page.waitForTimeout(400);
   await expect.poll(
     () => page.evaluate(() => {
@@ -562,15 +575,15 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   const probeIds = await page.evaluate(() =>
     (window as unknown as { __tank2tankProbePointerIds?: { testId: string; pointerId: number }[] }).__tank2tankProbePointerIds ?? []);
   const driveId = probeIds.find((p) => p.testId === 'drive-stick')?.pointerId;
-  const fireId = probeIds.find((p) => p.testId === 'fire-button')?.pointerId;
+  const fireId = probeIds.find((p) => p.testId === 'aim-stick')?.pointerId;
   expect(typeof driveId, 'probe must record the drive-stick pointerdown').toBe('number');
-  expect(typeof fireId, 'probe must record the FIRE pointerdown').toBe('number');
+  expect(typeof fireId, 'probe must record the aim-stick pointerdown').toBe('number');
   await page.evaluate((pairs) => {
     for (const [testId, pointerId] of pairs) {
       const el = document.querySelector(`[data-testid="${testId}-zone"], [data-testid="${testId}"]`);
       if (el) el.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId, bubbles: true, cancelable: true }));
     }
-  }, [['drive-stick', driveId!], ['fire-button', fireId!]] as [string, number][]);
+  }, [['drive-stick', driveId!], ['aim-stick', fireId!]] as [string, number][]);
   await expect.poll(
     () => page.evaluate(() => {
       const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
@@ -578,17 +591,17 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
     }),
     { timeout: 5_000 },
   ).toBe(true);
-  await touch([{ id: 30, x: dcx, y: dcy - 48 }, { id: 31, x: fcx, y: fcy }], 'touchEnd');
+  await touch([{ id: 30, x: dcx, y: dcy - 48 }, { id: 31, x: fcx, y: fcy - 40 }], 'touchEnd');
 
   // pagehide fail-safe (#29953595): a bfcache freeze/discarding browser
   // fires pagehide as the LAST event — blur/visibility-hidden do not
   // reliably precede it, and the JS heap (pointer owners + singleton)
-  // survives the freeze. Hold drive+FIRE, dispatch pagehide with NO
+  // survives the freeze. Hold drive+AIM·FIRE, dispatch pagehide with NO
   // touchEnd/blur/visibilitychange, and the singleton must read
   // released (or it resurrects as phantom drive/fire on restore).
   await page.waitForTimeout(3000); // drain shells/cooldown first
   await touch([{ id: 40, x: dcx, y: dcy }, { id: 41, x: fcx, y: fcy }], 'touchStart');
-  await touch([{ id: 40, x: dcx, y: dcy - 48 }, { id: 41, x: fcx, y: fcy }], 'touchMove');
+  await touch([{ id: 40, x: dcx, y: dcy - 48 }, { id: 41, x: fcx, y: fcy - 40 }], 'touchMove');
   await expect.poll(
     () => page.evaluate(() => {
       const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
@@ -604,19 +617,19 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
     }),
     { timeout: 5_000 },
   ).toBe(true);
-  await touch([{ id: 40, x: dcx, y: dcy - 48 }, { id: 41, x: fcx, y: fcy }], 'touchEnd');
+  await touch([{ id: 40, x: dcx, y: dcy - 48 }, { id: 41, x: fcx, y: fcy - 40 }], 'touchEnd');
 
   // bfcache-restore fail-safe (#29953600): pageshow is the mirror of
   // pagehide. A shell that drops pagehide into the freezer still
-  // restores the frozen heap on pageshow, so a stick/FIRE held at
-  // freeze time must not resurrect. Hold drive+FIRE, dispatch ONLY
+  // restores the frozen heap on pageshow, so a stick/AIM·FIRE held at
+  // freeze time must not resurrect. Hold drive+AIM·FIRE, dispatch ONLY
   // pageshow (fresh activation, no blur/visibilitychange/pagehide),
   // and the singleton must read released — the stick owners are
   // dropped too, so a subsequent move of the still-down finger must
   // not re-acquire (same posture as the rotate phase).
   await page.waitForTimeout(3000); // drain shells/cooldown first
   await touch([{ id: 50, x: dcx, y: dcy }, { id: 51, x: fcx, y: fcy }], 'touchStart');
-  await touch([{ id: 50, x: dcx, y: dcy - 48 }, { id: 51, x: fcx, y: fcy }], 'touchMove');
+  await touch([{ id: 50, x: dcx, y: dcy - 48 }, { id: 51, x: fcx, y: fcy - 40 }], 'touchMove');
   await expect.poll(
     () => page.evaluate(() => {
       const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
@@ -632,14 +645,14 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
     }),
     { timeout: 5_000 },
   ).toBe(true);
-  await touch([{ id: 50, x: dcx, y: dcy - 48 }, { id: 51, x: fcx, y: fcy }], 'touchMove');
+  await touch([{ id: 50, x: dcx, y: dcy - 48 }, { id: 51, x: fcx, y: fcy - 40 }], 'touchMove');
   await page.waitForTimeout(400);
   const stillReleasedAfterPageshowMove = await page.evaluate(() => {
     const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
     return t ? (t.drive.active === false && t.firing === false) : false;
   });
   expect(stillReleasedAfterPageshowMove, 'still-down finger re-acquired a stick after bfcache restore (pageshow)').toBe(true);
-  await touch([{ id: 50, x: dcx, y: dcy - 48 }, { id: 51, x: fcx, y: fcy }], 'touchEnd');
+  await touch([{ id: 50, x: dcx, y: dcy - 48 }, { id: 51, x: fcx, y: fcy - 40 }], 'touchEnd');
 
   // Hybrid-device mouse fire (Lane 1 #29953603): touchLayout is on
   // (maxTouchPoints>0), so the old `!touchLayout` gate on the window
@@ -647,7 +660,7 @@ test('mobile 390x844: twin sticks drive+aim+fire multi-touch, HUD non-overlappin
   // laptop / tablet-with-mouse player held the mouse in one hand and
   // could not fire with it. Fire is now pointerType-filtered ('mouse')
   // instead. A real CDP mouse press at arena centre (away from every
-  // stick/FIRE control) must produce a shell on this touch layout.
+  // stick) must produce a shell on this touch layout.
   await page.waitForTimeout(3000); // drain shells/cooldown so the spy only sees this shot
   await page.evaluate(() => { (window as unknown as { __shellSeen: boolean }).__shellSeen = false; });
   await page.mouse.move(195, 300);
@@ -1021,10 +1034,10 @@ test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD 
   const scoreboard = await boxWhenReady(page, 'scoreboard');
   expect(radar.y, 'radar must clear the scoreboard after live rotate').toBeGreaterThanOrEqual(scoreboard.y + scoreboard.height);
   await expect(page.getByTestId('drive-stick')).toBeVisible();
-  await expect(page.getByTestId('fire-button')).toBeVisible();
+  await expect(page.getByTestId('fire-button')).toHaveCount(0); // unified AIM · FIRE — no separate button
 
   // Rotate-with-thumbs-down fail-safe (#29953598, sixth leg of
-  // #29953591-95): hold drive+FIRE in LANDSCAPE, rotate back to
+  // #29953591-95): hold drive+AIM·FIRE in LANDSCAPE, rotate back to
   // PORTRAIT mid-hold (no touchEnd — fingers physically still down,
   // as on a real rotate). The layout-signature flip remounts
   // TouchControls (key=signature), so the singleton must read
@@ -1032,7 +1045,7 @@ test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD 
   // remount the old stick owner/id set survives and the finger's next
   // move re-latches phantom drive/fire.
   const land = await boxWhenReady(page, 'drive-stick');
-  const landFire = await boxWhenReady(page, 'fire-button');
+  const landFire = await boxWhenReady(page, 'aim-stick');
   const lcdx = land.x + land.width / 2, ldcy = land.y + land.height / 2;
   const lfcx = landFire.x + landFire.width / 2, lfcy = landFire.y + landFire.height / 2;
   const cdp2 = await page.context().newCDPSession(page);
@@ -1063,14 +1076,14 @@ test('mobile rotate mid-game: portrait 390x844 -> landscape 844x390 re-lays HUD 
   // at the (now portrait) drive stick with finger 50 still active.
   const port = await boxWhenReady(page, 'drive-stick');
   const pcx = port.x + port.width / 2, pcy = port.y + port.height / 2;
-  await touch2([{ id: 50, x: pcx, y: pcy - 48 }, { id: 51, x: lfcx, y: lfcy }], 'touchMove');
+  await touch2([{ id: 50, x: pcx, y: pcy - 48 }, { id: 51, x: lfcx, y: lfcy - 30 }], 'touchMove');
   await page.waitForTimeout(800);
   const stillReleased = await page.evaluate(() => {
     const t = (window as unknown as { __tank2tankTouchInput?: { drive: { active: boolean }; firing: boolean } }).__tank2tankTouchInput;
     return t ? (t.drive.active === false && t.firing === false) : false;
   });
   expect(stillReleased, 'still-down finger re-acquired a stick after rotate flip').toBe(true);
-  await touch2([{ id: 50, x: pcx, y: pcy - 48 }, { id: 51, x: lfcx, y: lfcy }], 'touchEnd');
+  await touch2([{ id: 50, x: pcx, y: pcy - 48 }, { id: 51, x: lfcx, y: lfcy - 30 }], 'touchEnd');
   await page.screenshot({ path: 'test-results/mobile-rotated-844x390.png' });
   const real = realConsoleErrors(errors);
   expect(real, real.join('\n')).toEqual([]);
@@ -1090,22 +1103,22 @@ test.describe('mobile landscape 844x390', () => {
 
     await expect(page.getByTestId('drive-stick')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('aim-stick')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('fire-button')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('aim-stick')).toContainText('AIM · FIRE');
+    await expect(page.getByTestId('fire-button')).toHaveCount(0);
     await expect(page.getByTestId('radar')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('hp-value')).toHaveText('100', { timeout: 30_000 });
 
     // Short-landscape geometry: shrunk sticks, radar tucked under the
-    // scoreboard, HP/hint row above FIRE — nothing overlaps (incl. the
+    // scoreboard, HP/hint row clear of the sticks — nothing overlaps (incl. the
     // scoreboard the portrait lift used to slide the radar under).
     await expectNonOverlappingHud(page, 844, 390);
     const radar = await boxWhenReady(page, 'radar');
     const scoreboard = await boxWhenReady(page, 'scoreboard');
     expect(radar.y, 'radar must clear the scoreboard in landscape').toBeGreaterThanOrEqual(scoreboard.y + scoreboard.height);
-    // Measured FIRE >=96px in landscape too (#29953629): portrait has
-    // measured it live since #29953628; landscape firePx=96 was
-    // unit-only until now.
-    const fireAtRest = await boxWhenReady(page, 'fire-button');
-    expect(Math.min(fireAtRest!.width, fireAtRest!.height), `landscape FIRE button must measure >=95px (got ${fireAtRest!.width}x${fireAtRest!.height})`).toBeGreaterThanOrEqual(95);
+    // Unified AIM · FIRE stick keeps the full stick-base size in
+    // landscape too (96px design) — measured live, not unit-only.
+    const aimAtRest = await boxWhenReady(page, 'aim-stick');
+    expect(Math.min(aimAtRest!.width, aimAtRest!.height), `landscape AIM · FIRE stick must measure >=95px (got ${aimAtRest!.width}x${aimAtRest!.height})`).toBeGreaterThanOrEqual(95);
 
     const drive = await boxWhenReady(page, 'drive-stick');
     const aim = await boxWhenReady(page, 'aim-stick');
@@ -1148,17 +1161,25 @@ test.describe('mobile landscape 844x390', () => {
     await touch([{ id: 1, x: dcx, y: dcy - push }], 'touchMove');
     await page.waitForTimeout(1600);
     const firedBySticks = await page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true);
-    expect(firedBySticks, 'aim-stick rim push fired without the FIRE button (landscape)').toBe(false);
-    // Isolated FIRE-button path: release both thumbs, wait out cooldown
-    // (0.38s) + shell life (2.2s), reset the spy, hold FIRE alone.
+    expect(firedBySticks, 'holding the unified AIM · FIRE stick must auto-fire while held (landscape)').toBe(true);
+    // Isolated unified AIM · FIRE path: release both thumbs, wait out
+    // cooldown (0.38s) + shell life (2.2s), reset the spy, hold the
+    // right stick alone; release must stop firing immediately.
     await touch([{ id: 1, x: dcx, y: dcy - push }, { id: 2, x: acx + push * 0.7, y: acy - push * 0.7 }], 'touchEnd');
     await page.waitForTimeout(3000);
     await page.evaluate(() => { (window as unknown as { __shellSeen: boolean }).__shellSeen = false; });
-    const fireBtn = await boxWhenReady(page, 'fire-button');
-    const fcx = fireBtn!.x + fireBtn!.width / 2, fcy = fireBtn!.y + fireBtn!.height / 2;
+    const fcx = acx, fcy = acy;
     await touch([{ id: 3, x: fcx, y: fcy }], 'touchStart');
+    await touch([{ id: 3, x: fcx, y: fcy - push * 0.7 }], 'touchMove');
     await page.waitForTimeout(900);
-    await touch([{ id: 3, x: fcx, y: fcy }], 'touchEnd');
+    await touch([{ id: 3, x: fcx, y: fcy - push * 0.7 }], 'touchEnd');
+    await expect.poll(
+      () => page.evaluate(() => {
+        const t = (window as unknown as { __tank2tankTouchInput?: { firing: boolean } }).__tank2tankTouchInput;
+        return t ? t.firing === false : false;
+      }),
+      { timeout: 5_000 },
+    ).toBe(true);
     await expect.poll(
       () => page.evaluate(() => (window as unknown as { __shellSeen?: boolean }).__shellSeen === true),
       { timeout: 10_000 },
@@ -1469,7 +1490,7 @@ test('mobile 390x844 mid-screen stick-right drives right-screen (no clamp bias)'
 // only. Landscape has its own clamp inputs (base 96px, hudClearBottom
 // 196 on a 390px-tall frame -> minOriginY 194): a landscape-only wiring
 // regression (wrong hudClearBottom fed, origin-relative deflection
-// reverting in the landscape mount, FIRE centre swallowing the spawn)
+// reverting in the landscape mount, centre swallowing the spawn)
 // would pass every portrait proof and the corner-spawn landscape tests.
 // Mid-arena left-half thumb (90,120): old shallow band could never spawn
 // there (148px band top ~242); the clamped origin (~242) must clear the
@@ -2245,7 +2266,7 @@ test('mobile 390x844 aim-release holds turret heading until real mouse moves', a
   })();
   expect(drift, `turret slewed ${drift.toFixed(3)} rad after aim-thumb release (stale-raycast fall-through; must hold)`).toBeLessThan(0.15);
   // Eyeballed screenshot at 390x844: barrel still right, radar/HP/
-  // scoreboard fully visible, FIRE reachable without the barrel moving.
+  // scoreboard fully visible, with no barrel drift after release.
   await page.screenshot({ path: 'test-results/mobile-aim-release-hold-390x844.png' });
   // Hybrid reclaim: a REAL mouse pointermove (pointerType mouse)
   // hands aim back to the mouse — the turret must follow it (>0.35 rad

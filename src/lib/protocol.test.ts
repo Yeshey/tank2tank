@@ -912,3 +912,38 @@ describe('lerpAngle', () => {
     expect(lerpAngle(0, 1, 0.25)).toBeCloseTo(0.25);
   });
 });
+
+describe('fire.bounces (wall-ricochet wire field)', () => {
+  const fire = { kind: 'fire' as const, peerId: 'p', name: 'A', seq: 1, t: 0, from: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: -1 } };
+  it('accepts omitted bounces (legacy publishers) and valid 0..8 integers', () => {
+    expect(isNetMessage(fire)).toBe(true);
+    expect(isNetMessage({ ...fire, bounces: undefined })).toBe(true);
+    for (const n of [0, 1, 2, 7, 8]) {
+      expect(isNetMessage({ ...fire, bounces: n })).toBe(true);
+    }
+  });
+  it('rejects -1, 9, 1.5, NaN and other garbage bounces', () => {
+    for (const bad of [-1, 9, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '2', null, true]) {
+      expect(isNetMessage({ ...fire, bounces: bad as unknown as number })).toBe(false);
+    }
+  });
+  it('round-trips over JSON (encodeMessage/decodeMessage)', () => {
+    for (const n of [0, 3, 8]) {
+      const m = { ...fire, bounces: n } as FireMessage;
+      expect(decodeMessage(encodeMessage(m))).toEqual(m);
+    }
+    const omitted = decodeMessage(encodeMessage(fire)) as FireMessage;
+    expect(omitted).toEqual(fire);
+    expect('bounces' in omitted).toBe(false); // absent stays absent (legacy path)
+  });
+  it('binary codec: bounces rides JSON fallback so the field is never dropped', () => {
+    const m: FireMessage = { ...fire, bounces: 2 };
+    const enc = encodeMessageBinary(m);
+    expect(enc[0]).toBe(0x7b); // '{' JSON fallback
+    expect(decodeMessage(enc)).toEqual(m);
+    // Without bounces the compact 0x03 frame is still used.
+    const plain = encodeMessageBinary(fire);
+    expect(plain[2]).toBe(0x03);
+    expect(decodeMessage(plain)).toEqual(fire);
+  });
+});

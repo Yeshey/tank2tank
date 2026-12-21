@@ -41,6 +41,140 @@ export function segmentBoxT(a: Vec3Like, b: Vec3Like, box: BoxXZ): number | null
   return tmin;
 }
 
+/** Segment-vs-box hit: earliest entry t plus the outward unit normal
+ *  of the face entered (or, when starting inside, of the nearest exit
+ *  face so a ricochet reflection always pushes away from the wall). */
+export interface BoxHit {
+  t: number;
+  nx: number;
+  nz: number;
+}
+
+/**
+ * Exact 2D slab intersection (same math as `segmentBoxT`, so `t`
+ * parity is exact) returning the earliest `t` in `[0, 1]` AND the
+ * outward unit normal `(nx, nz)` of the face entered: `(-1, 0)` on
+ * `minX`, `(+1, 0)` on `maxX`, `(0, -1)` on `minZ`, `(0, +1)` on
+ * `maxZ`. When `a` starts already inside the box (`tmin === 0`),
+ * returns the normal of the nearest exit face (smallest distance to
+ * `minX`/`maxX`/`minZ`/`maxZ`) pointing outward.
+ */
+export function segmentBoxHit(a: Vec3Like, b: Vec3Like, box: BoxXZ): BoxHit | null {
+  let tmin = 0;
+  let tmax = 1;
+  let hitNx = 0;
+  let hitNz = 0;
+  let entryT = -Infinity;
+  const axes: [number, number, number, number][] = [
+    [a.x, b.x - a.x, box.minX, box.maxX],
+    [a.z, b.z - a.z, box.minZ, box.maxZ],
+  ];
+  for (let axis = 0; axis < axes.length; axis++) {
+    const [origin, dir, lo, hi] = axes[axis];
+    if (Math.abs(dir) < 1e-9) {
+      if (origin < lo || origin > hi) return null;
+      continue;
+    }
+    const tLo = (lo - origin) / dir;
+    const tHi = (hi - origin) / dir;
+    const tEnter = dir > 0 ? tLo : tHi;
+    const tExit = dir > 0 ? tHi : tLo;
+    if (tEnter > entryT) {
+      entryT = tEnter;
+      // Entering through `lo` when moving +axis (or `hi` when moving
+      // -axis): the outward face normal points back against travel.
+      const sign = dir > 0 ? -1 : 1;
+      hitNx = axis === 0 ? sign : 0;
+      hitNz = axis === 1 ? sign : 0;
+    }
+    tmin = Math.max(tmin, tEnter);
+    tmax = Math.min(tmax, tExit);
+    if (tmin > tmax) return null;
+  }
+  if (tmin === 0) {
+    // Started inside (or exactly on a face): reflect off the nearest
+    // exit face so the bounce always exits cleanly, never re-enters.
+    const candidates: [number, number, number][] = [
+      [a.x - box.minX, -1, 0],
+      [box.maxX - a.x, 1, 0],
+      [a.z - box.minZ, 0, -1],
+      [box.maxZ - a.z, 0, 1],
+    ];
+    let bestDist = Infinity;
+    for (const [dist, nx, nz] of candidates) {
+      if (dist < bestDist) {
+        bestDist = dist;
+        hitNx = nx;
+        hitNz = nz;
+      }
+    }
+  }
+  return { t: tmin, nx: hitNx, nz: hitNz };
+}
+
+/** Normalize a horizontal (XZ) direction-like to unit length with
+ *  `y = 0`; degenerate/non-finite input falls back to the unit
+ *  normal `(nx, nz)` when usable, else `+Z`. */
+const normalizeHorizontalOr = (
+  x: number,
+  z: number,
+  fallbackNx: number,
+  fallbackNz: number,
+): { x: number; y: number; z: number } => {
+  const len = Math.hypot(x, z);
+  if (Number.isFinite(len) && len > 1e-12) {
+    return { x: x / len, y: 0, z: z / len };
+  }
+  const flen = Math.hypot(fallbackNx, fallbackNz);
+  if (Number.isFinite(flen) && flen > 1e-12) {
+    return { x: fallbackNx / flen, y: 0, z: fallbackNz / flen };
+  }
+  return { x: 0, y: 0, z: 1 };
+};
+
+/**
+ * Reflect a horizontal direction across the (unit) face normal
+ * `(nx, nz)`: `r = d - 2*(d·n)*n` in XZ, `y` zeroed, result
+ * normalized to unit length (safe unit fallback if degenerate).
+ */
+export function reflectDirXZ(dir: Vec3Like, nx: number, nz: number): { x: number; y: number; z: number } {
+  const nlen = Math.hypot(nx, nz);
+  const ux = Number.isFinite(nlen) && nlen > 1e-12 ? nx / nlen : 0;
+  const uz = Number.isFinite(nlen) && nlen > 1e-12 ? nz / nlen : 0;
+  const dot = dir.x * ux + dir.z * uz;
+  const rx = dir.x - 2 * dot * ux;
+  const rz = dir.z - 2 * dot * uz;
+  return normalizeHorizontalOr(rx, rz, ux, uz);
+}
+
+/** Subtle natural bullet spread: ~±1.8° around the aim direction. */
+export const BULLET_JITTER_RAD = 0.032;
+
+/**
+ * Rotate `(dir.x, dir.z)` around Y by
+ * `offset = (rng() * 2 - 1) * jitterRad` (yaw convention matches
+ * `atan2(x, z)` / three.js `rotationY`), zero `y`, normalize to unit
+ * length. When `jitterRad <= 0` or non-finite, returns the
+ * normalized horizontal `(dir.x, 0, dir.z)` unchanged.
+ */
+export function applyBulletJitter(
+  dir: Vec3Like,
+  jitterRad: number = BULLET_JITTER_RAD,
+  rng: () => number = Math.random,
+): { x: number; y: number; z: number } {
+  if (!Number.isFinite(jitterRad) || jitterRad <= 0) {
+    return normalizeHorizontalOr(dir.x, dir.z, 0, 1);
+  }
+  const offset = (rng() * 2 - 1) * jitterRad;
+  const cos = Math.cos(offset);
+  const sin = Math.sin(offset);
+  // Rotation about +Y: x' = x*cos + z*sin, z' = -x*sin + z*cos
+  // (yaw `atan2(x, z)` increases by exactly `offset`).
+  const rx = dir.x * cos + dir.z * sin;
+  const rz = -dir.x * sin + dir.z * cos;
+  return normalizeHorizontalOr(rx, rz, dir.x, dir.z);
+}
+
 /** Earliest t where segment passes within `radius` (XZ) of point p, or null. */
 export function segmentPointT(a: Vec3Like, b: Vec3Like, px: number, pz: number, radius: number): number | null {
   const dx = b.x - a.x;

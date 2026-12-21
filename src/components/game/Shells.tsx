@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { segmentBoxT, segmentPointT, type BoxXZ } from '../../lib/combat';
+import { reflectDirXZ, segmentBoxHit, segmentPointT, type BoxXZ } from '../../lib/combat';
 import type { SpatialBoxGrid } from '../../lib/spatialGrid';
 import type { WallBox } from '../../lib/maze';
 import { BURST_TANK_COLOR, BURST_WALL_COLOR, IMPACT_BURST_MAX, SHELL_COLOR, SHELL_DAMAGE, SHELL_EMISSIVE_COLOR, SHELL_HIT_RADIUS, SHELL_RADIUS, SHELL_SPHERE_WIDTH_SEGMENTS, SHELL_SPHERE_HEIGHT_SEGMENTS, SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, pruneBursts } from '../../constants';
@@ -32,6 +32,8 @@ export interface Shell {
   origin?: THREE.Vector3;
   /** sandbox-economy damage (upgraded gun); absent = stock SHELL_DAMAGE */
   damage?: number;
+  /** Wall ricochets remaining; absent/0 = shell dies on first wall hit. */
+  bouncesLeft?: number;
 }
 
 export interface Target {
@@ -136,15 +138,19 @@ export function Shells({ shellsRef, wallGrid, targets, sandboxWalls: sandboxBoxe
       shell.origin = undefined;
       _next.copy(shell.from).addScaledVector(shell.dir, shell.speed * flight);
       let bestT = Infinity;
+      let hitNx = 0;
+      let hitNz = 0;
       let hitTarget: Target | null = null;
       let hitSandboxId: string | null = null;
       let hitStashId: string | null = null;
       let hitWallId: string | null = null;
       _hit.copy(_next);
       wallGridRef.current.querySegment(_prev.x, _prev.z, _next.x, _next.z, (box) => {
-        const t = segmentBoxT(_prev, _next, box);
-        if (t !== null && t < bestT) {
-          bestT = t;
+        const hit = segmentBoxHit(_prev, _next, box);
+        if (hit !== null && hit.t < bestT) {
+          bestT = hit.t;
+          hitNx = hit.nx;
+          hitNz = hit.nz;
           hitTarget = null;
           hitSandboxId = null;
           hitStashId = null;
@@ -154,23 +160,29 @@ export function Shells({ shellsRef, wallGrid, targets, sandboxWalls: sandboxBoxe
       // Sandbox pen walls compete on the same earliest-t sweep.
       if (sandboxBoxes) {
         for (const box of sandboxBoxes) {
-          const t = segmentBoxT(_prev, _next, box);
-          if (t !== null && t < bestT) {
-            bestT = t;
+          const hit = segmentBoxHit(_prev, _next, box);
+          if (hit !== null && hit.t < bestT) {
+            bestT = hit.t;
+            hitNx = hit.nx;
+            hitNz = hit.nz;
             hitTarget = null;
             hitSandboxId = box.id;
             hitStashId = null;
+            hitWallId = null;
           }
         }
       }
       if (stashBoxes) {
         for (const box of stashBoxes) {
-          const t = segmentBoxT(_prev, _next, box);
-          if (t !== null && t < bestT) {
-            bestT = t;
+          const hit = segmentBoxHit(_prev, _next, box);
+          if (hit !== null && hit.t < bestT) {
+            bestT = hit.t;
+            hitNx = hit.nx;
+            hitNz = hit.nz;
             hitTarget = null;
             hitSandboxId = null;
             hitStashId = box.id;
+            hitWallId = null;
           }
         }
       }
@@ -181,6 +193,8 @@ export function Shells({ shellsRef, wallGrid, targets, sandboxWalls: sandboxBoxe
         const t = segmentPointT(_prev, _next, p.x, p.z, target.radius ?? SHELL_HIT_RADIUS);
         if (t !== null && t < bestT) {
           bestT = t;
+          hitNx = 0;
+          hitNz = 0;
           hitTarget = target;
           hitSandboxId = null;
           hitStashId = null;
@@ -218,6 +232,27 @@ export function Shells({ shellsRef, wallGrid, targets, sandboxWalls: sandboxBoxe
           onImpact({ at, color });
         } else {
           onImpact({ at, color });
+        }
+        // Wall ricochet: a bounced shell already chipped/scored the
+        // wall above (burst + callbacks ran); reflect it and keep it
+        // flying from just off the face so it never re-collides with
+        // the same face next frame. Tank/entity hits never bounce.
+        if (!hitTarget && (shell.bouncesLeft ?? 0) > 0 && shell.life > 0) {
+          shell.bouncesLeft = (shell.bouncesLeft ?? 0) - 1;
+          const reflected = reflectDirXZ(shell.dir, hitNx, hitNz);
+          shell.dir.set(reflected.x, 0, reflected.z);
+          shell.from.set(_hit.x + hitNx * 0.12, _hit.y, _hit.z + hitNz * 0.12);
+          if (inst && visible < MAX_INSTANCED_SHELLS) {
+            const heavy = shell.round === 'heavy';
+            const radius = heavy ? 1.55 : shell.round === 'piercing' ? 0.83 : 1;
+            const length = heavy ? 2.25 : shell.round === 'piercing' ? 3.2 : 1.65;
+            _shellMat.makeRotationY(Math.atan2(shell.dir.x, shell.dir.z));
+            _shellMat.scale(_scale.set(radius, radius, length));
+            _shellMat.setPosition(shell.from);
+            inst.setMatrixAt(visible, _shellMat);
+            visible++;
+          }
+          continue;
         }
         shell.life = 0;
         expired.push(shell.id);

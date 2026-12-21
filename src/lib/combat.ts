@@ -66,7 +66,7 @@ export function applyDamage(hp: number, _maxHp: number, damage: number): DamageR
 /** Seconds of invincibility for a freshly spawned / respawned local
  *  tank. Protection ends early the moment the local player fires
  *  their first shot (see GameScene fire()). */
-export const SPAWN_PROTECTION_SECONDS = 5;
+export const SPAWN_PROTECTION_SECONDS = 15;
 
 /** True iff spawn protection is active at `nowS`. Fail-closed: a
  *  null/undefined/non-finite deadline or clock reading is never

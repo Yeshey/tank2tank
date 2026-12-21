@@ -45,23 +45,23 @@ describe('BUG-32 local-sim single-damage guard', () => {
     expect(localSimShouldApplyShellHit({ shooter: '', victimKey: localKey, localKey, localKeys })).toBe(false);
   });
 });
-describe('spawn protection (5s, cleared on first shot by GameScene)', () => {
-  it('exports a 5 second window', () => {
-    expect(SPAWN_PROTECTION_SECONDS).toBe(5);
+describe('spawn protection (15s, cleared on first shot by GameScene)', () => {
+  it('exports a 15 second window', () => {
+    expect(SPAWN_PROTECTION_SECONDS).toBe(15);
   });
   it('is active inside the window and inactive before/after it', () => {
     const until = 100 + SPAWN_PROTECTION_SECONDS;
     expect(isSpawnProtected(until, 100)).toBe(true);
     expect(isSpawnProtected(until, 102.5)).toBe(true);
-    expect(isSpawnProtected(until, 104.999)).toBe(true);
+    expect(isSpawnProtected(until, 114.999)).toBe(true);
     expect(isSpawnProtected(until, 99)).toBe(true); // clock skew: still < until
-    expect(isSpawnProtected(until, 105.001)).toBe(false);
+    expect(isSpawnProtected(until, 115.001)).toBe(false);
     expect(isSpawnProtected(until, 200)).toBe(false);
   });
   it('exact expiry boundary is NOT protected (nowS === protectedUntilS -> false)', () => {
-    expect(isSpawnProtected(105, 105)).toBe(false);
+    expect(isSpawnProtected(115, 115)).toBe(false);
     expect(isSpawnProtected(0, 0)).toBe(false);
-    expect(spawnProtectionRemaining(105, 105)).toBe(0);
+    expect(spawnProtectionRemaining(115, 115)).toBe(0);
   });
   it('null/undefined deadlines fail closed (never protected, 0 remaining)', () => {
     expect(isSpawnProtected(null, 100)).toBe(false);
@@ -73,25 +73,25 @@ describe('spawn protection (5s, cleared on first shot by GameScene)', () => {
     expect(isSpawnProtected(NaN, 100)).toBe(false);
     expect(isSpawnProtected(Infinity, 100)).toBe(false);
     expect(isSpawnProtected(-Infinity, 100)).toBe(false);
-    expect(isSpawnProtected(105, NaN)).toBe(false);
-    expect(isSpawnProtected(105, Infinity)).toBe(false);
-    expect(isSpawnProtected(105, -Infinity)).toBe(false);
+    expect(isSpawnProtected(115, NaN)).toBe(false);
+    expect(isSpawnProtected(115, Infinity)).toBe(false);
+    expect(isSpawnProtected(115, -Infinity)).toBe(false);
     expect(spawnProtectionRemaining(NaN, 100)).toBe(0);
     expect(spawnProtectionRemaining(Infinity, 100)).toBe(0);
-    expect(spawnProtectionRemaining(105, NaN)).toBe(0);
-    expect(spawnProtectionRemaining(105, Infinity)).toBe(0);
+    expect(spawnProtectionRemaining(115, NaN)).toBe(0);
+    expect(spawnProtectionRemaining(115, Infinity)).toBe(0);
   });
   it('remaining counts down linearly and clamps at 0 past expiry', () => {
-    expect(spawnProtectionRemaining(105, 100)).toBe(5);
-    expect(spawnProtectionRemaining(105, 102.5)).toBe(2.5);
-    expect(spawnProtectionRemaining(105, 104.9)).toBeCloseTo(0.1);
-    expect(spawnProtectionRemaining(105, 106)).toBe(0);
-    expect(spawnProtectionRemaining(105, 1000)).toBe(0);
+    expect(spawnProtectionRemaining(115, 100)).toBe(15);
+    expect(spawnProtectionRemaining(115, 102.5)).toBe(12.5);
+    expect(spawnProtectionRemaining(115, 114.9)).toBeCloseTo(0.1);
+    expect(spawnProtectionRemaining(115, 116)).toBe(0);
+    expect(spawnProtectionRemaining(115, 1000)).toBe(0);
     expect(spawnProtectionRemaining(0, 100)).toBe(0); // cleared stamp (fire / inject hit)
   });
   it('remaining and isSpawnProtected agree at every sampled instant', () => {
-    for (const now of [99.9, 100, 101, 104.999, 105, 105.001, 110]) {
-      expect(spawnProtectionRemaining(105, now) > 0).toBe(isSpawnProtected(105, now));
+    for (const now of [99.9, 100, 101, 114.999, 115, 115.001, 120]) {
+      expect(spawnProtectionRemaining(115, now) > 0).toBe(isSpawnProtected(115, now));
     }
   });
 });

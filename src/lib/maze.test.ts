@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, MAX_BLOCK_CACHE, MAX_CHUNK_WALLS_CACHE, REGION_CHUNKS, REGION_CLASSES, SPAWN_CLEAR_RADIUS, WALL_EMIT_RATE, WALL_MIN_GAP, WALL_THICKNESS, WORLD_SEED, cellCenter, clearMazeCachesForTests, getChunkWalls, getChunksAround, isOpenBetween, regionDensityForChunk,
+  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, MAX_BLOCK_CACHE, MAX_CHUNK_WALLS_CACHE, REGION_CHUNKS, REGION_CLASSES, SPAWN_CLEAR_RADIUS, WALL_EMIT_RATE, WALL_MIN_GAP, WALL_THICKNESS, WORLD_SEED, cellCenter, clearMazeCachesForTests, getChunkWalls, getChunksAround, isMazeStashChunk, isOpenBetween, regionDensityForChunk,
 } from './maze';
 
 describe('regional density variation (2026-12-16)', () => {
@@ -13,8 +13,16 @@ describe('regional density variation (2026-12-16)', () => {
     // Per-region braid: dense/maze keep their spanning-tree walls instead
     // of the old global 85% braid knocking them out.
     expect(REGION_CLASSES.find((c) => c.name === 'dense')?.braidRate).toBe(0.55);
-    expect(REGION_CLASSES.filter((c) => c.name === 'maze').map((c) => c.braidRate)).toEqual([0.25, 0.35]);
-    for (const c of REGION_CLASSES) { expect(c.braidRate).toBeGreaterThan(0); expect(c.braidRate).toBeLessThanOrEqual(1); expect(c.minGap).toBeGreaterThan(0); }
+    expect(REGION_CLASSES.filter((c) => c.name === 'maze').map((c) => c.braidRate)).toEqual([0.22, 0.28]);
+    // True connected maze biome: emitRate 1.0 + minGap 0 — every remaining
+    // closed edge is emitted (no spacing thinning), so collinear runs
+    // MERGE into continuous walls with real corners/corridors instead of
+    // isolated 7.4u slabs. 2 of 5 regions are maze so players meet them often.
+    for (const c of REGION_CLASSES.filter((c) => c.name === 'maze')) {
+      expect(c.emitRate).toBe(1.0);
+      expect(c.minGap).toBe(0);
+    }
+    for (const c of REGION_CLASSES) { expect(c.braidRate).toBeGreaterThan(0); expect(c.braidRate).toBeLessThanOrEqual(1); expect(c.minGap).toBeGreaterThanOrEqual(0); }
     // Neighbour regions right next door roll other biomes.
     const neighbours = [[-1, 0], [1, 0], [0, -1], [0, 1], [2, 0], [0, 2], [-2, 0], [0, -2]] as const;
     expect(neighbours.some(([cx, cz]) => regionDensityForChunk(cx, cz).name !== 'standard')).toBe(true);
@@ -28,7 +36,7 @@ describe('regional density variation (2026-12-16)', () => {
     expect(names.has('dense')).toBe(true);
     expect(names.has('maze')).toBe(true);
     expect(regionDensityForChunk(17, -9)).toEqual(regionDensityForChunk(17, -9));
-    for (const c of REGION_CLASSES) { expect(c.emitRate).toBeGreaterThan(0); expect(c.minGap).toBeGreaterThan(0); }
+    for (const c of REGION_CLASSES) { expect(c.emitRate).toBeGreaterThan(0); expect(c.minGap).toBeGreaterThanOrEqual(0); }
   });
   it('dense/maze regions carry measurably more wall than open regions (same seed)', () => {
     const byClass = new Map<string, number[]>();
@@ -42,6 +50,84 @@ describe('regional density variation (2026-12-16)', () => {
     expect(mean(byClass.get('maze') ?? [])).toBeGreaterThan(mean(byClass.get('open') ?? []) * 1.5);
     // Requirement pin: maze chunks carry >=2x the wall length of standard.
     expect(mean(byClass.get('maze') ?? [])).toBeGreaterThan(mean(byClass.get('standard') ?? []) * 2);
+  });
+  it('maze biome emits MERGED multi-cell wall runs (true connected maze), standard spawn region keeps isolated slabs', () => {
+    // Maze chunks build continuous walls: at least one merged run longer
+    // than a single cell — proof walls genuinely merge into corridors
+    // with L/T corners rather than isolated 7.4u slabs. Corridor width
+    // check: CELL - WALL_THICKNESS = 4.6u clear (>2x tank width).
+    expect(CELL - WALL_THICKNESS).toBeGreaterThan(4);
+    let mazeChunks = 0;
+    let mazeLongRuns = 0;
+    let mazeMax = 0;
+    for (let cx = -6; cx <= 6; cx++)
+      for (let cz = -6; cz <= 6; cz++) {
+        if (regionDensityForChunk(cx, cz).name !== 'maze') continue;
+        mazeChunks++;
+        for (const w of getChunkWalls(cx, cz)) {
+          const len = Math.max(w.size[0], w.size[2]);
+          mazeMax = Math.max(mazeMax, len);
+          if (len > CELL + WALL_THICKNESS + 1) mazeLongRuns++;
+        }
+      }
+    expect(mazeChunks).toBeGreaterThan(0);
+    expect(mazeLongRuns).toBeGreaterThan(0);
+    expect(mazeMax).toBeGreaterThan(CELL + WALL_THICKNESS + 1);
+    // The 2x2 spawn region stays the clean swept slab field: every run
+    // a single 7.4u cell slab (spacing thinning untouched there).
+    for (const [cx, cz] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const) {
+      expect(regionDensityForChunk(cx, cz).name).toBe('standard');
+      for (const w of getChunkWalls(cx, cz)) {
+        expect(Math.max(w.size[0], w.size[2])).toBeLessThanOrEqual(CELL + WALL_THICKNESS + 0.01);
+      }
+    }
+  });
+  it('maze stash chunks carve a clean courtyard: no wall touches the stash AABB (pad 1), room reachable', () => {
+    // isMazeStashChunk gate: only maze chunks, ~1 in 3 of them.
+    let mazeTotal = 0;
+    let stashChunks = 0;
+    for (let cx = -8; cx <= 8; cx++)
+      for (let cz = -8; cz <= 8; cz++) {
+        const isMaze = regionDensityForChunk(cx, cz).name === 'maze';
+        if (isMaze) mazeTotal++;
+        const s = isMazeStashChunk(cx, cz);
+        if (s) stashChunks++;
+        expect(s).toBe(isMaze && isMazeStashChunk(cx, cz)); // predicate itself is pure
+        if (!isMaze) expect(s).toBe(false);
+      }
+    expect(mazeTotal).toBeGreaterThan(0);
+    expect(stashChunks).toBeGreaterThan(0);
+    expect(stashChunks / mazeTotal).toBeGreaterThan(0.15);
+    expect(stashChunks / mazeTotal).toBeLessThan(0.6);
+    expect(isMazeStashChunk(NaN, 0)).toBe(false);
+    // Courtyard guarantee: a stash chunk's emitted walls never intersect
+    // the chamber AABB (cells [2..4], expanded by the 1u clearance) —
+    // the 5x5 carve keeps maze walls off the chamber's own 4 walls.
+    let checked = 0;
+    for (let cx = -8; cx <= 8 && checked < 5; cx++)
+      for (let cz = -8; cz <= 8 && checked < 5; cz++) {
+        if (!isMazeStashChunk(cx, cz)) continue;
+        checked++;
+        const minX = cx * CHUNK_CELLS * CELL + 2 * CELL;
+        const minZ = cz * CHUNK_CELLS * CELL + 2 * CELL;
+        const maxX = minX + 3 * CELL, maxZ = minZ + 3 * CELL;
+        for (const w of getChunkWalls(cx, cz)) {
+          const hit =
+            w.position[0] - w.size[0] / 2 < maxX + 1 &&
+            w.position[0] + w.size[0] / 2 > minX - 1 &&
+            w.position[2] - w.size[2] / 2 < maxZ + 1 &&
+            w.position[2] + w.size[2] / 2 > minZ - 1;
+          expect(hit, `stash chunk ${cx},${cz} vs wall ${w.id}`).toBe(false);
+        }
+        // The 5x5 courtyard interior is fully open cell-to-cell.
+        const x0 = cx * CHUNK_CELLS, z0 = cz * CHUNK_CELLS;
+        for (let lz = 1; lz <= 4; lz++)
+          for (let lx = 1; lx <= 4; lx++) {
+            expect(isOpenBetween(x0 + lx, z0 + lz, x0 + lx + 1, z0 + lz)).toBe(true);
+            expect(isOpenBetween(x0 + lx, z0 + lz, x0 + lx, z0 + lz + 1)).toBe(true);
+          }
+      }
+    expect(checked).toBeGreaterThan(0);
   });
   it('connectivity holds in dense regions (density never blocks)', () => {
     let tested = 0;
@@ -215,13 +301,22 @@ describe('deterministic maze', () => {
     expect(totalLen).toBeGreaterThan(60); // #29953735 measured live (see header)
     // REGION_CHUNKS 4->2 + per-region braid: the 3x3 window now spans
     // neighbouring dense/maze regions, so total length rises (measured
-    // live 355u, 48 runs — spawn region itself unchanged standard).
-    expect(totalLen).toBeLessThan(450);
-    // No long bars in the streamed window: the human complaint shape
-    // was 13-27u merged walls. Per-edge emission keeps runs short —
-    // measured live over these 3x3 chunks: 20x 7.4u (one cell), 3x 13.4u
-    // (two), 1x 19.4u (three, the rare tail). Pin the tail, not a fantasy.
-    for (const p of seen.values()) expect(p.len).toBeLessThanOrEqual(7.5); // #29953735: every slab is ONE cell (7.4u incl. caps) — no merged bars
+    // live before the true-maze-biome change: 355u, 48 runs). Since the
+    // maze biome change (emitRate 1.0 / minGap 0) the window's two maze
+    // chunks (-1,0) and (-1,1) emit every remaining closed edge as
+    // merged corridors: measured live 605u over 59 runs, while the
+    // spawn region itself stays the unchanged standard slab field.
+    expect(totalLen).toBeLessThan(700);
+    // Run lengths in the window are whole-cell merging now: standard
+    // chunks keep single 7.4u slabs, maze chunks merge to 13.4/19.4/
+    // 25.4u corridor walls (measured live: 39x 7.4, 13x 13.4, 6x 19.4,
+    // 1x 25.4). Every run is still a whole number of cells + caps.
+    for (const p of seen.values()) {
+      const cells = Math.round((p.len - WALL_THICKNESS) / CELL);
+      expect(cells).toBeGreaterThanOrEqual(1);
+      expect(Math.abs(p.len - (cells * CELL + WALL_THICKNESS))).toBeLessThan(0.01);
+    }
+    expect(Math.max(...[...seen.values()].map((p) => p.len))).toBeLessThanOrEqual(4 * CELL + WALL_THICKNESS + 0.01);
     // spawn disc stays wall-free (plaza override R12): no slab centre
     // within 12u of origin — no slab hugging the tank, reference-style
     // empty foreground apron, but the field's near slabs (13-30u) now
@@ -260,9 +355,9 @@ describe('deterministic maze', () => {
       return Math.min(pt(a.x1, a.z1, b.x1, b.z1, b.x2, b.z2), pt(a.x2, a.z2, b.x1, b.z1, b.x2, b.z2), pt(b.x1, b.z1, a.x1, a.z1, a.x2, a.z2), pt(b.x2, b.z2, a.x1, a.z1, a.x2, a.z2));
     };
     // Regional density (2026-12-16): the 3x3 window spans region borders —
-    // neighbouring regions may legitimately use tighter gaps. The gap16
-    // guarantee is asserted within the spawn region; cross-region pairs
-    // must still clear the tightest class gap (maze=5) minus caps.
+    // neighbouring regions may legitimately use tighter gaps (true maze:
+    // no thinning at all). The gap16 guarantee is asserted within the
+    // spawn region only; cross-region pairs just clear the floor.
     const inSpawnRegion = (r: (typeof runs)[number]) =>
       regionDensityForChunk(Math.floor(((r.x1 + r.x2) / 2) / (CELL * CHUNK_CELLS)), Math.floor(((r.z1 + r.z2) / 2) / (CELL * CHUNK_CELLS))).name === 'standard'
       && Math.floor(((r.x1 + r.x2) / 2) / (CELL * CHUNK_CELLS)) >= 0 && Math.floor(((r.x1 + r.x2) / 2) / (CELL * CHUNK_CELLS)) < REGION_CHUNKS
@@ -274,7 +369,11 @@ describe('deterministic maze', () => {
         if (inSpawnRegion(runs[i]) && inSpawnRegion(runs[j])) {
           expect(surface).toBeGreaterThanOrEqual(WALL_MIN_GAP - WALL_THICKNESS - 1e-9); // centreline lim minus caps: measured min 15.9u at gap16 (cap-to-cap geometry)
         } else {
-          expect(surface).toBeGreaterThanOrEqual(2.5 - WALL_THICKNESS - 1e-9); // tightest class (maze minGap 2.5) floor
+          // Cross-region pairs: 'maze' has no min-gap thinning (minGap 0,
+          // emitRate 1.0) — its corridors sit one CELL apart and L/T
+          // corners touch (skipped above as surface <= thickness).
+          // Measured live min non-touching surface in this window: 3.2u.
+          expect(surface).toBeGreaterThanOrEqual(2.5 - WALL_THICKNESS - 1e-9);
         }
       }
     // shipped-camera window (R27 centre-in): ~6 short isolated slabs —
@@ -286,8 +385,8 @@ describe('deterministic maze', () => {
       .map((p) => p.len);
     const segs27 = runs27.reduce((s, len) => s + segCount(len), 0);
     expect(runs27.length).toBeGreaterThanOrEqual(0); // #29953735 measured 2 runs centred <27u (true footprint: 3 runs/22.2u)
-    expect(runs27.length).toBeLessThanOrEqual(8); // REGION_CHUNKS=2 measured live: 6 runs centred <27u
-    expect(segs27).toBeLessThanOrEqual(12);
+    expect(runs27.length).toBeLessThanOrEqual(8); // true-maze window measured live: 7 runs centred <27u (maze chunks now adjacent)
+    expect(segs27).toBeLessThanOrEqual(18); // measured live: 16 presentation segments (maze runs segment longer)
     for (const p of [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 27)) {
       expect(Math.hypot(p.x, p.z)).toBeGreaterThan(12); // plaza R12 (#29953736)
     }

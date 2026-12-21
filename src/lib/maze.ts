@@ -212,10 +212,15 @@ export const BOUNDARY_OPENINGS_MIN = 3;
  *  biomes arrive within a short drive of spawn, and each class now carries
  *  its own `braidRate`. Previously BRAID_REMOVAL_RATE 0.85 applied
  *  globally, knocking out 85% of maze edges even in 'maze' regions before
- *  the emit filter ever saw them. Now 'dense'/'maze' braid only 55%/25-35%,
+ *  the emit filter ever saw them. Now 'dense'/'maze' braid only 55%/22-28%,
  *  so their spanning-tree walls actually survive as winding corridors,
  *  while 'standard' (incl. the pinned spawn region) and 'open' keep the
- *  sparse plaza read. Braid only ever ADDS openings on top of the spanning
+ *  sparse plaza read. 'maze' additionally emits EVERY remaining closed
+ *  edge (emitRate 1.0, minGap 0 — wallEdgeEmitted skips spacing thinning
+ *  when gap is 0), so its walls MERGE into one connected maze biome with
+ *  open room clearings carved per chunk (see genBlock), instead of the
+ *  isolated 7.4u slabs the old maze gap 2.5/3.5 thinning left behind.
+ *  Braid only ever ADDS openings on top of the spanning
  *  tree, so every cell in every region stays 100% connected and peers
  *  agree bit-for-bit across chunk borders. */
 export const REGION_CHUNKS = 2;
@@ -223,9 +228,14 @@ export const REGION_CLASSES = [
   { name: 'open', emitRate: 0.20, minGap: 16, braidRate: 0.88 },
   { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP, braidRate: BRAID_REMOVAL_RATE },
   { name: 'dense', emitRate: 0.65, minGap: 6, braidRate: 0.55 },
-  { name: 'maze', emitRate: 0.88, minGap: 2.5, braidRate: 0.25 },
-  { name: 'maze', emitRate: 0.82, minGap: 3.5, braidRate: 0.35 },
+  { name: 'maze', emitRate: 1.0, minGap: 0, braidRate: 0.22 },
+  { name: 'maze', emitRate: 1.0, minGap: 0, braidRate: 0.28 },
 ] as const;
+/** Stash-chunk gate inside 'maze' chunks (~1 in 3): isMazeStashChunk is
+ *  the single predicate worldEvents and the courtyard carve in genBlock
+ *  share, so a gated chunk ALWAYS spawns its 4-walled stash room in a
+ *  carved clearing with zero stray maze walls (see genBlock). */
+export const MAZE_STASH_GATE_MODULO = 3;
 export type RegionDensityName = (typeof REGION_CLASSES)[number]['name'];
 /** Seeded density params for a chunk coord (pure). The spawn region
  *  (containing world origin) is pinned to `standard` so the judged
@@ -238,6 +248,17 @@ export function regionDensityForChunk(chunkX: number, chunkZ: number, seed = WOR
   const r = mulberry32(hash32(seed, rx, rz, 909))();
   const cls = REGION_CLASSES[Math.min(REGION_CLASSES.length - 1, Math.floor(r * REGION_CLASSES.length))];
   return { name: cls.name, emitRate: cls.emitRate, minGap: cls.minGap, braidRate: cls.braidRate };
+}
+/** Is this chunk a stash chunk? True iff it is a 'maze' chunk passing
+ *  the seeded gate (hash % MAZE_STASH_GATE_MODULO, same salt the stash
+ *  room gate always used). Pure — genBlock carves the stash courtyard
+ *  in exactly these chunks and worldEvents.stashForChunk spawns the
+ *  room in exactly these chunks, so the two can never drift.
+ *  Non-finite coords read false. */
+export function isMazeStashChunk(bx: number, bz: number, seed = WORLD_SEED): boolean {
+  if (!Number.isFinite(bx) || !Number.isFinite(bz)) return false;
+  if (regionDensityForChunk(bx, bz, seed).name !== 'maze') return false;
+  return hash32(seed, bx, bz, 0x53544153) % MAZE_STASH_GATE_MODULO === 0;
 }
 function regionDensityForPoint(x: number, z: number, seed: number) {
   return regionDensityForChunk(Math.floor(x / (CELL * CHUNK_CELLS)), Math.floor(z / (CELL * CHUNK_CELLS)), seed);
@@ -373,12 +394,13 @@ function genBlock(bx: number, bz: number, seed: number): BlockMaze {
     stack.push([lx + dx, lz + dz]);
   }
   // Braid: knock out a per-region fraction of remaining internal walls
-  // (standard/open ~85-88% — sparse plazas; dense 55%, maze 25-35% — real
+  // (standard/open ~85-88% — sparse plazas; dense 55%, maze 22-28% — real
   // corridors survive). The spanning tree above already guarantees
   // connectivity; removals only open the arena up further, so a lower
   // braid rate can never disconnect a cell. The braid roll consumes the
   // same rng draws regardless of rate, keeping generation deterministic.
-  const braidRate = regionDensityForChunk(bx, bz, seed).braidRate;
+  const region = regionDensityForChunk(bx, bz, seed);
+  const braidRate = region.braidRate;
   for (let lz = 0; lz < n; lz++)
     for (let lx = 0; lx < n; lx++) {
       if (lx < n - 1) {
@@ -390,6 +412,53 @@ function genBlock(bx: number, bz: number, seed: number): BlockMaze {
         if (!open.has(k) && rng() < braidRate) open.add(k);
       }
     }
+  // Maze-biome open rooms (only in 'maze' chunks): carve a clearing by
+  // ADDING internal open edges. Internal edges only — every opened edge
+  // is strictly inside the block (lx, lz in [1..n-2] territory, never a
+  // cross-chunk boundary edge), so boundaryOpenings symmetry with the
+  // neighbouring chunk is untouched by construction, and connectivity
+  // only improves. With minGap 0 the emitter draws every remaining
+  // closed edge, so these carves are exactly where the maze opens up.
+  if (region.name === 'maze') {
+    const openInternal = (lx: number, lz: number, dir: 'E' | 'S') => {
+      open.add(dir === 'E' ? `${bx * n + lx},${bz * n + lz},E` : `${bx * n + lx},${bz * n + lz},S`);
+    };
+    const carveRoom = (x0: number, z0: number, w: number, h: number) => {
+      // Edges inside the room plus every edge out of a room cell, so the
+      // clearing is one open space ringed by the surrounding maze.
+      for (let lz = z0; lz < z0 + h; lz++)
+        for (let lx = x0; lx < x0 + w; lx++) {
+          if (lx > x0) openInternal(lx - 1, lz, 'E');
+          if (lx < x0 + w - 1) openInternal(lx, lz, 'E');
+          if (lz > z0) openInternal(lx, lz - 1, 'S');
+          if (lz < z0 + h - 1) openInternal(lx, lz, 'S');
+        }
+    };
+    if (isMazeStashChunk(bx, bz, seed)) {
+      // Stash chamber courtyard: open every edge touching the 5x5 cell
+      // block lx,lz in [1..5] (the chamber AABB covers the 3x3 cells
+      // [2..4]; its border lines lx=2/5, lz=2/5 must stay clear of the
+      // stash's own 4 breakable walls, and clearance-padded neighbours
+      // one cell out would graze it — opening the full 5x5 block leaves
+      // a clean 1-cell walking ring around the room, with the maze
+      // corridors surrounding the courtyard). At least one opening on
+      // the block perimeter is guaranteed by carveRoom itself (every
+      // room cell's edges open, including out of the 5x5 block).
+      carveRoom(1, 1, 5, 5);
+    } else {
+      // Ordinary maze courtyard: a seeded 2x2 or 3x2 open room at an
+      // interior offset, so maze chunks mix tight corridors with open
+      // skirmish rooms. The offset roll uses a FRESH rng keyed off the
+      // block hash — drawing from the generation rng here would have
+      // to stay in lockstep with the braid loop's draw count.
+      const roomRng = mulberry32(hash32(seed, bx, bz, 23));
+      const w = roomRng() < 0.5 ? 2 : 3;
+      const h = w === 3 ? 2 : 2;
+      const ox = 1 + Math.floor(roomRng() * (n - 1 - w));
+      const oz = 1 + Math.floor(roomRng() * (n - 1 - h));
+      carveRoom(ox, oz, w, h);
+    }
+  }
   const maze: BlockMaze = { open };
   // FIFO oldest-entry eviction (was: full `.clear()` past 512 — a sudden
   // cache-miss frame spike when a long drive crossed chunk 513).

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls } from './maze';
+import { CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls, isMazeStashChunk, regionDensityForChunk } from './maze';
 import {
-  STASH_CELLS, STASH_CLEARANCE, STASH_LOOT_POINTS, STASH_SIDE_WALL_HP, STASH_SPAWN_MARGIN, STASH_WEAK_WALL_HP, STASH_WALL_THICKNESS,
+  STASH_CELLS, STASH_CLEARANCE, STASH_GATE_MODULO, STASH_LOOT_POINTS, STASH_SIDE_WALL_HP, STASH_SPAWN_MARGIN, STASH_WEAK_WALL_HP, STASH_WALL_THICKNESS,
   damageStashWall, findStashNear, stashAllWallBoxes, stashContainsPoint, stashForChunk, stashWallHitsToBreak, stashWallInitialHp, stashWeakWallBox, stashesAround,
   type StashRoom,
 } from './worldEvents';
@@ -46,6 +46,43 @@ describe('stash placement (seeded, deterministic)', () => {
       expect(s.center.x).toBeCloseTo((s.aabb.minX + s.aabb.maxX) / 2);
       expect(s.weakWallHp).toBe(STASH_WEAK_WALL_HP);
     }
+  });
+
+  it('stashes spawn ONLY inside maze biomes (null for every non-maze chunk; valid + wall-clear inside maze)', () => {
+    expect(STASH_GATE_MODULO).toBe(3); // ~1 in 3 maze chunks keeps stashes discoverable
+    const seenNames = new Set<string>();
+    let mazeStashes = 0;
+    let mazeChunks = 0;
+    for (let cx = -16; cx <= 16; cx++)
+      for (let cz = -16; cz <= 16; cz++) {
+        const name = regionDensityForChunk(cx, cz).name;
+        seenNames.add(name);
+        const s = stashForChunk(cx, cz);
+        if (name !== 'maze') {
+          expect(s, `non-maze chunk ${cx},${cz} (${name}) must never host a stash`).toBeNull();
+          continue;
+        }
+        mazeChunks++;
+        // Same gate predicate maze.ts uses to carve the courtyard.
+        expect(isMazeStashChunk(cx, cz)).toBe(isMazeStashChunk(cx, cz));
+        if (!s) continue;
+        mazeStashes++;
+        expect(regionDensityForChunk(s.chunk[0], s.chunk[1]).name).toBe('maze');
+        for (const w of getChunkWalls(cx, cz)) {
+          const hit =
+            w.position[0] - w.size[0] / 2 < s.aabb.maxX + STASH_CLEARANCE &&
+            w.position[0] + w.size[0] / 2 > s.aabb.minX - STASH_CLEARANCE &&
+            w.position[2] - w.size[2] / 2 < s.aabb.maxZ + STASH_CLEARANCE &&
+            w.position[2] + w.size[2] / 2 > s.aabb.minZ - STASH_CLEARANCE;
+          expect(hit, `maze stash ${s.id} vs wall ${w.id}`).toBe(false);
+        }
+      }
+    expect(seenNames.has('open')).toBe(true);
+    expect(seenNames.has('standard')).toBe(true);
+    expect(seenNames.has('dense')).toBe(true);
+    expect(seenNames.has('maze')).toBe(true);
+    expect(mazeChunks).toBeGreaterThan(0);
+    expect(mazeStashes).toBeGreaterThan(0);
   });
 
   it('spawn-clear radius: no stash comes within the spawn disc + margin', () => {
@@ -101,6 +138,12 @@ describe('stash placement (seeded, deterministic)', () => {
     const near = findStashNear(0, 0);
     expect(near).not.toBeNull();
     const s = near!;
+    // Spawn (0,0) sits in the pinned standard region; the nearest stash
+    // is maze-only, found within the default ring 4 (chunk (-1,0)).
+    expect(regionDensityForChunk(s.chunk[0], s.chunk[1]).name).toBe('maze');
+    expect(Math.max(Math.abs(s.chunk[0]), Math.abs(s.chunk[1]))).toBeLessThanOrEqual(4);
+    expect(findStashNear(0, 0, WORLD_SEED, 4)).toEqual(s);
+    expect(isMazeStashChunk(s.chunk[0], s.chunk[1])).toBe(true);
     expect(stashForChunk(s.chunk[0], s.chunk[1])).toEqual(s);
     expect(findStashNear(0, 0)).toEqual(s); // stable across calls
     // maxRing 0 at a chunk with no stash reads null (the spawn chunk is disc-rejected).
@@ -212,18 +255,26 @@ describe('stash helpers', () => {
     expect(stashContainsPoint(s, NaN, 0)).toBe(false);
   });
 
-  it('gate admits roughly 1 in STASH_GATE_MODULO chunks before rejects', () => {
-    // Wide sweep over both signs: placement rate must be positive but
-    // well under a quarter of chunks (gate + clearance thinning).
+  it('gate admits roughly 1 in STASH_GATE_MODULO *maze* chunks before rejects', () => {
+    // Wide sweep over both signs: placement is maze-only (~40% of chunks
+    // are maze biomes, ~1/3 of those gated), so the overall rate stays
+    // positive but well under a quarter of all chunks.
     let placed = 0;
     let total = 0;
+    let mazePlaced = 0;
+    let mazeTotal = 0;
     for (let cx = -20; cx <= 20; cx++)
       for (let cz = -20; cz <= 20; cz++) {
         total++;
-        if (stashForChunk(cx, cz)) placed++;
+        const isMaze = regionDensityForChunk(cx, cz).name === 'maze';
+        if (isMaze) mazeTotal++;
+        if (stashForChunk(cx, cz)) { placed++; if (isMaze) mazePlaced++; }
       }
     expect(placed).toBeGreaterThan(0);
     expect(placed / total).toBeLessThan(0.25);
+    expect(mazePlaced).toBeGreaterThan(0);
+    expect(mazePlaced / mazeTotal).toBeGreaterThan(0.15);
+    expect(mazePlaced / mazeTotal).toBeLessThan(0.6);
     // The covered chunk count is at least the chunk cell count sanity:
     expect(CHUNK_CELLS).toBeGreaterThanOrEqual(STASH_CELLS + 4);
   });

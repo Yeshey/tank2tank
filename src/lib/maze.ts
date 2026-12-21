@@ -293,6 +293,34 @@ interface BlockMaze {
   open: Set<string>;
 }
 const blockCache = new Map<string, BlockMaze>();
+/** Hard bound for `blockCache` (FIFO eviction — see insertBlock). */
+export const MAX_BLOCK_CACHE = 512;
+/** Hard bound for the merged `getChunkWalls` cache below (FIFO eviction). */
+export const MAX_CHUNK_WALLS_CACHE = 256;
+/** Merged wall boxes per chunk (`seed:chunkX,chunkZ` -> boxes). Callers
+ *  receive a shallow `.slice()` copy, so array mutation (push/pop/sort)
+ *  by a caller can never corrupt the cached list; the `WallBox` objects
+ *  themselves are reused verbatim (geometry work is the expensive part:
+ *  spacing-thinned edge scans + run merging + allocation). */
+const chunkWallsCache = new Map<string, readonly WallBox[]>();
+
+/** FIFO-evict oldest entries until `map` has room for one more insert.
+ *  Insertion order (Map preserves it); cache hits do NOT refresh order,
+ *  so eviction is strictly oldest-first with no full-clear cliff —
+ *  crossing the cap never spikes a whole frame of misses at once. */
+function evictOldestUntilRoom<V>(map: Map<string, V>, cap: number): void {
+  while (map.size >= cap) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/** Test-only cold-cache reset (parity checks cold vs warm generation). */
+export function clearMazeCachesForTests(): void {
+  blockCache.clear();
+  chunkWallsCache.clear();
+}
 
 function genBlock(bx: number, bz: number, seed: number): BlockMaze {
   const cacheKey = `${seed}:${bx},${bz}`;
@@ -346,7 +374,9 @@ function genBlock(bx: number, bz: number, seed: number): BlockMaze {
       }
     }
   const maze: BlockMaze = { open };
-  if (blockCache.size > 512) blockCache.clear();
+  // FIFO oldest-entry eviction (was: full `.clear()` past 512 — a sudden
+  // cache-miss frame spike when a long drive crossed chunk 513).
+  evictOldestUntilRoom(blockCache, MAX_BLOCK_CACHE);
   blockCache.set(cacheKey, maze);
   return maze;
 }
@@ -510,6 +540,15 @@ function wallEdgeEmitted(seed: number, horizontal: boolean, line: number, from: 
  *  peer; tank motion between its cells is open (matches isOpenBetween
  *  plus the extra removals, connectivity only improves). */
 export function getChunkWalls(chunkX: number, chunkZ: number, seed = WORLD_SEED): WallBox[] {
+  // Round-2 cache: `blockCache` alone still left the per-call geometry
+  // (spacing scans, run merging, WallBox allocation) uncached although
+  // MazeField/spawnNearPeers/chunkEntities/GameScene re-read the same
+  // 3x3 neighbourhood every frame. Cache the merged boxes per
+  // (seed, chunk); hits return a shallow copy so caller array mutation
+  // cannot corrupt the cache, while every WallBox object is reused.
+  const cacheKey = `${seed}:${chunkX},${chunkZ}`;
+  const cached = chunkWallsCache.get(cacheKey);
+  if (cached) return cached.slice();
   type Seg = { line: number; from: number; to: number }; // world coords along the run
   const horiz: Seg[] = [];
   const vert: Seg[] = [];
@@ -568,7 +607,9 @@ export function getChunkWalls(chunkX: number, chunkZ: number, seed = WORLD_SEED)
   };
   emit(horiz, true);
   emit(vert, false);
-  return walls;
+  evictOldestUntilRoom(chunkWallsCache, MAX_CHUNK_WALLS_CACHE);
+  chunkWallsCache.set(cacheKey, walls);
+  return walls.slice();
 }
 
 /** Chunk coords in a (2r+1)x(2r+1) block around a world position, centre first. */

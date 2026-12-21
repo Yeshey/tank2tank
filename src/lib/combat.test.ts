@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SPAWN_PROTECTION_SECONDS, applyDamage, boxOf, isSpawnProtected, localSimShouldApplyShellHit, segmentBoxT, segmentPointT, spawnProtectionRemaining } from './combat';
+import { BULLET_JITTER_RAD, SPAWN_PROTECTION_SECONDS, applyBulletJitter, applyDamage, boxOf, isSpawnProtected, localSimShouldApplyShellHit, reflectDirXZ, segmentBoxHit, segmentBoxT, segmentPointT, spawnProtectionRemaining } from './combat';
 
 const a = { x: 0, y: 1, z: 0 };
 describe('shell collision', () => {
@@ -100,5 +100,204 @@ describe('damage', () => {
     expect(applyDamage(100, 100, 34)).toEqual({ hp: 66, died: false });
     expect(applyDamage(20, 100, 34)).toEqual({ hp: 0, died: true });
     expect(applyDamage(0, 100, 34)).toEqual({ hp: 0, died: false });
+  });
+});
+
+describe('segmentBoxHit (ricochet faces + segmentBoxT parity)', () => {
+  // boxOf(6, 0, 2, 4): x in [5, 7], z in [-2, 2].
+  const box = boxOf(6, 0, 2, 4);
+  it('hits the minX face entering from -X with outward normal (-1, 0)', () => {
+    const hit = segmentBoxHit({ x: 0, y: 1, z: 0 }, { x: 10, y: 1, z: 0 }, box);
+    expect(hit).not.toBeNull();
+    expect(hit!.t).toBeCloseTo(0.5);
+    expect(hit!.nx).toBe(-1);
+    expect(hit!.nz).toBe(0);
+  });
+  it('hits the maxX face entering from +X with outward normal (+1, 0)', () => {
+    const hit = segmentBoxHit({ x: 12, y: 1, z: 0 }, { x: 0, y: 1, z: 0 }, box);
+    expect(hit!.t).toBeCloseTo(5 / 12);
+    expect(hit!.nx).toBe(1);
+    expect(hit!.nz).toBe(0);
+  });
+  it('hits the minZ face entering from -Z with outward normal (0, -1)', () => {
+    const hit = segmentBoxHit({ x: 6, y: 1, z: -10 }, { x: 6, y: 1, z: 10 }, box);
+    expect(hit!.t).toBeCloseTo(0.4);
+    expect(hit!.nx).toBe(0);
+    expect(hit!.nz).toBe(-1);
+  });
+  it('hits the maxZ face entering from +Z with outward normal (0, +1)', () => {
+    const hit = segmentBoxHit({ x: 6, y: 1, z: 10 }, { x: 6, y: 1, z: -10 }, box);
+    expect(hit!.t).toBeCloseTo(0.4);
+    expect(hit!.nx).toBe(0);
+    expect(hit!.nz).toBe(1);
+  });
+  it('misses return null (beside the path, past the box, parallel-outside)', () => {
+    expect(segmentBoxHit({ x: 0, y: 1, z: 0 }, { x: 10, y: 1, z: 0 }, boxOf(6, 10, 2, 4))).toBeNull();
+    expect(segmentBoxHit({ x: 0, y: 1, z: 0 }, { x: 2, y: 1, z: 0 }, box)).toBeNull();
+    expect(segmentBoxHit({ x: 0, y: 1, z: 5 }, { x: 10, y: 1, z: 5 }, boxOf(6, 0, 2, 2))).toBeNull();
+  });
+  it('starting inside returns t=0 with the nearest exit-face normal (each face)', () => {
+    // x=5.4 is 0.4 from minX=5 (nearest) -> (-1, 0)
+    let hit = segmentBoxHit({ x: 5.4, y: 1, z: 0 }, { x: 20, y: 1, z: 0 }, box);
+    expect(hit!.t).toBe(0);
+    expect([hit!.nx, hit!.nz]).toEqual([-1, 0]);
+    // x=6.8 is 0.2 from maxX=7 (nearest) -> (+1, 0)
+    hit = segmentBoxHit({ x: 6.8, y: 1, z: 0 }, { x: 20, y: 1, z: 0 }, box);
+    expect(hit!.t).toBe(0);
+    expect([hit!.nx, hit!.nz]).toEqual([1, 0]);
+    // z=-1.8 is 0.2 from minZ=-2 (nearest) -> (0, -1)
+    hit = segmentBoxHit({ x: 6, y: 1, z: -1.8 }, { x: 6, y: 1, z: 20 }, box);
+    expect(hit!.t).toBe(0);
+    expect([hit!.nx, hit!.nz]).toEqual([0, -1]);
+    // z=1.9 is 0.1 from maxZ=2 (nearest) -> (0, +1)
+    hit = segmentBoxHit({ x: 6, y: 1, z: 1.9 }, { x: 6, y: 1, z: -20 }, box);
+    expect(hit!.t).toBe(0);
+    expect([hit!.nx, hit!.nz]).toEqual([0, 1]);
+  });
+  it('t parity with segmentBoxT across hits, misses, inside starts, and grazing paths', () => {
+    const cases: [{ x: number; y: number; z: number }, { x: number; y: number; z: number }, typeof box][] = [
+      [{ x: 0, y: 1, z: 0 }, { x: 10, y: 1, z: 0 }, box],
+      [{ x: 12, y: 1, z: 1 }, { x: 0, y: 1, z: -1 }, box],
+      [{ x: 6, y: 1, z: -10 }, { x: 6, y: 1, z: 10 }, box],
+      [{ x: 6, y: 1, z: 10 }, { x: 4, y: 1, z: -6 }, box],
+      [{ x: 0, y: 1, z: 0 }, { x: 10, y: 1, z: 0 }, boxOf(6, 10, 2, 4)],
+      [{ x: 0, y: 1, z: 0 }, { x: 2, y: 1, z: 0 }, box],
+      [{ x: 6, y: 1, z: 0 }, { x: 20, y: 1, z: 0 }, box], // inside start
+      [{ x: 5, y: 1, z: 0 }, { x: 20, y: 1, z: 0 }, box], // on the minX face
+      [{ x: 0, y: 1, z: 2 }, { x: 10, y: 1, z: 2 }, box], // grazes along maxZ plane
+      [{ x: 0, y: 1, z: 0 }, { x: 0, y: 1, z: 10 }, box], // parallel, outside both slabs
+      [{ x: 0, y: 5, z: 0 }, { x: 10, y: -3, z: 0 }, box], // y is ignored (2D sweep)
+    ];
+    for (const [p, q, b] of cases) {
+      const t = segmentBoxT(p, q, b);
+      const hit = segmentBoxHit(p, q, b);
+      if (t === null) {
+        expect(hit).toBeNull();
+      } else {
+        expect(hit).not.toBeNull();
+        expect(hit!.t).toBe(t);
+        expect(hit!.t).toBeGreaterThanOrEqual(0);
+        expect(hit!.t).toBeLessThanOrEqual(1);
+        // normal is always a unit axis vector
+        expect(Math.abs(hit!.nx) + Math.abs(hit!.nz)).toBe(1);
+      }
+    }
+  });
+});
+
+describe('reflectDirXZ (wall ricochet reflection)', () => {
+  const len = (v: { x: number; z: number }) => Math.hypot(v.x, v.z);
+  it('bounces head-on off a vertical face (minX normal)', () => {
+    const r = reflectDirXZ({ x: 1, y: 0, z: 0 }, -1, 0);
+    expect(r.x).toBeCloseTo(-1);
+    expect(r.z).toBeCloseTo(0);
+    expect(r.y).toBe(0);
+    expect(len(r)).toBeCloseTo(1);
+  });
+  it('bounces off horizontal faces (minZ / +Z travel)', () => {
+    const r1 = reflectDirXZ({ x: 0, y: 0, z: 1 }, 0, -1);
+    expect(r1.x).toBeCloseTo(0);
+    expect(r1.z).toBeCloseTo(-1);
+    expect(r1.y).toBe(0);
+    expect(len(r1)).toBeCloseTo(1);
+    const r2 = reflectDirXZ({ x: 0, y: 0, z: -1 }, 0, 1);
+    expect(r2.z).toBeCloseTo(1);
+    expect(len(r2)).toBeCloseTo(1);
+  });
+  it('vertical component is dropped and unit length preserved', () => {
+    const r = reflectDirXZ({ x: 1, y: 9, z: 0 }, -1, 0);
+    expect(r.y).toBe(0);
+    expect(len(r)).toBeCloseTo(1);
+    const r2 = reflectDirXZ({ x: 0, y: -4, z: 1 }, 0, -1);
+    expect(r2.y).toBe(0);
+    expect(r2.z).toBeCloseTo(-1);
+    expect(len(r2)).toBeCloseTo(1);
+  });
+  it('45° diagonal flips only the normal component, preserving unit length', () => {
+    const s = Math.SQRT1_2;
+    // travelling (+x, +z) into a minX wall -> (-x, +z)
+    const r = reflectDirXZ({ x: s, y: 0, z: s }, -1, 0);
+    expect(r.x).toBeCloseTo(-s);
+    expect(r.z).toBeCloseTo(s);
+    expect(len(r)).toBeCloseTo(1);
+    // travelling (+x, +z) into a minZ wall -> (+x, -z)
+    const r2 = reflectDirXZ({ x: s, y: 0, z: s }, 0, -1);
+    expect(r2.x).toBeCloseTo(s);
+    expect(r2.z).toBeCloseTo(-s);
+    expect(len(r2)).toBeCloseTo(1);
+    // non-unit diagonal input normalizes on the way out
+    const r3 = reflectDirXZ({ x: 2, y: 0, z: 2 }, -1, 0);
+    expect(r3.x).toBeCloseTo(-s);
+    expect(r3.z).toBeCloseTo(s);
+    expect(len(r3)).toBeCloseTo(1);
+  });
+  it('grazing and degenerate inputs stay safe (unit or unit-normal fallback)', () => {
+    const graze = reflectDirXZ({ x: 0, y: 0, z: 1 }, -1, 0); // parallel to face: unchanged
+    expect(graze.x).toBeCloseTo(0);
+    expect(graze.z).toBeCloseTo(1);
+    const zero = reflectDirXZ({ x: 0, y: 0, z: 0 }, -1, 0);
+    expect(len(zero)).toBeCloseTo(1);
+    const badNormal = reflectDirXZ({ x: 1, y: 0, z: 0 }, 0, 0);
+    expect(len(badNormal)).toBeCloseTo(1);
+  });
+});
+
+describe('applyBulletJitter (subtle ±spread helper)', () => {
+  const base = { x: 1, y: 0, z: 0 };
+  const yawOf = (v: { x: number; z: number }) => Math.atan2(v.x, v.z);
+  const len = (v: { x: number; z: number }) => Math.hypot(v.x, v.z);
+  // Shortest signed arc between two yaws, in (-PI, PI].
+  const arc = (from: number, to: number) => {
+    let d = (to - from) % (Math.PI * 2);
+    if (d > Math.PI) d -= Math.PI * 2;
+    if (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  };
+  it('exports the ~±1.8° spread constant', () => {
+    expect(BULLET_JITTER_RAD).toBe(0.032);
+    expect(BULLET_JITTER_RAD * (180 / Math.PI)).toBeCloseTo(1.83, 1);
+  });
+  it('jitterRad = 0 is the identity (normalized horizontal, y zeroed)', () => {
+    expect(applyBulletJitter(base, 0)).toEqual({ x: 1, y: 0, z: 0 });
+    expect(applyBulletJitter({ x: 0, y: 5, z: -1 }, 0)).toEqual({ x: 0, y: 0, z: -1 });
+    expect(applyBulletJitter({ x: 3, y: 0, z: 4 }, 0)).toEqual({ x: 0.6, y: 0, z: 0.8 });
+  });
+  it('non-positive / non-finite jitterRad returns normalized horizontal input', () => {
+    for (const j of [-0.1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(applyBulletJitter({ x: 0, y: 2, z: -2 }, j)).toEqual({ x: 0, y: 0, z: -1 });
+    }
+  });
+  it('deterministic with a fixed rng: endpoints, midpoint, and exact rotation', () => {
+    // rng()=0.5 -> offset 0 (identity)
+    expect(applyBulletJitter(base, 0.2, () => 0.5)).toEqual({ x: 1, y: 0, z: 0 });
+    // rng()=1 -> offset +jitterRad; rng()=0 -> offset -jitterRad
+    const plus = applyBulletJitter(base, 0.2, () => 1);
+    const minus = applyBulletJitter(base, 0.2, () => 0);
+    expect(arc(yawOf(base), yawOf(plus))).toBeCloseTo(0.2);
+    expect(arc(yawOf(base), yawOf(minus))).toBeCloseTo(-0.2);
+    expect(plus.x).toBeCloseTo(Math.cos(0.2));
+    expect(plus.z).toBeCloseTo(-Math.sin(0.2));
+    expect(plus.y).toBe(0);
+    expect(minus.x).toBeCloseTo(Math.cos(0.2));
+    expect(minus.z).toBeCloseTo(Math.sin(0.2));
+    expect(minus.y).toBe(0);
+    // same fixed rng -> identical output (no hidden Math.random)
+    expect(applyBulletJitter({ x: 0.3, y: 1, z: -0.7 }, 0.032, () => 0.42))
+      .toEqual(applyBulletJitter({ x: 0.3, y: 1, z: -0.7 }, 0.032, () => 0.42));
+  });
+  it('stays within ±jitterRad and returns a unit vector (sampled rng sweep)', () => {
+    for (let i = 0; i <= 20; i++) {
+      const r = i / 20;
+      const out = applyBulletJitter({ x: 0.6, y: 3, z: -0.8 }, 0.1, () => r);
+      expect(len(out)).toBeCloseTo(1);
+      expect(out.y).toBe(0);
+      expect(Math.abs(arc(yawOf({ x: 0.6, z: -0.8 }), yawOf(out)))).toBeLessThanOrEqual(0.1 + 1e-12);
+    }
+    // default jitter magnitude bound with Math.random
+    for (let i = 0; i < 200; i++) {
+      const out = applyBulletJitter(base);
+      expect(Math.abs(arc(yawOf(base), yawOf(out)))).toBeLessThanOrEqual(BULLET_JITTER_RAD + 1e-12);
+      expect(len(out)).toBeCloseTo(1);
+    }
   });
 });

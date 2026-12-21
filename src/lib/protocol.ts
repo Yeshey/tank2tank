@@ -36,6 +36,9 @@ export interface FireMessage {
   t: number;
   from: Vec3Wire;
   dir: Vec3Wire;
+  /** Wall-bounce ricochets still available to this shell (0..8);
+   *  absent = no bounces (legacy publishers). */
+  bounces?: number;
 }
 
 /** Victim-authoritative damage claim: the victim applies the damage.
@@ -384,7 +387,8 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
         isWireId(m.peerId) && isWireText(m.name) &&
         inRange(m.seq, 0, Number.MAX_SAFE_INTEGER) && inRange(m.t, 0, Number.MAX_SAFE_INTEGER) &&
         isVec3Wire(m.from, MAX_WIRE_COORD) && isVec3Wire(m.dir) &&
-        isUnitDir(m.dir)
+        isUnitDir(m.dir) &&
+        (m.bounces === undefined || (typeof m.bounces === 'number' && Number.isInteger(m.bounces) && inRange(m.bounces, 0, 8)))
       );
     case 'hit':
       return (
@@ -607,6 +611,9 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
     return out;
   }
   if (m.kind === 'fire') {
+    // The 0x03 frame has no bounces byte; ride JSON so a ricochet-
+    // capable shot's bounces survive instead of being silently dropped.
+    if (m.bounces !== undefined) return encodeMessage(m);
     const parts = encodeU8Strings([m.peerId, m.name]);
     if (parts === null) return encodeMessage(m);
     const total = FIRE_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0);

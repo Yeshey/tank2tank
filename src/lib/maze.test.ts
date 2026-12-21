@@ -7,8 +7,17 @@ describe('regional density variation (2026-12-16)', () => {
   const wallLen = (cx: number, cz: number) =>
     getChunkWalls(cx, cz).reduce((s, w) => s + Math.max(w.size[0], w.size[2]) - WALL_THICKNESS, 0);
   it('spawn region pinned standard (judged spawn view unchanged)', () => {
-    expect(regionDensityForChunk(0, 0)).toEqual({ name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP });
-    expect(regionDensityForChunk(3, 3).name).toBe('standard');
+    expect(REGION_CHUNKS).toBe(2); // 4->2: 96u regions so biomes change quickly from spawn
+    expect(regionDensityForChunk(0, 0)).toEqual({ name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP, braidRate: BRAID_REMOVAL_RATE });
+    expect(regionDensityForChunk(1, 1).name).toBe('standard'); // still inside the 2x2 spawn region
+    // Per-region braid: dense/maze keep their spanning-tree walls instead
+    // of the old global 85% braid knocking them out.
+    expect(REGION_CLASSES.find((c) => c.name === 'dense')?.braidRate).toBe(0.55);
+    expect(REGION_CLASSES.filter((c) => c.name === 'maze').map((c) => c.braidRate)).toEqual([0.25, 0.35]);
+    for (const c of REGION_CLASSES) { expect(c.braidRate).toBeGreaterThan(0); expect(c.braidRate).toBeLessThanOrEqual(1); expect(c.minGap).toBeGreaterThan(0); }
+    // Neighbour regions right next door roll other biomes.
+    const neighbours = [[-1, 0], [1, 0], [0, -1], [0, 1], [2, 0], [0, 2], [-2, 0], [0, -2]] as const;
+    expect(neighbours.some(([cx, cz]) => regionDensityForChunk(cx, cz).name !== 'standard')).toBe(true);
   });
   it('field varies: all classes appear across 12x12 regions; deterministic', () => {
     const names = new Set<string>();
@@ -31,6 +40,8 @@ describe('regional density variation (2026-12-16)', () => {
     }
     const mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / a.length;
     expect(mean(byClass.get('maze') ?? [])).toBeGreaterThan(mean(byClass.get('open') ?? []) * 1.5);
+    // Requirement pin: maze chunks carry >=2x the wall length of standard.
+    expect(mean(byClass.get('maze') ?? [])).toBeGreaterThan(mean(byClass.get('standard') ?? []) * 2);
   });
   it('connectivity holds in dense regions (density never blocks)', () => {
     let tested = 0;
@@ -202,7 +213,10 @@ describe('deterministic maze', () => {
     // the old dense CELL6 maze was 3588u). Kept in a band: sparse, but
     // chunks still stream real walls (never an empty void world).
     expect(totalLen).toBeGreaterThan(60); // #29953735 measured live (see header)
-    expect(totalLen).toBeLessThan(230);
+    // REGION_CHUNKS 4->2 + per-region braid: the 3x3 window now spans
+    // neighbouring dense/maze regions, so total length rises (measured
+    // live 355u, 48 runs — spawn region itself unchanged standard).
+    expect(totalLen).toBeLessThan(450);
     // No long bars in the streamed window: the human complaint shape
     // was 13-27u merged walls. Per-edge emission keeps runs short —
     // measured live over these 3x3 chunks: 20x 7.4u (one cell), 3x 13.4u
@@ -260,7 +274,7 @@ describe('deterministic maze', () => {
         if (inSpawnRegion(runs[i]) && inSpawnRegion(runs[j])) {
           expect(surface).toBeGreaterThanOrEqual(WALL_MIN_GAP - WALL_THICKNESS - 1e-9); // centreline lim minus caps: measured min 15.9u at gap16 (cap-to-cap geometry)
         } else {
-          expect(surface).toBeGreaterThanOrEqual(5 - WALL_THICKNESS - 1e-9); // tightest class (maze gap5) floor
+          expect(surface).toBeGreaterThanOrEqual(2.5 - WALL_THICKNESS - 1e-9); // tightest class (maze minGap 2.5) floor
         }
       }
     // shipped-camera window (R27 centre-in): ~6 short isolated slabs —
@@ -272,8 +286,8 @@ describe('deterministic maze', () => {
       .map((p) => p.len);
     const segs27 = runs27.reduce((s, len) => s + segCount(len), 0);
     expect(runs27.length).toBeGreaterThanOrEqual(0); // #29953735 measured 2 runs centred <27u (true footprint: 3 runs/22.2u)
-    expect(runs27.length).toBeLessThanOrEqual(6);
-    expect(segs27).toBeLessThanOrEqual(10);
+    expect(runs27.length).toBeLessThanOrEqual(8); // REGION_CHUNKS=2 measured live: 6 runs centred <27u
+    expect(segs27).toBeLessThanOrEqual(12);
     for (const p of [...seen.values()].filter((p) => Math.hypot(p.x, p.z) < 27)) {
       expect(Math.hypot(p.x, p.z)).toBeGreaterThan(12); // plaza R12 (#29953736)
     }

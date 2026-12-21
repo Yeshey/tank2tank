@@ -12,7 +12,7 @@ import {
   PLAYER_COLORS,
 } from '../../constants';
 import { classifyRenderLod, distSqToCameraFocus } from '../../lib/renderLod';
-import { pooledRoundedBoxGeometry, pooledStandardMaterial, pooledPlaneGeometry, pooledBasicMaterial } from '../../helpers/pooledGeometry';
+import { pooledRoundedBoxGeometry, pooledStandardMaterial, pooledPlaneGeometry, pooledBasicMaterial, pooledCylinderGeometry } from '../../helpers/pooledGeometry';
 
 const _rq = new THREE.Quaternion();
 const _rhq = new THREE.Quaternion();
@@ -192,12 +192,21 @@ export function Entities({ world }: { world: EntityWorld }) {
   );
 }
 
+/** Diep.io-style destructible tiers: crisp toy prisms, pooled only. */
+const POLYGON_VISUALS: Record<number, { color: string; geo: () => THREE.BufferGeometry }> = {
+  1: { color: '#f0c441', geo: () => pooledCylinderGeometry(0.95, 0.95, 0.85, 3) },
+  2: { color: '#e87a4a', geo: () => pooledRoundedBoxGeometry(1.3, 0.95, 1.3, 3, 0.14) },
+  3: { color: '#5b7cfa', geo: () => pooledCylinderGeometry(1.1, 1.1, 1.0, 5) },
+  4: { color: '#9b5de5', geo: () => pooledCylinderGeometry(1.2, 1.2, 1.25, 6) },
+};
+
 function EntityPolygon(props: { kind: string; level: number; hpBarRef: (g: THREE.Group | null) => void; hpBarFillRef: (m: THREE.Mesh | null) => void }) {
   // Pooled geometry/materials only — no per-mount allocation (FPS gate).
   // The old JSX <planeGeometry>/<meshBasicMaterial> minted fresh GPU
   // resources per polygon and R3F never disposed them on unmount.
-  const geo = pooledRoundedBoxGeometry(1.6, 1.2, 1.6, 2, 0.12);
-  const mat = pooledStandardMaterial({ color: KIND_COLOR.polygon, roughness: 0.8, metalness: 0.1 });
+  const visual = POLYGON_VISUALS[Math.max(1, Math.min(4, Math.floor(props.level) || 1))];
+  const geo = visual.geo();
+  const mat = pooledStandardMaterial({ color: visual.color, roughness: 0.8, metalness: 0.1 });
   const planeGeo = pooledPlaneGeometry(1, 1);
   const trackMat = pooledBasicMaterial({ color: HP_BAR_TRACK_COLOR, transparent: true, opacity: HP_BAR_OPACITY, depthTest: false, depthWrite: false });
   // Per-entity fill material (owns this polygon's HP colour, written by
@@ -207,10 +216,15 @@ function EntityPolygon(props: { kind: string; level: number; hpBarRef: (g: THREE
     [],
   );
   useEffect(() => () => { fillMat.dispose(); }, [fillMat]);
-  void props.level;
+  const spinRef = useRef<THREE.Group | null>(null);
+  useFrame((state) => {
+    if (spinRef.current) spinRef.current.rotation.y = state.clock.elapsedTime * 0.5;
+  });
   return (
     <group position={[0, 0.6, 0]}>
-      <mesh geometry={geo} material={mat} castShadow receiveShadow />
+      <group ref={spinRef}>
+        <mesh geometry={geo} material={mat} castShadow receiveShadow />
+      </group>
       <group ref={props.hpBarRef} position={[0, 1.5, 0]}>
         <mesh geometry={planeGeo} material={trackMat} scale={[HP_BAR_WIDTH * 2, HP_BAR_FILL_HEIGHT, 1]} />
         <mesh ref={props.hpBarFillRef} geometry={planeGeo} material={fillMat} position={[0, 0, 0.01]} scale={[HP_BAR_WIDTH * 2, HP_BAR_FILL_HEIGHT, 1]} />

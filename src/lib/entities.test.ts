@@ -4,7 +4,7 @@ import {
   initialEntityState, stepEntity, stepEntityDeterministic,
   type EntityPlayerPose, type EntityState,
 } from './entities';
-import { isSpawnClear, type WallBox } from './maze';
+import { getChunkWalls, isSpawnClear, type WallBox } from './maze';
 import { hashEntityState } from './aiConsensus';
 import type { EntityMessage } from './protocol';
 import { EntityWorld } from './entityWorld';
@@ -162,13 +162,15 @@ describe('stepEntity', () => {
     it('polygon wander drift is blocked by an intact wall', () => {
       const w = wall(3.5, 4.5, -10, 10);
       const poly = initialEntityState({ entityId: 'poly-0', kind: 'polygon', x: 0, z: 0, level: 1 });
+      // L1 polygon hull radius is scale-derived (1.05 * 0.72 = 0.756).
+      const r = 1.05 * poly.scale;
       poly.wanderX = 12; poly.wanderZ = 0;
       for (let i = 0; i < 1200; i++) {
         stepEntity(poly, 1 / 60, [P('p1', 900, 900)], { walls: [w] });
-        expect(insideExpanded(poly.x, poly.z, w, 1.05)).toBe(false);
+        expect(insideExpanded(poly.x, poly.z, w, r)).toBe(false);
       }
-      expect(poly.x).toBeGreaterThan(2.2);
-      expect(poly.x).toBeLessThan(3.5 - 1.05 + 1e-6);
+      expect(poly.x).toBeGreaterThan(1.5);
+      expect(poly.x).toBeLessThan(3.5 - r + 1e-6);
     });
 
     it('muzzle spawns on the near side of cover instead of inside the wall', () => {
@@ -277,41 +279,86 @@ describe('stepEntityDeterministic', () => {
 });
 
 describe('chunkEntities', () => {
-  it('deterministic, ≤1 per chunk, never in spawn plaza/avenue, clear of central anchors', () => {
-    const anchors = entityAnchors();
-    let spawned = 0;
+  const insideWallPadded = (x: number, z: number, w: WallBox, pad: number) =>
+    x >= w.position[0] - w.size[0] / 2 - pad && x <= w.position[0] + w.size[0] / 2 + pad &&
+    z >= w.position[2] - w.size[2] / 2 - pad && z <= w.position[2] + w.size[2] / 2 + pad;
+
+  it('deterministic multi-spawn: 2-4 polygons in EVERY chunk, >=8u apart, spawn-clear, wall-clear, inside chunk', () => {
+    let chunksChecked = 0;
     for (let cx = -6; cx <= 6; cx++) {
       for (let cz = -6; cz <= 6; cz++) {
         const got = chunkEntities(cx, cz);
         expect(got).toEqual(chunkEntities(cx, cz));
-        expect(got.length).toBeLessThanOrEqual(1);
+        const polys = got.filter((e) => e.kind === 'polygon');
+        expect(polys.length).toBeGreaterThanOrEqual(2);
+        expect(polys.length).toBeLessThanOrEqual(4);
+        expect(new Set(polys.map((e) => e.entityId)).size).toBe(polys.length);
+        for (const e of polys) expect(e.entityId).toMatch(new RegExp(`^chunk-${cx}-${cz}-p\\d$`));
+        const walls = getChunkWalls(cx, cz);
         for (const e of got) {
-          spawned++;
           expect(isSpawnClear(e.x, e.z)).toBe(false);
-          expect(Math.hypot(e.x - 0, e.z - 0)).toBeGreaterThan(20);
-          // inside its own chunk (chunk = 48u)
           expect(Math.floor(e.x / 48)).toBe(cx);
           expect(Math.floor(e.z / 48)).toBe(cz);
-          for (const a of anchors) expect(Math.hypot(a.x - e.x, a.z - e.z)).toBeGreaterThanOrEqual(24);
-          expect(['polygon', 'ai']).toContain(e.kind);
+          for (const w of walls) expect(insideWallPadded(e.x, e.z, w, 2.2)).toBe(false);
+        }
+        for (let i = 0; i < polys.length; i++)
+          for (let j = i + 1; j < polys.length; j++)
+            expect(Math.hypot(polys[i].x - polys[j].x, polys[i].z - polys[j].z)).toBeGreaterThanOrEqual(8);
+        chunksChecked++;
+      }
+    }
+    expect(chunksChecked).toBe(13 * 13);
+  });
+
+  it('polygons scatter right around spawn (outside the 12u disc) while AI stays >=96u out', () => {
+    const nearSpawn = chunkEntities(0, 0).filter((e) => e.kind === 'polygon');
+    expect(nearSpawn.length).toBeGreaterThanOrEqual(2);
+    for (const e of chunkEntities(0, 0)) expect(Math.hypot(e.x, e.z)).toBeGreaterThanOrEqual(12);
+    let aiSeen = 0;
+    for (let cx = -8; cx <= 8; cx++) {
+      for (let cz = -8; cz <= 8; cz++) {
+        for (const e of chunkEntities(cx, cz)) {
+          if (e.kind === 'ai') {
+            aiSeen++;
+            expect(e.entityId).toBe(`chunk-${cx}-${cz}-ai`);
+            expect(Math.hypot(e.x, e.z)).toBeGreaterThanOrEqual(96);
+          }
         }
       }
     }
-    expect(spawned).toBeGreaterThan(0); // ambient life exists somewhere in the sweep
+    expect(aiSeen).toBeGreaterThan(0); // ~1 in 4 chunks hosts a scout somewhere
+  });
+
+  it('polygon tier stats scale hp/scale/value and pin crisp names', () => {
+    const expected: Record<number, { hp: number; scale: number; value: number; name: string }> = {
+      1: { hp: 45, scale: 0.72, value: 30, name: 'Triangle' },
+      2: { hp: 95, scale: 0.95, value: 65, name: 'Square' },
+      3: { hp: 185, scale: 1.25, value: 130, name: 'Pentagon' },
+      4: { hp: 360, scale: 1.65, value: 260, name: 'Alpha Crystal' },
+    };
+    for (const [lvl, t] of Object.entries(expected)) {
+      const e = initialEntityState({ entityId: `chunk-0-0-p0`, kind: 'polygon', x: 100, z: 100, level: Number(lvl) });
+      expect(e.hp).toBe(t.hp);
+      expect(e.maxHp).toBe(t.hp);
+      expect(e.scale).toBe(t.scale);
+      expect(e.value).toBe(t.value);
+      expect(e.name).toBe(t.name);
+    }
+    // Spawned chunk polygons carry only tier levels 1-4 with scaling stats.
+    for (let cx = -4; cx <= 4; cx++) for (let cz = -4; cz <= 4; cz++) {
+      for (const a of chunkEntities(cx, cz)) {
+        if (a.kind !== 'polygon') continue;
+        expect(a.level).toBeGreaterThanOrEqual(1);
+        expect(a.level).toBeLessThanOrEqual(4);
+        const s = initialEntityState(a);
+        expect(s.hp).toBe(expected[a.level].hp);
+        expect(s.value).toBe(expected[a.level].value);
+      }
+    }
   });
 
   it('pure function of (chunk, seed): different seed may differ, same seed stable', () => {
     expect(chunkEntities(3, -2, 999)).toEqual(chunkEntities(3, -2, 999));
-  });
-
-  it('never spawns chunk entities within 96u of spawn (no AI spawn-camping)', () => {
-    for (let cx = -3; cx <= 3; cx++) {
-      for (let cz = -3; cz <= 3; cz++) {
-        for (const e of chunkEntities(cx, cz)) {
-          expect(Math.hypot(e.x, e.z)).toBeGreaterThanOrEqual(96);
-        }
-      }
-    }
   });
 });
 

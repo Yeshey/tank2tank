@@ -197,34 +197,47 @@ export const WALL_MIN_GAP = 16; // #29953735: 14->16 surface gap + no collinear-
  *  boundary edges per side as slab candidates). */
 export const BOUNDARY_OPENINGS_MIN = 3;
 /** Regional density variation (2026-12-16, human): the emit rate + min-gap
- *  above are GLOBAL today. Regions (REGION_CHUNKS x REGION_CHUNKS chunks,
- *  192u) roll a seeded density class — open plaza / standard / dense /
- *  hedge-maze — so the infinite world alternates sparse and tight areas
- *  instead of one uniform field. Pure hash of (seed, regionX, regionZ):
- *  both peers compute the identical class, and both chunks sharing an
- *  edge argue over the same region field at their shared border (the
- *  edge's own region governs its emit verdict — see regionForEdge).
+ *  above are GLOBAL defaults. Regions (REGION_CHUNKS x REGION_CHUNKS chunks)
+ *  roll a seeded density class — open plaza / standard / dense / maze —
+ *  so the infinite world alternates sparse and tight areas instead of one
+ *  uniform field. Pure hash of (seed, regionX, regionZ): both peers compute
+ *  the identical class, and both chunks sharing an edge argue over the same
+ *  region field at their shared border (the edge's own region governs its
+ *  emit verdict — see regionForEdge).
  *  Connectivity is untouched: tree+braid+boundary openings are density-
- *  independent, and emit/spacing only REMOVE walls in every class. */
-export const REGION_CHUNKS = 4;
+ *  independent, and emit/spacing only REMOVE walls in every class.
+ *
+ *  Follow-up (players reported the SAME low wall density everywhere):
+ *  REGION_CHUNKS 4->2 (192u -> 96u regions = 2x2 chunks) so distinct
+ *  biomes arrive within a short drive of spawn, and each class now carries
+ *  its own `braidRate`. Previously BRAID_REMOVAL_RATE 0.85 applied
+ *  globally, knocking out 85% of maze edges even in 'maze' regions before
+ *  the emit filter ever saw them. Now 'dense'/'maze' braid only 55%/25-35%,
+ *  so their spanning-tree walls actually survive as winding corridors,
+ *  while 'standard' (incl. the pinned spawn region) and 'open' keep the
+ *  sparse plaza read. Braid only ever ADDS openings on top of the spanning
+ *  tree, so every cell in every region stays 100% connected and peers
+ *  agree bit-for-bit across chunk borders. */
+export const REGION_CHUNKS = 2;
 export const REGION_CLASSES = [
-  { name: 'open', emitRate: 0.15, minGap: 20 },
-  { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP },
-  { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP },
-  { name: 'dense', emitRate: 0.55, minGap: 8 },
-  { name: 'maze', emitRate: 0.75, minGap: 5 },
+  { name: 'open', emitRate: 0.20, minGap: 16, braidRate: 0.88 },
+  { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP, braidRate: BRAID_REMOVAL_RATE },
+  { name: 'dense', emitRate: 0.65, minGap: 6, braidRate: 0.55 },
+  { name: 'maze', emitRate: 0.88, minGap: 2.5, braidRate: 0.25 },
+  { name: 'maze', emitRate: 0.82, minGap: 3.5, braidRate: 0.35 },
 ] as const;
 export type RegionDensityName = (typeof REGION_CLASSES)[number]['name'];
 /** Seeded density params for a chunk coord (pure). The spawn region
  *  (containing world origin) is pinned to `standard` so the judged
- *  spawn view — swept/tuned for months — never changes. */
-export function regionDensityForChunk(chunkX: number, chunkZ: number, seed = WORLD_SEED): { name: RegionDensityName; emitRate: number; minGap: number } {
+ *  spawn view — swept/tuned for months — never changes, while the
+ *  neighbouring regions right next door roll dense/maze/open biomes. */
+export function regionDensityForChunk(chunkX: number, chunkZ: number, seed = WORLD_SEED): { name: RegionDensityName; emitRate: number; minGap: number; braidRate: number } {
   const rx = Math.floor(chunkX / REGION_CHUNKS);
   const rz = Math.floor(chunkZ / REGION_CHUNKS);
-  if (rx === 0 && rz === 0) return { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP };
+  if (rx === 0 && rz === 0) return { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP, braidRate: BRAID_REMOVAL_RATE };
   const r = mulberry32(hash32(seed, rx, rz, 909))();
   const cls = REGION_CLASSES[Math.min(REGION_CLASSES.length - 1, Math.floor(r * REGION_CLASSES.length))];
-  return { name: cls.name, emitRate: cls.emitRate, minGap: cls.minGap };
+  return { name: cls.name, emitRate: cls.emitRate, minGap: cls.minGap, braidRate: cls.braidRate };
 }
 function regionDensityForPoint(x: number, z: number, seed: number) {
   return regionDensityForChunk(Math.floor(x / (CELL * CHUNK_CELLS)), Math.floor(z / (CELL * CHUNK_CELLS)), seed);
@@ -359,18 +372,22 @@ function genBlock(bx: number, bz: number, seed: number): BlockMaze {
     visited.add(`${lx + dx},${lz + dz}`);
     stack.push([lx + dx, lz + dz]);
   }
-  // Braid: knock out ~85% of remaining internal walls (#29953729 — was 60%;
-  // the spanning tree above already guarantees connectivity, removals only
-  // open the arena up further).
+  // Braid: knock out a per-region fraction of remaining internal walls
+  // (standard/open ~85-88% — sparse plazas; dense 55%, maze 25-35% — real
+  // corridors survive). The spanning tree above already guarantees
+  // connectivity; removals only open the arena up further, so a lower
+  // braid rate can never disconnect a cell. The braid roll consumes the
+  // same rng draws regardless of rate, keeping generation deterministic.
+  const braidRate = regionDensityForChunk(bx, bz, seed).braidRate;
   for (let lz = 0; lz < n; lz++)
     for (let lx = 0; lx < n; lx++) {
       if (lx < n - 1) {
         const k = `${bx * n + lx},${bz * n + lz},E`;
-        if (!open.has(k) && rng() < BRAID_REMOVAL_RATE) open.add(k);
+        if (!open.has(k) && rng() < braidRate) open.add(k);
       }
       if (lz < n - 1) {
         const k = `${bx * n + lx},${bz * n + lz},S`;
-        if (!open.has(k) && rng() < BRAID_REMOVAL_RATE) open.add(k);
+        if (!open.has(k) && rng() < braidRate) open.add(k);
       }
     }
   const maze: BlockMaze = { open };

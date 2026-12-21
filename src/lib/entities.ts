@@ -17,7 +17,7 @@
 // named in the killing claim/local hit.
 
 import { angleDelta, type EntityKind } from './protocol';
-import { WORLD_SEED, cellCenter, chunkOfWorld, isSpawnClear, type WallBox } from './maze';
+import { WORLD_SEED, cellCenter, chunkOfWorld, getChunkWalls, isSpawnClear, type WallBox } from './maze';
 
 export interface EntityState {
   entityId: string;
@@ -94,11 +94,27 @@ export function entityAnchors(seed = WORLD_SEED): { entityId: string; kind: Enti
   return out;
 }
 
+/** Destructible wild-polygon tiers (Diep.io-style XP targets): level 1-4
+ *  pin exact hp/scale/value/name; higher levels (legacy anchors) clamp
+ *  to the Alpha tier stats while keeping their level number. */
+export const POLYGON_TIERS: Record<number, { hp: number; scale: number; value: number; name: string }> = {
+  1: { hp: 45, scale: 0.72, value: 30, name: 'Triangle' },
+  2: { hp: 95, scale: 0.95, value: 65, name: 'Square' },
+  3: { hp: 185, scale: 1.25, value: 130, name: 'Pentagon' },
+  4: { hp: 360, scale: 1.65, value: 260, name: 'Alpha Crystal' },
+};
+
+function polygonTier(level: number): { hp: number; scale: number; value: number; name: string } {
+  const l = Math.max(1, Math.min(4, Math.floor(level) || 1));
+  return POLYGON_TIERS[l];
+}
+
 export function initialEntityState(a: { entityId: string; kind: EntityKind; x: number; z: number; level: number }): EntityState {
-  const base = a.kind === 'boss' ? { hp: 540 + a.level * 70, scale: 2.2, value: 400 } : a.kind === 'ai' ? { hp: 110 + a.level * 20, scale: 0.8, value: 60 + a.level * 15 } : { hp: 60 + a.level * 20, scale: 1, value: 25 + a.level * 5 };
+  const poly = a.kind === 'polygon' ? polygonTier(a.level) : null;
+  const base = poly ? { hp: poly.hp, scale: poly.scale, value: poly.value } : a.kind === 'boss' ? { hp: 540 + a.level * 70, scale: 2.2, value: 400 } : a.kind === 'ai' ? { hp: 110 + a.level * 20, scale: 0.8, value: 60 + a.level * 15 } : { hp: 60 + a.level * 20, scale: 1, value: 25 + a.level * 5 };
   return {
     entityId: a.entityId, kind: a.kind,
-    name: a.entityId === 'boss-bugcub' ? 'Bug Cube' : a.entityId === 'boss-siege' ? 'Siege Turtle' : a.kind === 'ai' ? `Rogue-${a.level}` : `Polygon ${a.level}`,
+    name: a.entityId === 'boss-bugcub' ? 'Bug Cube' : a.entityId === 'boss-siege' ? 'Siege Turtle' : a.kind === 'ai' ? `Rogue-${a.level}` : poly ? poly.name : `Polygon ${a.level}`,
     x: a.x, z: a.z, hullYaw: 0, turretYaw: 0, speed: 0,
     hp: base.hp, maxHp: base.hp, alive: true, level: a.level, scale: base.scale, value: base.value,
     seq: 0, respawnInS: 0, wanderX: a.x, wanderZ: a.z, anchorX: a.x, anchorZ: a.z, fireInS: 1 + (a.level % 3),
@@ -424,40 +440,93 @@ function chunkHash32(seed: number, chunkX: number, chunkZ: number, salt: number)
   return h >>> 0;
 }
 
-/** Deterministic ambient entity for one maze chunk (0 or 1): polygons and
- *  AI scouts sprinkled across the infinite world so exploration anywhere
- *  encounters life. Pure function of (chunkX, chunkZ, seed) — every peer
- *  computes the same spawn without communication. Spawn-plaza/avenue safe
- *  (isSpawnClear rejected, retried with salted candidates), kept clear of
- *  the central entityAnchors() ring, and inset from chunk edges so the
- *  entity never spawns half-inside a neighbouring chunk. Bosses stay on
- *  the central ring only. */
+/** Tier roll for a wild polygon: ~50% L1, ~30% L2, ~15% L3, ~5% L4. */
+function polygonTierLevel(r: number): number {
+  if (r < 0.5) return 1;
+  if (r < 0.8) return 2;
+  if (r < 0.95) return 3;
+  return 4;
+}
+
+interface XZ { x: number; z: number }
+
+function pointClearOfWalls(x: number, z: number, walls: readonly WallBox[], pad: number): boolean {
+  for (const w of walls) {
+    const minX = w.position[0] - w.size[0] / 2 - pad;
+    const maxX = w.position[0] + w.size[0] / 2 + pad;
+    const minZ = w.position[2] - w.size[2] / 2 - pad;
+    const maxZ = w.position[2] + w.size[2] / 2 + pad;
+    if (x >= minX && x <= maxX && z >= minZ && z <= maxZ) return false;
+  }
+  return true;
+}
+
+/** Deterministic ambient entities for one maze chunk: 2-4 destructible
+ *  wild polygons in EVERY chunk (including chunks around spawn) plus an
+ *  occasional hostile AI scout (~1 in 4 chunks, strictly >=96u from
+ *  origin so new players are never spawn-camped). Pure function of
+ *  (chunkX, chunkZ, seed) — every peer computes the same spawns without
+ *  communication. Polygons sit outside isSpawnClear (the 12u spawn disc
+ *  + east avenue), >=8u apart, and clear of every emitted maze wall in
+ *  the chunk (AABB expanded by 2.2u). Bosses stay on the central ring. */
 export function chunkEntities(
   chunkX: number,
   chunkZ: number,
   seed: number = WORLD_SEED,
 ): { entityId: string; kind: EntityKind; x: number; z: number; level: number }[] {
-  const roll = chunkHash32(seed, chunkX, chunkZ, 0);
-  // ~1 in 3 chunks hosts an ambient entity: cheap, everywhere, not cluttered.
-  if (roll % 3 !== 0) return [];
-  const anchors = entityAnchors(seed);
   const originX = chunkX * ENTITY_CHUNK_UNITS;
   const originZ = chunkZ * ENTITY_CHUNK_UNITS;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const h = chunkHash32(seed, chunkX, chunkZ, attempt + 1);
-    const x = originX + 8 + ((h % 1000) / 1000) * (ENTITY_CHUNK_UNITS - 16);
-    const z = originZ + 8 + (((h >>> 10) % 1000) / 1000) * (ENTITY_CHUNK_UNITS - 16);
+  const walls = getChunkWalls(chunkX, chunkZ, seed);
+  const rngState = chunkHash32(seed, chunkX, chunkZ, 0x9e37);
+  let s = rngState >>> 0 || 1;
+  const rnd = () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  const candidate = (): XZ => ({
+    x: originX + 3 + rnd() * (ENTITY_CHUNK_UNITS - 6),
+    z: originZ + 3 + rnd() * (ENTITY_CHUNK_UNITS - 6),
+  });
+  const targetCount = 2 + Math.floor(rnd() * 3); // 2..4
+  const out: { entityId: string; kind: EntityKind; x: number; z: number; level: number }[] = [];
+  const placed: XZ[] = [];
+  let guard = 0;
+  while (out.length < targetCount && guard < 240) {
+    guard++;
+    const { x, z } = candidate();
     if (isSpawnClear(x, z)) continue;
-    // Keep chunk-streamed hostile AI outside aggro+wander reach of the
-    // central spawn plaza (55u aggro + 40u wander leash) so newly
-    // spawned players are never spawn-camped at (0,0).
-    if (Math.hypot(x, z) < 96) continue;
-    if (anchors.some((a) => Math.hypot(a.x - x, a.z - z) < 24)) continue;
-    const kind: EntityKind = h % 10 < 7 ? 'polygon' : 'ai';
-    const level = kind === 'polygon' ? 1 + (h % 5) : 2 + (h % 6);
-    return [{ entityId: `chunk-${chunkX}-${chunkZ}`, kind, x, z, level }];
+    if (!pointClearOfWalls(x, z, walls, 2.2)) continue;
+    let spaced = true;
+    for (const p of placed) {
+      if (Math.hypot(p.x - x, p.z - z) < 8) { spaced = false; break; }
+    }
+    if (!spaced) continue;
+    const level = polygonTierLevel(rnd());
+    const i = out.length;
+    out.push({ entityId: `chunk-${chunkX}-${chunkZ}-p${i}`, kind: 'polygon', x, z, level });
+    placed.push({ x, z });
   }
-  return [];
+  // Occasional hostile scout: ~1 in 4 chunks, strictly outside 96u.
+  const aiRoll = chunkHash32(seed, chunkX, chunkZ, 0xa17);
+  if (aiRoll % 4 === 0) {
+    guard = 0;
+    while (guard < 120) {
+      guard++;
+      const { x, z } = candidate();
+      if (isSpawnClear(x, z)) continue;
+      if (Math.hypot(x, z) < 96) continue;
+      if (!pointClearOfWalls(x, z, walls, 2.2)) continue;
+      let spaced = true;
+      for (const p of placed) {
+        if (Math.hypot(p.x - x, p.z - z) < 8) { spaced = false; break; }
+      }
+      if (!spaced) continue;
+      const level = 2 + Math.floor(rnd() * 3); // 2..4
+      out.push({ entityId: `chunk-${chunkX}-${chunkZ}-ai`, kind: 'ai', x, z, level });
+      break;
+    }
+  }
+  return out;
 }
 
 /** World-anchor cell for spawn-clear checks (re-exported convenience). */

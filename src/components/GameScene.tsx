@@ -20,7 +20,7 @@ import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { Entities } from './game/Entities';
 import { EntityWorld } from '../lib/entityWorld';
 import { chunkEntities, damageEntity, entityAnchors, entityVictimId, initialEntityState, stepEntityDeterministic, type EntityState } from '../lib/entities';
-import { POINTS_PER_ENTITY_KILL, SURVIVAL_TICK_S, awardPoints, bankSurvival, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades, initialUpgrades, type UpgradeState, type UpgradeTrack } from '../lib/upgrades';
+import { POINTS_PER_ENTITY_KILL, awardPoints, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades, initialUpgrades, type UpgradeState, type UpgradeTrack } from '../lib/upgrades';
 import { UpgradeMenu } from './ui/UpgradeMenu';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
@@ -28,7 +28,7 @@ import { TouchControls } from './ui/TouchControls';
 import { JoiningOverlay } from './ui/JoiningOverlay';
 import { SandboxPen, sandboxWallBoxes } from './game/SandboxPen';
 import { WorldEvents } from './game/WorldEvents';
-import { damageStashWall, findStashNear, stashWeakWallBox, STASH_WEAK_WALL_HP, type StashRoom } from '../lib/worldEvents';
+import { damageStashWall, findStashNear, stashAllWallBoxes, stashWallInitialHp, stashesAround, STASH_LOOT_POINTS, type StashRoom } from '../lib/worldEvents';
 import { touchInput, invalidateTouchInputEpoch } from '../helpers/touchInput';
 import { useTouchLayout } from '../hooks/useTouchLayout';
 import { createNetClient, spatialShardingEnabled, type NetStatus, type PeerConnEvidence } from '../lib/netClient';
@@ -389,7 +389,6 @@ export function GameScene({ playerName }: GameSceneProps) {
   // Shield pool (absorbs before HP; regen in FrameDriver).
   const shieldRef = useRef(0);
   const shieldRoundedRef = useRef(0);
-  const survivalAccRef = useRef(0);
   const [shieldView, setShieldView] = useState(0);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   // Destructible arena walls (2026-12-16): per-wall accumulated damage
@@ -421,6 +420,19 @@ export function GameScene({ playerName }: GameSceneProps) {
   const [lootedStashes, setLootedStashes] = useState<ReadonlySet<string>>(new Set());
   const lootedStashesRef = useRef<ReadonlySet<string>>(lootedStashes);
   lootedStashesRef.current = lootedStashes;
+  // Streamed stash rooms around the player, mirrored from
+  // WorldEvents' stream tick (onStashesChange) so shell collision
+  // boxes ALWAYS cover every rendered chamber wall — previously
+  // stashWalls only came from the E2E diagnostic target below, so
+  // real players' shells passed straight through every stash wall.
+  const [streamedStashes, setStreamedStashes] = useState<StashRoom[]>(() => stashesAround(0, 0));
+  const streamedStashesRef = useRef(streamedStashes);
+  streamedStashesRef.current = streamedStashes;
+  const handleStashesChange = useCallback((stashes: StashRoom[]) => {
+    setStreamedStashes((prev) =>
+      prev.length === stashes.length && prev.every((s, i) => s.id === stashes[i].id) ? prev : stashes,
+    );
+  }, []);
   // Diagnostic target window: the nearest stash + its streamed room
   // (same pure placement WorldEvents renders), so E2E can aim at the
   // REAL weak wall without parsing pixels.
@@ -622,7 +634,12 @@ export function GameScene({ playerName }: GameSceneProps) {
     (msg: NetMessage, _from: string) => {
       if (msg.kind === 'state') {
         if (msg.peerId === localPeerIdRef.current) return;
+        // First-join visibility: a peer we have never seen cannot know
+        // where we are — answer immediately with our live pose instead
+        // of waiting for the idle/max publish cadence.
+        const isNewPeer = !remoteWorld.get(msg.peerId);
         remoteWorld.applyState(msg);
+        if (isNewPeer) publishLocalStateNowRef.current();
         if (!msg.alive && !remoteWorld.get(msg.peerId)?.alive) confirmRam(canonicalPeerId(msg.peerId));
         refreshRoster();
       } else if (msg.kind === 'entityAttest') {
@@ -665,8 +682,25 @@ export function GameScene({ playerName }: GameSceneProps) {
         };
         remoteFireCount.current++;
         pushShell(shell);
+      } else if (msg.kind === 'wallHit' && msg.wallId.startsWith('stash-')) {
+        // Stash chamber wall damage from a peer: merge into the same
+        // per-wall hp map the renderer reads (max-wins equivalent —
+        // summed hits, floored at 0), never the arena-wall ledger.
+        const initial = stashWallInitialHp(msg.wallId);
+        if (initial > 0) {
+          const cur = stashWallHpRef.current[msg.wallId] ?? initial;
+          if (cur > 0) {
+            stashWallHpRef.current = { ...stashWallHpRef.current, [msg.wallId]: damageStashWall(cur, msg.damage) };
+            setStashWallHp(stashWallHpRef.current);
+          }
+        }
       } else if (msg.kind === 'wallHit') {
         applyWallDamage(msg.wallId, msg.damage, false, msg.at);
+      } else if (msg.kind === 'wallDown' && msg.wallId.startsWith('stash-')) {
+        if ((stashWallHpRef.current[msg.wallId] ?? stashWallInitialHp(msg.wallId)) > 0) {
+          stashWallHpRef.current = { ...stashWallHpRef.current, [msg.wallId]: 0 };
+          setStashWallHp(stashWallHpRef.current);
+        }
       } else if (msg.kind === 'wallDown') {
         if (!destroyedWallsRef.current.has(msg.wallId)) {
           const next = new Set(destroyedWallsRef.current);
@@ -959,6 +993,16 @@ export function GameScene({ playerName }: GameSceneProps) {
           if (anchorSeq > bestSelfSeq) bestSelfSeq = anchorSeq;
           const r = rttById.get(canonicalPeerId(rt.peerId));
           if (r) candidates.push({ peerId: rt.peerId, rttMs: r.rttMs, direct: r.direct, x: anchorPose.x, z: anchorPose.z });
+          else if (rtts.length === 0) {
+            // Relayed-only join: no direct ping landed yet (peers are
+            // connected via Kubo relay before WebRTC completes), so a
+            // measured-RTT-only candidate list would be empty and the
+            // spawn would fall back to (0,0) — potentially >150u from
+            // the veteran. Real measured RTTs (handled above) always
+            // win when present; only the fully-unmeasured case uses
+            // this conservative fallback.
+            candidates.push({ peerId: rt.peerId, rttMs: 250, direct: false, x: anchorPose.x, z: anchorPose.z });
+          }
         }
         // One-mover gate (BUG-QA-963-1 / BUG-QA-19-1): with no
         // measurable anchor, stay put. The verdict probe still records
@@ -1472,19 +1516,37 @@ export function GameScene({ playerName }: GameSceneProps) {
     if (broke) showNotice('🧱 Sandbox wall broken — breakout!', false);
   }, [showNotice]);
 
-  // Stash weak-wall hit (Lane 14 #29956563): same ref-first claim
+  // Stash wall hit (Lane 14 #29956563): same ref-first claim
   // discipline as the sandbox pen — crack progression is render-side
-  // (WorldEvents cracks by quartile), broke opens the entry gap.
-  // Pristine hp is the seeded STASH_WEAK_WALL_HP for every wall id;
-  // only stash ids (`stash-weak:<cx>,<cz>`) route here.
+  // (WorldEvents cracks by quartile), broke opens the wall.
+  // EVERY chamber wall routes here (`stash-weak:` west entry at the
+  // 120hp budget, `stash-n:/s:/e:` side walls at 340hp); pristine hp
+  // comes from stashWallInitialHp. Breaks sync over P2P on the wire
+  // wallHit/wallDown protocol (`at` anchor from the chamber centre
+  // region is cosmetic — receivers merge ids max-wins/down-wins).
   const handleStashHit = useCallback((wallId: string, damage: number) => {
-    if (!wallId.startsWith('stash-weak:')) return;
-    const base = stashWallHpRef.current[wallId] ?? STASH_WEAK_WALL_HP;
+    if (!wallId.startsWith('stash-')) return;
+    const initialHp = stashWallInitialHp(wallId);
+    if (initialHp <= 0) return;
+    const base = stashWallHpRef.current[wallId] ?? initialHp;
     if (base <= 0) return;
     const next = damageStashWall(base, damage);
     stashWallHpRef.current = { ...stashWallHpRef.current, [wallId]: next };
     setStashWallHp(stashWallHpRef.current);
-    if (next <= 0 && base > 0) showNotice('🗝️ Stash wall blasted open!', false);
+    const broke = next <= 0 && base > 0;
+    const net = netRef.current;
+    const selfId = localPeerIdRef.current;
+    if (net && selfId) {
+      net.publish({ kind: 'wallHit', peerId: selfId, wallId, seq: seqRef.current++, t: nowMs(), damage, at: { x: 0, y: TANK_GROUND_Y, z: 0 } });
+      if (broke) net.publish({ kind: 'wallDown', peerId: selfId, wallId, seq: seqRef.current++, t: nowMs() });
+    }
+    if (broke) {
+      showNotice('🗝️ Stash wall blasted open!', false);
+      const chamber = streamedStashesRef.current.find((s) => wallId.endsWith(`${s.chunk[0]},${s.chunk[1]}`));
+      if (chamber) {
+        extraBurstsRef.current.push({ x: chamber.center.x, y: TANK_GROUND_Y + 0.6, z: chamber.center.z, color: BURST_WALL_COLOR, energy: 2.2 });
+      }
+    }
   }, [showNotice]);
 
   // E2E/diagnostic surface (Lane 14 #29956563, same class as the
@@ -1510,9 +1572,9 @@ export function GameScene({ playerName }: GameSceneProps) {
       };
     };
     w.__tank2tankStashHit = (wallId, damage) => {
-      const before = stashWallHpRef.current[wallId] ?? STASH_WEAK_WALL_HP;
+      const before = stashWallHpRef.current[wallId] ?? stashWallInitialHp(wallId);
       handleStashHit(wallId, damage);
-      return (stashWallHpRef.current[wallId] ?? STASH_WEAK_WALL_HP) !== before;
+      return (stashWallHpRef.current[wallId] ?? stashWallInitialHp(wallId)) !== before;
     };
     // Staging teleport (Lane 14 #29956563, same discipline as the
     // respawn/spawn-near teleports above): staging-drive across
@@ -1536,13 +1598,16 @@ export function GameScene({ playerName }: GameSceneProps) {
   }, [handleStashHit]);
 
   // Tank entered a chamber: loot the crate (once; re-entry is quiet).
+  // Pays STASH_LOOT_POINTS so blasting into a stash directly fuels
+  // upgrades (the points are local-only economy, like kill points).
   const handleStashEntered = useCallback((stashId: string) => {
     if (lootedStashesRef.current.has(stashId)) return;
     const next = new Set(lootedStashesRef.current);
     next.add(stashId);
     lootedStashesRef.current = next;
     setLootedStashes(next);
-    showNotice('🎁 Stash looted!', false);
+    setEco((e) => awardPoints(e, STASH_LOOT_POINTS));
+    showNotice('🎁 Stash looted! +200 pts', false);
   }, [showNotice]);
 
   const buySandboxUpgrade = useCallback((track: 'damage' | 'heavy') => {
@@ -1692,19 +1757,13 @@ export function GameScene({ playerName }: GameSceneProps) {
         // remains the authoritative fire gate.
         cooldownRef.current = Math.max(0, cooldownRef.current - delta);
       }
-      // Arena economy: accumulate survival time in a ref so we NEVER
-      // trigger 60 Hz React re-renders of the whole 3D tree — only
-      // commit to React state when a full SURVIVAL_TICK_S awards points,
-      // or when the rounded shield integer actually changes.
+      // Shield regen only: points NEVER accrue passively for simply
+      // staying alive (the survival-banking helper stays exported in
+      // upgrades.ts for back-compat but is deliberately not called
+      // here — points come from kills, stash loot, pen farming only).
       {
         const cur = fightersRef.current[localKey];
         if (cur?.alive) {
-          survivalAccRef.current += delta;
-          if (survivalAccRef.current >= SURVIVAL_TICK_S) {
-            const dtBank = survivalAccRef.current;
-            survivalAccRef.current = 0;
-            setEco((e) => bankSurvival(e, dtBank));
-          }
           const maxShield = stats.shieldMax;
           if (shieldRef.current < maxShield) {
             shieldRef.current = Math.min(maxShield, shieldRef.current + delta * 6);
@@ -1842,6 +1901,19 @@ export function GameScene({ playerName }: GameSceneProps) {
     return null;
   }
 
+  // Shell-collision boxes for EVERY wall of EVERY streamed stash
+  // chamber (plus the E2E diagnostic target when it sits outside the
+  // streamed 3x3), each skipped once broken — the exact population
+  // WorldEvents renders, so no bullet can pass through a stash wall.
+  const stashAllWallBoxesList = useMemo(() => {
+    const boxes = streamedStashes.flatMap((s) => stashAllWallBoxes(s, stashWallHp));
+    const target = stashTargetRef.current;
+    if (target && !streamedStashes.some((s) => s.id === target.id)) {
+      boxes.push(...stashAllWallBoxes(target, stashWallHp));
+    }
+    return boxes;
+  }, [streamedStashes, stashWallHp]);
+
   const noticeLife = noticeLifeFor(noticeDestroyed.current);
   const hp = fighters[localKey]?.hp ?? MAX_HP;
   const alive = fighters[localKey]?.alive ?? true;
@@ -1956,7 +2028,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               const scar = scars.get(wall.id);
               return scar && <Fractures key={wall.id} x={wall.position[0]} z={wall.position[2]} width={wall.size[0]} depth={wall.size[2]} severity={scar.damage / ARENA_WALL_HP} hit={scar} />;
             })}
-            <WorldEvents tankRef={tankRef} weakWallHp={stashWallHp} looted={lootedStashes} onStashEntered={handleStashEntered} />
+            <WorldEvents tankRef={tankRef} weakWallHp={stashWallHp} looted={lootedStashes} onStashEntered={handleStashEntered} onStashesChange={handleStashesChange} />
             <SandboxPen wallHp={sandboxWallHp} dissolved={!sandboxActive} />
             {/* Pen targets (slice 3): mounted only while the gate is
                 locked — they dissolve with the pen on ready/offline
@@ -1989,7 +2061,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               sandboxWalls={sandboxWallBoxes(sandboxWallHp, !sandboxActive)}
               onSandboxHit={handleSandboxHit}
               onWallHit={handleMazeWallHit}
-              stashWalls={stashTargetRef.current ? stashWeakWallBox(stashTargetRef.current, (stashWallHp[stashTargetRef.current.weakWall.id] ?? stashTargetRef.current.weakWallHp) <= 0) : []}
+              stashWalls={stashAllWallBoxesList}
               onStashHit={handleStashHit}
               onExpire={expireShells}
               onImpact={handleImpact}

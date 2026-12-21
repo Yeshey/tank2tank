@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls } from './maze';
 import {
-  STASH_CELLS, STASH_CLEARANCE, STASH_SPAWN_MARGIN, STASH_WEAK_WALL_HP,
-  damageStashWall, findStashNear, stashContainsPoint, stashForChunk, stashWallHitsToBreak, stashWeakWallBox,
+  STASH_CELLS, STASH_CLEARANCE, STASH_LOOT_POINTS, STASH_SIDE_WALL_HP, STASH_SPAWN_MARGIN, STASH_WEAK_WALL_HP, STASH_WALL_THICKNESS,
+  damageStashWall, findStashNear, stashAllWallBoxes, stashContainsPoint, stashForChunk, stashWallHitsToBreak, stashWallInitialHp, stashWeakWallBox, stashesAround,
   type StashRoom,
 } from './worldEvents';
 
@@ -140,6 +140,67 @@ describe('stash helpers', () => {
     expect(boxes[0].maxX).toBeCloseTo(-8.55);
     expect(boxes[0].maxZ - boxes[0].minZ).toBeCloseTo(18 + 0.9);
     expect(stashWeakWallBox(s, true)).toEqual([]);
+  });
+
+  it('all-wall boxes cover W/N/S/E with per-wall budgets and vanish when broken', () => {
+    const s = handStash({});
+    const boxes = stashAllWallBoxes(s);
+    expect(boxes).toHaveLength(4);
+    expect(boxes.map((b) => b.id)).toEqual(['stash-weak:0,0', 'stash-n:0,0', 'stash-s:0,0', 'stash-e:0,0']);
+    expect(boxes[0].hpMax).toBe(STASH_WEAK_WALL_HP);
+    expect(boxes[0].hpMax).toBe(120);
+    for (const b of boxes.slice(1)) expect(b.hpMax).toBe(STASH_SIDE_WALL_HP);
+    expect(STASH_SIDE_WALL_HP).toBe(340);
+    // West box is the historical weak-wall box (full-height span).
+    const weak = stashWeakWallBox(s, false)[0];
+    expect(boxes[0]).toMatchObject({ id: weak.id, minX: weak.minX, maxX: weak.maxX, minZ: weak.minZ, maxZ: weak.maxZ });
+    // North/south span the full width on the min/max z lines; east
+    // spans the full height on the max x line (thickness 0.9).
+    const half = STASH_WALL_THICKNESS / 2;
+    expect(boxes[1].minZ).toBeCloseTo(s.aabb.minZ - half);
+    expect(boxes[1].maxZ).toBeCloseTo(s.aabb.minZ + half);
+    expect(boxes[1].maxX - boxes[1].minX).toBeCloseTo(18 + STASH_WALL_THICKNESS);
+    expect(boxes[2].minZ).toBeCloseTo(s.aabb.maxZ - half);
+    expect(boxes[2].maxZ).toBeCloseTo(s.aabb.maxZ + half);
+    expect(boxes[2].maxX - boxes[2].minX).toBeCloseTo(18 + STASH_WALL_THICKNESS);
+    expect(boxes[3].minX).toBeCloseTo(s.aabb.maxX - half);
+    expect(boxes[3].maxX).toBeCloseTo(s.aabb.maxX + half);
+    expect(boxes[3].maxZ - boxes[3].minZ).toBeCloseTo(18 + STASH_WALL_THICKNESS);
+    // Broken walls (hp <= 0 in the shared map) drop out; damaged-but-
+    // standing walls stay collidable.
+    expect(stashAllWallBoxes(s, { 'stash-weak:0,0': 0, 'stash-n:0,0': 10 }).map((b) => b.id))
+      .toEqual(['stash-n:0,0', 'stash-s:0,0', 'stash-e:0,0']);
+    expect(stashAllWallBoxes(s, { 'stash-e:0,0': -5 }).map((b) => b.id))
+      .toEqual(['stash-weak:0,0', 'stash-n:0,0', 'stash-s:0,0']);
+    // Side walls take 10 stock hits (34 dmg) to break.
+    expect(Math.ceil(STASH_SIDE_WALL_HP / 34)).toBe(10);
+    expect(STASH_LOOT_POINTS).toBe(200);
+  });
+
+  it('stashWallInitialHp maps every chamber wall id family, unknown reads 0', () => {
+    expect(stashWallInitialHp('stash-weak:3,-2')).toBe(STASH_WEAK_WALL_HP);
+    expect(stashWallInitialHp('stash-n:3,-2')).toBe(STASH_SIDE_WALL_HP);
+    expect(stashWallInitialHp('stash-s:3,-2')).toBe(STASH_SIDE_WALL_HP);
+    expect(stashWallInitialHp('stash-e:3,-2')).toBe(STASH_SIDE_WALL_HP);
+    expect(stashWallInitialHp('stash:3,-2')).toBe(0);
+    expect(stashWallInitialHp('maze:1,2:3')).toBe(0);
+    expect(stashWallInitialHp('')).toBe(0);
+  });
+
+  it('stashesAround streams the seeded 3x3 neighbourhood (shared render/collision list)', () => {
+    const near = findStashNear(0, 0)!;
+    const aroundNear = stashesAround(near.center.x, near.center.z);
+    expect(aroundNear.some((s) => s.id === near.id)).toBe(true);
+    for (const s of aroundNear) {
+      expect(Math.abs(s.chunk[0] - near.chunk[0])).toBeLessThanOrEqual(1);
+      expect(Math.abs(s.chunk[1] - near.chunk[1])).toBeLessThanOrEqual(1);
+      expect(stashForChunk(s.chunk[0], s.chunk[1])).toEqual(s);
+    }
+    expect(stashesAround(NaN, 0)).toEqual([]);
+    expect(stashesAround(0, Infinity)).toEqual([]);
+    // Wider radius is a superset of the default 3x3 stream.
+    const wide = stashesAround(near.center.x, near.center.z, 2).map((s) => s.id);
+    for (const s of aroundNear) expect(wide).toContain(s.id);
   });
 
   it('contains-point is strict interior, invalid-safe', () => {

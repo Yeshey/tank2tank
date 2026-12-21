@@ -17,9 +17,9 @@ import { Fractures } from './Fractures';
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
-import { CELL, WALL_HEIGHT, getChunkWalls, getChunksAround } from '../../lib/maze';
+import { CELL, WALL_HEIGHT } from '../../lib/maze';
 import {
-  STASH_CELLS, STASH_WALL_THICKNESS, stashContainsPoint, stashForChunk, type StashRoom,
+  STASH_CELLS, STASH_SIDE_WALL_HP, STASH_WALL_THICKNESS, stashContainsPoint, stashesAround, type StashRoom,
 } from '../../lib/worldEvents';
 import {
   WALL_COLOR, WALL_METALNESS, WALL_ROUGHNESS, WALL_ENVMAP_INTENSITY,
@@ -38,17 +38,23 @@ const WEAK_WALL_COLOR = '#8f8a80';
 const LOOT_CRATE_COLOR = '#c9973f';
 
 /** One plain chamber slab (pooled flat-top geometry spanning
- *  y∈[0,h] like the sandbox pen walls, full-box fixed collider). */
-function StashSlab({ x, z, axis, len }: { x: number; z: number; axis: 'x' | 'z'; len: number }) {
+ *  y∈[0,h] like the sandbox pen walls, full-box fixed collider).
+ *  Like the weak wall it cracks as it takes shell damage and
+ *  vanishes (mesh AND collider) once its hp hits 0 — every chamber
+ *  wall is breakable, not just the entry wall. */
+function StashSlab({ x, z, axis, len, hpLeft, hpMax }: { x: number; z: number; axis: 'x' | 'z'; len: number; hpLeft: number; hpMax: number }) {
   const size: [number, number, number] = axis === 'x'
     ? [len, WALL_HEIGHT, STASH_WALL_THICKNESS]
     : [STASH_WALL_THICKNESS, WALL_HEIGHT, len];
   const p = wallPresentationSize(size);
   const geo = pooledWallSlabGeometry(p[0], p[1], p[2], wallCornerRadius(p), WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS);
   const mat = pooledStandardMaterial({ color: WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS, vertexColors: true, envMapIntensity: WALL_ENVMAP_INTENSITY });
+  if (hpLeft <= 0) return null;
+  const crack = sandboxCrackLevel(hpLeft, hpMax);
   return (
     <group>
       <mesh geometry={geo} material={mat} position={[x, 0, z]} castShadow receiveShadow />
+      {crack > 0 && <Fractures x={x} z={z} width={p[0]} depth={p[2]} severity={crack / 3} />}
       <RigidBody type="fixed" colliders={false} position={[x, WALL_HEIGHT / 2, z]}>
         <CuboidCollider args={[size[0] / 2, size[1] / 2, size[2] / 2]} />
       </RigidBody>
@@ -78,19 +84,22 @@ function StashWeakWall({ stash, hpLeft }: { stash: StashRoom; hpLeft: number }) 
 }
 
 /** The sealed chamber: N/E/S plain slabs seal with the weak west
- *  wall; the gold crate sits at the centre until entered. */
-function StashRoomView({ stash, weakHp, looted }: { stash: StashRoom; weakHp: number; looted: boolean }) {
+ *  wall; the gold crate sits at the centre until entered. All four
+ *  walls read their hp from the shared wall-hp map (absent = the
+ *  wall's pristine budget) so damage cracks/vanishes any of them. */
+function StashRoomView({ stash, wallHp, looted }: { stash: StashRoom; wallHp?: Readonly<Record<string, number>>; looted: boolean }) {
   const t = STASH_WALL_THICKNESS;
   const span = STASH_CELLS * CELL;
   const len = span + t;
   const cx = stash.center.x;
   const cz = stash.center.z;
+  const [chunkX, chunkZ] = stash.chunk;
   return (
     <group>
-      <StashSlab x={cx} z={stash.aabb.minZ} axis="x" len={len} />
-      <StashSlab x={cx} z={stash.aabb.maxZ} axis="x" len={len} />
-      <StashSlab x={stash.aabb.maxX} z={cz} axis="z" len={len} />
-      <StashWeakWall stash={stash} hpLeft={weakHp} />
+      <StashSlab x={cx} z={stash.aabb.minZ} axis="x" len={len} hpLeft={wallHp?.[`stash-n:${chunkX},${chunkZ}`] ?? STASH_SIDE_WALL_HP} hpMax={STASH_SIDE_WALL_HP} />
+      <StashSlab x={cx} z={stash.aabb.maxZ} axis="x" len={len} hpLeft={wallHp?.[`stash-s:${chunkX},${chunkZ}`] ?? STASH_SIDE_WALL_HP} hpMax={STASH_SIDE_WALL_HP} />
+      <StashSlab x={stash.aabb.maxX} z={cz} axis="z" len={len} hpLeft={wallHp?.[`stash-e:${chunkX},${chunkZ}`] ?? STASH_SIDE_WALL_HP} hpMax={STASH_SIDE_WALL_HP} />
+      <StashWeakWall stash={stash} hpLeft={wallHp?.[stash.weakWall.id] ?? stash.weakWallHp} />
       {!looted && (
         <mesh position={[cx, 0.55, cz]} castShadow receiveShadow>
           <boxGeometry args={[1.6, 1.1, 1.6]} />
@@ -104,22 +113,18 @@ function StashRoomView({ stash, weakHp, looted }: { stash: StashRoom; weakHp: nu
 interface WorldEventsProps {
   /** player tank ref — drives chunk streaming + the looted poll */
   tankRef: React.RefObject<TankRef | null>;
-  /** per-weak-wall hp map (wall id -> hpLeft); absent = pristine */
+  /** per-stash-wall hp map (wall id -> hpLeft) covering ALL chamber
+   *  walls (weak + N/S/E side walls); absent = pristine */
   weakWallHp?: Record<string, number>;
   /** stash ids whose crate has been looted (crate hidden) */
   looted?: ReadonlySet<string>;
   /** fired (stream tick) when the tank enters a chamber — GameScene
    *  marks the crate looted + surfaces feedback */
   onStashEntered?: (stashId: string) => void;
-}
-
-function stashForChunkAround(x: number, z: number): StashRoom[] {
-  const out: StashRoom[] = [];
-  for (const [cx, cz] of getChunksAround(x, z, 1)) {
-    const s = stashForChunk(cx, cz, undefined, getChunkWalls(cx, cz));
-    if (s) out.push(s);
-  }
-  return out;
+  /** fired (stream tick) when the streamed stash list changes —
+   *  GameScene mirrors it so shell collision boxes always cover the
+   *  exact rooms being rendered (no second polling interval). */
+  onStashesChange?: (stashes: StashRoom[]) => void;
 }
 
 /** Streams stash rooms over the same 3x3 chunks MazeField draws
@@ -128,11 +133,14 @@ function stashForChunkAround(x: number, z: number): StashRoom[] {
  *  collides with — so placement agrees with the rendered maze on
  *  every peer by construction. Entry detection runs on the same
  *  tick (pure AABB containment of the tank group position). */
-export function WorldEvents({ tankRef, weakWallHp, looted, onStashEntered }: WorldEventsProps) {
-  const [stashes, setStashes] = useState<StashRoom[]>(() => stashForChunkAround(0, 0));
+export function WorldEvents({ tankRef, weakWallHp, looted, onStashEntered, onStashesChange }: WorldEventsProps) {
+  const [stashes, setStashes] = useState<StashRoom[]>(() => stashesAround(0, 0));
   const enteredRef = useRef<string | null>(null);
+  const streamedRef = useRef<StashRoom[]>(stashes);
   const cbRef = useRef(onStashEntered);
   cbRef.current = onStashEntered;
+  const stashesCbRef = useRef(onStashesChange);
+  stashesCbRef.current = onStashesChange;
 
   useEffect(() => {
     const tick = () => {
@@ -140,16 +148,19 @@ export function WorldEvents({ tankRef, weakWallHp, looted, onStashEntered }: Wor
       if (!g) return;
       g.getWorldPosition(_eventPos);
       const p = _eventPos;
-      const next = stashForChunkAround(p.x, p.z);
+      const next = stashesAround(p.x, p.z);
       let found: string | null = null;
       for (const s of next) {
         if (stashContainsPoint(s, p.x, p.z)) { found = s.id; break; }
       }
       if (found && found !== enteredRef.current) cbRef.current?.(found);
       enteredRef.current = found;
-      setStashes((prev) =>
-        prev.length === next.length && prev.every((s, i) => s.id === next[i].id) ? prev : next,
-      );
+      const prev = streamedRef.current;
+      if (prev.length !== next.length || prev.some((s, i) => s.id !== next[i].id)) {
+        streamedRef.current = next;
+        setStashes(next);
+        stashesCbRef.current?.(next);
+      }
     };
     tick();
     const id = window.setInterval(tick, MAZE_STREAM_CHECK_INTERVAL_MS);
@@ -162,7 +173,7 @@ export function WorldEvents({ tankRef, weakWallHp, looted, onStashEntered }: Wor
         <StashRoomView
           key={s.id}
           stash={s}
-          weakHp={weakWallHp?.[s.weakWall.id] ?? s.weakWallHp}
+          wallHp={weakWallHp}
           looted={looted?.has(s.id) ?? false}
         />
       ))}

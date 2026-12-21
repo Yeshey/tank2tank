@@ -3078,9 +3078,12 @@ export const SANDBOX_WALL_THICKNESS = 0.9;
  *  (damage level 1, 51) takes 4 — breakout is a deliberate grind,
  *  telegraphed by cracks, not a one-shot. */
 export const SANDBOX_WALL_HP = 204;
-/** Arena maze wall HP (destructible walls, 2026-12-16): ~6 stock hits
- *  (34 dmg) or ~2 maxed-gun hits. Synced via wallHit/wallDown. */
-export const ARENA_WALL_HP = 204;
+/** Arena maze wall HP (destructible walls, 2026-12-16): 20 stock hits
+ *  (34 dmg) — ~3.3x tougher than the old 204 (6 hits) so maze walls
+ *  feel substantial and hold up during tank duels, while sustained
+ *  fire or an upgraded heavy/piercing gun still breaks them. Synced
+ *  via wallHit/wallDown. */
+export const ARENA_WALL_HP = 680;
 export const SANDBOX_WALL_DAMAGE_PER_HIT = SHELL_DAMAGE;
 /** Points earned per sandbox kill / per wall hit / per wall break
  *  (wallHit/wallDown are LOCAL economy here — sandbox-scoped knock-

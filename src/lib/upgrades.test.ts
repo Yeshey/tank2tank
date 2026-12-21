@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { FIRE_COOLDOWN } from '../constants';
 import {
@@ -72,6 +74,19 @@ describe('upgrade economy', () => {
     expect(at(2)).toBe(0.281);
     expect(at(3)).toBe(0.242);
     expect(at(4)).toBe(0.208);
+  });
+
+  it('GameScene never banks survival passively (points come from kills/loot only)', () => {
+    // Regression: points ticked up every 10s just for staying alive
+    // (FrameDriver -> bankSurvival). bankSurvival stays exported here
+    // for back-compat, but GameScene must not call it — awardPoints
+    // (kills / stash loot / sandbox farming) is the only accrual.
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).not.toContain('bankSurvival');
+    expect(gs).not.toContain('SURVIVAL_TICK_S');
+    expect(gs).not.toContain('survivalAccRef');
+    // The pure helper itself still works for any other consumer.
+    expect(bankSurvival(initialUpgrades(), SURVIVAL_TICK_S).points).toBe(POINTS_PER_SURVIVAL_TICK);
   });
 
   it('survival banking carries remainder across calls', () => {

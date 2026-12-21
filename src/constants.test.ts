@@ -286,7 +286,7 @@ import {
   sandboxDamageWall, sandboxBuyUpgrade, SANDBOX_PEN_HALF, SANDBOX_WALL_HP,
   SANDBOX_TARGETS, SANDBOX_POINTS_PER_TARGET_KILL, sandboxTargetInPen,
   SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_POINTS_PER_WALL_BREAK,
-  SANDBOX_DAMAGE_UPGRADE_COST, SANDBOX_HEAVY_UPGRADE_COST, SANDBOX_WALL_DAMAGE_PER_HIT,
+  SANDBOX_DAMAGE_UPGRADE_COST, SANDBOX_HEAVY_UPGRADE_COST, SANDBOX_WALL_DAMAGE_PER_HIT, ARENA_WALL_HP,
 } from './constants';
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
@@ -4524,6 +4524,12 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
       .toEqual({ points: 0, damageLevel: 0, heavyLevel: 1 });
     expect(sandboxBuyUpgrade({ points: NaN, damageLevel: NaN, heavyLevel: NaN }, 'heavy'))
       .toEqual({ points: 0, damageLevel: 0, heavyLevel: 0 });
+  });
+  it('arena maze walls are substantial: 680hp = 20 stock (34 dmg) hits', () => {
+    expect(ARENA_WALL_HP).toBe(680);
+    expect(Math.ceil(ARENA_WALL_HP / 34)).toBe(20);
+    // >3x the old fragile 204hp (6 stock hits) / pen-wall budget.
+    expect(ARENA_WALL_HP).toBeGreaterThan(SANDBOX_WALL_HP * 3);
   });
   it('sandbox pen targets: inside the ring, off the breakout lane, wired into GameScene', () => {
     expect(SANDBOX_TARGETS.map((t) => t.key)).toEqual(['sandbox-target-a', 'sandbox-target-b']);

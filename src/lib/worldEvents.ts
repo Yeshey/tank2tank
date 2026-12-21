@@ -31,7 +31,7 @@
 // protocol exists; consumers are a Lane-0/1 wiring slice), the
 // rescue-able AI ally (rides the Lane-4 `entity` snapshots), fog
 // zones, and any loot effect beyond the crate vanishing on entry.
-import { CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls, type WallBox } from './maze';
+import { CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls, getChunksAround, type WallBox } from './maze';
 
 /** Chamber footprint in maze cells (3x3 cells = 18u x 18u at CELL 6). */
 export const STASH_CELLS = 3;
@@ -44,6 +44,14 @@ export const STASH_CELL_OFFSET = 2;
 export const STASH_WALL_THICKNESS = 0.9;
 /** Weak-wall hit points: 4 stock shells (34 dmg) break it, 3 do not. */
 export const STASH_WEAK_WALL_HP = 120;
+/** Side-wall (N/S/E) hit points: 10 stock shells (34 dmg) break one —
+ *  every chamber wall is breakable (the old render/shell wiring only
+ *  ever collided the west weak wall, so shells passed through the
+ *  other three walls entirely). */
+export const STASH_SIDE_WALL_HP = 340;
+/** Points awarded once when the local tank enters a sealed chamber
+ *  and loots the crate. */
+export const STASH_LOOT_POINTS = 200;
 /** Chunk gate: hash % STASH_GATE_MODULO === 0 admits the chunk (~1/7,
  *  before the spawn/clearance rejects). */
 export const STASH_GATE_MODULO = 7;
@@ -190,6 +198,86 @@ export function stashWeakWallBox(stash: StashRoom, opened: boolean): { id: strin
     minZ: stash.weakWall.z - len / 2,
     maxZ: stash.weakWall.z + len / 2,
   }];
+}
+
+/** Shell-hit boxes for ALL intact walls of a stash chamber (west
+ *  weak wall + N/S/E side walls). Each wall is skipped once its hp
+ *  in `wallHp` (wall id -> hpLeft, absent = pristine) is <= 0, so a
+ *  broken wall stops colliding exactly like it stops rendering.
+ *  `hpMax` is the wall's pristine hp for crack rendering. */
+export function stashAllWallBoxes(
+  stash: StashRoom,
+  wallHp?: Readonly<Record<string, number>>,
+): { id: string; minX: number; maxX: number; minZ: number; maxZ: number; hpMax: number }[] {
+  const half = STASH_WALL_THICKNESS / 2;
+  const len = stash.aabb.maxZ - stash.aabb.minZ + STASH_WALL_THICKNESS;
+  const lenX = stash.aabb.maxX - stash.aabb.minX + STASH_WALL_THICKNESS;
+  const cx = stash.center.x;
+  const cz = stash.center.z;
+  const [chunkX, chunkZ] = stash.chunk;
+  const all = [
+    {
+      id: stash.weakWall.id,
+      minX: stash.weakWall.x - half,
+      maxX: stash.weakWall.x + half,
+      minZ: stash.weakWall.z - len / 2,
+      maxZ: stash.weakWall.z + len / 2,
+      hpMax: stash.weakWallHp,
+    },
+    {
+      id: `stash-n:${chunkX},${chunkZ}`,
+      minX: cx - lenX / 2,
+      maxX: cx + lenX / 2,
+      minZ: stash.aabb.minZ - half,
+      maxZ: stash.aabb.minZ + half,
+      hpMax: STASH_SIDE_WALL_HP,
+    },
+    {
+      id: `stash-s:${chunkX},${chunkZ}`,
+      minX: cx - lenX / 2,
+      maxX: cx + lenX / 2,
+      minZ: stash.aabb.maxZ - half,
+      maxZ: stash.aabb.maxZ + half,
+      hpMax: STASH_SIDE_WALL_HP,
+    },
+    {
+      id: `stash-e:${chunkX},${chunkZ}`,
+      minX: stash.aabb.maxX - half,
+      maxX: stash.aabb.maxX + half,
+      minZ: cz - len / 2,
+      maxZ: cz + len / 2,
+      hpMax: STASH_SIDE_WALL_HP,
+    },
+  ];
+  return all.filter((b) => {
+    const hp = wallHp?.[b.id];
+    return hp === undefined || hp > 0;
+  });
+}
+
+/** Pristine hp for any stash wall id (`stash-weak:` -> the weak-wall
+ *  budget, `stash-n:/stash-s:/stash-e:` -> the side-wall budget).
+ *  Unknown ids read 0 (not a stash wall; never damageable). */
+export function stashWallInitialHp(wallId: string): number {
+  if (wallId.startsWith('stash-weak:')) return STASH_WEAK_WALL_HP;
+  if (wallId.startsWith('stash-n:') || wallId.startsWith('stash-s:') || wallId.startsWith('stash-e:')) {
+    return STASH_SIDE_WALL_HP;
+  }
+  return 0;
+}
+
+/** Every stash room in the chunks streamed around a world position
+ *  (the same 3x3 block MazeField/WorldEvents draw by default).
+ *  WorldEvents and GameScene share this exact list so the rendered
+ *  chamber walls and the shell-collision boxes can never drift. */
+export function stashesAround(x: number, z: number, radius = 1): StashRoom[] {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return [];
+  const out: StashRoom[] = [];
+  for (const [cx, cz] of getChunksAround(x, z, radius)) {
+    const s = stashForChunk(cx, cz, undefined, getChunkWalls(cx, cz));
+    if (s) out.push(s);
+  }
+  return out;
 }
 
 /** Apply one wall hit to weak-wall hp (floored at 0). Sanitized

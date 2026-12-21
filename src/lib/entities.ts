@@ -48,9 +48,28 @@ export interface EntityState {
   fireInS: number;
   volley?: number;
   combatTime?: number;
+  /** rival AI/boss entityId that last damaged this entity (authority-local retaliation target) */
+  aggroEntityId?: string | null;
+  /** seconds left of retaliation aggro (authority-local) */
+  aggroTtlS?: number;
 }
 
 export interface EntityPlayerPose { peerId: string; x: number; z: number }
+
+/** How long a wounded AI/boss stays focused on the rival entity that hit it. */
+export const AI_RETALIATION_TTL_S = 18;
+
+/** Mark `victim` as retaliating against `attackerEntityId` (AI-vs-AI
+ *  infighting): the victim's next authority steps override player
+ *  targeting with the rival's pose (see `SimEvents.otherEntities`).
+ *  Polygons never retaliate, the dead cannot, and self-hits are ignored.
+ *  Returns true when aggro was recorded. */
+export function retaliateEntity(victim: EntityState, attackerEntityId: string): boolean {
+  if (!victim.alive || victim.kind === 'polygon' || !attackerEntityId || attackerEntityId === victim.entityId) return false;
+  victim.aggroEntityId = attackerEntityId;
+  victim.aggroTtlS = AI_RETALIATION_TTL_S;
+  return true;
+}
 
 const clampNum = (v: number, f: number) => (typeof v === 'number' && Number.isFinite(v) ? v : f);
 
@@ -152,6 +171,11 @@ export interface SimEvents {
    *  all receive the same list (chunk walls are seed-derived, so peers
    *  naturally agree). */
   walls?: readonly WallBox[];
+  /** Live non-polygon rival AI/boss entities (poses only), where
+   *  `peerId` is the rival's `entityId`. When this entity has
+   *  retaliation aggro (see `retaliateEntity`), the matching rival
+   *  overrides player targeting within `KIND_AGGRO_R * 1.6`. */
+  otherEntities?: readonly EntityPlayerPose[];
   /** authority fired a shell at `targetPeerId` from muzzle pos/dir */
   onFire?: (from: { x: number; y: number; z: number }, dir: { x: number; y: number; z: number }, targetPeerId: string) => void;
   /** entity died (authority-local kill credit handled by caller via claim) */
@@ -168,14 +192,27 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
   if (dt <= 0) return;
   e.seq++;
   if (!e.alive) {
+    e.aggroEntityId = null;
+    e.aggroTtlS = 0;
     e.respawnInS -= dt;
     e.speed = 0;
     if (e.respawnInS <= 0) {
       e.alive = true;
       e.hp = e.maxHp;
+      e.aggroEntityId = null;
+      e.aggroTtlS = 0;
       e.wanderX = e.x; e.wanderZ = e.z;
     }
     return;
+  }
+  // Retaliation TTL: counts down while the victim is alive; expiry
+  // clears aggro and normal player targeting resumes next tick.
+  if (e.aggroEntityId) {
+    e.aggroTtlS = (typeof e.aggroTtlS === 'number' ? e.aggroTtlS : 0) - dt;
+    if (e.aggroTtlS <= 0) {
+      e.aggroEntityId = null;
+      e.aggroTtlS = 0;
+    }
   }
   // Nearest player (targeting).
   let target: EntityPlayerPose | null = null;
@@ -184,7 +221,35 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
     const d = Math.hypot(p.x - e.x, p.z - e.z);
     if (d < targetD) { targetD = d; target = p; }
   }
-  const aggro = target !== null && targetD <= KIND_AGGRO_R[e.kind];
+  let aggro = target !== null && targetD <= KIND_AGGRO_R[e.kind];
+  // Retaliation: a rival AI/boss that recently hit this entity takes
+  // priority over any player target (within 1.6x normal aggro range).
+  // When the rival hits back, the caller retaliates on it too, so both
+  // AIs turn and shoot each other. A rival that is absent (dead/gone)
+  // or too far away drops the aggro cleanly.
+  if (e.kind !== 'polygon' && e.aggroEntityId) {
+    let rival: EntityPlayerPose | null = null;
+    const others = events?.otherEntities;
+    if (others) {
+      for (const o of others) {
+        if (o.peerId === e.aggroEntityId) { rival = o; break; }
+      }
+    }
+    if (rival) {
+      const rivalD = Math.hypot(rival.x - e.x, rival.z - e.z);
+      if (rivalD <= KIND_AGGRO_R[e.kind] * 1.6) {
+        target = rival;
+        targetD = rivalD;
+        aggro = true;
+      } else {
+        e.aggroEntityId = null;
+        e.aggroTtlS = 0;
+      }
+    } else {
+      e.aggroEntityId = null;
+      e.aggroTtlS = 0;
+    }
+  }
   const maxSpeed = KIND_SPEED[e.kind];
   const walls = events?.walls?.length ? events.walls : undefined;
   if (e.kind === 'polygon') {
@@ -397,6 +462,8 @@ export function damageEntity(e: EntityState, damageRaw: number): boolean {
   e.hp = Math.max(0, e.hp - damage);
   if (e.hp <= 0) {
     e.alive = false;
+    e.aggroEntityId = null;
+    e.aggroTtlS = 0;
     e.respawnInS = KIND_RESPAWN_S[e.kind];
     e.speed = 0;
     return true;
@@ -423,7 +490,19 @@ export function stepEntityDeterministic(
     x: Math.round(p.x * 4) / 4,
     z: Math.round(p.z * 4) / 4,
   }));
-  stepEntity(e, tickDtS, quantized, events);
+  // Quantize rival poses to the same 0.25u grid so shadow witnesses
+  // replaying retaliation targeting stay bit-identical.
+  const quantizedEvents: SimEvents | undefined = events?.otherEntities
+    ? {
+        ...events,
+        otherEntities: events.otherEntities.map((p) => ({
+          peerId: p.peerId,
+          x: Math.round(p.x * 4) / 4,
+          z: Math.round(p.z * 4) / 4,
+        })),
+      }
+    : (events as SimEvents | undefined);
+  stepEntity(e, tickDtS, quantized, quantizedEvents);
 }
 
 /** Chunk size in world units (mirrors maze CELL * CHUNK_CELLS = 48). */

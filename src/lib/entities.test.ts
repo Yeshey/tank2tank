@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ENTITY_KIND_SPEED, chunkEntities, damageEntity, entityAnchors, entityAuthority, entityVictimId,
-  initialEntityState, stepEntity, stepEntityDeterministic,
+  AI_RETALIATION_TTL_S, ENTITY_KIND_SPEED, chunkEntities, damageEntity, entityAnchors, entityAuthority, entityVictimId,
+  initialEntityState, retaliateEntity, stepEntity, stepEntityDeterministic,
   type EntityPlayerPose, type EntityState,
 } from './entities';
 import { getChunkWalls, isSpawnClear, type WallBox } from './maze';
@@ -273,6 +273,149 @@ describe('stepEntityDeterministic', () => {
     }
     expect(b.x).toBeCloseTo(a.x, 6);
     expect(b.z).toBeCloseTo(a.z, 6);
+    expect(hashEntityState({ entityId: b.entityId, tick: b.seq, x: b.x, z: b.z, hp: b.hp, maxHp: b.maxHp, alive: b.alive }))
+      .toBe(hashEntityState({ entityId: a.entityId, tick: a.seq, x: a.x, z: a.z, hp: a.hp, maxHp: a.maxHp, alive: a.alive }));
+  });
+});
+
+describe('AI-vs-AI retaliation infighting', () => {
+  const rival = (entityId: string, x: number, z: number): EntityPlayerPose => ({ peerId: entityId, x, z });
+
+  it('retaliateEntity records aggro with the full TTL and rejects dead/polygon/self/empty attackers', () => {
+    const ai = initialEntityState({ entityId: 'ai-1', kind: 'ai', x: 200, z: 0, level: 3 });
+    expect(retaliateEntity(ai, 'ai-0')).toBe(true);
+    expect(ai.aggroEntityId).toBe('ai-0');
+    expect(ai.aggroTtlS).toBe(AI_RETALIATION_TTL_S);
+    expect(AI_RETALIATION_TTL_S).toBe(18);
+    // Self-hit and empty attacker are ignored (aggro untouched).
+    expect(retaliateEntity(ai, 'ai-1')).toBe(false);
+    expect(retaliateEntity(ai, '')).toBe(false);
+    expect(ai.aggroEntityId).toBe('ai-0');
+    // Dead victims cannot retaliate.
+    const dead = initialEntityState({ entityId: 'ai-2', kind: 'ai', x: 0, z: 0, level: 2 });
+    dead.alive = false;
+    expect(retaliateEntity(dead, 'ai-0')).toBe(false);
+    expect(dead.aggroEntityId ?? null).toBeNull();
+  });
+
+  it('polygons ignore retaliation entirely (no aggro recorded, never fire at rivals)', () => {
+    const poly = initialEntityState({ entityId: 'poly-0', kind: 'polygon', x: 200, z: 0, level: 2 });
+    expect(retaliateEntity(poly, 'ai-0')).toBe(false);
+    expect(poly.aggroEntityId ?? null).toBeNull();
+    expect(poly.aggroTtlS ?? 0).toBe(0);
+    let fired = 0;
+    for (let i = 0; i < 300; i++) {
+      stepEntity(poly, 1 / 60, [P('p1', 210, 0)], {
+        otherEntities: [rival('ai-0', 212, 0)],
+        onFire: () => { fired++; },
+      });
+    }
+    expect(fired).toBe(0);
+  });
+
+  it('retaliating AI B aims & fires at rival AI A even when a player is much nearer', () => {
+    const b = initialEntityState({ entityId: 'ai-1', kind: 'ai', x: 200, z: 0, level: 3 });
+    expect(retaliateEntity(b, 'ai-0')).toBe(true);
+    const shots: string[] = [];
+    const ev = {
+      otherEntities: [rival('ai-0', 220, 0)],
+      onFire: (_f: unknown, _d: unknown, t: string) => { shots.push(t); },
+    };
+    // Player sits 5u away (well inside normal aggro); rival is 20u east.
+    const players = [P('p1', 200, 5)];
+    for (let i = 0; i < 60 * 6; i++) stepEntity(b, 1 / 60, players, ev);
+    expect(shots.length).toBeGreaterThan(0);
+    expect(shots.every((s) => s === 'ai-0')).toBe(true); // never shoots the nearer player
+    expect(b.turretYaw).toBeCloseTo(Math.PI / 2, 0); // aimed +x at the rival
+    expect(b.aggroEntityId).toBe('ai-0'); // still aggro (TTL not expired)
+  });
+
+  it('mutual infighting: A hits B -> B fires at A -> retaliateEntity(A, B) -> A fires back at B', () => {
+    const a = initialEntityState({ entityId: 'ai-0', kind: 'ai', x: 180, z: 0, level: 3 });
+    const b = initialEntityState({ entityId: 'ai-1', kind: 'ai', x: 200, z: 0, level: 3 });
+    // A's shell hits B: B retaliates against A.
+    expect(retaliateEntity(b, a.entityId)).toBe(true);
+    const bShots: string[] = [];
+    for (let i = 0; i < 60 * 6 && bShots.length === 0; i++) {
+      stepEntity(b, 1 / 60, [P('p1', 900, 900)], {
+        otherEntities: [rival(a.entityId, a.x, a.z)],
+        onFire: (_f: unknown, _d: unknown, t: string) => { bShots.push(t); },
+      });
+    }
+    expect(bShots).toEqual(['ai-0']);
+    // B's return shell hits A: now A retaliates against B and they duel
+    // (player is far away, so only retaliation can drive either shot).
+    expect(retaliateEntity(a, b.entityId)).toBe(true);
+    const aShots: string[] = [];
+    for (let i = 0; i < 60 * 6 && aShots.length === 0; i++) {
+      stepEntity(a, 1 / 60, [P('p1', 900, 900)], {
+        otherEntities: [rival(b.entityId, b.x, b.z)],
+        onFire: (_f: unknown, _d: unknown, t: string) => { aShots.push(t); },
+      });
+    }
+    expect(aShots).toEqual(['ai-1']);
+  });
+
+  it('rival disappearing from otherEntities clears aggro and falls back to player targeting', () => {
+    const b = initialEntityState({ entityId: 'ai-1', kind: 'ai', x: 200, z: 0, level: 3 });
+    expect(retaliateEntity(b, 'ai-0')).toBe(true);
+    stepEntity(b, 1 / 60, [P('p1', 900, 900)], { otherEntities: [rival('ai-0', 220, 0)] });
+    expect(b.aggroEntityId).toBe('ai-0');
+    // Rival dies / leaves nearby set: absent next tick -> aggro dropped.
+    stepEntity(b, 1 / 60, [P('p1', 900, 900)], { otherEntities: [] });
+    expect(b.aggroEntityId).toBeNull();
+    expect(b.aggroTtlS).toBe(0);
+    // A rival beyond 1.6x aggro range also drops aggro immediately.
+    expect(retaliateEntity(b, 'ai-0')).toBe(true);
+    stepEntity(b, 1 / 60, [P('p1', 900, 900)], { otherEntities: [rival('ai-0', b.x + 200, b.z)] });
+    expect(b.aggroEntityId).toBeNull();
+    expect(b.aggroTtlS).toBe(0);
+    // Omitting otherEntities entirely behaves like an absent rival.
+    expect(retaliateEntity(b, 'ai-0')).toBe(true);
+    stepEntity(b, 1 / 60, [P('p1', 900, 900)]);
+    expect(b.aggroEntityId).toBeNull();
+    expect(b.aggroTtlS).toBe(0);
+  });
+
+  it('TTL expiry clears aggro cleanly (and death clears it too)', () => {
+    const b = initialEntityState({ entityId: 'ai-1', kind: 'ai', x: 200, z: 0, level: 3 });
+    expect(retaliateEntity(b, 'ai-0')).toBe(true);
+    b.aggroTtlS = 0.02; // expires within two 1/60 ticks
+    for (let i = 0; i < 3; i++) {
+      stepEntity(b, 1 / 60, [P('p1', 900, 900)], { otherEntities: [rival('ai-0', 220, 0)] });
+    }
+    expect(b.aggroEntityId).toBeNull();
+    expect(b.aggroTtlS).toBe(0);
+    // Death via damageEntity clears any live aggro.
+    expect(retaliateEntity(b, 'ai-0')).toBe(true);
+    expect(damageEntity(b, 99999)).toBe(true);
+    expect(b.alive).toBe(false);
+    expect(b.aggroEntityId).toBeNull();
+    expect(b.aggroTtlS).toBe(0);
+    // Respawn also starts clean.
+    b.respawnInS = 0.01;
+    stepEntity(b, 1 / 60, [], undefined);
+    expect(b.alive).toBe(true);
+    expect(b.aggroEntityId).toBeNull();
+    expect(b.aggroTtlS).toBe(0);
+  });
+
+  it('stepEntityDeterministic stays bit-identical with jittered otherEntities poses', () => {
+    const mk = (): EntityState => {
+      const e = initialEntityState({ entityId: 'ai-1', kind: 'ai', x: 200, z: 0, level: 3 });
+      expect(retaliateEntity(e, 'ai-0')).toBe(true);
+      return e;
+    };
+    const a = mk();
+    const b = mk();
+    const jitter = (dx: number, dz: number) => [rival('ai-0', 220 + dx, 0 + dz)];
+    for (let i = 0; i < 600; i++) {
+      stepEntityDeterministic(a, 1 / 60, [P('p1', 900, 900)], { otherEntities: jitter(0.05, -0.04) });
+      stepEntityDeterministic(b, 1 / 60, [P('p1', 900, 900)], { otherEntities: jitter(-0.06, 0.03) });
+    }
+    expect(b.x).toBeCloseTo(a.x, 6);
+    expect(b.z).toBeCloseTo(a.z, 6);
+    expect(b.turretYaw).toBeCloseTo(a.turretYaw, 6);
     expect(hashEntityState({ entityId: b.entityId, tick: b.seq, x: b.x, z: b.z, hp: b.hp, maxHp: b.maxHp, alive: b.alive }))
       .toBe(hashEntityState({ entityId: a.entityId, tick: a.seq, x: a.x, z: a.z, hp: a.hp, maxHp: a.maxHp, alive: a.alive }));
   });

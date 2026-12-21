@@ -21,7 +21,7 @@ import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { Entities } from './game/Entities';
 import { EntityWorld } from '../lib/entityWorld';
 import { chunkEntities, damageEntity, entityAnchors, entityVictimId, initialEntityState, stepEntityDeterministic, type EntityState } from '../lib/entities';
-import { POINTS_PER_ENTITY_KILL, awardPoints, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades, initialUpgrades, type UpgradeState, type UpgradeTrack } from '../lib/upgrades';
+import { POINTS_PER_ENTITY_KILL, awardPoints, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades, initialUpgrades, resetUpgradesOnDeath, type UpgradeState, type UpgradeTrack } from '../lib/upgrades';
 import { UpgradeMenu } from './ui/UpgradeMenu';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
@@ -387,6 +387,9 @@ export function GameScene({ playerName }: GameSceneProps) {
   const ecoRef = useRef(eco);
   ecoRef.current = eco;
   const stats = useMemo(() => deriveUpgrades(eco), [eco]);
+  const statsRef = useRef(stats);
+  statsRef.current = stats;
+  const hpRegenAccRef = useRef(0);
   const sandboxEco: SandboxEconomy = { points: eco.points, damageLevel: eco.levels.damage, heavyLevel: eco.levels.heavy };
   const sandboxEcoRef = useRef(sandboxEco);
   sandboxEcoRef.current = sandboxEco;
@@ -1249,6 +1252,15 @@ export function GameScene({ playerName }: GameSceneProps) {
     // commit that lands after a concurrent damage lands on the latest.
     setFighters((prev) => (prev[key] ? { ...prev, [key]: claimedState } : prev));
     if (key === localKey) {
+      // Death reset: keep half of total lifetime points (unspent + spent)
+      // and wipe all upgrades so the player picks a fresh build on respawn.
+      const nextEco = resetUpgradesOnDeath(ecoRef.current);
+      ecoRef.current = nextEco;
+      setEco(nextEco);
+      shieldRef.current = 0;
+      shieldRoundedRef.current = 0;
+      setShieldView(0);
+      hpRegenAccRef.current = 0;
       // Respawned local tank: fresh spawn protection (local only —
       // dummies/pen targets never get it).
       activateSpawnProtection();
@@ -1540,10 +1552,13 @@ export function GameScene({ playerName }: GameSceneProps) {
     tankRef.current?.kickVisual('impact');
     extraBurstsRef.current.push({ x: (me.x + pos.x) / 2, y: 0.85, z: (me.z + pos.z) / 2,
       color: charged ? '#00cfff' : '#ffb74d', energy: charged ? 1.7 : 1 });
+    const isPolygon = entity?.entityKind === 'polygon';
     const wreck: Wreck = {
       id: ++wreckSeq.current, start: now, x: pos.x, z: pos.z, vx: kb.x * 0.29, vz: kb.z * 0.29,
       yaw: pose?.hullYaw ?? dummy?.[1]?.getHullYaw() ?? 0, scale: entity?.scale ?? 1,
-      color: (peer && remoteWorld.get(peer)?.color) || fightersRef.current[key]?.color || '#c2571b',
+      color: isPolygon ? '' : ((peer && remoteWorld.get(peer)?.color) || fightersRef.current[key]?.color || '#c2571b'),
+      kind: isPolygon ? 'polygon' : 'tank',
+      polygonLevel: isPolygon ? entity.level : undefined,
     };
     if (dummy || (entity && entitySimsRef.current.has(entity.entityId))) {
       const target = targetsRef.current.find((t) => t.key === key);
@@ -1681,7 +1696,23 @@ export function GameScene({ playerName }: GameSceneProps) {
     setEco((e) => buyUpgrade(e, track));
   }, []);
   const buyArenaUpgrade = useCallback((track: UpgradeTrack) => {
-    setEco((e) => buyUpgrade(e, track));
+    if (!fightersRef.current[localKey]?.alive) return;
+    const prev = ecoRef.current;
+    const next = buyUpgrade(prev, track);
+    if (next === prev) return;
+    ecoRef.current = next;
+    setEco(next);
+    if (track === 'maxHp') {
+      const prevMax = deriveUpgrades(prev).maxHp;
+      const nextMax = deriveUpgrades(next).maxHp;
+      const deltaHp = Math.max(0, nextMax - prevMax);
+      const cur = fightersRef.current[localKey];
+      if (cur?.alive && deltaHp > 0) {
+        const updated = { ...cur, hp: Math.min(nextMax, cur.hp + deltaHp) };
+        fightersRef.current = { ...fightersRef.current, [localKey]: updated };
+        setFighters((p) => (p[localKey] ? { ...p, [localKey]: updated } : p));
+      }
+    }
   }, []);
 
   // E2E/diagnostic surface (same class as __tank2tankInjectHit):
@@ -1853,16 +1884,18 @@ export function GameScene({ playerName }: GameSceneProps) {
         // remains the authoritative fire gate.
         cooldownRef.current = Math.max(0, cooldownRef.current - delta);
       }
-      // Shield regen only: points NEVER accrue passively for simply
-      // staying alive (the survival-banking helper stays exported in
-      // upgrades.ts for back-compat but is deliberately not called
-      // here — points come from kills, stash loot, pen farming only).
+      // Slow passive HP & shield regeneration (scales with `regen` rank).
+      // Points NEVER accrue passively for simply staying alive (the
+      // survival-banking helper stays exported in upgrades.ts for
+      // back-compat but is deliberately not called here — points come
+      // from kills, stash loot, pen farming only).
       {
         const cur = fightersRef.current[localKey];
         if (cur?.alive) {
-          const maxShield = stats.shieldMax;
-          if (shieldRef.current < maxShield) {
-            shieldRef.current = Math.min(maxShield, shieldRef.current + delta * 6);
+          const s = statsRef.current;
+          const maxShield = s.shieldMax;
+          if (shieldRef.current < maxShield && s.shieldRegenPerSecond > 0) {
+            shieldRef.current = Math.min(maxShield, shieldRef.current + delta * s.shieldRegenPerSecond);
           } else if (shieldRef.current > maxShield) {
             shieldRef.current = maxShield;
           }
@@ -1870,6 +1903,26 @@ export function GameScene({ playerName }: GameSceneProps) {
           if (roundedShield !== shieldRoundedRef.current) {
             shieldRoundedRef.current = roundedShield;
             setShieldView(shieldRef.current);
+          }
+          if (cur.hp < s.maxHp && s.hpRegenPerSecond > 0) {
+            hpRegenAccRef.current += delta * s.hpRegenPerSecond;
+            const whole = Math.floor(hpRegenAccRef.current);
+            if (whole >= 1) {
+              hpRegenAccRef.current -= whole;
+              const nextHp = Math.min(s.maxHp, cur.hp + whole);
+              if (nextHp !== cur.hp) {
+                const updated = { ...cur, hp: nextHp };
+                fightersRef.current = { ...fightersRef.current, [localKey]: updated };
+                setFighters((prev) => (prev[localKey]?.alive ? { ...prev, [localKey]: updated } : prev));
+              }
+            }
+          } else {
+            hpRegenAccRef.current = 0;
+            if (cur.hp > s.maxHp) {
+              const updated = { ...cur, hp: s.maxHp };
+              fightersRef.current = { ...fightersRef.current, [localKey]: updated };
+              setFighters((prev) => (prev[localKey]?.alive ? { ...prev, [localKey]: updated } : prev));
+            }
           }
         }
       }
@@ -2158,7 +2211,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
             {alive && stats.shieldMax > 0 ? null : alive ? <group position={SPAWN_POSITION} name="spawn-shield-follower"><ShieldFollower bodyRef={localShieldBodyRef} poolRef={spawnShieldPoolRef} protectedUntilRef={spawnProtectedUntilRef} /></group> : null}
-            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} hpBarAlways={false} onColliderCollisionEnter={handleRamCollision} turretMultiplier={stats.turretMultiplier} speedMultiplier={stats.speedMultiplier} shield={stats.shieldMax ? shieldRef : undefined} approachVelocity={approachVelocity} />
+            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} maxHp={stats.maxHp} hpBarAlways={false} onColliderCollisionEnter={handleRamCollision} turretMultiplier={stats.turretMultiplier} speedMultiplier={stats.speedMultiplier} shield={stats.shieldMax ? shieldRef : undefined} approachVelocity={approachVelocity} />
             {DUMMIES.map((d) => (
               <Tank
                 key={d.key}
@@ -2229,7 +2282,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       </Canvas>
       </div>
       {touchLayout && !touchCss.landscape && !joinHold && !feed.length && <LandscapePrompt />}
-      <Hud level={stats.level} shield={shieldView} speedMultiplier={stats.speedMultiplier} playerName={playerName} hp={hp} cooldownEndsAtSeconds={cooldownEndsAt} cooldownDurationSeconds={cooldownDurationSeconds} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} spawnProtectedSeconds={spawnProtectedLeft} netStatus={netStatus} touchLayout={touchLayout} touchCss={touchCss} />
+      <Hud level={stats.level} shield={shieldView} speedMultiplier={stats.speedMultiplier} playerName={playerName} hp={hp} maxHp={stats.maxHp} cooldownEndsAtSeconds={cooldownEndsAt} cooldownDurationSeconds={cooldownDurationSeconds} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} spawnProtectedSeconds={spawnProtectedLeft} netStatus={netStatus} touchLayout={touchLayout} touchCss={touchCss} />
       <UpgradeMenu shortLandscape={touchCss.landscape} touchLayout={touchLayout} eco={eco} open={upgradeOpen} onToggle={() => setUpgradeOpen((o) => !o)} onBuy={buyArenaUpgrade} />
       <span data-testid="shield-value" style={{ display: 'none' }}>{Math.round(shieldView)}</span>
       <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} compact={touchLayout} radarSizePx={touchLayout ? touchCss.radarSizePx : undefined} radarBottomPx={touchLayout ? touchCss.radarBottomPx : undefined} radarRightPx={touchLayout ? touchCss.radarRightPx : undefined} />

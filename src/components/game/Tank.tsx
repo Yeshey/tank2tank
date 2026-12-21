@@ -57,6 +57,8 @@ interface TankProps {
    *  passes fighters[key].hp (local + dummies). Undefined = full
    *  (bar hidden for local, full-green for an always-shown dummy). */
   fighterHp?: number;
+  /** Maximum HP for scaling the floating bar (defaults to MAX_HP). */
+  maxHp?: number;
   /** Always show the bar even at full hp (dummy/enemy rule); the
    *  local player passes false (bar only when damaged). */
   hpBarAlways?: boolean;
@@ -77,7 +79,7 @@ const _hq = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export const Tank = forwardRef<TankRef, TankProps>(
-  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, hpBarAlways = false, onColliderCollisionEnter, shield, approachVelocity, turretMultiplier = 1, speedMultiplier = 1 }, ref) => {
+  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, maxHp = MAX_HP_REF, hpBarAlways = false, onColliderCollisionEnter, shield, approachVelocity, turretMultiplier = 1, speedMultiplier = 1 }, ref) => {
     const rigidBodyRef = useRef<RapierRigidBody>(null);
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);
@@ -118,6 +120,8 @@ export const Tank = forwardRef<TankRef, TankProps>(
     // value; the frame loop just reads the latest).
     const fighterHpRef = useRef(fighterHp);
     fighterHpRef.current = fighterHp;
+    const maxHpRef = useRef(maxHp);
+    maxHpRef.current = maxHp;
     const hpBarAlwaysRef = useRef(hpBarAlways);
     hpBarAlwaysRef.current = hpBarAlways;
     const { isMoving, updateMovement } = useTankControls(rigidBodyRef, controlsEnabled, speedMultiplier);
@@ -378,7 +382,8 @@ export const Tank = forwardRef<TankRef, TankProps>(
         const hb = hpBarGroupRef.current;
         const fill = hpBarFillRef.current;
         if (hb && fill) {
-          const view = hpBarView(fighterHpRef.current ?? MAX_HP_REF, MAX_HP_REF, hpBarAlwaysRef.current);
+          const maxHpNow = maxHpRef.current;
+          const view = hpBarView(fighterHpRef.current ?? maxHpNow, maxHpNow, hpBarAlwaysRef.current);
           hb.visible = view.visible && !dead;
           if (hb.visible) {
             // billboard: local quat = parentWorld^-1 * cameraWorld

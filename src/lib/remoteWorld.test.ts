@@ -197,6 +197,72 @@ describe('RemoteWorld', () => {
     expect(w2.lastPruneDecisions[0].conn).toEqual(relayRow);
   });
 
+  // Cross-browser clock skew through the REAL applyState path: the
+  // sender stamps `t` from its own tab's performance.now(). RemoteWorld
+  // now hands its receive time to the buffer, so a sender whose clock
+  // is 60s ahead OR behind still interpolates at the ~60ms render delay
+  // instead of rendering 60s stale / extrapolating 60s into the future.
+  it('clock skew: sender 60s AHEAD still interpolates smoothly at 60ms delay', () => {
+    let now = 1000;
+    const w = new RemoteWorld(() => now);
+    // Sender performance.now() = receiver now + 60000 (their tab is 60s older).
+    w.applyState(state({ seq: 1, t: 61_000, x: 0 }));
+    now = 1100;
+    w.applyState(state({ seq: 2, t: 61_100, x: 10 }));
+    now = 1110; // render target = 1110 - 60 = 1050 aligned localT -> halfway
+    const poses = w.poses();
+    expect(poses).toHaveLength(1);
+    expect(poses[0].pose.x).toBeCloseTo(5);
+    expect(poses[0].pose.extrapolating).toBe(false);
+  });
+
+  it('clock skew: sender 60s BEHIND does not extrapolate a minute into the future', () => {
+    let now = 61_000;
+    const w = new RemoteWorld(() => now);
+    // Sender performance.now() = receiver now - 60000 (their tab is 60s younger).
+    w.applyState(state({ seq: 1, t: 1000, x: 0, hullYaw: Math.PI / 2, speed: 10 }));
+    now = 61_100;
+    w.applyState(state({ seq: 2, t: 1100, x: 10, hullYaw: Math.PI / 2, speed: 10 }));
+    now = 61_110; // target = 61050 aligned -> halfway
+    const pose = w.poses()[0].pose;
+    expect(pose.x).toBeCloseTo(5);
+    expect(pose.extrapolating).toBe(false);
+    // Silence thereafter: ghost-drive capped at 250ms (x <= 12.5), never 60s.
+    now = 121_000;
+    expect(w.poses()[0].pose.x).toBeCloseTo(12.5);
+  });
+
+  it('both skew directions at once: two peers on opposite clocks render in sync', () => {
+    let now = 1000;
+    const w = new RemoteWorld(() => now);
+    // Peer A: tab opened 60s before us (its t runs +60s). Peer B: 60s after (t runs -60s).
+    w.applyState(state({ peerId: 'peer-old', seq: 1, t: 61_000, x: 0 }));
+    w.applyState(state({ peerId: 'peer-young', seq: 1, t: -59_000, x: 100 }));
+    now = 1100;
+    w.applyState(state({ peerId: 'peer-old', seq: 2, t: 61_100, x: 10 }));
+    w.applyState(state({ peerId: 'peer-young', seq: 2, t: -58_900, x: 110 }));
+    now = 1110; // target 1050 aligned -> halfway for both clocks
+    const byId = Object.fromEntries(w.poses().map((p) => [p.tank.peerId, p.pose.x]));
+    expect(byId['peer-old']).toBeCloseTo(5);
+    expect(byId['peer-young']).toBeCloseTo(105);
+  });
+
+  it('sender tab sleep/resume jump resyncs (no multi-second pose freeze)', () => {
+    let now = 1000;
+    const w = new RemoteWorld(() => now);
+    w.applyState(state({ seq: 1, t: 1010, x: 0 }));
+    now = 1100;
+    w.applyState(state({ seq: 2, t: 1110, x: 10 }));
+    // Sender tab slept: on resume its performance.now() jumped +5000ms
+    // while only 100ms of receiver time passed (offset disagreement >2s).
+    now = 1200;
+    w.applyState(state({ seq: 3, t: 6210, x: 20 }));
+    now = 1260; // target = 1200 aligned -> exactly seq 3
+    const pose = w.poses()[0].pose;
+    expect(pose.x).toBeCloseTo(20);
+    expect(pose.extrapolating).toBe(false);
+  });
+
   it('removes on bye', () => {
     let now = 0;
     const w = new RemoteWorld(() => now);

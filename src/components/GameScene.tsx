@@ -9,12 +9,14 @@ import { SceneSetup } from './scene/SceneSetup';
 import { MazeField } from './game/MazeField';
 import { Shells, type Shell, type Target } from './game/Shells';
 import { damageFighter, localSimShouldApplyShellHit, type FighterState } from '../lib/combat';
-import { closingSpeed, ramClaimForContact } from '../lib/ramCollision';
+import { closingSpeed, computeRamKnockback, ramClaimForContact, remoteVelocityFromPose } from '../lib/ramCollision';
+import { AiConsensusTracker, committeeEpochAt, electEntityCommittee, hashEntityState, type EntityCommittee } from '../lib/aiConsensus';
+import { chunkOfWorld } from '../lib/maze';
 import { TreadTrail } from './game/Effects';
 import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { Entities } from './game/Entities';
 import { EntityWorld } from '../lib/entityWorld';
-import { damageEntity, entityAnchors, entityAuthority, entityVictimId, initialEntityState, stepEntity, type EntityState } from '../lib/entities';
+import { chunkEntities, damageEntity, entityAnchors, entityVictimId, initialEntityState, stepEntityDeterministic, type EntityState } from '../lib/entities';
 import { POINTS_PER_ENTITY_KILL, awardPoints, bankSurvival, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades, initialUpgrades, type UpgradeState, type UpgradeTrack } from '../lib/upgrades';
 import { UpgradeMenu } from './ui/UpgradeMenu';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
@@ -37,7 +39,7 @@ import {
   SHOW_FPS_STATS, FIRE_COOLDOWN, MAX_HP, SHELL_LIFE, SHELL_SPEED, SHELL_DAMAGE, PLAYER_COLORS, RESPAWN_DELAY, SCENE_CLEAR_COLOR, TANK_GROUND_Y,
   TREAD_MARK_MAX, TREAD_MARK_MIN_SPEED, SPAWN_POSITION, pruneTreads, shouldDropTread,
   noticeLifeSeconds as noticeLifeFor, isNoticeExpired, noticeAgeSeconds, nowSeconds, nowMs,
-  ARENA_WALL_HP, pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, joinStageFor, JOIN_DEADLINE_MS, sandboxDamageWall, sandboxWalls, SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_TARGET_KILL, SANDBOX_POINTS_PER_WALL_BREAK, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_TARGETS, type KillFeedEntry, type SandboxEconomy,
+  ARENA_WALL_HP, pruneKillFeed, pushKillFeedEntry, STATE_PUBLISH_INTERVAL_MS, STATE_IDLE_PUBLISH_INTERVAL_MS, REMOTE_PRUNE_INTERVAL_MS, RESPAWN_TICK_INTERVAL_MS, CANVAS_DPR_MAX, ADAPTIVE_DPR_FLIPFLOPS, adaptiveDprBounds, steppedAdaptiveDpr, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, joinStageFor, JOIN_DEADLINE_MS, sandboxDamageWall, sandboxWalls, SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_TARGET_KILL, SANDBOX_POINTS_PER_WALL_BREAK, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_TARGETS, type KillFeedEntry, type SandboxEconomy,
 } from '../constants';
 
 interface GameSceneProps {
@@ -147,6 +149,10 @@ export function GameScene({ playerName }: GameSceneProps) {
   // bar from it. The rAF FrameDriver must never setState here — it used to
   // re-render the whole tree 60x/s for 0.38s after every shot (#29953661).
   const [cooldownEndsAt, setCooldownEndsAt] = useState(0);
+  // Active reload duration (upgraded guns): tracked alongside the stamp
+  // so Hud's bar animates on the upgraded cadence, not stock FIRE_COOLDOWN.
+  const cooldownDurationRef = useRef(FIRE_COOLDOWN);
+  const [cooldownDurationSeconds, setCooldownDurationSeconds] = useState(FIRE_COOLDOWN);
   const [feed, setFeed] = useState<KillFeedEntry[]>([]);
   const feedRef = useRef(feed);
   feedRef.current = feed;
@@ -297,6 +303,13 @@ export function GameScene({ playerName }: GameSceneProps) {
   const entityWorld = useMemo(() => new EntityWorld(), []);
   // Authority-local entity sims (only entities we currently authority).
   const entitySimsRef = useRef(new Map<string, EntityState>());
+  // Verifiable client-run AI consensus (aiConsensus.ts): committee per
+  // entity/epoch, tracked so handleRemoteMessage can validate incoming
+  // `entity` snapshots against the elected Primary.
+  const aiConsensus = useMemo(() => new AiConsensusTracker(), []);
+  const entityCommitteesRef = useRef(new Map<string, EntityCommittee>());
+  // Externally queued impact sparks (ram contacts) drained by Shells.
+  const extraBurstsRef = useRef<{ x: number; y: number; z: number; color: string }[]>([]);
   const entityPublishAccRef = useRef(0);
   const [entityEpoch, setEntityEpoch] = useState(0);
   const entityEpochSizeRef = useRef(0);
@@ -367,6 +380,12 @@ export function GameScene({ playerName }: GameSceneProps) {
   // learn the new spot from the next state publish (no wire change).
   // placed = terminal success; inFlight guards the async leg; a
   // fallback verdict records but re-arms (see effect below).
+  // Verifiable-AI diagnostic surface (aiConsensus tracker state).
+  useEffect(() => {
+    const w = window as unknown as { __tank2tankAiConsensus?: () => { untrusted: string[]; activeEntities: number } };
+    w.__tank2tankAiConsensus = () => ({ untrusted: [...aiConsensus.untrustedSet()], activeEntities: entityWorld.size });
+    return () => { delete w.__tank2tankAiConsensus; };
+  }, [aiConsensus, entityWorld]);
   const spawnNearPlacedRef = useRef(false);
   const spawnNearInFlightRef = useRef(false);
   const spawnNearCancelledRef = useRef(false);
@@ -498,6 +517,37 @@ export function GameScene({ playerName }: GameSceneProps) {
     return damage - absorbed;
   }, []);
 
+  // Instant-feel publish helper (20 Hz active / 4 Hz idle): stamps the
+  // last-published pose so the interval only re-sends on real change or
+  // the idle keepalive; event-leg callers (fire/damage/death/respawn)
+  // invoke it directly for zero-interval lag.
+  const lastPublishRef = useRef<{ x: number; z: number; hullYaw: number; turretYaw: number; hp: number; alive: boolean; at: number } | null>(null);
+  const publishLocalStateNow = useCallback((): boolean => {
+    const client = netRef.current;
+    const tank = tankRef.current;
+    if (!joinStateRef.current.unlocked) return false;
+    if (!client || !tank?.group || !localPeerIdRef.current) return false;
+    const g = tank.group;
+    g.getWorldPosition(_mp);
+    const spin = fightersRef.current[localKey];
+    const vel = tank.rigidBody ? tank.rigidBody.linvel() : { x: 0, z: 0 };
+    const speed = Math.hypot(vel.x, vel.z);
+    const hullYaw = tank.getHullYaw();
+    let turretYaw = hullYaw;
+    if (tank.getMuzzleWorld(_mp, _md)) turretYaw = Math.atan2(_md.x, _md.z);
+    const hp = spin?.hp ?? MAX_HP;
+    const alive = spin?.alive ?? true;
+    client.publish({
+      kind: 'state', peerId: localPeerIdRef.current, seq: seqRef.current++, t: nowMs(),
+      name: playerName || 'Player', color: PLAYER_COLORS[0], x: _mp.x, z: _mp.z,
+      hullYaw, turretYaw, speed, hp, alive,
+    });
+    lastPublishRef.current = { x: _mp.x, z: _mp.z, hullYaw, turretYaw, hp, alive, at: nowMs() };
+    return true;
+  }, [playerName]);
+  const publishLocalStateNowRef = useRef(publishLocalStateNow);
+  publishLocalStateNowRef.current = publishLocalStateNow;
+
   const handleRemoteMessage = useCallback(
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     (msg: NetMessage, _from: string) => {
@@ -505,9 +555,28 @@ export function GameScene({ playerName }: GameSceneProps) {
         if (msg.peerId === localPeerIdRef.current) return;
         remoteWorld.applyState(msg);
         refreshRoster();
+      } else if (msg.kind === 'entityAttest') {
+        const committee = entityCommitteesRef.current.get(msg.entityId);
+        aiConsensus.recordAttestation({ peerId: msg.peerId, entityId: msg.entityId, epoch: msg.epoch, tick: msg.tick, event: msg.event, ...(msg.winnerPeerId !== undefined ? { winnerPeerId: msg.winnerPeerId } : {}), stateHash: msg.stateHash }, committee?.committee ?? [msg.peerId]);
+      } else if (msg.kind === 'entityChallenge') {
+        const committee = entityCommitteesRef.current.get(msg.entityId);
+        aiConsensus.recordChallenge({ peerId: msg.peerId, accusedPeerId: msg.accusedPeerId, entityId: msg.entityId, epoch: msg.epoch, tick: msg.tick, reason: msg.reason, expectedHash: msg.expectedHash, observedHash: msg.observedHash }, committee?.committee ?? []);
       } else if (msg.kind === 'entity') {
         if (msg.peerId === localPeerIdRef.current) return; // our own sim echoes back via mesh
-        entityWorld.applyEntity(msg);
+        const committee = entityCommitteesRef.current.get(msg.entityId);
+        const res = entityWorld.applyEntityWithValidation(msg, committee?.primary);
+        if (!res.accepted && res.violation && committee && committee.witnesses.includes(localPeerIdRef.current)) {
+          const epoch = committeeEpochAt(nowMs());
+          const observedHash = hashEntityState({ entityId: msg.entityId, tick: msg.seq, x: msg.x, z: msg.z, hp: msg.hp, maxHp: msg.maxHp, alive: msg.alive });
+          const challenge = { peerId: localPeerIdRef.current, accusedPeerId: msg.peerId, entityId: msg.entityId, epoch, tick: msg.seq, reason: res.violation, expectedHash: committee.primary ?? '', observedHash };
+          aiConsensus.recordChallenge(challenge, committee.committee);
+          console.warn('[ai-consensus] fraud proof', aiConsensus.buildFraudProof(msg.peerId, msg.entityId, epoch, entityWorld.get(msg.entityId) ?? null, msg, res.violation));
+          netRef.current?.publish({ kind: 'entityChallenge', peerId: localPeerIdRef.current, accusedPeerId: msg.peerId, entityId: msg.entityId, epoch, tick: msg.seq, reason: res.violation, expectedHash: challenge.expectedHash, observedHash, seq: seqRef.current++, t: nowMs() });
+        } else if (res.accepted && !msg.alive && committee && committee.witnesses.includes(localPeerIdRef.current)) {
+          const epoch = committeeEpochAt(nowMs());
+          const stateHash = hashEntityState({ entityId: msg.entityId, tick: msg.seq, x: msg.x, z: msg.z, hp: msg.hp, maxHp: msg.maxHp, alive: msg.alive });
+          netRef.current?.publish({ kind: 'entityAttest', peerId: localPeerIdRef.current, entityId: msg.entityId, epoch, tick: msg.seq, event: 'kill', stateHash, seq: seqRef.current++, t: nowMs() });
+        }
       } else if (msg.kind === 'bye') {
         remoteWorld.remove(msg.peerId);
         refreshRoster();
@@ -570,6 +639,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         } else if (r.state.hp < cur.hp) {
           showNotice(`💥 Hit by ${msg.shooterName}!`, false, now);
         }
+        publishLocalStateNowRef.current();
       } else if (msg.kind === 'ram') {
         // Victim-authoritative ram claim (mirror of `hit` above): only
         // the victim applies it. The attacker computed damage from the
@@ -585,6 +655,18 @@ export function GameScene({ playerName }: GameSceneProps) {
         fightersRef.current = { ...fightersRef.current, [localKey]: r.state };
         setFighters((prev) => (prev[localKey] === cur ? { ...prev, [localKey]: r.state } : prev));
         tankRef.current?.kickVisual?.('impact');
+        // Victim knockback: push our tank away from the attacker's latest
+        // known pose, scaled by the claimed closing speed.
+        {
+          const attackerPose = remoteWorld.poses().find((p) => canonicalPeerId(p.tank.peerId) === canonicalPeerId(msg.attacker))?.pose;
+          const rb = tankRef.current?.rigidBody;
+          if (attackerPose && rb) {
+            const myPos = rb.translation();
+            const kb = computeRamKnockback({ x: myPos.x - attackerPose.x, z: myPos.z - attackerPose.z }, msg.relativeSpeed);
+            if (kb.x !== 0 || kb.z !== 0) rb.applyImpulse({ x: kb.x, y: 0, z: kb.z }, true);
+            extraBurstsRef.current.push({ x: (myPos.x + attackerPose.x) / 2, y: TANK_GROUND_Y + 0.6, z: (myPos.z + attackerPose.z) / 2, color: '#ffb74d' });
+          }
+        }
         if (r.died) {
           killsRef.current[msg.attacker] = (killsRef.current[msg.attacker] ?? 0) + 1;
           pushFeedRef.current(`💥 ${msg.attackerName} rammed ${cur.name} to death`);
@@ -592,9 +674,10 @@ export function GameScene({ playerName }: GameSceneProps) {
         } else if (r.state.hp < cur.hp) {
           showNotice(`💥 Rammed by ${msg.attackerName}!`, false, now);
         }
+        publishLocalStateNowRef.current();
       }
     },
-    [remoteWorld, entityWorld, refreshRoster, showNotice, applyWallDamage, shieldSplit],
+    [remoteWorld, entityWorld, refreshRoster, showNotice, applyWallDamage, shieldSplit, aiConsensus],
   );
   const handleRemoteMessageRef = useRef(handleRemoteMessage);
   handleRemoteMessageRef.current = handleRemoteMessage;
@@ -901,43 +984,34 @@ export function GameScene({ playerName }: GameSceneProps) {
     };
   }, [handleRemoteMessage, remoteWorld, refreshRoster, joinEpoch]);
 
-  // publish local state at ~12 Hz (STATE_PUBLISH_INTERVAL_MS)
+  // Publish local state on the 50 ms tick (20 Hz active): publish
+  // immediately when the pose/HP/alive changed, else fall back to the
+  // 4 Hz idle keepalive (STATE_IDLE_PUBLISH_INTERVAL_MS) so a parked
+  // tank costs 5x less bandwidth while combat stays instant.
   useEffect(() => {
     const id = window.setInterval(() => {
-      const client = netRef.current;
-      const tank = tankRef.current;
-      // Join gate: no state/fire publishing until ready/offline (0a2).
       if (!joinStateRef.current.unlocked) return;
-      if (!client || !tank?.group || !localPeerIdRef.current) return;
-      const g = tank.group;
-      g.getWorldPosition(_mp);
+      const tank = tankRef.current;
+      if (!tank?.group || !localPeerIdRef.current || !netRef.current) return;
+      tank.group.getWorldPosition(_mp);
       const spin = fightersRef.current[localKey];
-      const vel = tank.rigidBody ? tank.rigidBody.linvel() : { x: 0, z: 0 };
-      const speed = Math.hypot(vel.x, vel.z);
       const hullYaw = tank.getHullYaw();
       let turretYaw = hullYaw;
-      // Reuse the module temps (#29953676): this interval used to mint
-      // 2 Vector3/tick. _mp/_md are not live across ticks (fire() fills
-      // them fresh via getMuzzleWorld before reading), so sharing is safe.
       if (tank.getMuzzleWorld(_mp, _md)) turretYaw = Math.atan2(_md.x, _md.z);
-      client.publish({
-        kind: 'state',
-        peerId: localPeerIdRef.current,
-        seq: seqRef.current++,
-        t: nowMs(),
-        name: playerName || 'Player',
-        color: PLAYER_COLORS[0],
-        x: _mp.x,
-        z: _mp.z,
-        hullYaw,
-        turretYaw,
-        speed,
-        hp: spin?.hp ?? MAX_HP,
-        alive: spin?.alive ?? true,
-      });
+      const hp = spin?.hp ?? MAX_HP;
+      const alive = spin?.alive ?? true;
+      const last = lastPublishRef.current;
+      const changed = !last
+        || Math.hypot(_mp.x - last.x, _mp.z - last.z) > 0.02
+        || Math.abs(hullYaw - last.hullYaw) > 0.01
+        || Math.abs(turretYaw - last.turretYaw) > 0.01
+        || hp !== last.hp || alive !== last.alive;
+      if (changed || !last || nowMs() - last.at >= STATE_IDLE_PUBLISH_INTERVAL_MS) {
+        publishLocalStateNowRef.current();
+      }
     }, STATE_PUBLISH_INTERVAL_MS);
     return () => window.clearInterval(id);
-  }, [playerName]);
+  }, []);
 
   // Kill-feed lines are id-stamped entries (pruneKillFeed, driven by
   // FrameDriver on the performance clock). The old per-line setTimeout
@@ -1003,6 +1077,7 @@ export function GameScene({ playerName }: GameSceneProps) {
     // Commit the ref-claimed state; spread (not identity-gated) so a
     // commit that lands after a concurrent damage lands on the latest.
     setFighters((prev) => (prev[key] ? { ...prev, [key]: claimedState } : prev));
+    if (key === localKey) publishLocalStateNowRef.current();
   }, []);
 
   // respawn ticker
@@ -1047,8 +1122,11 @@ export function GameScene({ playerName }: GameSceneProps) {
     const gunDamage = gunDamageFromUpgrades(ecoRef.current);
     if (!tank || !me?.alive || cooldownRef.current > 0) return;
     if (!tank.getMuzzleWorld(_mp, _md)) return;
-    cooldownRef.current = sandbox ? FIRE_COOLDOWN : derived.reloadSeconds;
-    setCooldownEndsAt(nowSeconds() + FIRE_COOLDOWN);
+    const effectiveCooldown = sandbox ? FIRE_COOLDOWN : derived.reloadSeconds;
+    cooldownRef.current = effectiveCooldown;
+    cooldownDurationRef.current = effectiveCooldown;
+    setCooldownDurationSeconds(effectiveCooldown);
+    setCooldownEndsAt(nowSeconds() + effectiveCooldown);
     const shell: Shell = {
       id: shellId.current++,
       from: _mp.clone().addScaledVector(_md, 0.3),
@@ -1056,13 +1134,14 @@ export function GameScene({ playerName }: GameSceneProps) {
       speed: SHELL_SPEED,
       life: SHELL_LIFE,
       owner: localKey,
-      damage: sandbox ? gunDamage : undefined,
+      damage: gunDamage,
     };
     setShells((s) => [...s, shell]);
     // Cosmetic recoil (#29953660): barrel droop spring kick — visual only.
     tank.kickVisual?.('recoil');
     // broadcast the shot so remote peers simulate the same shell
     // (sandbox shots stay local: the gate is not ready yet)
+    publishLocalStateNowRef.current();
     const net = sandbox ? null : netRef.current;
     if (net && localPeerIdRef.current) {
       net.publish({
@@ -1118,6 +1197,13 @@ export function GameScene({ playerName }: GameSceneProps) {
       if (e.button === 0 && e.pointerType === 'mouse') fireRef.current();
     };
     const key = (e: KeyboardEvent) => {
+      if (e.code === 'KeyU') {
+        if (e.repeat) return;
+        const el = document.activeElement;
+        if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return;
+        setUpgradeOpen((o) => !o);
+        return;
+      }
       if (e.code === 'Space') {
         e.preventDefault();
         // Ignore key-repeat: the OS refires keydown ~30x/s while held,
@@ -1142,7 +1228,7 @@ export function GameScene({ playerName }: GameSceneProps) {
 
   const entityImpactLogRef = useRef<{ victim?: string; shooter?: string; simHp?: number } | null>(null);
   const handleImpact = useCallback(
-    (rec: { victim?: string; shooter?: string; at?: { x: number; y: number; z: number }; shellId?: number }) => {
+    (rec: { victim?: string; shooter?: string; at?: { x: number; y: number; z: number }; shellId?: number; damage?: number }) => {
       entityImpactLogRef.current = { victim: rec.victim, shooter: rec.shooter, simHp: rec.victim?.startsWith('entity:') ? entitySimsRef.current.get(rec.victim.slice('entity:'.length))?.hp : undefined };
       if (rec.victim === localKey) {
         showNotice('💥 Hit! Hull damaged');
@@ -1162,6 +1248,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               setFighters((prev) => (prev[localKey] === cur ? { ...prev, [localKey]: r.state } : prev));
               if (r.died) showNotice('💀 Destroyed — respawning…', true);
             }
+            publishLocalStateNowRef.current();
           }
         }
       }
@@ -1174,7 +1261,7 @@ export function GameScene({ playerName }: GameSceneProps) {
             victim: rec.victim,
             shooter: localPeerIdRef.current,
             shooterName: playerName || 'Player',
-            damage: SHELL_DAMAGE,
+            damage: Math.min(1000, Math.max(1, Math.round(rec.damage ?? SHELL_DAMAGE))),
             // Shot identity for exact hit-claim dedup (#29953665 Lane 0,
             // stamped here per its request): same shellId counter value
             // already sent as fire.seq, so (shooter, victim, seq) matches
@@ -1189,7 +1276,6 @@ export function GameScene({ playerName }: GameSceneProps) {
   );
 
   const ramLastClaimRef = useRef(new Map<string, number>());
-  const ramPrevPoseRef = useRef(new Map<string, { x: number; z: number; t: number }>());
   const ramSeqRef = useRef(1);
   const handleRamCollision = useCallback((payload: { other: { rigidBody?: { userData?: unknown; linvel?: () => { x: number; y: number; z: number }; translation?: () => { x: number; y: number; z: number } } } }) => {
     const cur = fightersRef.current[localKey];
@@ -1203,21 +1289,22 @@ export function GameScene({ playerName }: GameSceneProps) {
     if (!ud || ud.type !== 'remote-tank' || !ud.peerId) return;
     const victimId = canonicalPeerId(ud.peerId);
     if (victimId === canonicalPeerId(selfId)) return;
-    // Remote velocity: kinematic bodies report ~0 linvel of their own,
-    // and PoseSnapshot carries no speed — derive it from pose delta
-    // against the last contact sample for this peer (rendered motion).
+    // Remote velocity DIRECTLY from the pose snapshot (hullYaw + speed
+    // ride the wire): correct on the very first contact frame, unlike
+    // kinematic linvel (~0) or a delta against an unseeded prev pose.
     const rp = remoteWorld.poses().find((p) => canonicalPeerId(p.tank.peerId) === victimId)?.pose;
     const myVel = rb.linvel();
     const myPos = rb.translation();
     const remotePos = rp ?? otherBody?.translation?.() ?? null;
     if (!remotePos) return;
-    const prev = ramPrevPoseRef.current.get(victimId);
-    const nowMsC = nowMs();
-    ramPrevPoseRef.current.set(victimId, { x: remotePos.x, z: remotePos.z, t: nowMsC });
-    const remoteVel = prev && nowMsC > prev.t
-      ? { x: (remotePos.x - prev.x) / ((nowMsC - prev.t) / 1000), z: (remotePos.z - prev.z) / ((nowMsC - prev.t) / 1000) }
-      : { x: 0, z: 0 };
+    const remoteVel = rp ? remoteVelocityFromPose(rp.hullYaw, rp.speed) : { x: 0, z: 0 };
     const closing = closingSpeed({ x: myVel.x, z: myVel.z }, remoteVel, { x: remotePos.x - myPos.x, z: remotePos.z - myPos.z });
+    // Tactile knockback + sparks on every hard contact (claim or not).
+    const kb = computeRamKnockback({ x: myPos.x - remotePos.x, z: myPos.z - remotePos.z }, closing);
+    if (kb.x !== 0 || kb.z !== 0) rb.applyImpulse({ x: kb.x, y: 0, z: kb.z }, true);
+    if (closing >= 2) {
+      extraBurstsRef.current.push({ x: (myPos.x + remotePos.x) / 2, y: TANK_GROUND_Y + 0.6, z: (myPos.z + remotePos.z) / 2, color: '#ffb74d' });
+    }
     const now = nowSeconds();
     const claim = ramClaimForContact({ victimPeerId: victimId, closingSpeed: closing }, now, ramLastClaimRef.current.get(victimId));
     if (!claim) return;
@@ -1532,9 +1619,17 @@ export function GameScene({ playerName }: GameSceneProps) {
           if (lg) { lg.getWorldPosition(_tp); players.push({ peerId: selfId, x: _tp.x, z: _tp.z }); }
           for (const p of remoteWorld.poses()) players.push({ peerId: p.tank.peerId, x: p.pose.x, z: p.pose.z });
           if (players.length) {
-            for (const anchor of entityAnchors()) {
-              const mine = entityAuthority(anchor, players) === selfId;
-              if (!mine) { sims.delete(anchor.entityId); continue; }
+            const [cx, cz] = chunkOfWorld(players[0].x, players[0].z);
+            const epoch = committeeEpochAt(Date.now());
+            const specs = [...entityAnchors()];
+            for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) specs.push(...chunkEntities(cx + dx, cz + dz));
+            const seenSpec = new Set<string>();
+            for (const anchor of specs) {
+              if (seenSpec.has(anchor.entityId)) continue;
+              seenSpec.add(anchor.entityId);
+              const committee = electEntityCommittee(anchor.entityId, anchor, players, epoch, aiConsensus.untrustedSet());
+              entityCommitteesRef.current.set(anchor.entityId, committee);
+              if (committee.primary !== selfId) { sims.delete(anchor.entityId); continue; }
               let sim = sims.get(anchor.entityId);
               if (!sim) {
                 const seen = entityWorld.get(anchor.entityId);
@@ -1543,7 +1638,8 @@ export function GameScene({ playerName }: GameSceneProps) {
                   : initialEntityState(anchor);
                 sims.set(anchor.entityId, sim);
               }
-              stepEntity(sim, delta, players, {
+              const wasAlive = sim.alive;
+              stepEntityDeterministic(sim, delta, players, {
                 onFire: (from, dir) => {
                   const shell: Shell = { id: shellId.current++, from: new THREE.Vector3(from.x, from.y, from.z), dir: new THREE.Vector3(dir.x, dir.y, dir.z), speed: SHELL_SPEED, life: SHELL_LIFE, owner: entityVictimId(sim!.entityId) };
                   setShells((s) => [...s, shell]);
@@ -1551,6 +1647,11 @@ export function GameScene({ playerName }: GameSceneProps) {
                   if (net) net.publish({ kind: 'fire', peerId: selfId, name: sim!.name, seq: shell.id, t: nowMs(), from: { x: from.x, y: from.y, z: from.z }, dir: { x: dir.x, y: dir.y, z: dir.z } });
                 },
               });
+              if (wasAlive && !sim.alive) {
+                const stateHash = hashEntityState({ entityId: sim.entityId, tick: sim.seq, x: sim.x, z: sim.z, hp: sim.hp, maxHp: sim.maxHp, alive: sim.alive });
+                const net = netRef.current;
+                if (net) net.publish({ kind: 'entityAttest', peerId: selfId, entityId: sim.entityId, epoch, tick: sim.seq, event: 'kill', stateHash, seq: seqRef.current++, t: nowMs() });
+              }
             }
             if (entityWorld.size !== entityEpochSizeRef.current) {
               entityEpochSizeRef.current = entityWorld.size;
@@ -1755,6 +1856,7 @@ export function GameScene({ playerName }: GameSceneProps) {
               onExpire={expireShells}
               onImpact={handleImpact}
               onKill={handleKill}
+              extraBurstsRef={extraBurstsRef}
             />
             <TreadTrail strips={treads} />
             <CameraRig tankRef={tankRef} />
@@ -1762,7 +1864,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           </Suspense>
         </Physics>
       </Canvas>
-      <Hud playerName={playerName} hp={hp} cooldownEndsAtSeconds={cooldownEndsAt} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} netStatus={netStatus} touchLayout={touchLayout} touchCss={touchCss} />
+      <Hud playerName={playerName} hp={hp} cooldownEndsAtSeconds={cooldownEndsAt} cooldownDurationSeconds={cooldownDurationSeconds} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} netStatus={netStatus} touchLayout={touchLayout} touchCss={touchCss} />
       <UpgradeMenu eco={eco} open={upgradeOpen} onToggle={() => setUpgradeOpen((o) => !o)} onBuy={buyArenaUpgrade} />
       <span data-testid="shield-value" style={{ display: 'none' }}>{Math.round(shieldView)}</span>
       <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} compact={touchLayout} radarSizePx={touchLayout ? touchCss.radarSizePx : undefined} radarBottomPx={touchLayout ? touchCss.radarBottomPx : undefined} radarRightPx={touchLayout ? touchCss.radarRightPx : undefined} />

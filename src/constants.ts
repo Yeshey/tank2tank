@@ -379,28 +379,31 @@ export const COOLDOWN_UI_STEP_MS = 50;
  *  never wedge the bar on RELOADING forever — the authoritative gate
  *  stays `cooldownRef` in GameScene (a remaining-seconds counter), so
  *  this is display-only. +Infinity endsAt -> 0 too (never wedge). */
-export function cooldownLeftAt(endsAtSeconds: number, nowSec: number): number {
+export function cooldownLeftAt(endsAtSeconds: number, nowSec: number, duration: number = FIRE_COOLDOWN): number {
   if (!Number.isFinite(endsAtSeconds) || !Number.isFinite(nowSec)) return 0;
   const left = endsAtSeconds - nowSec;
   if (left <= 0) return 0;
-  return Math.min(left, FIRE_COOLDOWN);
+  const cap = Number.isFinite(duration) && duration > 0 ? duration : FIRE_COOLDOWN;
+  return Math.min(left, cap);
 }
 
 /** Reload fraction 0..1 (0 = just fired, 1 = ready). Pure; invalid
  *  cooldown -> 1 (ready) so the bar can never stick empty-on-fire. */
-export function reloadFraction(endsAtSeconds: number, nowSec: number): number {
-  const left = cooldownLeftAt(endsAtSeconds, nowSec);
-  if (!(FIRE_COOLDOWN > 0)) return 1;
-  return Math.max(0, Math.min(1, 1 - left / FIRE_COOLDOWN));
+export function reloadFraction(endsAtSeconds: number, nowSec: number, duration: number = FIRE_COOLDOWN): number {
+  const cap = Number.isFinite(duration) && duration > 0 ? duration : FIRE_COOLDOWN;
+  const left = cooldownLeftAt(endsAtSeconds, nowSec, cap);
+  if (!(cap > 0)) return 1;
+  return Math.max(0, Math.min(1, 1 - left / cap));
 }
 
 /** ms until the reload bar next needs a repaint, on the COOLDOWN_UI_STEP_MS
  *  grid anchored to `endsAt` (so steps are stable across re-renders).
  *  <=0 when ready (Hud stops its timer). Invalid -> 0. */
-export function cooldownNextWakeMs(endsAtSeconds: number, nowSec: number): number {
-  const left = cooldownLeftAt(endsAtSeconds, nowSec);
+export function cooldownNextWakeMs(endsAtSeconds: number, nowSec: number, duration: number = FIRE_COOLDOWN): number {
+  const cap = Number.isFinite(duration) && duration > 0 ? duration : FIRE_COOLDOWN;
+  const left = cooldownLeftAt(endsAtSeconds, nowSec, cap);
   if (left <= 0) return 0;
-  const sinceFire = FIRE_COOLDOWN - left;
+  const sinceFire = cap - left;
   const ageMs = sinceFire * 1000;
   const next = (Math.floor(ageMs / COOLDOWN_UI_STEP_MS) + 1) * COOLDOWN_UI_STEP_MS - ageMs;
   return Number.isFinite(next) && next > 0 ? next : COOLDOWN_UI_STEP_MS;
@@ -997,7 +1000,12 @@ export function nowMs(): number {
 // prune ticks gate visible recovery latency; the maze stream check
 // gates how soon new chunks appear while driving) and must not drift
 // per-site or silently change under a refactor. Pinned by unit test.
-export const STATE_PUBLISH_INTERVAL_MS = 85; // ~12Hz authoritative self-state publish (GameScene)
+export const STATE_PUBLISH_INTERVAL_MS = 50; // 20Hz active self-state publish tick (GameScene; adaptive idle cadence below)
+/** Idle/stationary keepalive cadence (4 Hz): when the local pose is
+ *  unchanged GameScene publishes at most every STATE_IDLE_PUBLISH_INTERVAL_MS
+ *  instead of every 50ms tick — active combat/movement still runs at
+ *  20 Hz, idle bandwidth drops 5x. */
+export const STATE_IDLE_PUBLISH_INTERVAL_MS = 250;
 export const REMOTE_PRUNE_INTERVAL_MS = 1000; // RemoteWorld stale-peer prune + roster refresh (GameScene)
 export const RESPAWN_TICK_INTERVAL_MS = 200; // dead-fighter respawn-deadline poll (GameScene)
 export const MAZE_STREAM_CHECK_INTERVAL_MS = 150; // chunk-streaming position poll (MazeField)
@@ -3498,6 +3506,13 @@ export function joinStageFor(input: JoinGateInput): JoinGateState {
   // (topicPeers-only, 0 players) enters immediately; a missing/invalid
   // first-seen stamp fails open to immediate entry (no soft-lock).
   if (joinCleanCount(s?.playerPeers) > 0) {
+    // Fast-path (instant-feel): a direct WebRTC connection has ALREADY
+    // landed inside the grace window, so the roster/upgrade settle the
+    // grace exists for is already done — enter immediately. Never BLOCK
+    // on WebRTC: without it the bounded grace below still applies.
+    if (Array.isArray(s?.transports) && s.transports.includes('webrtc')) {
+      return done('ready', true, false);
+    }
     const first = input.playersFirstSeenAtMs;
     const now = input.nowMs;
     if (typeof first === 'number' && Number.isFinite(first) && typeof now === 'number' && Number.isFinite(now)) {

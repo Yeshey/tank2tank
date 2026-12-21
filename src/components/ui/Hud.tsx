@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, p2pHudLabel, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, cooldownLeftAt, cooldownNextWakeMs, reloadFraction, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, p2pHudLabel, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, cooldownLeftAt, cooldownNextWakeMs, reloadFraction, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 import { sharedAudioEngine, sfxKindForHudTransition, shouldPlayFireSfx } from '../../lib/audio';
 import { AudioMuteButton } from './AudioMuteButton';
@@ -24,6 +24,10 @@ interface HudProps {
    *  tested COOLDOWN_UI_STEP_MS grid so GameScene's rAF loop never
    *  setStates per frame (#29953661). */
   cooldownEndsAtSeconds?: number;
+  /** active reload duration (upgraded guns reload faster); defaults to FIRE_COOLDOWN */
+  cooldownDurationSeconds?: number;
+  /** incremental upgrade ready to apply (explicit prop wins; falls back to netStatus.pendingUpgrade) */
+  pendingUpgrade?: { version: string; rootCid: string; ready: boolean } | null;
   scores: ScoreEntry[];
   /** kill-feed lines, newest first (id-keyed: repeated identical text
    *  keeps a stable identity + its own expiry stamp, see pruneKillFeed) */
@@ -62,7 +66,9 @@ const pill: React.CSSProperties = {
 
 /** Minimal pill HUD matching docs/reference/arena-view.jpg:
  *  name/status badge (TL), health+reload (BL), scoreboard (TR), kill feed. */
-export function Hud({ playerName, hp, cooldownEndsAtSeconds = 0, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, touchLayout = false, touchCss }: HudProps) {
+export function Hud({ playerName, hp, cooldownEndsAtSeconds = 0, cooldownDurationSeconds = FIRE_COOLDOWN, pendingUpgrade, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, touchLayout = false, touchCss }: HudProps) {
+  const effectiveUpgrade = pendingUpgrade ?? (netStatus as (NetStatus & { pendingUpgrade?: { version: string; rootCid: string; ready: boolean } | null }) | undefined)?.pendingUpgrade ?? null;
+  const cooldownDuration = Number.isFinite(cooldownDurationSeconds) && cooldownDurationSeconds > 0 ? cooldownDurationSeconds : FIRE_COOLDOWN;
   const css = touchCss ?? touchLayoutCss();
   // BUG-34 hint (see pill below): computed once per render; eligible only on a node-start listen failure whose named capability is absent here.
   const errorExcerpt = netStatus?.state === 'error' ? (touchLayout ? netErrorTouchText(netStatus.error) : netErrorDisplayText(netStatus.error)) : '';
@@ -81,15 +87,15 @@ export function Hud({ playerName, hp, cooldownEndsAtSeconds = 0, scores, feed, n
       if (cancelled) return;
       const now = nowSeconds();
       setReloadNow(now);
-      const wait = cooldownNextWakeMs(cooldownEndsAtSeconds, now);
+      const wait = cooldownNextWakeMs(cooldownEndsAtSeconds, now, cooldownDuration);
       if (wait <= 0) return;
       timer = window.setTimeout(tick, wait);
     };
     tick();
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [cooldownEndsAtSeconds]);
-  const cooldownLeft = cooldownLeftAt(cooldownEndsAtSeconds, reloadNow);
-  const reloadPct = reloadFraction(cooldownEndsAtSeconds, reloadNow);
+  }, [cooldownEndsAtSeconds, cooldownDuration]);
+  const cooldownLeft = cooldownLeftAt(cooldownEndsAtSeconds, reloadNow, cooldownDuration);
+  const reloadPct = reloadFraction(cooldownEndsAtSeconds, reloadNow, cooldownDuration);
 
   // WebAudio SFX (Lane 12 audio): derive fire/hit/explosion/respawn
   // purely from HUD-observable transitions so GameScene (other lane)
@@ -347,6 +353,18 @@ export function Hud({ playerName, hp, cooldownEndsAtSeconds = 0, scores, feed, n
             <span data-testid="p2p-error-hint" title={netStatus.error} style={{ color: STATUS_ERROR_TEXT_COLOR, overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flex: '0 1 auto' }}>{errorHint}</span>
           )}
         </div>
+      )}
+
+      {effectiveUpgrade?.ready && (
+        <button
+          type="button"
+          data-testid="upgrade-ready-badge"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => window.location.reload()}
+          style={{ ...pill, position: 'absolute', top: touchLayout ? `max(${(css.p2pTopPx + 40)}px, calc(env(safe-area-inset-top) + ${css.p2pTopPx + 32}px))` : 56, left: '50%', transform: 'translateX(-50%)', pointerEvents: 'auto', cursor: 'pointer', fontSize: touchLayout ? 11 : 12, fontWeight: 700 }}
+        >
+          {`Update v${effectiveUpgrade.version} ready · Reload`}
+        </button>
       )}
 
       {/* audio mute toggle (Lane 12): bottom-right, left of the radar */}

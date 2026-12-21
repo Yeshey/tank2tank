@@ -184,7 +184,7 @@ import {
   springStep, springStepInto, springKick, springKickInto, hullAccelFromVelocity, hullAccelInto, springTargets, springTargetsInto, SPRING_STIFFNESS, SPRING_DAMPING_ZETA, SPRING_PITCH_PER_ACCEL, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, WHEEL_SPIN_PER_SPEED, WHEEL_TRACK_HALF_WIDTH, wheelTrackSpeeds, wheelTrackAngleStep, SPRING_PITCH_MAX, SPRING_ROLL_MAX, SPRING_BOB_MAX, headingBlockedDistance, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, SPAWN_HEADING_PREFERRED_YAW, SPAWN_HEADING_CLEARANCE, INITIAL_SPAWN_HULL_YAW,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_INSET,
   MUZZLE_RIM_COLOR, MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS,
-  STATE_PUBLISH_INTERVAL_MS,
+  STATE_PUBLISH_INTERVAL_MS, STATE_IDLE_PUBLISH_INTERVAL_MS,
   REMOTE_PRUNE_INTERVAL_MS,
   RESPAWN_TICK_INTERVAL_MS,
   MAZE_STREAM_CHECK_INTERVAL_MS,
@@ -1734,9 +1734,13 @@ describe('joinStageFor sandbox-exit grace (UX STEER 2026-12-16: bounded 3s, neve
     expect(at(10_000 + JOIN_PEER_GRACE_MS)).toMatchObject({ stage: 'ready', unlocked: true });
     expect(at(10_000 + 60_000)).toMatchObject({ stage: 'ready', unlocked: true });
   });
-  it('direct WebRTC neither gates nor shortens the grace (and absence never blocks)', () => {
+  it('direct WebRTC fast-tracks the grace (never blocks without it: bounded grace still applies)', () => {
     const direct = { ...withPlayers, transports: ['webrtc'], directWebrtcPeers: 1 };
-    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: direct, nowMs: 10_001, playersFirstSeenAtMs: 10_000 })).toMatchObject({ stage: 'topic', unlocked: false });
+    // Direct WebRTC already landed inside the window => enter immediately.
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: direct, nowMs: 10_001, playersFirstSeenAtMs: 10_000 })).toMatchObject({ stage: 'ready', unlocked: true });
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: { ...withPlayers, transports: ['circuit-relay', 'webrtc'] }, nowMs: 10_001, playersFirstSeenAtMs: 10_000 })).toMatchObject({ stage: 'ready', unlocked: true });
+    // No webrtc yet => bounded grace honored, then ready (never blocks forever).
+    expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: withPlayers, nowMs: 10_001, playersFirstSeenAtMs: 10_000 })).toMatchObject({ stage: 'topic', unlocked: false });
     expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: withPlayers, nowMs: 10_000 + JOIN_PEER_GRACE_MS + 1, playersFirstSeenAtMs: 10_000 })).toMatchObject({ stage: 'ready', unlocked: true });
   });
   it('solo/topic-only entry is immediate; unstamped callers fail open (no soft-lock)', () => {
@@ -2388,7 +2392,8 @@ describe('ms clock single-source (#29953640 Lane 1)', () => {
     expect(gs).toContain('nowMs()');
     expect(gs).not.toContain('performance.now()');
     // Pin each of the three former sites by its surrounding shape.
-    expect(gs).toContain('seq: seqRef.current++,\n        t: nowMs(),');
+    expect(gs).toContain('publishLocalStateNow');
+    expect(gs).toContain('seq: seqRef.current++, t: nowMs(),');
     expect(gs).toContain('seq: shell.id,\n        t: nowMs(),');
     expect(gs).toContain('t.buffer.sample(nowMs())');
     // Seconds-domain sites still route through nowSeconds().
@@ -2398,7 +2403,8 @@ describe('ms clock single-source (#29953640 Lane 1)', () => {
 
 describe('interval/EMA cadence single-source (#29953641 Lane 1)', () => {
   it('cadence literals are byte-identical to the former inline values', () => {
-    expect(STATE_PUBLISH_INTERVAL_MS).toBe(85); // ~12Hz state publish
+    expect(STATE_PUBLISH_INTERVAL_MS).toBe(50); // 20Hz active state publish
+    expect(STATE_IDLE_PUBLISH_INTERVAL_MS).toBe(250); // 4Hz idle keepalive
     expect(REMOTE_PRUNE_INTERVAL_MS).toBe(1000);
     expect(RESPAWN_TICK_INTERVAL_MS).toBe(200);
     expect(MAZE_STREAM_CHECK_INTERVAL_MS).toBe(150);
@@ -3352,6 +3358,23 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
     expect(cooldownLeftAt(1e9, 100)).toBe(FIRE_COOLDOWN);
   });
 
+  it('custom upgraded duration (0.208s): cooldownLeftAt/reloadFraction/cooldownNextWakeMs animate on it', () => {
+    const D = 0.208; const end = 50 + D;
+    expect(cooldownLeftAt(end, 50, D)).toBeCloseTo(D, 10);
+    expect(reloadFraction(end, 50, D)).toBeCloseTo(0, 10);
+    expect(cooldownLeftAt(end, 50 + D / 2, D)).toBeCloseTo(D / 2, 10);
+    expect(reloadFraction(end, 50 + D / 2, D)).toBeCloseTo(0.5, 10);
+    expect(cooldownLeftAt(end, end, D)).toBe(0);
+    expect(reloadFraction(end, end + 1, D)).toBe(1);
+    // clamp respects the upgraded cap, not FIRE_COOLDOWN
+    expect(cooldownLeftAt(1e9, 100, D)).toBe(D);
+    expect(cooldownNextWakeMs(end, 50, D)).toBeCloseTo(COOLDOWN_UI_STEP_MS, 6);
+    expect(cooldownNextWakeMs(end, end, D)).toBe(0);
+    // default stays backwards-compatible
+    expect(cooldownLeftAt(end, 50)).toBeCloseTo(Math.min(D, FIRE_COOLDOWN), 10);
+    expect(cooldownLeftAt(100 + FIRE_COOLDOWN, 100, Number.NaN)).toBeCloseTo(FIRE_COOLDOWN, 10);
+  });
+
   it('cooldownNextWakeMs parks on the 50ms grid and stops at ready', () => {
     const end = 100 + FIRE_COOLDOWN;
     expect(cooldownNextWakeMs(end, 100)).toBeCloseTo(COOLDOWN_UI_STEP_MS, 6);
@@ -3364,13 +3387,15 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
   it('GameScene stamps reload once per shot and never setStates cooldown in useFrame; Hud ticks locally', () => {
     const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
     const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
-    expect(gs).toContain('setCooldownEndsAt(nowSeconds() + FIRE_COOLDOWN)');
+    expect(gs).toContain('setCooldownEndsAt(nowSeconds() + effectiveCooldown)');
     expect(gs).toContain('cooldownEndsAtSeconds={cooldownEndsAt}');
     expect(gs).not.toContain('setCooldownUi');
     const frame = gs.slice(gs.indexOf('function FrameDriver'), gs.indexOf('const noticeLife ='));
     expect(frame).not.toContain('setCooldown');
-    expect(hud).toContain('cooldownNextWakeMs(cooldownEndsAtSeconds, now)');
-    expect(hud).toContain('reloadFraction(cooldownEndsAtSeconds, reloadNow)');
+    expect(hud).toContain('cooldownNextWakeMs(cooldownEndsAtSeconds, now');
+    expect(hud).toContain('reloadFraction(cooldownEndsAtSeconds, reloadNow');
+    expect(hud).toContain('cooldownDurationSeconds');
+    expect(hud).toContain('upgrade-ready-badge');
     expect(hud).not.toContain('cooldownLeft: number');
   });
 });

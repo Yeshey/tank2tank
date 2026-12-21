@@ -23,7 +23,8 @@ export interface UpgradeState {
 }
 
 export type UpgradeTrack =
-  | 'damage' | 'heavy' | 'reload' | 'speed' | 'shield' | 'turret' | 'mines' | 'maxHp' | 'regen';
+  | 'damage' | 'heavy' | 'reload' | 'speed' | 'shield' | 'turret' | 'mines' | 'maxHp' | 'regen'
+  | 'maneuver' | 'bodyDamage' | 'ricochet';
 
 export const UPGRADE_TRACKS: Record<UpgradeTrack, { maxLevel: number; baseCost: number; costGrowth: number }> = {
   // damage/heavy mirror the sandbox curves exactly (SANDBOX_* in
@@ -38,7 +39,20 @@ export const UPGRADE_TRACKS: Record<UpgradeTrack, { maxLevel: number; baseCost: 
   mines: { maxLevel: 3, baseCost: 200, costGrowth: 1.7 },
   maxHp: { maxLevel: 4, baseCost: 130, costGrowth: 1.5 },
   regen: { maxLevel: 4, baseCost: 130, costGrowth: 1.5 },
+  maneuver: { maxLevel: 4, baseCost: 110, costGrowth: 1.5 },
+  bodyDamage: { maxLevel: 4, baseCost: 140, costGrowth: 1.5 },
+  ricochet: { maxLevel: 4, baseCost: 150, costGrowth: 1.6 },
 };
+
+/** Tank/hull upgrade tracks shown in the Tank & Turret section. */
+export const TANK_UPGRADE_TRACKS: UpgradeTrack[] = ['speed', 'maneuver', 'turret', 'maxHp', 'regen', 'shield', 'bodyDamage'];
+/** Shell upgrade tracks shown in the Bullets section. */
+export const BULLET_UPGRADE_TRACKS: UpgradeTrack[] = ['damage', 'reload', 'ricochet', 'heavy'];
+
+/** Stock hull turning starts noticeably heavier than the old 1.0 baseline. */
+export const BASE_TURN_MULTIPLIER = 0.68;
+/** Tanks grow with total points banked/spent, capped at this scale. */
+export const MAX_TANK_SCALE = 1.38;
 
 /** Hard build cap: at most 10 total ranks across every track, so a
  *  build is a choice rather than maxing everything. */
@@ -63,7 +77,7 @@ export function initialUpgrades(): UpgradeState {
     points: 0,
     spentPoints: 0,
     survivalBankS: 0,
-    levels: { damage: 0, heavy: 0, reload: 0, speed: 0, shield: 0, turret: 0, mines: 0, maxHp: 0, regen: 0 },
+    levels: { damage: 0, heavy: 0, reload: 0, speed: 0, shield: 0, turret: 0, mines: 0, maxHp: 0, regen: 0, maneuver: 0, bodyDamage: 0, ricochet: 0 },
   };
 }
 
@@ -133,6 +147,15 @@ export interface DerivedUpgrades {
   heavyMultiplier: number;
   reloadSeconds: number;
   speedMultiplier: number;
+  /** Hull scale from total points (1.0 stock → up to MAX_TANK_SCALE). */
+  tankScale: number;
+  /** Hull turn-speed multiplier: BASE_TURN_MULTIPLIER at stock, dragged
+   *  down by size, lifted by maneuver ranks. */
+  turnMultiplier: number;
+  /** Ram/contact damage multiplier (1.0 stock → 2.4× at bodyDamage 4). */
+  bodyDamageMultiplier: number;
+  /** Wall bounces available to shells (0 stock → 4 at ricochet 4). */
+  ricochetBounces: number;
   shieldMax: number;
   turretMultiplier: number;
   mineCapacity: number;
@@ -150,6 +173,15 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
   const mobility = 1 - Math.min(0.16, equipment * 0.012 + lvl(l.heavy) * 0.025);
   const total = totalUpgradeCount(state);
   const shieldMax = lvl(l.shield) * 25;
+  // Size follows the whole points total (unspent + spent this life):
+  // 1.0 stock, easing toward MAX_TANK_SCALE as the tank grows.
+  const totalPts = pts(state.points) + pts(state.spentPoints ?? 0);
+  const tankScale = 1 + Math.min(MAX_TANK_SCALE - 1, Math.sqrt(totalPts / 4000) * 0.38);
+  // A bigger hull turns heavier; maneuver ranks claw turn speed back.
+  // maneuver/bodyDamage/ricochet/maxHp/regen stay out of the equipment
+  // speed-weight penalty above (only gun/shield/turret/mines weigh).
+  const sizeTurnPenalty = 1 / (1 + (tankScale - 1) * 1.15);
+  const turnMultiplier = BASE_TURN_MULTIPLIER * sizeTurnPenalty * Math.pow(1.22, lvl(l.maneuver));
   return {
     level: 1 + total,
     // sandbox curves: 1.5^damageLevel, heavy x2 (constants.ts)
@@ -157,6 +189,10 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
     heavyMultiplier: lvl(l.heavy) > 0 ? 2 : 1,
     reloadSeconds: Math.max(0.18, Number((FIRE_COOLDOWN * Math.pow(0.86, lvl(l.reload))).toFixed(3))),
     speedMultiplier: mobility * Math.pow(1.12, lvl(l.speed)),
+    tankScale: Number(tankScale.toFixed(4)),
+    turnMultiplier,
+    bodyDamageMultiplier: 1 + lvl(l.bodyDamage) * 0.35,
+    ricochetBounces: lvl(l.ricochet),
     shieldMax,
     turretMultiplier: 1 + 0.25 * Math.min(lvl(l.turret), UPGRADE_TRACKS.turret.maxLevel),
     mineCapacity: lvl(l.mines) * 2,

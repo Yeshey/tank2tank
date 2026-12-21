@@ -39,7 +39,7 @@ test('same projected arena on phones and wide screens, drag FIRE with a second t
       expect(Math.abs(measured - 20 * scale)).toBeLessThan(0.25);
       if (width === 390 || width === 844) {
         const overlap = await page.evaluate(() => {
-          const ids = ['p2p-pill', 'hp-pill', 'scoreboard', 'radar', 'upgrade-toggle', 'landscape-prompt', 'controls-hint-pill', 'fire-button'];
+          const ids = ['p2p-pill', 'hp-pill', 'scoreboard', 'radar', 'upgrade-toggle', 'landscape-prompt', 'controls-hint-pill', 'aim-stick'];
           const boxes = ids.flatMap(id => {
             const rect = document.querySelector('[data-testid="' + id + '"]')?.getBoundingClientRect();
             return rect?.width ? [{id, rect}] : [];
@@ -55,7 +55,7 @@ test('same projected arena on phones and wide screens, drag FIRE with a second t
     await page.getByTestId('upgrade-toggle').tap();
     await expect(page.getByTestId('buy-turret')).toBeAttached();
     await page.getByTestId('upgrade-close').tap();
-    const box = (await page.getByTestId('fire-button').boundingBox())!;
+    const box = (await page.getByTestId('aim-stick').boundingBox())!;
     const x = box.x + box.width / 2, y = box.y + box.height / 2;
     const cdp = await page.context().newCDPSession(page);
     const drive = {id: 1, x: 65, y};

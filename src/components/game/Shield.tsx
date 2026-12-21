@@ -1,8 +1,9 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import type { RapierRigidBody } from '@react-three/rapier';
-import type { Mesh } from 'three';
+import { ShaderMaterial, type Mesh } from 'three';
 import { CHARGE_SPEED, CHARGE_COST } from '../../lib/ramCollision';
+import { pooledSphereGeometry } from '../../helpers/pooledGeometry';
 
 // Fresnel rim plus two narrow, branching discharge bands on the shield.
 // The shader runs only over the tank, with no textures or screen pass.
@@ -43,7 +44,15 @@ export function Shield({ body, pool }: {
   pool: React.RefObject<number>;
 }) {
   const mesh = useRef<Mesh>(null);
-  const uniforms = useMemo(() => ({ seconds: { value: 0 }, charge: { value: 0 }, strength: { value: 0 } }), []);
+  const mat = useMemo(() => new ShaderMaterial({
+    uniforms: { seconds: { value: 0 }, charge: { value: 0 }, strength: { value: 0 } },
+    vertexShader,
+    fragmentShader,
+    depthWrite: false,
+    transparent: true,
+  }), []);
+  const uniforms = mat.uniforms;
+  useEffect(() => () => mat.dispose(), [mat]);
   useFrame(({ clock }) => {
     if (!mesh.current || !body.current) return;
     mesh.current.visible = pool.current > 0;
@@ -55,9 +64,6 @@ export function Shield({ body, pool }: {
     uniforms.charge.value = pool.current >= CHARGE_COST ? Math.min(1, Math.max(0, (speed - 10) / (CHARGE_SPEED - 10))) : 0;
   });
   return (
-    <mesh ref={mesh} scale={[1.58, 1.21, 1.95]} position={[0, 0.15, 0]} renderOrder={3}>
-      <sphereGeometry args={[1, 32, 18]} />
-      <shaderMaterial uniforms={uniforms} vertexShader={vertexShader} fragmentShader={fragmentShader} depthWrite={false} transparent />
-    </mesh>
+    <mesh ref={mesh} scale={[1.58, 1.21, 1.95]} position={[0, 0.15, 0]} renderOrder={3} geometry={pooledSphereGeometry(1, 32, 18)} material={mat} />
   );
 }

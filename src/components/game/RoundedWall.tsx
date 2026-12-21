@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { WallBox } from '../../lib/maze';
-import { pooledWallSlabGeometry, pooledStandardMaterial } from '../../helpers/pooledGeometry';
+import { pooledWallSlabGeometry, pooledStandardMaterial, pooledPlaneGeometry } from '../../helpers/pooledGeometry';
 import {
   WALL_COLOR, WALL_METALNESS, WALL_ROUGHNESS, WALL_ENVMAP_INTENSITY, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS,
   WALL_PRESENTATION_SEGMENT_GAP,
@@ -47,6 +47,50 @@ export function RoundedWall({ position, size }: RoundedWallProps) {
       })}
     </>
   );
+}
+
+/** Smallest power of two >= n (1 for n<=1). Stable InstancedMesh
+ *  capacities: chunk crossings / wall breaks that stay within the same
+ *  power-of-two bucket never remount the mesh or reallocate buffers. */
+function nextPow2(n: number): number {
+  let p = 1;
+  while (p < n) p *= 2;
+  return p;
+}
+
+let contactShadowMaterial: THREE.ShaderMaterial | null = null;
+/** Lazy module-level singleton contact-shadow material: constructing it
+ *  once (and never disposing/replacing it) means the GLSL program is
+ *  never recompiled when walls.length changes. Same shaders/settings
+ *  as the former inline <shaderMaterial />. */
+function getContactShadowMaterial(): THREE.ShaderMaterial {
+  if (!contactShadowMaterial) {
+    contactShadowMaterial = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      vertexShader: `
+            varying vec2 offset;
+            varying vec2 halfSize;
+            void main() {
+              vec2 size = vec2(instanceMatrix[0].x, instanceMatrix[2].z);
+              offset = position.xy * size;
+              halfSize = size * .5 - 1.;
+              gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position.x, 0., position.y, 1.);
+            }
+          `,
+      fragmentShader: `
+            varying vec2 offset;
+            varying vec2 halfSize;
+            void main() {
+              vec2 d = abs(offset) - halfSize + .16;
+              float r = max(0., length(max(d, 0.)) - .16);
+              gl_FragColor = vec4(.17, .24, .33, .28 * exp(-4.6 * r));
+            }
+          `,
+    });
+  }
+  return contactShadowMaterial;
 }
 
 const _m = new THREE.Matrix4();
@@ -107,20 +151,23 @@ export function WallInstances({ walls }: { walls: WallBox[] }) {
   // pooled instances per render; counts still come from the effect below.
   const material = pooledStandardMaterial({ color: WALL_COLOR, metalness: WALL_METALNESS, roughness: WALL_ROUGHNESS, vertexColors: true, envMapIntensity: WALL_ENVMAP_INTENSITY });
   const geometries = new Map(buckets.map((b) => [b.key, pooledWallSlabGeometry(b.size[0], b.size[1], b.size[2], b.radius, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS)]));
+  const contactCapacity = Math.max(256, nextPow2(walls.length));
   // Contact shadows soften the base of each slab without a screen-space
   // occlusion pass. All footprints share one ground-aligned draw.
   useEffect(() => {
     const mesh = contacts.current;
     if (!mesh) return;
-    walls.forEach((wall, i) => {
+    const n = Math.min(walls.length, contactCapacity);
+    for (let i = 0; i < n; i++) {
+      const wall = walls[i];
       _m.makeScale(wall.size[0] + 2, 1, wall.size[2] + 2);
       _m.setPosition(wall.position[0], 0.008, wall.position[2]);
       mesh.setMatrixAt(i, _m);
-    });
-    mesh.count = walls.length;
+    }
+    mesh.count = n;
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
-  }, [walls]);
+  }, [walls, contactCapacity]);
   useEffect(() => {
     for (const b of buckets) {
       const mesh = meshRefs.current.get(b.key);
@@ -141,29 +188,7 @@ export function WallInstances({ walls }: { walls: WallBox[] }) {
   }, [buckets]);
   return (
     <>
-      <instancedMesh ref={contacts} args={[undefined, undefined, Math.max(1, walls.length)]} frustumCulled={false} renderOrder={1}>
-        <planeGeometry />
-        <shaderMaterial transparent depthWrite={false} side={THREE.DoubleSide}
-          vertexShader={`
-            varying vec2 offset;
-            varying vec2 halfSize;
-            void main() {
-              vec2 size = vec2(instanceMatrix[0].x, instanceMatrix[2].z);
-              offset = position.xy * size;
-              halfSize = size * .5 - 1.;
-              gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position.x, 0., position.y, 1.);
-            }
-          `}
-          fragmentShader={`
-            varying vec2 offset;
-            varying vec2 halfSize;
-            void main() {
-              vec2 d = abs(offset) - halfSize + .16;
-              float r = max(0., length(max(d, 0.)) - .16);
-              gl_FragColor = vec4(.17, .24, .33, .28 * exp(-4.6 * r));
-            }
-          `} />
-      </instancedMesh>
+      <instancedMesh ref={contacts} args={[pooledPlaneGeometry(1, 1), getContactShadowMaterial(), contactCapacity]} frustumCulled={false} renderOrder={1} />
       {buckets.map((b) => (
         <instancedMesh
           key={b.key}
@@ -171,7 +196,7 @@ export function WallInstances({ walls }: { walls: WallBox[] }) {
             if (mesh) meshRefs.current.set(b.key, mesh);
             else meshRefs.current.delete(b.key);
           }}
-          args={[geometries.get(b.key), material, Math.max(1, b.positions.length)]}
+          args={[geometries.get(b.key), material, Math.max(32, nextPow2(b.positions.length))]}
           castShadow
           receiveShadow
           frustumCulled={false}

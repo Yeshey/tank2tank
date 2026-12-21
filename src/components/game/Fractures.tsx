@@ -1,5 +1,5 @@
-import { memo, useMemo } from 'react';
-import { DoubleSide, Float32BufferAttribute } from 'three';
+import { memo, useEffect, useMemo } from 'react';
+import { BufferGeometry, DoubleSide, Float32BufferAttribute, MeshBasicMaterial } from 'three';
 import { WALL_PRESENTATION_HEIGHT } from '../../constants';
 
 export interface Scar {
@@ -7,6 +7,22 @@ export interface Scar {
   y: number;
   z: number;
   damage: number;
+}
+
+let fractureMaterial: MeshBasicMaterial | null = null;
+/** Lazy module-level shared material: identical settings for every
+ *  damaged wall, allocated once for the process lifetime. */
+function getFractureMaterial(): MeshBasicMaterial {
+  if (!fractureMaterial) {
+    fractureMaterial = new MeshBasicMaterial({
+      vertexColors: true,
+      side: DoubleSide,
+      toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+  }
+  return fractureMaterial;
 }
 
 interface Props {
@@ -21,7 +37,7 @@ interface Props {
 /** Tapered, forked fissures in the plane of the struck face. Build the
  *  chips and shaded lips together, once per damage change. */
 export const Fractures = memo(function Fractures({ x, z, width, depth, severity, hit }: Props) {
-  const attributes = useMemo(() => {
+  const geo = useMemo(() => {
     const vertices: number[] = [];
     const colors: number[] = [];
     const height = WALL_PRESENTATION_HEIGHT;
@@ -78,15 +94,11 @@ export const Fractures = memo(function Fractures({ x, z, width, depth, severity,
         fissure(u, v, i * 2.4 + random() * 0.34, 3 + Math.floor(6 * severity), 0.024 + severity * 0.033, back);
       }
     }
-    return { position: new Float32BufferAttribute(vertices, 3), color: new Float32BufferAttribute(colors, 3) };
+    const geo = new BufferGeometry();
+    geo.setAttribute('position', new Float32BufferAttribute(vertices, 3));
+    geo.setAttribute('color', new Float32BufferAttribute(colors, 3));
+    return geo;
   }, [x, z, width, depth, severity, hit]);
-  return (
-    <mesh position={[x, 0, z]}>
-      <bufferGeometry key={severity}>
-        <primitive attach="attributes-position" object={attributes.position} />
-        <primitive attach="attributes-color" object={attributes.color} />
-      </bufferGeometry>
-      <meshBasicMaterial vertexColors side={DoubleSide} toneMapped={false} polygonOffset polygonOffsetFactor={-1} />
-    </mesh>
-  );
+  useEffect(() => () => geo.dispose(), [geo]);
+  return <mesh position={[x, 0, z]} geometry={geo} material={getFractureMaterial()} />;
 });

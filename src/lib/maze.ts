@@ -222,8 +222,18 @@ export const BOUNDARY_OPENINGS_MIN = 3;
  *  isolated 7.4u slabs the old maze gap 2.5/3.5 thinning left behind.
  *  Braid only ever ADDS openings on top of the spanning
  *  tree, so every cell in every region stays 100% connected and peers
- *  agree bit-for-bit across chunk borders. */
-export const REGION_CHUNKS = 2;
+ *  agree bit-for-bit across chunk borders.
+ *
+ *  Biome-size follow-up: REGION_CHUNKS 2->4 (96u -> 192u regions =
+ *  4x4 chunks — 2x wider, 2x deeper, 4x the area) so connected mazes
+ *  feel like real large labyrinths instead of 96u pockets. Only the
+ *  region size changes: the pinned `rx === 0 && rz === 0` spawn region
+ *  (now chunks 0..3 x 0..3, still 'standard', spawn chunk (0,0) and its
+ *  swept spawn view unchanged) and the negative-index neighbours
+ *  (`cx = -1` / `cz = -1` still floor to region -1, immediately next
+ *  door to spawn) are preserved, as are REGION_CLASSES, the stash
+ *  gate, courtyard carving and full spanning-tree connectivity. */
+export const REGION_CHUNKS = 4;
 export const REGION_CLASSES = [
   { name: 'open', emitRate: 0.20, minGap: 16, braidRate: 0.88 },
   { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP, braidRate: BRAID_REMOVAL_RATE },

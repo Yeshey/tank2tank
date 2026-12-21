@@ -309,6 +309,10 @@ export function chunkEntities(
     const x = originX + 8 + ((h % 1000) / 1000) * (ENTITY_CHUNK_UNITS - 16);
     const z = originZ + 8 + (((h >>> 10) % 1000) / 1000) * (ENTITY_CHUNK_UNITS - 16);
     if (isSpawnClear(x, z)) continue;
+    // Keep chunk-streamed hostile AI outside aggro+wander reach of the
+    // central spawn plaza (55u aggro + 40u wander leash) so newly
+    // spawned players are never spawn-camped at (0,0).
+    if (Math.hypot(x, z) < 96) continue;
     if (anchors.some((a) => Math.hypot(a.x - x, a.z - z) < 24)) continue;
     const kind: EntityKind = h % 10 < 7 ? 'polygon' : 'ai';
     const level = kind === 'polygon' ? 1 + (h % 5) : 2 + (h % 6);

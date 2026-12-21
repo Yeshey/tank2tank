@@ -17,7 +17,7 @@ import { RemoteTanks, type RemoteRosterEntry } from './game/RemoteTanks';
 import { Entities } from './game/Entities';
 import { EntityWorld } from '../lib/entityWorld';
 import { chunkEntities, damageEntity, entityAnchors, entityVictimId, initialEntityState, stepEntityDeterministic, type EntityState } from '../lib/entities';
-import { POINTS_PER_ENTITY_KILL, awardPoints, bankSurvival, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades, initialUpgrades, type UpgradeState, type UpgradeTrack } from '../lib/upgrades';
+import { POINTS_PER_ENTITY_KILL, SURVIVAL_TICK_S, awardPoints, bankSurvival, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades, initialUpgrades, type UpgradeState, type UpgradeTrack } from '../lib/upgrades';
 import { UpgradeMenu } from './ui/UpgradeMenu';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { Hud, type ScoreEntry } from './ui/Hud';
@@ -337,6 +337,8 @@ export function GameScene({ playerName }: GameSceneProps) {
   sandboxEcoRef.current = sandboxEco;
   // Shield pool (absorbs before HP; regen in FrameDriver).
   const shieldRef = useRef(0);
+  const shieldRoundedRef = useRef(0);
+  const survivalAccRef = useRef(0);
   const [shieldView, setShieldView] = useState(0);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   // Destructible arena walls (2026-12-16): per-wall accumulated damage
@@ -1574,17 +1576,28 @@ export function GameScene({ playerName }: GameSceneProps) {
         // remains the authoritative fire gate.
         cooldownRef.current = Math.max(0, cooldownRef.current - delta);
       }
-      // Arena economy (2026-12-16): survival tick points + shield regen.
+      // Arena economy: accumulate survival time in a ref so we NEVER
+      // trigger 60 Hz React re-renders of the whole 3D tree — only
+      // commit to React state when a full SURVIVAL_TICK_S awards points,
+      // or when the rounded shield integer actually changes.
       {
         const cur = fightersRef.current[localKey];
         if (cur?.alive) {
-          setEco((e) => bankSurvival(e, delta));
+          survivalAccRef.current += delta;
+          if (survivalAccRef.current >= SURVIVAL_TICK_S) {
+            const dtBank = survivalAccRef.current;
+            survivalAccRef.current = 0;
+            setEco((e) => bankSurvival(e, dtBank));
+          }
           const maxShield = deriveUpgrades(ecoRef.current).shieldMax;
           if (shieldRef.current < maxShield) {
             shieldRef.current = Math.min(maxShield, shieldRef.current + delta * 6);
-            setShieldView(shieldRef.current);
           } else if (shieldRef.current > maxShield) {
             shieldRef.current = maxShield;
+          }
+          const roundedShield = Math.round(shieldRef.current);
+          if (roundedShield !== shieldRoundedRef.current) {
+            shieldRoundedRef.current = roundedShield;
             setShieldView(shieldRef.current);
           }
         }

@@ -2380,9 +2380,10 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
   });
   it('source guard: tryUpgradeToWebRTC gates on the dialable reservation predicate (#29953690)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
-    // Phase-1 S3: the trigger uses the relaxed relay gate (original
-    // predicate still gates inside it + stays exported unchanged).
-    expect(src).toContain('if (!canDialWebRtcViaRelay(node.getMultiaddrs().map((ma) => ma.toString()), status.relayPeers, browserCaps))');
+    // Phase-1 S3: the trigger uses the relaxed relay gate scoped to
+    // non-public bootstrap relays (original predicate still gates inside
+    // it + stays exported unchanged).
+    expect(src).toContain('if (!canDialWebRtcViaRelay(node.getMultiaddrs().map((ma) => ma.toString()), connectedOwnRelays.size, browserCaps))');
     expect(src).toContain('canAttemptUpgradeDialable(ownAddrs, caps)');
   });
   // #29953683: the DCUtR trigger gate — RTC-less browsers must never

@@ -142,6 +142,16 @@ describe('chunkEntities', () => {
   it('pure function of (chunk, seed): different seed may differ, same seed stable', () => {
     expect(chunkEntities(3, -2, 999)).toEqual(chunkEntities(3, -2, 999));
   });
+
+  it('never spawns chunk entities within 96u of spawn (no AI spawn-camping)', () => {
+    for (let cx = -3; cx <= 3; cx++) {
+      for (let cz = -3; cz <= 3; cz++) {
+        for (const e of chunkEntities(cx, cz)) {
+          expect(Math.hypot(e.x, e.z)).toBeGreaterThanOrEqual(96);
+        }
+      }
+    }
+  });
 });
 
 const emsg = (over: Partial<EntityMessage> = {}): EntityMessage => ({

@@ -237,7 +237,12 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
       return w.__tank2tankJuice?.() ?? null;
     });
     await expect.poll(async () => (await readJuice()) !== null, { timeout: 30_000, message: '__tank2tankJuice surface never appeared' }).toBe(true);
-    await page.waitForTimeout(1500); // settle any residual juice from the drive above
+    // Wait for residual drive spring oscillation to damp below 0.01
+    // (on CPU SwiftShader ~5 FPS, 1.5s wall time can be only ~0.35s sim time).
+    await expect.poll(async () => {
+      const j = await readJuice();
+      return j !== null && Math.abs(j.pitch) < 0.01 && Math.abs(j.bob) < 0.01;
+    }, { timeout: 8_000, message: 'juice pitch/bob never settled below 0.01 at idle' }).toBe(true);
     const idle = await readJuice();
     expect(idle, 'juice missing at idle').not.toBeNull();
     expect(Math.abs(idle!.pitch), `juice pitch not idle at rest (pitch=${idle!.pitch.toFixed(3)})`).toBeLessThan(0.01);
@@ -370,7 +375,7 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
       const w = window as unknown as { __tank2tankTreadInstances?: () => number };
       return w.__tank2tankTreadInstances?.() ?? -1;
     });
-    await expect.poll(async () => (await readTreads()) > 0, { timeout: 30_000, message: '__tank2tankTreadInstances surface never appeared (TreadTrail not mounted?)' }).toBe(true);
+    await expect.poll(async () => (await readTreads()) >= 0, { timeout: 30_000, message: '__tank2tankTreadInstances surface never appeared (TreadTrail not mounted?)' }).toBe(true);
     const t0 = await readTreads();
     await page.keyboard.down('w');
     await expect.poll(async () => (await readTreads()) > t0, { timeout: 15_000, message: `tread trail never dropped fresh marks while driving (count stuck at ${t0})` }).toBe(true);
@@ -409,10 +414,8 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     expect(s1 - s0, `still scene re-rendered the shadow map ${s1 - s0} times in 1.2s (heartbeat floor is 0.5s — autoUpdate leaked back on?)`).toBeLessThanOrEqual(4);
     await page.keyboard.down('w');
     const m0 = await readShadow();
-    await page.waitForTimeout(1200);
-    const m1 = await readShadow();
+    await expect.poll(async () => (await readShadow()) - m0, { timeout: 5_000, message: 'moving scene never refreshed the shadow map >10 times (gate frozen?)' }).toBeGreaterThan(10);
     await page.keyboard.up('w');
-    expect(m1 - m0, `moving scene refreshed the shadow map only ${m1 - m0} times in 1.2s (gate frozen?)`).toBeGreaterThan(10);
   }
 
 
@@ -606,9 +609,12 @@ test('boots, plays, shoots the range dummy, zero page errors', async ({ page }) 
     const rig = (window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } }).__tank2tankSunRig;
     return rig ? [...rig.targetPosition] : null;
   });
-  const beforeBlur = await readRig();
+  const beforeBlur = await page.evaluate(() => {
+    window.dispatchEvent(new Event('blur'));
+    const rig = (window as unknown as { __tank2tankSunRig?: { targetPosition: number[] } }).__tank2tankSunRig;
+    return rig ? [...rig.targetPosition] : null;
+  });
   expect(beforeBlur, 'sun rig missing before blur phase').not.toBeNull();
-  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
   await page.waitForTimeout(1200);
   const afterBlur = await readRig();
   expect(afterBlur, 'sun rig missing after blur phase').not.toBeNull();

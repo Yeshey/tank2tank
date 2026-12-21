@@ -3583,7 +3583,17 @@ export function createNetClient(
   let lastDiagEmitMs = -Infinity;
   const dialBootstrap = () => {
     if (!node || stopped) return;
-    const targets = nextBootstrapDialTargets(bootstrapList, bootstrapDialInFlight);
+    const connectedIds = new Set<string>();
+    for (const c of node.getConnections()) {
+      const rid = canonicalPeerId(connPeerIdString(c));
+      if (rid) connectedIds.add(rid);
+    }
+    const unconnectedBootstrap = bootstrapList.filter((ma) => {
+      const m = /\/p2p\/([^/]+)\s*$/.exec(ma);
+      const pid = m ? canonicalPeerId(m[1]) : '';
+      return !pid || !connectedIds.has(pid);
+    });
+    const targets = nextBootstrapDialTargets(unconnectedBootstrap, bootstrapDialInFlight);
     if (targets.length === 0) return; // a round is already in flight — let it finish
     void Promise.allSettled(
       targets.map(async (ma) => {
@@ -3669,11 +3679,23 @@ export function createNetClient(
     // form on a WT-less browser satisfies canAttemptUpgrade yet
     // can produce zero signalable targets; the bail below then
     // classifies hop instead of silently no-op'ing the batch.
-    // S3 fast-connect: dial via the relay as soon as ANY relay peer is
+    // S3 fast-connect: dial via the relay as soon as a non-public
+    // bootstrap relay (e.g. skyloft Kubo / local test relay) is
     // connected + RTC is available — do not wait for our own
-    // reservation round-trip (canDialWebRtcViaRelay; the strict
-    // canAttemptUpgradeDialable gate stays exported/unmodified).
-    if (!canDialWebRtcViaRelay(node.getMultiaddrs().map((ma) => ma.toString()), status.relayPeers, browserCaps)) {
+    // reservation round-trip, and never treat public Amino
+    // bootstrappers as signaling relays.
+    const ownRelayIds = new Set<string>();
+    for (const ma of bootstrapList) {
+      if (isPublicBootstrapAddr(ma)) continue;
+      const m = /\/p2p\/([^/]+)\s*$/.exec(ma);
+      if (m) ownRelayIds.add(canonicalPeerId(m[1]));
+    }
+    const connectedOwnRelays = new Set<string>();
+    for (const c of conns) {
+      const rid = canonicalPeerId(connPeerIdString(c));
+      if (rid && ownRelayIds.has(rid)) connectedOwnRelays.add(rid);
+    }
+    if (!canDialWebRtcViaRelay(node.getMultiaddrs().map((ma) => ma.toString()), connectedOwnRelays.size, browserCaps)) {
       // GAP-1/BUG-31 (#29953656): log the bail once per peer per
       // cooldown so prod traces show WHY no upgrade dial fires
       // instead of an empty upgrade trace (QA BUG-31). Rate-limited
@@ -3759,26 +3781,29 @@ export function createNetClient(
     const addrs: string[] = [];
     const seenAddr = new Set<string>();
     const pushAddr = (a: string | null) => { if (a && !seenAddr.has(a)) { seenAddr.add(a); addrs.push(a); } };
-    for (const ma of bootstrapList) {
-      // #29953750 (public-fleet directive): publics are never upgrade
-      // signalling targets either — target-1 is a reservation-via-
-      // relay dial; over a public bootstrapper that is a reservation
-      // by another name. Own-reservation + peerstore legs unchanged.
-      if (isPublicBootstrapAddr(ma)) continue;
-      if (isCircuitListenUnderlayDialable(ma, browserCaps)) pushAddr(circuitUpgradeAddr(ma, peerIdStr));
-    }
+    // Live-proven-first target ordering (instant upgrades):
+    // 1) Our own live /p2p-circuit reservation addrs (proven reachable relay leg);
+    // 2) Currently-open non-public relay connections (`conns` -> remoteAddr),
+    //    so we reuse an ALREADY-OPEN relay leg instead of burning 75s on a
+    //    dead/hairpinned static bootstrap entry;
+    // 3) Remaining static bootstrapList fallbacks (non-public, caps-gated).
     for (const ma of node.getMultiaddrs()) {
       const s = addrString(ma);
-      // #29953670 (own-reservation twin of #29953669): our advertised
-      // circuit addr derives from whichever relay reservation landed —
-      // gate it by the same underlay predicate so a WT-underlay
-      // reservation form can never become an upgrade dial target on a
-      // WT-less browser (the `isDirectUpgradeAddr` peerstore leg and
-      // target-1 leg were already gated; this own-addr leg was the last
-      // ungated one). Pure string check on the underlay prefix.
       if (s.includes('/p2p-circuit') && !s.includes('/p2p-circuit/webrtc') && isCircuitListenUnderlayDialable(s, browserCaps)) {
         pushAddr(s.replace(/\/p2p\/[^/]+$/, `/webrtc/p2p/${peerIdStr}`));
       }
+    }
+    for (const c of conns) {
+      const rid = canonicalPeerId(connPeerIdString(c));
+      if (!rid || !ownRelayIds.has(rid)) continue;
+      const addr = connAddrString(c);
+      if (!addr || isPublicBootstrapAddr(addr) || addr.includes('/p2p-circuit')) continue;
+      const withP2p = addr.includes('/p2p/') ? addr : `${addr}/p2p/${rid}`;
+      if (isCircuitListenUnderlayDialable(withP2p, browserCaps)) pushAddr(circuitUpgradeAddr(withP2p, peerIdStr));
+    }
+    for (const ma of bootstrapList) {
+      if (isPublicBootstrapAddr(ma)) continue;
+      if (isCircuitListenUnderlayDialable(ma, browserCaps)) pushAddr(circuitUpgradeAddr(ma, peerIdStr));
     }
     const parsedPeerId = peerIdFromAny(peerIdStr);
     const doDial = () => {
@@ -4080,6 +4105,11 @@ export function createNetClient(
       const deferredLoggedNo = new Set<string>();
       const maybeStartDeferredListens = (relayIdStr: string, protocols: readonly string[] | undefined) => {
         if (stopped || !node || deferredStarted.has(relayIdStr) || deferredLoggedNo.has(relayIdStr)) return;
+        // Public Amino bootstrappers are discovery-only (never our circuit
+        // relays) — ignore their identify events so they never emit duplicate
+        // deferred-listen evidence lines or attempt reservations.
+        const isOurRelay = bootstrapList.some((ma) => !isPublicBootstrapAddr(ma) && canonicalPeerId((/\/p2p\/([^/]+)\s*$/.exec(ma) ?? [])[1] ?? '') === relayIdStr);
+        if (!isOurRelay) return;
         const evidence = hopEvidenceFromProtocols(protocols);
         if (evidence === 'unknown') return; // identify not landed yet — keep deferring (claim NOT taken: a later update carries the real evidence)
         // Claim exactly-once BEFORE the no/yes branches so the
@@ -4202,11 +4232,27 @@ export function createNetClient(
       // feels instant; 5s once healthy. Implemented as ONE 2s
       // interval whose redundant work is skipped on alternate ticks
       // once healthy (effective 4-5s cadence, no timer churn).
+      const missingOwnRelay = (): boolean => {
+        if (!node || relayReleased) return false;
+        const ownIds = new Set<string>();
+        for (const ma of bootstrapList) {
+          if (isPublicBootstrapAddr(ma)) continue;
+          const m = /\/p2p\/([^/]+)\s*$/.exec(ma);
+          if (m) ownIds.add(canonicalPeerId(m[1]));
+        }
+        if (ownIds.size === 0) return false;
+        for (const c of node.getConnections()) {
+          const rid = canonicalPeerId(connPeerIdString(c));
+          if (rid && ownIds.has(rid)) return false;
+        }
+        return true;
+      };
       let retryTickCount = 0;
       dialBootstrap();
       retryTimer = setInterval(() => {
         retryTickCount += 1;
-        const unhealthy = status.relayPeers === 0 || (status.playerPeers > 0 && !(status.transports ?? []).includes('webrtc'));
+        const needsOwnRelay = missingOwnRelay();
+        const unhealthy = status.relayPeers === 0 || needsOwnRelay || (status.playerPeers > 0 && !(status.transports ?? []).includes('webrtc'));
         if (!unhealthy && retryTickCount % 3 !== 0) return; // healthy: ~6s effective cadence
         // Phase-1 vicinity maintenance: forget silent positions, then
         // cleanly close direct WebRTC conns to evicted distant peers.
@@ -4281,7 +4327,7 @@ export function createNetClient(
         // raced with this tick must not re-fire a redundant round —
         // and now single-flight makes any overlap a no-op anyway).
         refreshPeers();
-        if (status.relayPeers === 0) {
+        if (status.relayPeers === 0 || needsOwnRelay) {
           dialBootstrap();
           // Lane-0 #29953712 (continuous rediscovery): no relay after
           // the dial round — re-probe the LIVE ./bootstrap.json

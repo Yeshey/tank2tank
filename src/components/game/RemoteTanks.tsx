@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import type { RapierRigidBody } from '@react-three/rapier';
@@ -7,8 +7,9 @@ import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import type { RemoteWorld } from '../../lib/remoteWorld';
 import { angleDelta } from '../../lib/protocol';
-import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_GROUND_Y, DEAD_TANK_PARK_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, hpBarView, MAX_HP, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, type SpringState } from '../../constants';
+import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_GROUND_Y, DEAD_TANK_PARK_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, hpBarView, MAX_HP, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, CAMERA_X_OFFSET, CAMERA_Z_OFFSET, type SpringState } from '../../constants';
 import { setRemoteShadowActive } from '../../helpers/shadowActivity';
+import { classifyRenderLod, distSqToCameraFocus } from '../../lib/renderLod';
 
 const _rq = new THREE.Quaternion();
 const _rhq = new THREE.Quaternion();
@@ -64,6 +65,10 @@ interface RemoteVisual {
   /** Floating HP-bar billboard (#29953745): group + fill mesh refs. */
   hpBar: THREE.Group | null;
   hpBarFill: THREE.Mesh | null;
+  /** Last HP-bar fill colour applied ('' = never): compared against the
+   *  pure `hpBarView` colour instead of allocating a hex string via
+   *  `m.color.getHexString()` + `.replace('#','')` every frame. */
+  lastHpColor: string;
   barrel: THREE.Group | null;
   wheelRefs: (THREE.Group | null)[];
   pitch: SpringState;
@@ -88,6 +93,63 @@ interface RemoteVisual {
   lastRecoilAt: number | null;
 }
 
+interface RemoteTankItemProps {
+  entry: RemoteRosterEntry;
+  moving: boolean;
+  onSetVisual: (peerId: string, patch: Partial<RemoteVisual>) => void;
+  onSetWheel: (peerId: string, index: number, g: THREE.Group | null) => void;
+  getWheelRefs: (peerId: string) => ((g: THREE.Group | null) => void)[];
+}
+
+/** One remote tank, memoized: parent re-renders (a peer's moving flip,
+ *  roster churn) re-render only the affected item, and every ref
+ *  callback is useCallback-stable per peer — so a `movingByPeer` flip
+ *  for peer A never re-invokes ref callbacks for peer B or re-attaches
+ *  its Rapier body (inline `(b) => setVisual(...)` arrows did both). */
+const RemoteTankItem = memo(function RemoteTankItem({ entry, moving, onSetVisual, onSetWheel, getWheelRefs }: RemoteTankItemProps) {
+  const { peerId } = entry;
+  const bodyRef = useCallback((b: RapierRigidBody | null) => { onSetVisual(peerId, { body: b }); }, [peerId, onSetVisual]);
+  const groupRef = useCallback((g: THREE.Group | null) => { onSetVisual(peerId, { group: g }); }, [peerId, onSetVisual]);
+  const juiceGroupRef = useCallback((g: THREE.Group | null) => { onSetVisual(peerId, { juiceGroup: g }); }, [peerId, onSetVisual]);
+  const turretRef = useCallback((t: THREE.Group | null) => { onSetVisual(peerId, { turret: t }); }, [peerId, onSetVisual]);
+  const barrelRef = useCallback((g: THREE.Group | null) => { onSetVisual(peerId, { barrel: g }); }, [peerId, onSetVisual]);
+  const hpBarRef = useCallback((g: THREE.Group | null) => { onSetVisual(peerId, { hpBar: g }); }, [peerId, onSetVisual]);
+  const hpBarFillRef = useCallback((m: THREE.Mesh | null) => { onSetVisual(peerId, { hpBarFill: m }); }, [peerId, onSetVisual]);
+  const wheelRefs = useMemo(() => getWheelRefs(peerId), [peerId, getWheelRefs]);
+  void onSetWheel;
+  return (
+    <>
+      <RigidBody
+        ref={bodyRef}
+        type="kinematicPosition"
+        colliders={false}
+        canSleep={false}
+        ccd={true}
+        userData={remoteBodyUserData(peerId)}
+      >
+        <CuboidCollider args={[BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD, BODY_HEIGHT / 2, BODY_DEPTH / 2]} position={[0, COLLIDER_Y_OFFSET, 0]} />
+      </RigidBody>
+      <group ref={groupRef}>
+        <group ref={juiceGroupRef}>
+          <TankModel
+            turretRef={turretRef}
+            barrelRef={barrelRef}
+            hpBarRef={hpBarRef}
+            hpBarFillRef={hpBarFillRef}
+            wheelRefs={wheelRefs}
+            color={entry.color}
+          >
+            {/* Parked = full tag, driving = dimmed ghost (#29953614) —
+                was hardcoded `visible`, so moving remotes shouted a
+                full-opacity label forever while the local tag hid. */}
+            <PlayerNameTag name={entry.name} visible={!moving} />
+          </TankModel>
+        </group>
+      </group>
+    </>
+  );
+});
+
 
 /** Renders one kinematic toy tank per remote peer, driven every frame from
  *  the interpolated snapshot buffer. No physics body — remote tanks are
@@ -106,6 +168,18 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
   const rosterIds = roster.map((t) => t.peerId).join(',');
   useEffect(() => {
     const live = new Set(rosterIds ? rosterIds.split(',') : []);
+    // Leak fix (Round-2): departed peers used to linger forever in the
+    // per-frame visual map, the wheel-ref callback cache, and the
+    // module-level body userData cache — prune all three here.
+    for (const id of Array.from(visuals.current.keys())) {
+      if (!live.has(id)) visuals.current.delete(id);
+    }
+    for (const id of Array.from(wheelCbCache.current.keys())) {
+      if (!live.has(id)) wheelCbCache.current.delete(id);
+    }
+    for (const id of Array.from(remoteBodyUserDataCache.keys())) {
+      if (!live.has(id)) remoteBodyUserDataCache.delete(id);
+    }
     setMovingByPeer((prev) => {
       // Hand-rolled (no Object.fromEntries): deleted on the Safari<16
       // surface; a render-phase throw here strands that engine too
@@ -116,24 +190,32 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
     });
   }, [rosterIds]);
 
-  const setVisual = (peerId: string, patch: Partial<RemoteVisual>) => {
-    const cur = visuals.current.get(peerId) ?? { group: null, body: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, hpBar: null, hpBarFill: null, barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, wheelAngleLeft: 0, wheelAngleRight: 0, wheelAngles: new Array<number>(WHEEL_ZS.length * 2).fill(0), trk: { left: 0, right: 0 }, prevHullYaw: null, lastRecoilAt: null };
+  // Stable callbacks (Round-2): identity never changes across renders,
+  // so memoized RemoteTankItems keep their refs attached when an
+  // unrelated peer flips moving state.
+  const setVisual = useCallback((peerId: string, patch: Partial<RemoteVisual>) => {
+    const cur = visuals.current.get(peerId) ?? { group: null, body: null, turret: null, alive: null, aliveChangedAt: null, lastX: null, lastZ: null, speedEma: 0, moving: false, juiceGroup: null, hpBar: null, hpBarFill: null, lastHpColor: '', barrel: null, wheelRefs: [], pitch: { x: 0, v: 0 }, roll: { x: 0, v: 0 }, bob: { x: 0, v: 0 }, recoilState: { x: 0, v: 0 }, recoilPrevYaw: null, prevVx: 0, prevVz: 0, seeded: false, acc: { fwdAcc: 0, latAcc: 0 }, tgt: { pitch: 0, roll: 0, bob: 0 }, wheelAngleLeft: 0, wheelAngleRight: 0, wheelAngles: new Array<number>(WHEEL_ZS.length * 2).fill(0), trk: { left: 0, right: 0 }, prevHullYaw: null, lastRecoilAt: null };
     visuals.current.set(peerId, { ...cur, ...patch });
-  };
+  }, []);
 
-  const setWheel = (peerId: string, index: number, g: THREE.Group | null) => {
+  const setWheel = useCallback((peerId: string, index: number, g: THREE.Group | null) => {
     const cur = visuals.current.get(peerId);
     if (!cur) return;
     cur.wheelRefs[index] = g;
-  };
+  }, []);
 
-  const wheelCb = (peerId: string, index: number) => {
+  const wheelCbCache = useRef(new Map<string, ((g: THREE.Group | null) => void)[]>());
+  const wheelCb = useCallback((peerId: string, index: number) => {
     let byPeer = wheelCbCache.current.get(peerId);
     if (!byPeer) { byPeer = []; wheelCbCache.current.set(peerId, byPeer); }
     if (!byPeer[index]) byPeer[index] = (g: THREE.Group | null) => setWheel(peerId, index, g);
     return byPeer[index];
-  };
-  const wheelCbCache = useRef(new Map<string, ((g: THREE.Group | null) => void)[]>());
+  }, [setWheel]);
+  const getWheelRefs = useCallback((peerId: string) => {
+    const refs: ((g: THREE.Group | null) => void)[] = [];
+    for (let i = 0; i < WHEEL_ZS.length * 2; i++) refs.push(wheelCb(peerId, i));
+    return refs;
+  }, [wheelCb]);
 
   useFrame((state, delta) => {
     const now = nowSeconds();
@@ -162,27 +244,63 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
         setMovingByPeer((prev) => (prev[peerId] === moving ? prev : { ...prev, [peerId]: moving }));
       }
       if (prevPoseX !== null && prevPoseZ !== null && (pose.x !== prevPoseX || pose.z !== prevPoseZ)) anyActive = true;
+      // Distance LOD (Round-2): squared distance from the camera-focus
+      // ground point (camera XZ minus the shipped offset), classified
+      // once per pose. 'near' is the only tier with a Rapier collider;
+      // 'detail'/'coarse' keep transforms (and detail keeps full
+      // cosmetics); 'culled' hides the group outright.
+      const lod = classifyRenderLod(
+        distSqToCameraFocus(pose.x, pose.z, state.camera.position.x, state.camera.position.z, CAMERA_X_OFFSET, CAMERA_Z_OFFSET),
+        pose.alive,
+      );
+      const isDead = lod === 'dead';
+      // Stamp alive flips (first sighting seeds the state without a
+      // flip), then ease the group scale to/from 0 — hidden only at 0.
+      // Kept ahead of the LOD gates so a dead->alive respawn re-seeds
+      // its scale clock even while the tank was culled.
+      if (v.alive !== pose.alive) {
+        if (v.alive !== null) v.aliveChangedAt = now;
+        v.alive = pose.alive;
+      }
+      const scale = v.aliveChangedAt === null ? (pose.alive ? 1 : 0) : destroyedScaleAt(v.aliveChangedAt, now, pose.alive);
+      if (lod === 'culled') {
+        v.group.scale.setScalar(Math.max(0, scale));
+        v.group.visible = false;
+        if (v.body) v.body.setEnabled(false);
+        continue;
+      }
       v.group.position.set(pose.x, TANK_GROUND_Y, pose.z);
       v.group.rotation.set(0, pose.hullYaw - Math.PI, 0);
       // Drive the kinematic collider from the same interpolated pose
       // (player collision): Rapier resolves local-vs-remote overlap
       // against the dynamic local body — separation + impulse for free.
       // Yaw quaternion mirrors the visual (hullYaw - PI about Y).
+      // Collider ONLY in 'near': farther tiers disable it without
+      // moving it into the arena — except dead tanks, which also park
+      // at DEAD_TANK_PARK_Y so no invisible solid wall remains.
       if (v.body) {
-        if (!pose.alive) {
-          // Dead remote: disable + park the kinematic collider far below
-          // the arena so no invisible solid wall remains (mirror Tank.tsx
-          // parked-dead handling; Entities.tsx only setEnabled's).
+        if (isDead) {
           v.body.setEnabled(false);
           v.body.setNextKinematicTranslation({ x: pose.x, y: DEAD_TANK_PARK_Y, z: pose.z });
-        } else {
+        } else if (lod === 'near') {
           v.body.setEnabled(true);
           v.body.setNextKinematicTranslation({ x: pose.x, y: TANK_GROUND_Y, z: pose.z });
           const half = (pose.hullYaw - Math.PI) / 2;
           v.body.setNextKinematicRotation({ x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) });
+        } else {
+          v.body.setEnabled(false);
         }
       }
       if (v.turret) v.turret.rotation.set(0, angleDelta(pose.hullYaw, pose.turretYaw), 0);
+      if (lod === 'coarse' || isDead) {
+        // Coarse (and dead): hull/turret transform + death scale only.
+        // Skip springs, recoil, wheel spins and the HP-bar billboard;
+        // hide the HP bar so a stale billboard never lingers.
+        if (v.hpBar) v.hpBar.visible = false;
+        v.group.scale.setScalar(Math.max(0, scale));
+        v.group.visible = scale > 0;
+        continue;
+      }
       // Cosmetic springs from interpolated velocity (#29953660) — the
       // same pure helpers the local tank uses; zero wire changes. Turret
       // yaw SNAP between samples (publisher rotate-to-fire) reads as a
@@ -242,7 +360,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
             fill.scale.set(HP_BAR_WIDTH * view.fraction, HP_BAR_FILL_HEIGHT, 1);
             fill.position.x = -(HP_BAR_WIDTH * (1 - view.fraction)) / 2;
             const m = fill.material as THREE.MeshBasicMaterial;
-            if (m && m.color.getHexString() !== view.color.replace('#', '')) m.color.set(view.color);
+            if (m && v.lastHpColor !== view.color) { m.color.set(view.color); v.lastHpColor = view.color; }
           }
         }
       }
@@ -251,13 +369,6 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
         if (!w) continue;
         w.rotation.x = -(v.wheelAngles[wi] ?? (wi < WHEEL_ZS.length ? v.wheelAngleLeft : v.wheelAngleRight));
       }
-      // Stamp alive flips (first sighting seeds the state without a
-      // flip), then ease the group scale to/from 0 — hidden only at 0.
-      if (v.alive !== pose.alive) {
-        if (v.alive !== null) v.aliveChangedAt = now;
-        v.alive = pose.alive;
-      }
-      const scale = v.aliveChangedAt === null ? (pose.alive ? 1 : 0) : destroyedScaleAt(v.aliveChangedAt, now, pose.alive);
       v.group.scale.setScalar(Math.max(0, scale));
       v.group.visible = scale > 0;
     }
@@ -267,39 +378,14 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
   return (
     <group>
       {roster.map((t) => (
-        <RigidBody
+        <RemoteTankItem
           key={t.peerId}
-          ref={(b: RapierRigidBody | null) => setVisual(t.peerId, { body: b })}
-          type="kinematicPosition"
-          colliders={false}
-          canSleep={false}
-          ccd={true}
-          userData={remoteBodyUserData(t.peerId)}
-        >
-          <CuboidCollider args={[BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD, BODY_HEIGHT / 2, BODY_DEPTH / 2]} position={[0, COLLIDER_Y_OFFSET, 0]} />
-        </RigidBody>
-      ))}
-      {roster.map((t) => (
-        <group
-          key={t.peerId}
-          ref={(g: THREE.Group | null) => setVisual(t.peerId, { group: g })}
-        >
-          <group ref={(g: THREE.Group | null) => setVisual(t.peerId, { juiceGroup: g })}>
-            <TankModel
-              turretRef={(turret: THREE.Group | null) => setVisual(t.peerId, { turret })}
-              barrelRef={(b: THREE.Group | null) => setVisual(t.peerId, { barrel: b })}
-              hpBarRef={(g: THREE.Group | null) => setVisual(t.peerId, { hpBar: g })}
-              hpBarFillRef={(m: THREE.Mesh | null) => setVisual(t.peerId, { hpBarFill: m })}
-              wheelRefs={WHEEL_ZS.flatMap((_, i) => [wheelCb(t.peerId, i), wheelCb(t.peerId, i + WHEEL_ZS.length)])}
-              color={t.color}
-            >
-              {/* Parked = full tag, driving = dimmed ghost (#29953614) —
-                  was hardcoded `visible`, so moving remotes shouted a
-                  full-opacity label forever while the local tag hid. */}
-              <PlayerNameTag name={t.name} visible={!movingByPeer[t.peerId]} />
-            </TankModel>
-          </group>
-        </group>
+          entry={t}
+          moving={Boolean(movingByPeer[t.peerId])}
+          onSetVisual={setVisual}
+          onSetWheel={setWheel}
+          getWheelRefs={getWheelRefs}
+        />
       ))}
     </group>
   );

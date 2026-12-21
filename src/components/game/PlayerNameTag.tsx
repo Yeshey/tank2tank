@@ -8,6 +8,7 @@ import {
   NAME_TAG_FONT_WEIGHT,
   NAME_TAG_HALO_COLOR,
   NAME_TAG_HALO_LINE_WIDTH_PX,
+  NAME_TAG_FADE_SECONDS,
   NAME_TAG_HEIGHT,
   NAME_TAG_MAX_OPACITY,
   NAME_TAG_MOVING_OPACITY,
@@ -37,11 +38,17 @@ export function PlayerNameTag({ name, visible }: { name: string; visible: boolea
   // driving tank renders exactly as before.
   const changedAtRef = useRef<number | null>(null);
   const prevVisibleRef = useRef(visible);
+  // Settled = final opacity already applied; useFrame then exits
+  // immediately (zero clock/opacity calls per frame on parked/dimmed
+  // tags — every remote carries one, so this is pure idle churn).
+  const settledRef = useRef(false);
   if (prevVisibleRef.current !== visible) {
     prevVisibleRef.current = visible;
     changedAtRef.current = nowSeconds();
+    settledRef.current = false;
   }
   useFrame(() => {
+    if (settledRef.current) return;
     const mat = matRef.current;
     const sprite = spriteRef.current;
     if (!mat || !sprite) return;
@@ -54,6 +61,12 @@ export function PlayerNameTag({ name, visible }: { name: string; visible: boolea
     // fade-out still renders through its window, now ending dim.
     mat.opacity = nameTagSpriteOpacity(opacity, NAME_TAG_MOVING_OPACITY) * NAME_TAG_MAX_OPACITY;
     sprite.visible = opacity > 0 || !visible;
+    // Settle once the fade window has fully elapsed (or there was
+    // never a flip): final opacity/visibility above is the rest
+    // state, so later frames can skip the clock entirely.
+    if (changedAt === null || nowSeconds() - changedAt >= NAME_TAG_FADE_SECONDS) {
+      settledRef.current = true;
+    }
   });
   const texture = useMemo(() => {
     const c = document.createElement('canvas');

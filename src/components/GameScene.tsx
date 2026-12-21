@@ -1429,7 +1429,11 @@ export function GameScene({ playerName }: GameSceneProps) {
         pushFeed(`🎯 ${playerName} destroyed ${victim?.name ?? entity?.name ?? victimKey}`);
         // Sandbox economy: a dummy kill pays points (carry into arena).
         // Pen targets pay their own (lower) warm-up rate.
-        const pts = SANDBOX_TARGET_KEYS.has(victimKey) ? SANDBOX_POINTS_PER_TARGET_KILL : entity ? Math.max(POINTS_PER_ENTITY_KILL, entity.value) : SANDBOX_POINTS_PER_KILL;
+        const pts = SANDBOX_TARGET_KEYS.has(victimKey)
+          ? SANDBOX_POINTS_PER_TARGET_KILL
+          : entity
+            ? (entity.entityKind === 'polygon' ? entity.value : Math.max(POINTS_PER_ENTITY_KILL, entity.value))
+            : SANDBOX_POINTS_PER_KILL;
         setEco((e) => awardPoints(e, pts));
       }
     },

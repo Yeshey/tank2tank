@@ -1,9 +1,10 @@
 # Tank2Tank — skyloft host snippet (for the human to apply in /home/yeshey/.setup)
 # ---------------------------------------------------------------------------
-# Makes skyloft's Kubo relay the tank2tank/v1 gossipsub topic + pubsub peer
-# discovery topic between browsers. Root cause of QA BUG-1 (8ab049d): Kubo
-# only forwards topics it is itself subscribed to; nothing subscribed it, so
-# browsers connected to Kubo but never meshed/discovered each other.
+# Makes skyloft's Kubo relay ONLY the low-rate control (`tank2tank/ctrl/v1`)
+# and peer-discovery (`_peer-discovery._p2p._pubsub`) topics between browsers.
+# Gameplay (`tank2tank/v1` and spatial shards `tank2tank/v1/s/*`) is NOT
+# subscribed on Kubo, so 20 Hz gameplay traffic stays strictly browser-to-browser
+# over direct WebRTC while skyloft stays zero-overload.
 #
 # REQUIRES a checkout of this repo at /var/lib/tank2tank (clone it there and
 # keep it updated: `git -C /var/lib/tank2tank pull`). `raw.githubusercontent`
@@ -14,9 +15,9 @@
 # ports, no new server process beyond the repo script, zero-overload kept.
 #
 # Apply, then: sudo nixos-rebuild switch
-# Verify: curl -X POST http://127.0.0.1:5001/api/v0/pubsub/ls
-#         -> Strings contains "udGFuazJ0YW5rL3Yx" (tank2tank/v1, base64url)
-#            and the _peer-discovery topic.
+# Verify: ipfs --api /ip4/127.0.0.1/tcp/5001 pubsub ls
+#         -> contains "tank2tank/ctrl/v1" and "_peer-discovery._p2p._pubsub"
+#            (and NOT "tank2tank/v1").
 { config, pkgs, ... }:
 {
   systemd.services.tank2tank-pubsub-forward = {

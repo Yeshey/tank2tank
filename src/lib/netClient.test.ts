@@ -3350,6 +3350,11 @@ describe('S2 gossipsub commute (#29953770): GOSSIPSUB_OPTS + spatial sharding', 
     // CTRL_TOPIC subscribed alongside the game topic, unsubscribed on stop
     expect(src).toContain("safePubsubWire('subscribe(ctrl)', () => pubsub?.subscribe?.(CTRL_TOPIC))");
     expect(src).toContain('pubsub?.unsubscribe?.(CTRL_TOPIC)');
+    // Ctrl-only Kubo compatibility: CTRL_TOPIC contributes to topicPeers
+    // and discovered/CTRL peers feed WebRTC upgrade retries before any
+    // gameplay `state` crosses Kubo.
+    expect(src).toContain('pubsub?.getSubscribers?.(CTRL_TOPIC)');
+    expect(src).toContain('for (const id of upgradeCandidates()) tryUpgradeToWebRTC(id)');
   });
 
   // Phase-1: spatial sharding DEFAULT ON. Only the explicit kill

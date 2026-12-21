@@ -3385,6 +3385,20 @@ export function createNetClient(
   // may report bare-base58 while gossipsub/peerstore ids arrive in CID
   // base32 form; canonical keys keep one peer = one count entry.
   let reportedPlayers = new Set<string>();
+  // Peers discovered via pubsubPeerDiscovery / CTRL_TOPIC before any
+  // gameplay `state` arrives (critical when skyloft Kubo only forwards
+  // `tank2tank/ctrl/v1` + `_peer-discovery._p2p._pubsub` and zero gameplay).
+  const discoveredPlayerPeers = new Set<string>();
+  const recordDiscoveredPlayer = (rawId: string) => {
+    const cid = canonicalPeerId(rawId);
+    if (!cid || bootstrapPeerIds.has(cid)) return;
+    if (node && cid === canonicalPeerId(node.peerId.toString())) return;
+    if (!discoveredPlayerPeers.has(cid) && discoveredPlayerPeers.size >= 64) {
+      const oldest = discoveredPlayerPeers.values().next().value;
+      if (oldest) discoveredPlayerPeers.delete(oldest);
+    }
+    discoveredPlayerPeers.add(cid);
+  };
   // Duplicate-fire dedup (#29953663): claimed (peerId, seq) pairs
   // already delivered to the app — see claimFireSeq. Lives for the
   // client session; entries are tiny (one number per peer).
@@ -3464,6 +3478,8 @@ export function createNetClient(
       const cand = canonSet([
         ...(pubsub?.getSubscribers?.(topic) ?? []).map((s) => s.toString()),
         ...(pubsub?.getMeshPeers?.(topic) ?? []).map((s) => String(s)),
+        ...(pubsub?.getSubscribers?.(CTRL_TOPIC) ?? []).map((s) => s.toString()),
+        ...(pubsub?.getMeshPeers?.(CTRL_TOPIC) ?? []).map((s) => String(s)),
         ...[...subscribedSpatialTopics].flatMap((t) => [
           ...(pubsub?.getSubscribers?.(t) ?? []).map((s) => s.toString()),
           ...(pubsub?.getMeshPeers?.(t) ?? []).map((s) => String(s)),
@@ -4200,13 +4216,19 @@ export function createNetClient(
         }
       });
       node.addEventListener('peer:disconnect', refreshPeers);
+      const upgradeCandidates = (): string[] => {
+        const ids = new Set<string>(reportedPlayers);
+        for (const id of discoveredPlayerPeers) ids.add(id);
+        for (const id of client.connectedPlayerPeerIds()) ids.add(id);
+        return [...ids];
+      };
       node.addEventListener('self:peer:update', () => {
         refreshPeers();
         // Our relay reservation may have just landed (/webrtc addr now
         // advertised) — retry pending direct upgrades immediately
         // instead of waiting out the cooldown/timer (research P0-3).
         if (node!.getMultiaddrs().some((ma) => addrString(ma).includes('/webrtc'))) {
-          for (const id of reportedPlayers) tryUpgradeToWebRTC(id);
+          for (const id of upgradeCandidates()) tryUpgradeToWebRTC(id);
         }
       });
       // (gossipsub join/leave wiring below, after pubsub handle exists)
@@ -4215,7 +4237,11 @@ export function createNetClient(
       node.addEventListener('peer:discovery', (evt) => {
         const info = (evt as CustomEvent<{ id?: { toString(): string }; multiaddrs?: readonly { toString(): string }[] }>).detail;
         const discId = info?.id?.toString();
-        if (discId) tryUpgradeToWebRTC(canonicalPeerId(discId));
+        if (discId) {
+          const canonDisc = canonicalPeerId(discId);
+          recordDiscoveredPlayer(canonDisc);
+          tryUpgradeToWebRTC(canonDisc);
+        }
         // BUG-12: do NOT dial advertised addrs here. The old blanket
         // dial fired at EVERY discovery broadcast (2s interval):
         // reservations advertisements dial the relay itself, and
@@ -4361,9 +4387,11 @@ export function createNetClient(
         // and polling stops, so no steady-state React churn.
         if (status.playerPeers === 0) refreshPeers();
         // Keep retrying direct-WebRTC upgrades until one lands (the
-        // cooldown in tryUpgradeToWebRTC prevents dial spam).
+        // cooldown in tryUpgradeToWebRTC prevents dial spam). Includes
+        // discovered & CTRL_TOPIC peers so cold-start works with zero
+        // gameplay forwarding on skyloft Kubo.
         if (!(status.transports ?? []).includes('webrtc')) {
-          for (const id of reportedPlayers) tryUpgradeToWebRTC(id);
+          for (const id of upgradeCandidates()) tryUpgradeToWebRTC(id);
         }
       }, 2_000);
 
@@ -4461,6 +4489,7 @@ export function createNetClient(
           vicinityMesh.updatePeerPosition(from, bound.msg.x, bound.msg.z, Date.now());
         }
         if (bound.msg.kind === 'bye') {
+          discoveredPlayerPeers.delete(canonicalPeerId(bound.msg.peerId));
           vicinityMesh.removePeer(bound.msg.peerId);
           greeterPool.removeGreeter(bound.msg.peerId);
         }
@@ -4652,6 +4681,7 @@ export function createNetClient(
       // taken slot, bounded-stops the surplus node, and throws.
       allocateNodeStartSlot<Libp2p | 'stopped'>(nodeStartSlot, 'stopped');
       bootstrapDialInFlight.clear();
+      discoveredPlayerPeers.clear();
       lastDiagEmitMs = -Infinity;
       bootstrapFailedPeers.clear();
       if (retryTimer) {

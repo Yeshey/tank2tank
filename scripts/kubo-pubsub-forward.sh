@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
-# tank2tank-pubsub-forward — keep skyloft's Kubo subscribed to the game
-# gossipsub topics so it relays/forwards browser-to-browser traffic.
+# tank2tank-pubsub-forward — keep skyloft's Kubo subscribed to the low-rate
+# control + peer-discovery topics so browsers discover each other and signal
+# direct WebRTC connections while skyloft carries ZERO gameplay traffic.
 #
 # WHY: Kubo's gossipsub only joins/forwards topics it has explicitly
-# subscribed to. Browsers dial Kubo and gossip fine, but without Kubo in the
-# topic mesh nobody meshs (QA BUG-1 @ 8ab049d: remote-count=0 forever).
-# `ipfs pubsub sub <topic>` holds a subscription; this supervisor restarts
-# it forever (Kubo restarts kill the RPC stream). Zero-overload: these are
-# two idle RPC subscriptions on the Kubo node skyloft already runs — no new
-# server, no per-player load.
+# subscribed to. Keeping Kubo subscribed to `tank2tank/ctrl/v1` (greeter
+# heartbeats, peer intros, signed upgrade manifests) and
+# `_peer-discovery._p2p._pubsub` lets new browsers find nearby greeters /
+# peers and upgrade to direct WebRTC; 20 Hz gameplay (`tank2tank/v1` +
+# spatial shards `tank2tank/v1/s/*`) flows strictly browser-to-browser.
 #
 # Env: IPFS_API (default /dns4/127.0.0.1/tcp/5001)
-# DISCOVERY_ONLY=1: subscribe ONLY the discovery topic (S2 gate staging —
-# relay forwards peer discovery but NEVER gameplay; see MEMO #29953773).
+# INCLUDE_GAMEPLAY=1: legacy fallback to also forward `tank2tank/v1`.
+# DISCOVERY_ONLY=1: subscribe ONLY the discovery topic.
 set -u
 API="${IPFS_API:-/dns4/127.0.0.1/tcp/5001}"   # multiaddr form required by `ipfs --api`
 if [ "${DISCOVERY_ONLY:-0}" = "1" ]; then
   TOPICS=("_peer-discovery._p2p._pubsub")
+elif [ "${INCLUDE_GAMEPLAY:-0}" = "1" ]; then
+  TOPICS=("tank2tank/ctrl/v1" "tank2tank/v1" "_peer-discovery._p2p._pubsub")
 else
-  TOPICS=("tank2tank/v1" "_peer-discovery._p2p._pubsub")
+  TOPICS=("tank2tank/ctrl/v1" "_peer-discovery._p2p._pubsub")
 fi
 
 for topic in "${TOPICS[@]}"; do

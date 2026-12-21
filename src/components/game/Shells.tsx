@@ -2,6 +2,7 @@ import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { segmentBoxT, segmentPointT, type BoxXZ } from '../../lib/combat';
+import { SpatialBoxGrid } from '../../lib/spatialGrid';
 import type { WallBox } from '../../lib/maze';
 import { BURST_TANK_COLOR, BURST_WALL_COLOR, IMPACT_BURST_MAX, SHELL_COLOR, SHELL_DAMAGE, SHELL_EMISSIVE_COLOR, SHELL_HIT_RADIUS, SHELL_RADIUS, SHELL_SPHERE_WIDTH_SEGMENTS, SHELL_SPHERE_HEIGHT_SEGMENTS, SHELL_EMISSIVE_INTENSITY, SHELL_ROUGHNESS, pruneBursts } from '../../constants';
 import { pooledSphereGeometry, pooledStandardMaterial } from '../../helpers/pooledGeometry';
@@ -67,11 +68,15 @@ const _prev = new THREE.Vector3();
 const _next = new THREE.Vector3();
 const _hit = new THREE.Vector3();
 const _targetPos = new THREE.Vector3(); // reused across shells×targets (#29953676)
+const _shellMat = new THREE.Matrix4(); // reused per-instance matrix (zero per-frame allocation)
+/** Hard cap on simultaneously drawn shells (instanced pool size); the
+ *  simulation keeps every shell — only rendering clamps to this many. */
+const MAX_INSTANCED_SHELLS = 256;
 
 /** Steps shells deterministically against maze boxes + tank targets using the
  *  pure swept-segment tests in src/lib/combat.ts. */
 export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onSandboxHit, stashWalls: stashBoxes, onStashHit, onWallHit, onExpire, onImpact, onKill, extraBurstsRef }: ShellsProps) {
-  const meshRefs = useRef(new Map<number, THREE.Mesh>());
+  const shellMeshRef = useRef<THREE.InstancedMesh>(null);
   // Bursts are a ref-owned pool rendered by the instanced
   // ImpactBurstPool (#29953679 Lane 1, TOP MISSION B tail) — previously
   // React state: every hit cloned the hit point + setState, every
@@ -89,10 +94,16 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
     })),
     [walls],
   );
-  const boxesRef = useRef(wallBoxes);
-  boxesRef.current = wallBoxes;
+  // Spatial hash grid over the maze walls: a shell sweep now tests only
+  // the boxes in the cells its segment AABB touches (typically a handful)
+  // instead of every wall in the streamed arena. Rebuilt only when the
+  // wall set changes; the ref keeps useFrame reading the latest grid.
+  const wallGrid = useMemo(() => new SpatialBoxGrid(wallBoxes), [wallBoxes]);
+  const wallGridRef = useRef(wallGrid);
+  wallGridRef.current = wallGrid;
 
   useFrame(({ clock }, delta) => {
+    const inst = shellMeshRef.current;
     shellLive = shells.length > 0;
     // Expire impact bursts in place even when no shells are in flight
     // (identity prune — the shared array is mutated only when a record
@@ -110,12 +121,18 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
         burstsRef.current.splice(0, burstsRef.current.length - IMPACT_BURST_MAX);
       }
     }
-    if (!shells.length) return;
+    if (!shells.length) {
+      if (inst) {
+        inst.count = 0;
+        inst.instanceMatrix.needsUpdate = true;
+      }
+      return;
+    }
     const expired: number[] = [];
+    let visible = 0;
     const list = targets.current ?? [];
     for (const shell of shells) {
       shell.life -= delta;
-      const mesh = meshRefs.current.get(shell.id);
       _prev.copy(shell.from);
       _next.copy(shell.from).addScaledVector(shell.dir, shell.speed * delta);
       let bestT = Infinity;
@@ -124,7 +141,7 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
       let hitStashId: string | null = null;
       let hitWallId: string | null = null;
       _hit.copy(_next);
-      for (const box of boxesRef.current) {
+      wallGridRef.current.querySegment(_prev.x, _prev.z, _next.x, _next.z, (box) => {
         const t = segmentBoxT(_prev, _next, box);
         if (t !== null && t < bestT) {
           bestT = t;
@@ -133,7 +150,7 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
           hitStashId = null;
           hitWallId = box.id;
         }
-      }
+      });
       // Sandbox pen walls compete on the same earliest-t sweep.
       if (sandboxBoxes) {
         for (const box of sandboxBoxes) {
@@ -197,18 +214,24 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
           onImpact({ at, color });
         }
         expired.push(shell.id);
-        meshRefs.current.delete(shell.id);
         continue;
       }
       if (shell.life <= 0) {
         expired.push(shell.id);
-        meshRefs.current.delete(shell.id);
         continue;
       }
       shell.from.copy(_next);
-      if (mesh) mesh.position.copy(_next);
+      if (inst && visible < MAX_INSTANCED_SHELLS) {
+        _shellMat.makeTranslation(_next.x, _next.y, _next.z);
+        inst.setMatrixAt(visible, _shellMat);
+        visible++;
+      }
     }
     if (expired.length) onExpire(expired);
+    if (inst) {
+      inst.count = visible;
+      inst.instanceMatrix.needsUpdate = true;
+    }
   });
 
   // Pooled shell geometry/material (#29953664 Lane 1) — identical params,
@@ -217,18 +240,11 @@ export function Shells({ shells, walls, targets, sandboxWalls: sandboxBoxes, onS
   const shellMat = pooledStandardMaterial({ color: SHELL_COLOR, emissive: SHELL_EMISSIVE_COLOR, emissiveIntensity: SHELL_EMISSIVE_INTENSITY, roughness: SHELL_ROUGHNESS });
   return (
     <>
-      {shells.map((s) => (
-        <mesh
-          key={s.id}
-          ref={(m) => {
-            if (m) meshRefs.current.set(s.id, m);
-            else meshRefs.current.delete(s.id);
-          }}
-          geometry={shellGeo}
-          material={shellMat}
-          position={s.from.toArray()}
-        />
-      ))}
+      <instancedMesh
+        ref={(m: THREE.InstancedMesh | null) => { shellMeshRef.current = m; }}
+        args={[shellGeo, shellMat, MAX_INSTANCED_SHELLS]}
+        frustumCulled={false}
+      />
       <ImpactBurstPool burstsRef={burstsRef} />
     </>
   );

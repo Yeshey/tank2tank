@@ -40,15 +40,17 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
   useEffect(() => {
     let raf = 0;
     let last = 0;
+    // Cached once per effect run (not re-fetched every 100ms frame);
+    // the canvas element identity is stable for this effect's lifetime.
+    const ctx = canvasRef.current?.getContext('2d') ?? null;
     const draw = (now: number) => {
       raf = requestAnimationFrame(draw);
+      // Hidden tab: skip all radar drawing (zero background CPU burn).
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (now - last < 100) return;
       last = now;
-      const canvas = canvasRef.current;
       const g = tankRef.current?.group;
-      if (!canvas || !g) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
+      if (!ctx || !g) return;
       // Backing store is MINIMAP_CANVAS_SCALE x the CSS size: draw in CSS
       // coordinates via setTransform so content fills the whole circle.
       // (Previously no transform: everything landed in the top-left

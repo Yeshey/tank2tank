@@ -1,13 +1,12 @@
 import { useState } from 'react';
-import { isStandalonePwa } from '../../lib/pwaInstall';
 
-/** A player gesture is required for fullscreen. Browsers without orientation
- * locking still get fullscreen (hides mobile browser bars) and can rotate manually. */
+/** A player gesture is required for fullscreen + landscape orientation lock.
+ *  Keep the button available in both mobile browsers and installed PWAs so
+ *  portrait users can enter fullscreen landscape in one tap. */
 export function LandscapePrompt() {
   const [manual, setManual] = useState(false);
   const orientation = screen.orientation as ScreenOrientation & { lock?: (mode: 'landscape') => Promise<void> };
-  const inFullscreen = typeof document !== 'undefined' && Boolean(document.fullscreenElement);
-  const supported = typeof document !== 'undefined' && Boolean(document.fullscreenEnabled) && !inFullscreen && !isStandalonePwa();
+  const supported = typeof document !== 'undefined' && Boolean(document.fullscreenEnabled);
   async function enter() {
     try {
       if (!document.fullscreenElement) await document.documentElement.requestFullscreen();

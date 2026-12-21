@@ -78,6 +78,11 @@ export const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub';
  *  IMMEDIATELY on `afterStart()` (upstream) and greeter/close-peer
  *  paths cover the gap. Pure constant, unit-pinned. */
 export const DISCOVERY_BROADCAST_INTERVAL_MS = 15_000;
+const COLD_START_PRESENCE_COOLDOWN_MS = 3_000;
+
+export function shouldSendColdStartPresence(lastSentMs: number, nowMs: number, cooldownMs = COLD_START_PRESENCE_COOLDOWN_MS): boolean {
+  return nowMs - lastSentMs >= cooldownMs;
+}
 
 /** Per-newcomer greeter-intro cooldown: a greeter introduces the same
  *  newcomer at most once per this window. Pure constant. */
@@ -171,6 +176,10 @@ export const GOSSIPSUB_OPTS = {
  *  the same `(shardX, shardZ)` from world coords. */
 export const SPATIAL_SHARD_WORLD = 96;
 
+export function shouldRouteToSpatialShard(meshPeersCount: number): boolean {
+  return meshPeersCount > 0;
+}
+
 /**
  * Phase-1 (2026-12-21): spatial sharding is ON by default — vicinity
  * routing is the cold-start-safe path (see `publish`: shard topics are
@@ -246,6 +255,7 @@ export const NODE_STOP_DEADLINE_MS = 10_000;
  *  spawn-near-closest ping races this; a hung ping stream drops the
  *  peer from the measurement instead of stalling join. */
 export const RTT_PING_DEADLINE_MS = 2_000;
+const PEER_RTT_REFRESH_MS = 6_000;
 
 /** One peer's whole RTT measurement under ONE shared deadline
  *  (#29953765): tries each attempt (ping by PeerId, then by conn addr)
@@ -470,6 +480,27 @@ export function summarizeConnEvidence(
   return [...byPeer.values()];
 }
 
+export const GOOD_LINK_MAX_RTT_MS = 250;
+export const LOW_RELAY_LIMIT_SECONDS = 25;
+
+export function classifyLinkQuality(input: {
+  playerPeers: number;
+  liveStatePeers: number;
+  directWebrtcPeers: number;
+  bestPeerRttMs?: number | null;
+  connEvidence?: readonly PeerConnEvidence[] | null;
+}): 'none' | 'connecting' | 'good' | 'poor' {
+  const { playerPeers, liveStatePeers, directWebrtcPeers, bestPeerRttMs, connEvidence } = input;
+  if (playerPeers <= 0) return 'none';
+  if (liveStatePeers <= 0) return 'connecting';
+  if (bestPeerRttMs != null && Number.isFinite(bestPeerRttMs) && bestPeerRttMs > GOOD_LINK_MAX_RTT_MS) return 'poor';
+  if (directWebrtcPeers > 0) return 'good';
+  const relayExpiring = connEvidence?.some((e) =>
+    !e.directWebrtc && e.limited && e.limitSecondsLeft !== null && e.limitSecondsLeft <= LOW_RELAY_LIMIT_SECONDS,
+  );
+  return relayExpiring ? 'poor' : 'good';
+}
+
 export interface NetStatus {
   /** 'online' only once actually connected to a bootstrap/relay peer. */
   state: 'connecting' | 'online' | 'offline' | 'error';
@@ -485,6 +516,11 @@ export interface NetStatus {
    * CONNECTING/0 under a live roster).
    */
   playerPeers: number;
+  /** Distinct remote players whose gameplay state has reached the roster. */
+  liveStatePeers?: number;
+  /** Lowest measured RTT among connected player peers. */
+  bestPeerRttMs?: number | null;
+  linkQuality?: ReturnType<typeof classifyLinkQuality>;
   /** gossipsub subscribers on the game topic (incl. relay/Kubo, excl. self). Diagnostics. */
   topicPeers: number;
   /** #29953766 JOINING GATE: true only once THIS node's gossipsub
@@ -1609,6 +1645,23 @@ export function shouldDenyDial(
   // every origin, peerstore/identify forms incl.). 1–2-certhash WT
   // (Kubo ip6@4001 ×2, relay @4101) untouched.
   return false;
+}
+
+/** Use the dialer's gater before ordering attempts. Preserve candidate order
+ * within each group so live relay addresses still precede static fallbacks. */
+export function filterUpgradeDialAddrs(
+  candidates: readonly string[],
+  protocol: string | undefined,
+  caps?: BrowserCapabilities,
+): string[] {
+  const preferred: string[] = [];
+  const fallback: string[] = [];
+  for (const addr of new Set(candidates)) {
+    if (typeof addr !== 'string' || !addr.trim() || shouldDenyDial(addr, protocol, caps)) continue;
+    if (/\/(?:tls\/ws|wss|udp\/4101\/quic-v1\/webtransport)(?:\/|$)/.test(addr)) preferred.push(addr);
+    else fallback.push(addr);
+  }
+  return [...preferred, ...fallback];
 }
 
 
@@ -3347,6 +3400,9 @@ export function createNetClient(
   const peerIntroSentAt = new Map<string, number>();
   let peerIntroSeqCounter = 0;
   let lastDiscoveryBroadcastMs = 0;
+  let lastColdStartPresenceMs = -Infinity;
+  let coldStartPresenceTimer: ReturnType<typeof setTimeout> | null = null;
+  let coldStartPresencePending = false;
   const spatialPos = (): { x: number; z: number } | null => {
     if (!spatialPosition) return null;
     try {
@@ -3400,9 +3456,11 @@ export function createNetClient(
   const nodeStartSlot: { current: Libp2p | 'stopped' | null } = { current: null };
   const ipfsHandleRef: { current: IpfsSeedHandle | null } = { current: null };
   const ipfsStats: IpfsSeedStats = emptyIpfsStats();
-  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, transports: [], topicPeers: 0, topicJoined: false, ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0, joinDiag: emptyJoinDiag() };
+  let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, liveStatePeers: 0, bestPeerRttMs: null, linkQuality: 'none', transports: [], topicPeers: 0, topicJoined: false, ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0, joinDiag: emptyJoinDiag() };
   const listeners = new Set<(s: NetStatus) => void>();
   let retryTimer: ReturnType<typeof setInterval> | null = null;
+  let lastPeerRttRefreshMs = -Infinity;
+  const peerRtts = new Map<string, number>();
   let stopped = false;
   // bootstrap peer ids parsed from the bootstrap multiaddrs (relay detection)
   const bootstrapPeerIds = new Set<string>();
@@ -3480,14 +3538,17 @@ export function createNetClient(
   };
 
   const refreshPeers = () => {
-    if (!node) return;
+    if (!node || stopped) return;
     const conns = node.getConnections();
+    const selfId = canonicalPeerId(node.peerId.toString());
+    const livePlayers = new Set([...reportedPlayers].filter((id) => id !== selfId && !bootstrapPeerIds.has(id)));
+    const liveStatePeers = livePlayers.size;
     const transports = new Set<string>();
     let relayPeers = 0;
     // BUG-28: the roster seed is collected SEPARATELY from the transport
     // sets and unioned at the end via `playerPeerIds` — it rides along
     // here only as a working set, never as the sole source.
-    const directPlayers = canonSet(reportedPlayers);
+    const directPlayers = new Set<string>();
     const seen = new Set<string>();
     // JOINING DIAGNOSTICS (#29953767): per-conn evidence for the diag
     // snapshot (connected bootstrap ids + direct-WebRTC player peers).
@@ -3498,11 +3559,13 @@ export function createNetClient(
       for (const l of transportLabel([c.remoteAddr])) transports.add(l); // BUG-39: transportLabel tolerates an unsettled (undefined) remoteAddr
       const rid = canonicalPeerId(connPeerIdString(c));
       if (rid) connectedPeerIds.add(rid);
-      directWebrtcConns.push({ peerId: rid, direct: isDirectWebrtcConnAddr(connAddrString(c)) });
+      if (rid && rid !== selfId && !bootstrapPeerIds.has(rid)) {
+        directWebrtcConns.push({ peerId: rid, direct: isDirectWebrtcConnAddr(connAddrString(c)) });
+      }
       if (seen.has(rid)) continue;
       seen.add(rid);
       if (bootstrapPeerIds.has(rid)) relayPeers += 1;
-      else directPlayers.add(rid);
+      else if (rid !== selfId) directPlayers.add(rid);
     }
     // QA BUG-8: peers meshed purely via gossipsub through Kubo appear in
     // the topic subscriber set but have NO direct connection, so a
@@ -3533,7 +3596,6 @@ export function createNetClient(
           ...(pubsub?.getMeshPeers?.(t) ?? []).map((s) => String(s)),
         ]),
       ]);
-      const selfId = canonicalPeerId(node.peerId.toString());
       for (const sid of cand) {
         if (sid === selfId || bootstrapPeerIds.has(sid)) continue;
         directPlayers.add(sid);
@@ -3542,9 +3604,13 @@ export function createNetClient(
     } catch {
       /* pubsub not ready yet; direct-connection count still applies */
     }
-    // BUG-28: union, never replace (see `playerPeerIds`) — the roster
-    // inside `directPlayers` is a floor; transport evidence only adds.
-    const playerPeers = playerPeerIds(reportedPlayers, directPlayers).size;
+    // BUG-28: the roster is a floor for the count as transport evidence changes.
+    const playerPeers = playerPeerIds(livePlayers, directPlayers).size;
+    let bestPeerRttMs: number | null = null;
+    for (const [id, rttMs] of peerRtts) {
+      if (playerPeers === 0 || !connectedPeerIds.has(id) || bootstrapPeerIds.has(id)) peerRtts.delete(id);
+      else bestPeerRttMs = bestPeerRttMs === null ? rttMs : Math.min(bestPeerRttMs, rttMs);
+    }
     // honest state: 'online' only with a live connection (relay or player)
     const connected = relayPeers + playerPeers > 0;
     // Phase-1 ephemeral relay: a member that released its relay after
@@ -3565,10 +3631,9 @@ export function createNetClient(
     // roster-only peers simply have no conn rows (honest absence).
     let connEvidencePatch: Partial<NetStatus> = {};
     if (shouldEmitDiagTick(lastDiagEmitMs, nowMs)) {
-      const selfId2 = canonicalPeerId(node.peerId.toString());
       connEvidencePatch = {
         connEvidence: summarizeConnEvidence(conns as never).filter(
-          (e) => e.peerId !== selfId2 && !bootstrapPeerIds.has(e.peerId),
+          (e) => e.peerId !== selfId && !bootstrapPeerIds.has(e.peerId),
         ),
       };
     }
@@ -3586,7 +3651,7 @@ export function createNetClient(
           reservation: buildReservationDiag(node.getMultiaddrs().map((ma) => addrString(ma)), relayHopEvidence.values()),
           topicPeers,
           playerPeers,
-          directWebrtcPeers: countDirectWebrtcPeers(directWebrtcConns),
+          directWebrtcPeers: directWebrtcNow,
           relayPeers,
           transports: [...transports],
           ipfs: {
@@ -3614,6 +3679,15 @@ export function createNetClient(
       peers: seen.size,
       relayPeers,
       playerPeers,
+      liveStatePeers,
+      bestPeerRttMs,
+      linkQuality: classifyLinkQuality({
+        playerPeers,
+        liveStatePeers,
+        directWebrtcPeers: directWebrtcNow,
+        bestPeerRttMs,
+        connEvidence: (connEvidencePatch.connEvidence ?? status.connEvidence)?.filter((e) => connectedPeerIds.has(e.peerId)),
+      }),
       topicPeers,
       transports: [...transports],
       ipfsCid: ipfsStats.cid,
@@ -3828,23 +3902,8 @@ export function createNetClient(
     // skipped trigger still rate-limits, which is fine (the
     // in-flight batch is the attempt that counts).
     if (!claimUpgradeSlot(upgradeInFlight, peerIdStr)) return;
-    // Ordered, deduped targets (preference order, sequential dial):
-    // 1) constructed <bootstrap-relay>/p2p-circuit/webrtc/p2p/<peer>
-    //    (circuitUpgradeAddr — always the complete signaling form);
-    // 2) our own reservation addr with /webrtc inserted before the
-    //    trailing /p2p/<us>;
-    // 3) the peer's OWN complete webrtc addrs from the peerstore
-    //    (isDirectUpgradeAddr filter — reservation advertisements
-    //    without the destination suffix are dropped, see above).
-    // #29953669: target 1 is capability-gated the same way —
-    // `bootstrapList` is already caps-filtered, but a `?bootstrap=` /
-    // test list bypassing usableBootstrap must not reintroduce a WT-
-    // underlay upgrade dial on a WT-less browser (isCircuitListen-
-    // UnderlayDialable is the underlay-can-dial-here predicate used
-    // for listens too; plain /webrtc targets are unaffected).
     const addrs: string[] = [];
-    const seenAddr = new Set<string>();
-    const pushAddr = (a: string | null) => { if (a && !seenAddr.has(a)) { seenAddr.add(a); addrs.push(a); } };
+    const pushAddr = (a: string | null) => { if (a) addrs.push(a); };
     // Live-proven-first target ordering (instant upgrades):
     // 1) Our own live /p2p-circuit reservation addrs (proven reachable relay leg);
     // 2) Currently-open non-public relay connections (`conns` -> remoteAddr),
@@ -3872,7 +3931,9 @@ export function createNetClient(
     const parsedPeerId = peerIdFromAny(peerIdStr);
     const doDial = () => {
       if (stopped || !node) { upgradeInFlight.delete(peerIdStr); return; }
-      if (addrs.length === 0) { upgradeInFlight.delete(peerIdStr); return; } // no targets yet; retry later
+      // Gate the combined list, including any peer-store addresses.
+      const dialAddrs = filterUpgradeDialAddrs(addrs, pageProtocol, browserCaps);
+      if (dialAddrs.length === 0) { upgradeInFlight.delete(peerIdStr); return; } // no targets yet; retry later
       // Sequential in preference order: parallel dials opened
       // concurrent signaling streams to the same peer (the receiver
       // handles one at a time; extras abort `Remote sent GoAway`
@@ -3886,7 +3947,7 @@ export function createNetClient(
       // batch `finally` is the only slot release) forever.
       void (async () => {
       try {
-        for (const a of addrs) {
+        for (const a of dialAddrs) {
           if (stopped || !node) return;
           const nowDirect = node.getConnections().some((c) => canonicalPeerId(connPeerIdString(c)) === peerIdStr && isDirectWebrtcConnAddr(connAddrString(c)));
           if (nowDirect) { upgradeAttempts.delete(peerIdStr); upgradeInFlight.delete(peerIdStr); return; }
@@ -3929,6 +3990,65 @@ export function createNetClient(
       })
       .catch(() => undefined)
       .finally(doDial);
+  };
+
+  const publishGreeter = (region: string, directPeers: number, draining: boolean) => {
+    if (!node || stopped) return;
+    const multiaddrs = node.getMultiaddrs().map(addrString).filter((addr) => addr && addr.length <= 512).slice(0, 8);
+    client.publish({
+      kind: 'greeter',
+      peerId: node.peerId.toString(),
+      region,
+      seq: ++greeterSeqCounter,
+      t: Date.now(),
+      directPeers,
+      maxFanIn: GREETER_MAX_FAN_IN,
+      draining,
+      multiaddrs,
+    });
+  };
+
+  const maybeSendColdStartPresence = () => {
+    if (!node || stopped || !coldStartPresencePending) return;
+    const directPeers = currentDirectPeerIds().length;
+    const now = Date.now();
+    if (directPeers >= 3) {
+      coldStartPresencePending = false;
+      return;
+    }
+    if (!shouldSendColdStartPresence(lastColdStartPresenceMs, now)) {
+      scheduleColdStartPresence(lastColdStartPresenceMs + COLD_START_PRESENCE_COOLDOWN_MS - now);
+      return;
+    }
+    const pubsub = node.services.pubsub as { getMeshPeers?: (t: string) => string[] } | undefined;
+    // The relay needs the control mesh to forward a newcomer's presence.
+    // Leave the announcement pending for the GossipSub graft event.
+    if (!(pubsub?.getMeshPeers?.(CTRL_TOPIC)?.length)) return;
+    coldStartPresencePending = false;
+    lastColdStartPresenceMs = now;
+    const pos = spatialPos();
+    publishGreeter(regionKeyFor(pos?.x ?? 0, pos?.z ?? 0), directPeers, false);
+  };
+
+  const scheduleColdStartPresence = (delayMs: number) => {
+    if (coldStartPresenceTimer !== null || stopped) return;
+    coldStartPresenceTimer = setTimeout(() => {
+      coldStartPresenceTimer = null;
+      coldStartPresencePending = true;
+      maybeSendColdStartPresence();
+    }, delayMs);
+  };
+
+  const rememberAdvertisedAddrs = (peerId: string, candidates: readonly string[]) => {
+    const activeNode = node;
+    if (!activeNode || stopped || candidates.length === 0) return;
+    const pid = peerIdFromAny(peerId);
+    if (!pid) return;
+    const multiaddrs = candidates.map((a) => { try { return multiaddr(a); } catch { return null; } }).filter((a) => a !== null);
+    if (multiaddrs.length > 0) {
+      // Preserve addresses already learned via identify and discovery.
+      void activeNode.peerStore.merge(pid, { multiaddrs }).catch(() => undefined);
+    }
   };
 
   // #29953763: window probe (E2E + live diagnostics) — triggers a
@@ -4325,8 +4445,15 @@ export function createNetClient(
           .catch(() => undefined);
       }
 
-      node.addEventListener('peer:connect', () => {
+      node.addEventListener('peer:connect', (evt) => {
         refreshPeers();
+        const peerId = canonicalPeerId(addrString(evt.detail));
+        const isBootstrapRelay = bootstrapPeerIds.has(peerId) && bootstrapList.some((addr) =>
+          !isPublicBootstrapAddr(addr) && samePeer(addr.slice(addr.lastIndexOf('/') + 1), peerId),
+        );
+        if (isBootstrapRelay && currentDirectPeerIds().length < 3) {
+          scheduleColdStartPresence(500);
+        }
         // BUG-2 audit fix: Bitswap `notify` only reaches peers connected
         // at call time — re-announce the seeded DAG to every newly
         // connected peer so late joiners can fetch game blocks from us.
@@ -4346,10 +4473,16 @@ export function createNetClient(
       };
       node.addEventListener('self:peer:update', () => {
         refreshPeers();
+        if (!node || stopped) return;
+        const ownAddrs = node.getMultiaddrs().map(addrString);
+        if (ownAddrs.some((addr) => addr.includes('/p2p-circuit'))) {
+          coldStartPresencePending = true;
+          maybeSendColdStartPresence();
+        }
         // Our relay reservation may have just landed (/webrtc addr now
         // advertised) — retry pending direct upgrades immediately
         // instead of waiting out the cooldown/timer (research P0-3).
-        if (node!.getMultiaddrs().some((ma) => addrString(ma).includes('/webrtc'))) {
+        if (ownAddrs.some((addr) => addr.includes('/webrtc'))) {
           for (const id of upgradeCandidates()) tryUpgradeToWebRTC(id);
         }
       });
@@ -4403,6 +4536,19 @@ export function createNetClient(
       let retryTickCount = 0;
       dialBootstrap();
       retryTimer = setInterval(() => {
+        if (stopped) return;
+        const now = Date.now();
+        if (status.playerPeers > 0 && now - lastPeerRttRefreshMs >= PEER_RTT_REFRESH_MS) {
+          lastPeerRttRefreshMs = now;
+          void client.measurePeerRtts().then((measurements) => {
+            if (stopped || status.playerPeers === 0) return;
+            peerRtts.clear();
+            for (const { peerId, rttMs } of measurements) {
+              if (Number.isFinite(rttMs)) peerRtts.set(peerId, rttMs);
+            }
+            refreshPeers();
+          }).catch(() => undefined);
+        }
         retryTickCount += 1;
         const needsOwnRelay = missingOwnRelay();
         const unhealthy = status.relayPeers === 0 || needsOwnRelay || (status.playerPeers > 0 && !(status.transports ?? []).includes('webrtc'));
@@ -4437,21 +4583,7 @@ export function createNetClient(
             tabVisible,
             nowMs: Date.now(),
           });
-          if (decision.shouldAnnounce && node) {
-            const ownAddrs = node.getMultiaddrs().map((ma) => ma.toString()).slice(0, 8);
-            greeterSeqCounter += 1;
-            client.publish({
-              kind: 'greeter',
-              peerId: node.peerId.toString(),
-              region,
-              seq: greeterSeqCounter,
-              t: Date.now(),
-              directPeers: directWebrtcPeers,
-              maxFanIn: GREETER_MAX_FAN_IN,
-              draining: decision.role === 'greeter-draining',
-              multiaddrs: ownAddrs,
-            });
-          }
+          if (decision.shouldAnnounce) publishGreeter(region, directWebrtcPeers, decision.role === 'greeter-draining');
           if (decision.relayAction === 'release-relay' && decision.role === 'member' && !relayReleased) {
             relayReleased = true;
             if (node) {
@@ -4548,7 +4680,10 @@ export function createNetClient(
       // subscriptions[] — no `topic` field) plus 'gossipsub:graft'/
       // 'gossipsub:prune' (peerId+topic) — refresh on any of them;
       // mesh/subscriber sets change without peer:connect (BUG-8).
-      const onTopicChange = () => onPubsubSubscribe();
+      const onTopicChange = () => {
+        onPubsubSubscribe();
+        maybeSendColdStartPresence();
+      };
       // #29953749 (TOP Safari residual): each wiring leg is throw-
       // guarded individually (safePubsubWire) — a PRESENT gossipsub
       // whose subscribe/listener registration throws synchronously
@@ -4604,6 +4739,7 @@ export function createNetClient(
         if (bound.msg.kind === 'fx' && !claimFxSeq(admittedFxSeqs, bound.msg.peerId, bound.msg.seq)) return;
         // Phase-1 kinds: claim-at-boundary dedup (direct + relay
         // re-deliveries never double-fire) BEFORE any pool/mesh work.
+        const firstGreeterMessage = bound.msg.kind === 'greeter' && !admittedGreeterSeqs.has(canonicalPeerId(bound.msg.peerId));
         if (bound.msg.kind === 'greeter' && !claimGreeterSeq(admittedGreeterSeqs, bound.msg.peerId, bound.msg.seq)) return;
         if (bound.msg.kind === 'peerIntro' && !claimPeerIntroSeq(admittedPeerIntroSeqs, bound.msg.peerId, bound.msg.seq)) return;
         if (bound.msg.kind === 'entityAttest' && !claimEntityAttestSeq(admittedEntityAttestSeqs, bound.msg.peerId, bound.msg.seq)) return;
@@ -4626,6 +4762,8 @@ export function createNetClient(
           greeterPool.removeGreeter(bound.msg.peerId);
         }
         if (bound.msg.kind === 'greeter') {
+          recordDiscoveredPlayer(bound.msg.peerId);
+          rememberAdvertisedAddrs(bound.msg.peerId, bound.msg.multiaddrs);
           greeterPool.observeGreeter({
             peerId: bound.msg.peerId,
             region: bound.msg.region,
@@ -4640,10 +4778,17 @@ export function createNetClient(
           if (greeterPool.currentRole === 'greeter-active' || greeterPool.currentRole === 'greeter-draining') {
             maybeIntroduceNewcomer(bound.msg.peerId);
           }
-          // Cold-start fast path: under-cap greeters are dialed for a
-          // direct WebRTC upgrade immediately (<3 direct peers).
-          if (currentDirectPeerIds().length < 3 && !bound.msg.draining && bound.msg.directPeers < bound.msg.maxFanIn) {
+          // A connected relay can supply a signaling address even when
+          // the sender advertised no addresses of its own.
+          if (currentDirectPeerIds().length < 3) {
             tryUpgradeToWebRTC(bound.msg.peerId);
+            // If the newcomer owns the dial by peer-id order, advertise
+            // back once so it can dial a player who was already waiting.
+            if (firstGreeterMessage && node && !bootstrapPeerIds.has(canonicalPeerId(bound.msg.peerId)) &&
+                shouldInitiateUpgrade(bound.msg.peerId, node.peerId.toString())) {
+              coldStartPresencePending = true;
+              maybeSendColdStartPresence();
+            }
           }
         }
         if (bound.msg.kind === 'peerIntro') {
@@ -4652,15 +4797,7 @@ export function createNetClient(
             if (bound.msg.x !== undefined && bound.msg.z !== undefined) {
               vicinityMesh.updatePeerPosition(bound.msg.introducedPeerId, bound.msg.x, bound.msg.z, Date.now());
             }
-            const introduced = peerIdFromAny(bound.msg.introducedPeerId);
-            if (introduced && node) {
-              const addrs = bound.msg.multiaddrs.map((a) => { try { return multiaddr(a); } catch { return null; } }).filter((a) => a !== null);
-              if (addrs.length > 0) {
-                // @libp2p/interface@3 PeerStore has no addressBook book;
-                // `patch` merges multiaddrs into the peer record.
-                void Promise.resolve(node.peerStore.patch(introduced, { multiaddrs: addrs })).catch(() => undefined);
-              }
-            }
+            rememberAdvertisedAddrs(bound.msg.introducedPeerId, bound.msg.multiaddrs);
             tryUpgradeToWebRTC(bound.msg.introducedPeerId);
           }
         }
@@ -4827,13 +4964,19 @@ export function createNetClient(
         clearInterval(retryTimer);
         retryTimer = null;
       }
+      if (coldStartPresenceTimer !== null) {
+        clearTimeout(coldStartPresenceTimer);
+        coldStartPresenceTimer = null;
+      }
+      coldStartPresencePending = false;
+      peerRtts.clear();
       if (spatialTimer) {
         clearInterval(spatialTimer);
         spatialTimer = null;
       }
       for (const t of pendingUpgradeTimers) clearTimeout(t);
       pendingUpgradeTimers.clear();
-      emit({ state: 'offline' });
+      emit({ state: 'offline', liveStatePeers: 0, bestPeerRttMs: null, linkQuality: 'none' });
       if (node) {
         try {
           const pubsub = node.services.pubsub as unknown as { unsubscribe: (t: string) => void } | undefined;
@@ -4939,7 +5082,7 @@ export function createNetClient(
       } catch { /* diagnostics-only leg; spawn falls back to default */ }
       out.sort((a, b) => a.rttMs - b.rttMs);
       try {
-        if (typeof window !== 'undefined') {
+        if (!stopped && typeof window !== 'undefined') {
           (window as unknown as { __tank2tankPeerRtts?: typeof out }).__tank2tankPeerRtts = out;
         }
       } catch { /* probe only */ }
@@ -5004,6 +5147,7 @@ export function createNetClient(
         publish: (t: string, d: Uint8Array) => Promise<unknown> | void;
         subscribe?: (t: string) => void;
         unsubscribe?: (t: string) => void;
+        getMeshPeers?: (t: string) => string[];
       } | undefined;
       void (async () => {
         try {
@@ -5014,13 +5158,9 @@ export function createNetClient(
             // Phase-1 routing: control kinds (greeter/peerIntro/
             // upgradeManifest) → CTRL_TOPIC; `bye` → plain topic;
             // spatial gameplay kinds → the publisher's shard topic
-            // ONLY when a peer is already meshed on that shard
-            // (getSubscribers > 0). Cold start (no shard subscribers
-            // yet — e.g. discovery over Kubo/test-relay forwarding
-            // only tank2tank/v1) falls back to the plain topic so
-            // peers see each other instantly instead of deadlocking
-            // on empty shards. No oracle ⇒ plain topic (CTRL for the
-            // control kinds, which are new Phase-1 traffic).
+            // once GossipSub has grafted peers into that shard's mesh.
+            // Until then use the plain topic so gameplay can flow during
+            // cold start and while the player crosses shard boundaries.
             let targetTopic = topic;
             if (msg.kind === 'greeter' || msg.kind === 'peerIntro' || msg.kind === 'upgradeManifest') {
               targetTopic = CTRL_TOPIC;
@@ -5031,8 +5171,7 @@ export function createNetClient(
               if (pos) {
                 syncSpatialSubscriptions(pubsub);
                 const shardTopic = spatialTopicFor(pos.x, pos.z, spatialShardWorld);
-                const shardSubs = (pubsub as unknown as { getSubscribers?: (t: string) => unknown[] }).getSubscribers?.(shardTopic);
-                if ((shardSubs?.length ?? 0) > 0) targetTopic = shardTopic;
+                if (shouldRouteToSpatialShard(pubsub?.getMeshPeers?.(shardTopic)?.length ?? 0)) targetTopic = shardTopic;
               }
             }
             await withPublishDeadline(async () => { await pubsub.publish(targetTopic, encodeMessageBinary(msg)); });

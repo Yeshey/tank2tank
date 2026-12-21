@@ -9,6 +9,10 @@ import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRES
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
+import {
+  classifyLinkQuality, filterUpgradeDialAddrs, GOOD_LINK_MAX_RTT_MS, LOW_RELAY_LIMIT_SECONDS,
+  shouldRouteToSpatialShard, shouldSendColdStartPresence, type PeerConnEvidence,
+} from './netClient';
 
 // Live skyloft Kubo udp/4101 + Caddy :443 addrs (2026-12-16: dedicated
 // go-libp2p relay daemon retired; Kubo's own relay service tuned in
@@ -2761,6 +2765,42 @@ describe('playerPeerIds (BUG-28: roster is a floor, never erasable by transport 
   });
 });
 
+describe('classifyLinkQuality', () => {
+  const liveRelay = { playerPeers: 1, liveStatePeers: 1, directWebrtcPeers: 0 };
+  const relayEvidence: PeerConnEvidence = {
+    peerId: 'player', transports: ['circuit-relay'], direct: false, directWebrtc: false,
+    limited: true, limitSecondsLeft: LOW_RELAY_LIMIT_SECONDS, limitBytesLeft: null,
+  };
+
+  it('distinguishes an empty arena from discovered peers that have sent no gameplay state', () => {
+    expect(classifyLinkQuality({ playerPeers: 0, liveStatePeers: 0, directWebrtcPeers: 0 })).toBe('none');
+    expect(classifyLinkQuality({ ...liveRelay, liveStatePeers: 0, directWebrtcPeers: 1, bestPeerRttMs: 500 })).toBe('connecting');
+  });
+
+  it('uses the 250ms finite RTT boundary before checking for direct WebRTC', () => {
+    expect(GOOD_LINK_MAX_RTT_MS).toBe(250);
+    expect(classifyLinkQuality({ ...liveRelay, directWebrtcPeers: 1, bestPeerRttMs: 251 })).toBe('poor');
+    for (const bestPeerRttMs of [250, null, NaN, Infinity]) {
+      expect(classifyLinkQuality({ ...liveRelay, directWebrtcPeers: 1, bestPeerRttMs, connEvidence: [relayEvidence] })).toBe('good');
+    }
+  });
+
+  it('flags live relayed gameplay only when a limited leg is at or below 25s or RTT is high', () => {
+    expect(LOW_RELAY_LIMIT_SECONDS).toBe(25);
+    expect(classifyLinkQuality({ ...liveRelay, connEvidence: [relayEvidence] })).toBe('poor');
+    expect(classifyLinkQuality({ ...liveRelay, bestPeerRttMs: 251 })).toBe('poor');
+    expect(classifyLinkQuality({ ...liveRelay, connEvidence: null })).toBe('good');
+    for (const evidence of [
+      { ...relayEvidence, limitSecondsLeft: 26 },
+      { ...relayEvidence, limitSecondsLeft: null },
+      { ...relayEvidence, limited: false },
+      { ...relayEvidence, directWebrtc: true },
+    ]) {
+      expect(classifyLinkQuality({ ...liveRelay, connEvidence: [evidence] })).toBe('good');
+    }
+  });
+});
+
 describe('httpsOnlineTransport + transportLabel (BUG-36: HTTPS secure-transport contract)', () => {
   const ma = (s: string) => ({ toString: () => s });
   it('labels: circuit-relay wins over webrtc (BUG-12), WT/wss/ws distinct', () => {
@@ -3332,10 +3372,10 @@ describe('S2 gossipsub commute (#29953770): GOSSIPSUB_OPTS + spatial sharding', 
     // option + oracle guards
     expect(src).toContain('spatialPosition?:');
     expect(src).toContain('} else if (spatialPosition) {');
-    // shard topic computed + used only when subscribers exist there
+    // Shard subscribers can appear before GossipSub grafts the mesh.
     expect(src).toContain('const shardTopic = spatialTopicFor(pos.x, pos.z, spatialShardWorld);');
-    expect(src).toContain("getSubscribers?.(shardTopic)");
-    expect(src).toContain('if ((shardSubs?.length ?? 0) > 0) targetTopic = shardTopic;');
+    expect(src).not.toContain('getSubscribers?.(shardTopic)');
+    expect(src).toContain('if (shouldRouteToSpatialShard(pubsub?.getMeshPeers?.(shardTopic)?.length ?? 0)) targetTopic = shardTopic;');
     // control kinds → CTRL_TOPIC, bye → plain topic, binary encoding on publish
     expect(src).toContain("msg.kind === 'greeter' || msg.kind === 'peerIntro' || msg.kind === 'upgradeManifest'");
     expect(src).toContain('targetTopic = CTRL_TOPIC;');
@@ -3355,6 +3395,11 @@ describe('S2 gossipsub commute (#29953770): GOSSIPSUB_OPTS + spatial sharding', 
     // gameplay `state` crosses Kubo.
     expect(src).toContain('pubsub?.getSubscribers?.(CTRL_TOPIC)');
     expect(src).toContain('for (const id of upgradeCandidates()) tryUpgradeToWebRTC(id)');
+  });
+
+  it('uses the game topic until the shard has a mesh peer', () => {
+    expect(shouldRouteToSpatialShard(0)).toBe(false);
+    expect(shouldRouteToSpatialShard(1)).toBe(true);
   });
 
   // Phase-1: spatial sharding DEFAULT ON. Only the explicit kill
@@ -3633,6 +3678,49 @@ describe('Phase-1 integration: S3 gate + binding/dedup + meta + relay release', 
 // flood on the skyloft Kubo forwarder is throttled to 15s (join stays
 // instant — upstream broadcasts on afterStart), and active greeters
 // now publish real peerIntro introductions for newcomers.
+describe('cold-start presence', () => {
+  it('allows the first send and suppresses connect and reservation flaps for three seconds', () => {
+    expect(shouldSendColdStartPresence(-Infinity, 0)).toBe(true);
+    expect(shouldSendColdStartPresence(1_000, 1_000)).toBe(false);
+    expect(shouldSendColdStartPresence(1_000, 3_999)).toBe(false);
+    expect(shouldSendColdStartPresence(1_000, 4_000)).toBe(true);
+    expect(shouldSendColdStartPresence(1_000, 1_500, 500)).toBe(true);
+  });
+
+  it('wires relay connect and reservation events to control presence and lets the designated newcomer dial', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('scheduleColdStartPresence(500)');
+    expect(src).toContain("if (ownAddrs.some((addr) => addr.includes('/p2p-circuit'))) {");
+    expect(src).toContain('lastColdStartPresenceMs = now;');
+    expect(src).toContain('recordDiscoveredPlayer(bound.msg.peerId);');
+    expect(src).toContain('rememberAdvertisedAddrs(bound.msg.peerId, bound.msg.multiaddrs);');
+    expect(src).toContain('shouldInitiateUpgrade(bound.msg.peerId, node.peerId.toString())');
+  });
+});
+
+describe('filterUpgradeDialAddrs', () => {
+  const forPlayer = (relay: string) => `${relay}/p2p/${KUBO4101_PEER_ID}/p2p-circuit/webrtc/p2p/player`;
+  const insecure4 = forPlayer('/ip4/143.47.53.175/tcp/4002/ws');
+  const insecure6 = forPlayer('/ip6/2603:c027:8700:c37e::1/tcp/4002/ws');
+  const secure = forPlayer('/ip4/143.47.53.175/tcp/443/tls/ws');
+  const wss = forPlayer('/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss');
+  const relayWt = forPlayer('/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiA');
+  const deadWt = forPlayer('/ip4/143.47.53.175/udp/4001/quic-v1/webtransport/certhash/uEiA');
+  const caps = { webTransport: true, rtcPeerConnection: true };
+
+  it('drops denied, empty and duplicate targets on HTTPS, including relayed Kubo addresses', () => {
+    const candidates = [insecure4, insecure6, deadWt, secure, wss, relayWt, secure, '', ' ', null as unknown as string];
+    expect(filterUpgradeDialAddrs(candidates, 'https:', caps)).toEqual([secure, wss, relayWt]);
+    expect(filterUpgradeDialAddrs(candidates, 'https:', { ...caps, webTransport: false })).toEqual([secure, wss]);
+    expect(filterUpgradeDialAddrs(candidates, 'https:', { ...caps, rtcPeerConnection: false })).toEqual([]);
+  });
+
+  it('keeps secure and proven targets ahead of plain WebSockets on HTTP', () => {
+    expect(filterUpgradeDialAddrs([insecure4, wss, insecure6, relayWt, secure, deadWt], 'http:', caps))
+      .toEqual([wss, relayWt, secure, insecure4, insecure6]);
+  });
+});
+
 describe('Round-2 discovery throttle + active greeter peerIntro (scaling)', () => {
   it('pins DISCOVERY_BROADCAST_INTERVAL_MS = 15_000 and PEER_INTRO_COOLDOWN_MS = 10_000', () => {
     expect(DISCOVERY_BROADCAST_INTERVAL_MS).toBe(15_000);

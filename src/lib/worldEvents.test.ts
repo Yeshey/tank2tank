@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CELL, CHUNK_CELLS, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls, isMazeStashChunk, regionDensityForChunk } from './maze';
+import { CELL, CHUNK_CELLS, REGION_CHUNKS, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls, isMazeStashChunk, regionDensityForChunk } from './maze';
 import {
   STASH_CELLS, STASH_CLEARANCE, STASH_GATE_MODULO, STASH_LOOT_POINTS, STASH_SIDE_WALL_HP, STASH_SPAWN_MARGIN, STASH_WEAK_WALL_HP, STASH_WALL_THICKNESS,
   damageStashWall, findStashNear, stashAllWallBoxes, stashContainsPoint, stashForChunk, stashWallHitsToBreak, stashWallInitialHp, stashWeakWallBox, stashesAround,
@@ -50,11 +50,17 @@ describe('stash placement (seeded, deterministic)', () => {
 
   it('stashes spawn ONLY inside maze biomes (null for every non-maze chunk; valid + wall-clear inside maze)', () => {
     expect(STASH_GATE_MODULO).toBe(3); // ~1 in 3 maze chunks keeps stashes discoverable
+    // Biome size doubled (REGION_CHUNKS 2->4): a maze biome is now a
+    // contiguous 4x4-chunk (192u x 192u) block, so the scan window is
+    // widened to -24..24 chunks (regions rx/rz -6..6) to still observe
+    // every biome class and plenty of stash-gated maze chunks reliably.
+    expect(REGION_CHUNKS).toBe(4);
+    expect(REGION_CHUNKS * CHUNK_CELLS * CELL).toBe(192);
     const seenNames = new Set<string>();
     let mazeStashes = 0;
     let mazeChunks = 0;
-    for (let cx = -16; cx <= 16; cx++)
-      for (let cz = -16; cz <= 16; cz++) {
+    for (let cx = -24; cx <= 24; cx++)
+      for (let cz = -24; cz <= 24; cz++) {
         const name = regionDensityForChunk(cx, cz).name;
         seenNames.add(name);
         const s = stashForChunk(cx, cz);
@@ -97,8 +103,11 @@ describe('stash placement (seeded, deterministic)', () => {
   });
 
   it('no emitted maze wall intersects a placed chamber (expanded by the clearance)', () => {
-    for (let cx = -8; cx <= 8; cx++)
-      for (let cz = -8; cz <= 8; cz++) {
+    // Window widened for REGION_CHUNKS=4 (192u biomes): -16..16 chunks
+    // covers several full 4x4 maze regions so placed stashes are sampled
+    // even when the nearest biomes to spawn have rolled non-maze.
+    for (let cx = -16; cx <= 16; cx++)
+      for (let cz = -16; cz <= 16; cz++) {
         const s = stashForChunk(cx, cz);
         if (!s) continue;
         for (const w of getChunkWalls(cx, cz)) {
@@ -116,9 +125,10 @@ describe('stash placement (seeded, deterministic)', () => {
     expect(stashForChunk(NaN, 0)).toBeNull();
     expect(stashForChunk(0, Infinity)).toBeNull();
     // Find a gate-passing chunk, then prove an intersecting override wall rejects it.
+    // Window widened for REGION_CHUNKS=4 (see above): -16..16.
     let gateChunk: [number, number] | null = null;
-    outer: for (let cx = -8; cx <= 8; cx++)
-      for (let cz = -8; cz <= 8; cz++) {
+    outer: for (let cx = -16; cx <= 16; cx++)
+      for (let cz = -16; cz <= 16; cz++) {
         if (stashForChunk(cx, cz)) { gateChunk = [cx, cz]; break outer; }
       }
     expect(gateChunk).not.toBeNull();
@@ -139,10 +149,14 @@ describe('stash placement (seeded, deterministic)', () => {
     expect(near).not.toBeNull();
     const s = near!;
     // Spawn (0,0) sits in the pinned standard region; the nearest stash
-    // is maze-only, found within the default ring 4 (chunk (-1,0)).
+    // is maze-only. With REGION_CHUNKS=4 the pinned spawn region spans
+    // chunks 0..3, so the nearest maze biome can be one region out
+    // (chunk -1 or 4) — the search ring is widened to 8 so the nearest
+    // stash is still found deterministically (the rx=-1/rz=-1 regions
+    // are immediately next door, cx=-1 floors to region -1).
     expect(regionDensityForChunk(s.chunk[0], s.chunk[1]).name).toBe('maze');
-    expect(Math.max(Math.abs(s.chunk[0]), Math.abs(s.chunk[1]))).toBeLessThanOrEqual(4);
-    expect(findStashNear(0, 0, WORLD_SEED, 4)).toEqual(s);
+    expect(Math.max(Math.abs(s.chunk[0]), Math.abs(s.chunk[1]))).toBeLessThanOrEqual(8);
+    expect(findStashNear(0, 0, WORLD_SEED, 8)).toEqual(s);
     expect(isMazeStashChunk(s.chunk[0], s.chunk[1])).toBe(true);
     expect(stashForChunk(s.chunk[0], s.chunk[1])).toEqual(s);
     expect(findStashNear(0, 0)).toEqual(s); // stable across calls
@@ -263,8 +277,11 @@ describe('stash helpers', () => {
     let total = 0;
     let mazePlaced = 0;
     let mazeTotal = 0;
-    for (let cx = -20; cx <= 20; cx++)
-      for (let cz = -20; cz <= 20; cz++) {
+    // Window widened for REGION_CHUNKS=4 (192u biomes): -32..32 chunks
+    // covers regions rx/rz -8..8 so the per-chunk gate ratio is sampled
+    // over many full 192u maze biomes, not one partial region.
+    for (let cx = -32; cx <= 32; cx++)
+      for (let cz = -32; cz <= 32; cz++) {
         total++;
         const isMaze = regionDensityForChunk(cx, cz).name === 'maze';
         if (isMaze) mazeTotal++;

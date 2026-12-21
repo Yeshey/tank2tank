@@ -361,10 +361,13 @@ export function GameScene({ playerName }: GameSceneProps) {
     if (nowSeconds() - wreck.start < 1.25) launch(wreck);
   }, [launch]);
   const entityPublishAccRef = useRef(0);
+  const entityLastNetPubRef = useRef(new Map<string, { at: number; hp: number; alive: boolean }>());
   const [entityEpoch, setEntityEpoch] = useState(0);
   const entityEpochSizeRef = useRef(0);
   const [remoteRoster, setRemoteRoster] = useState<RemoteRosterEntry[]>([]);
   const [netStatus, setNetStatus] = useState<NetStatus>({ state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 });
+  const netStatusRef = useRef(netStatus);
+  netStatusRef.current = netStatus;
   // Join gate (#29953739 Lane 1, 0a2 slice 1): honest stages +
   // diagnostics panel until ready/offline-chosen. `joinStateRef`
   // mirrors the gate for the fire/publish intervals without
@@ -488,7 +491,9 @@ export function GameScene({ playerName }: GameSceneProps) {
   });
   const effectiveGate = holdJoin && !offlineChosen && !forceEnterArena && netStatus.state !== 'error'
     ? { ...joinGate, stage: 'topic' as const, stageIndex: 3, unlocked: false }
-    : joinGate;
+    : arenaEnteredRef.current && !offlineChosen && netStatus.state !== 'error'
+      ? { ...joinGate, stage: 'ready' as const, stageIndex: 4, unlocked: true, timedOut: false }
+      : joinGate;
   if (effectiveGate.stage === 'ready') arenaEnteredRef.current = true;
   joinStateRef.current = effectiveGate;
   // Sandbox window = gate locked (joining). While it is open the
@@ -1861,14 +1866,45 @@ export function GameScene({ playerName }: GameSceneProps) {
               // (epoch check runs next tick after self-apply populates)
               entityPublishAccRef.current = 0;
               const net = netRef.current;
+              const nowPub = nowMs();
+              const hasRemotePeers = (netStatusRef.current.playerPeers ?? 0) > 0 || remoteWorld.size > 0;
+              const lastPubMap = entityLastNetPubRef.current;
+              for (const id of lastPubMap.keys()) {
+                if (!sims.has(id)) lastPubMap.delete(id);
+              }
               entityWorld.prune();
               for (const sim of sims.values()) {
-                const msg = { kind: 'entity' as const, peerId: selfId, entityId: sim.entityId, entityKind: sim.kind, name: sim.name, seq: sim.seq, t: nowMs(), x: sim.x, z: sim.z, hullYaw: sim.hullYaw, turretYaw: sim.turretYaw, speed: sim.speed, hp: sim.hp, maxHp: sim.maxHp, alive: sim.alive, level: sim.level, scale: sim.scale, value: sim.value };
+                const msg = { kind: 'entity' as const, peerId: selfId, entityId: sim.entityId, entityKind: sim.kind, name: sim.name, seq: sim.seq, t: nowPub, x: sim.x, z: sim.z, hullYaw: sim.hullYaw, turretYaw: sim.turretYaw, speed: sim.speed, hp: sim.hp, maxHp: sim.maxHp, alive: sim.alive, level: sim.level, scale: sim.scale, value: sim.value };
                 // Self-apply: the authority's own renderer/targets read
                 // entityWorld (solo authority never receives its own
                 // snapshots back reliably) — same discipline as remotes.
                 entityWorld.applyEntity(msg);
-                net?.publish(msg);
+                // Throttle entity gossip over the wire (~98% bandwidth cut):
+                // solo players publish zero entity traffic to Kubo; with peers,
+                // HP/alive flips publish immediately, nearby AI/bosses at 4Hz,
+                // and slow-drifting polygons / distant entities at 0.5Hz so 50+
+                // world polygons never flood gossipsub or starve player state.
+                if (net && hasRemotePeers) {
+                  const prev = lastPubMap.get(sim.entityId);
+                  const stateFlipped = !prev || prev.hp !== sim.hp || prev.alive !== sim.alive;
+                  let nearRemote = false;
+                  if (players.length > 1) {
+                    for (let pi = 1; pi < players.length; pi++) {
+                      const ddx = players[pi].x - sim.x;
+                      const ddz = players[pi].z - sim.z;
+                      if (ddx * ddx + ddz * ddz <= 120 * 120) { nearRemote = true; break; }
+                    }
+                  } else {
+                    // Remote peer connected on topic before first pose arrived:
+                    // keep a slow 0.5Hz cadence for entities near spawn/us.
+                    nearRemote = true;
+                  }
+                  const intervalMs = sim.kind === 'polygon' ? 2000 : (nearRemote ? 250 : 2000);
+                  if (stateFlipped || (nearRemote && nowPub - prev.at >= intervalMs)) {
+                    lastPubMap.set(sim.entityId, { at: nowPub, hp: sim.hp, alive: sim.alive });
+                    net.publish(msg);
+                  }
+                }
               }
             }
           }

@@ -5,7 +5,7 @@ import type { RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
-import type { RemoteWorld } from '../../lib/remoteWorld';
+import type { RemotePose, RemoteWorld } from '../../lib/remoteWorld';
 import { angleDelta } from '../../lib/protocol';
 import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_GROUND_Y, DEAD_TANK_PARK_Y, destroyedScaleAt, nameTagSpeedEmaStep, NAME_TAG_MOVING_SPEED_UPS, nowSeconds, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, SHADOW_JUICE_AMP, hpBarView, MAX_HP, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, CAMERA_X_OFFSET, CAMERA_Z_OFFSET, type SpringState } from '../../constants';
 import { setRemoteShadowActive } from '../../helpers/shadowActivity';
@@ -161,6 +161,7 @@ const RemoteTankItem = memo(function RemoteTankItem({ entry, moving, onSetVisual
  *  takes the relative angle φ_turret − φ_hull. */
 export function RemoteTanks({ world, roster }: RemoteTanksProps) {
   const visuals = useRef(new Map<string, RemoteVisual>());
+  const posesBufRef = useRef<RemotePose[]>([]);
   // Mirror of each peer's motion verdict for React props: PlayerNameTag
   // stamps visibility flips itself, so RemoteTanks only needs to flip
   // this on start/stop (rare) — never per frame.
@@ -222,7 +223,7 @@ export function RemoteTanks({ world, roster }: RemoteTanksProps) {
     // On-demand shadow signal (#29953683): raised while any peer's
     // pose actually changed or its juice is still oscillating.
     let anyActive = false;
-    for (const { tank, pose } of world.poses()) {
+    for (const { tank, pose } of world.posesInto(undefined, posesBufRef.current)) {
       const v = visuals.current.get(tank.peerId);
       if (!v?.group) continue;
       // Name-tag motion verdict from sampled-pose travel (#29953614).

@@ -76,9 +76,11 @@ test('two players collide: separation holds and ram damage lands', async ({ brow
   const hpA0 = (await hpOf(pageA)) ?? 100;
   const hpB0 = (await hpOf(pageB)) ?? 100;
 
-  // Stage in open ground (east avenue corridor is wall/entity-free) so
-  // the approach is a clean head-on: A at (10,3), B at (34,3), facing
-  // each other. Teleport verified by pose (stash-probe discipline).
+  // Stage inside the guaranteed wall-free east avenue (`isSpawnClear`:
+  // x in (-4, 26), z in (-1, 7) in maze.ts) so the approach has zero
+  // maze walls between A (4, 3) and stationary B (18, 3). Keeping B
+  // stationary eliminates two-sided network-latency overlap in cross-
+  // browser pose reads so `minGap` measures true Rapier separation.
   const teleport = async (page: import('@playwright/test').Page, x: number, z: number) => {
     for (let i = 0; i < 12; i++) {
       await page.evaluate(([tx, tz]) => {
@@ -91,46 +93,54 @@ test('two players collide: separation holds and ram damage lands', async ({ brow
     }
     throw new Error(`teleport ${x},${z} never landed`);
   };
-  await teleport(pageA, 8, 3);
-  await teleport(pageB, 32, 3);
-  // Calibrate A/D→yaw sign empirically (combat-loop discipline)
-  // on pageA: positive yaw delta key = ? (Rapier convention).
+  await teleport(pageA, 4, 3);
+  await teleport(pageB, 18, 3);
+  // Calibrate A/D→yaw sign empirically by probing both keys (same
+  // discipline as smoke.spec / p2p.spec: under load a single key probe
+  // can yield ~0 dy and pick the wrong sign).
   const wrap = (a: number) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
-  let posKey = 'd';
+  let posKey = 'a';
   {
-    const before = await poseOf(pageA);
-    await pageA.keyboard.down('d');
-    await pageA.waitForTimeout(500);
-    await pageA.keyboard.up('d');
-    await pageA.waitForTimeout(300);
-    const after = await poseOf(pageA);
-    if (before && after && wrap(after.hullYaw - before.hullYaw) < 0) posKey = 'a';
+    let bestDy = 0;
+    for (const k of ['a', 'd'] as const) {
+      const before = await poseOf(pageA);
+      await pageA.keyboard.down(k);
+      await pageA.waitForTimeout(600);
+      await pageA.keyboard.up(k);
+      await pageA.waitForTimeout(300);
+      const after = await poseOf(pageA);
+      if (before && after) {
+        const dy = wrap(after.hullYaw - before.hullYaw);
+        if (Math.abs(dy) > Math.abs(bestDy)) {
+          bestDy = dy;
+          posKey = dy > 0 ? k : (k === 'a' ? 'd' : 'a');
+        }
+      }
+    }
   }
   const steerKeyFor = (diff: number) => (diff > 0 ? posKey : posKey === 'd' ? 'a' : 'd');
 
-  // Head-on approach: each page drives "forward" (W) — spawn-near rings
-  // place the joiner near the anchor with heading facing it in practice;
-  // closed-loop correction: read both poses from A, steer A toward B
-  // with timed key pulses, steer B toward A likewise. Pulse-drive for
-  // up to ~90s or until a ram notice / hp drop is observed.
+  // Approach: rotate A in place until facing stationary B (|diff| <= 0.25),
+  // then accelerate straight into B with sustained W so closing speed
+  // comfortably exceeds RAM_MIN_CLOSING_SPEED (3.5 u/s).
   const driveToward = async (page: import('@playwright/test').Page, other: import('@playwright/test').Page) => {
     const me = await poseOf(page);
     const them = await poseOf(other);
     if (!me || !them) return;
     const dx = them.x - me.x;
     const dz = them.z - me.z;
-    // Desired heading in hullYaw convention: forward=(sinφ,cosφ), and
-    // getHullYaw reads atan2(fwd.x,fwd.z) — bearing to target:
     const want = Math.atan2(dx, dz);
     const diff = wrap(want - me.hullYaw);
-    if (Math.abs(diff) > 0.3) {
+    if (Math.abs(diff) > 0.25) {
       const k = steerKeyFor(diff);
+      const turnMs = Math.min(550, Math.max(150, Math.round(Math.abs(diff) * 320)));
       await page.keyboard.down(k);
-      await page.waitForTimeout(200);
+      await page.waitForTimeout(turnMs);
       await page.keyboard.up(k);
+      if (Math.abs(diff) > 0.45) return; // align cleanly before accelerating
     }
     await page.keyboard.down('w');
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(1100);
     await page.keyboard.up('w');
   };
 
@@ -139,11 +149,12 @@ test('two players collide: separation holds and ram damage lands', async ({ brow
   let minGap = Infinity;
   while (Date.now() < deadline && !sawRam) {
     await driveToward(pageA, pageB);
-    await driveToward(pageB, pageA);
     const pa = await poseOf(pageA);
     const pb = await poseOf(pageB);
-    if (pa && pb) minGap = Math.min(minGap, Math.hypot(pa.x - pb.x, pa.z - pb.z));
     const [ha, hb] = await Promise.all([hpOf(pageA), hpOf(pageB)]);
+    if (pa && pb && (ha === null || ha > 0) && (hb === null || hb > 0)) {
+      minGap = Math.min(minGap, Math.hypot(pa.x - pb.x, pa.z - pb.z));
+    }
     if ((ha !== null && ha < hpA0) || (hb !== null && hb < hpB0)) sawRam = true;
     const noticeA = await pageA.getByText('Rammed by').first().isVisible().catch(() => false);
     const noticeB = await pageB.getByText('Rammed by').first().isVisible().catch(() => false);

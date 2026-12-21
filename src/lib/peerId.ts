@@ -35,23 +35,38 @@ import type { PeerId } from '@libp2p/interface';
 const bareOfMultihash = (mh: { bytes: Uint8Array }): string =>
   base58btc.encode(mh.bytes).replace(/^z/, '');
 
-/** Canonical (bare base58btc) spelling of any peer-id string form. */
+const CANONICAL_CACHE_MAX = 1024;
+const canonicalCache = new Map<string, string>();
+
+/** Canonical (bare base58btc) spelling of any peer-id string form.
+ *  Memoized with a bounded FIFO cache (pure function of `raw`) so hot
+ *  paths (VicinityMesh, GreeterPool, netClient, RemoteWorld) never
+ *  re-parse base58/CID or throw/catch on repeat lookups. */
 export function canonicalPeerId(raw: string): string {
   if (!raw) return raw;
+  const cached = canonicalCache.get(raw);
+  if (cached !== undefined) return cached;
+  let result = raw;
   // 1) bare / z-prefixed base58btc (the normal JS spelling). Decode
   //    WIDE (peerIdFromString accepts every encoding) then re-encode
   //    the multihash bytes — a plain toString() pass-through would
   //    re-expand identity-mhash ids to CID form and break idempotence
   //    + spelling-collapse.
   try {
-    return bareOfMultihash(peerIdFromString(raw, base58btc).toMultihash());
-  } catch { /* not base58 — try CID form below */ }
-  // 2) CIDv1/base32 or any multibase CID (bagqbe…, bafzaa…): decode via
-  //    the CID codec, then re-encode the multihash as bare base58btc.
-  try {
-    return bareOfMultihash(CID.parse(raw).multihash);
-  } catch { /* unrecognisable — pass through unchanged (never throw) */ }
-  return raw;
+    result = bareOfMultihash(peerIdFromString(raw, base58btc).toMultihash());
+  } catch {
+    // 2) CIDv1/base32 or any multibase CID (bagqbe…, bafzaa…): decode via
+    //    the CID codec, then re-encode the multihash as bare base58btc.
+    try {
+      result = bareOfMultihash(CID.parse(raw).multihash);
+    } catch { /* unrecognisable — pass through unchanged (never throw) */ }
+  }
+  if (canonicalCache.size >= CANONICAL_CACHE_MAX) {
+    const oldest = canonicalCache.keys().next().value;
+    if (oldest !== undefined) canonicalCache.delete(oldest);
+  }
+  canonicalCache.set(raw, result);
+  return result;
 }
 
 /** Decode any peer-id spelling to a PeerId, or null if unrecognisable.

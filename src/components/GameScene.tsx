@@ -10,7 +10,8 @@ import { SceneSetup } from './scene/SceneSetup';
 import { Fractures, type Scar } from './game/Fractures';
 import { MazeField } from './game/MazeField';
 import { Shells, type Shell, type Target } from './game/Shells';
-import { damageFighter, localSimShouldApplyShellHit, type FighterState } from '../lib/combat';
+import { damageFighter, localSimShouldApplyShellHit, isSpawnProtected, spawnProtectionRemaining, SPAWN_PROTECTION_SECONDS, type FighterState } from '../lib/combat';
+import { Shield } from './game/Shield';
 import { CHARGE_COST, shieldRamDamage, closingSpeed, computeRamKnockback, ramClaimForContact, remoteVelocityFromPose } from '../lib/ramCollision';
 import { AiConsensusTracker, committeeEpochAt, electEntityCommittee, hashEntityState, type EntityCommittee } from '../lib/aiConsensus';
 import { chunkOfWorld } from '../lib/maze';
@@ -393,6 +394,23 @@ export function GameScene({ playerName }: GameSceneProps) {
   const shieldRef = useRef(0);
   const shieldRoundedRef = useRef(0);
   const [shieldView, setShieldView] = useState(0);
+  // Spawn protection (nowSeconds-domain deadline; 0 = inactive): the
+  // freshly-entered/respawned local tank is invincible until this
+  // instant OR its first live-arena shot, whichever comes first.
+  // HUD seconds are ticked throttled in FrameDriver (ceil changes only).
+  const spawnProtectedUntilRef = useRef<number>(0);
+  const spawnProtectedLastSecRef = useRef(0);
+  const [spawnProtectedLeft, setSpawnProtectedLeft] = useState(0);
+  const activateSpawnProtection = useCallback(() => {
+    spawnProtectedUntilRef.current = nowSeconds() + SPAWN_PROTECTION_SECONDS;
+    spawnProtectedLastSecRef.current = SPAWN_PROTECTION_SECONDS;
+    setSpawnProtectedLeft(SPAWN_PROTECTION_SECONDS);
+  }, []);
+  const clearSpawnProtection = useCallback(() => {
+    spawnProtectedUntilRef.current = 0;
+    spawnProtectedLastSecRef.current = 0;
+    setSpawnProtectedLeft(0);
+  }, []);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   // Destructible arena walls (2026-12-16): per-wall accumulated damage
   // (max-wins merge) + destroyed set; synced via wallHit/wallDown.
@@ -495,6 +513,15 @@ export function GameScene({ playerName }: GameSceneProps) {
       ? { ...joinGate, stage: 'ready' as const, stageIndex: 4, unlocked: true, timedOut: false }
       : joinGate;
   if (effectiveGate.stage === 'ready') arenaEnteredRef.current = true;
+  // Spawn protection fires ONCE per arena entry (refs, so re-renders
+  // never re-arm it): first ready/offline transition out of the
+  // locked gate. retryJoin re-arms the entry latch below.
+  const spawnArenaEnteredRef = useRef(false);
+  const arenaUnlockedNow = effectiveGate.unlocked && (effectiveGate.stage === 'ready' || effectiveGate.stage === 'offline');
+  if (arenaUnlockedNow && !spawnArenaEnteredRef.current) {
+    spawnArenaEnteredRef.current = true;
+    activateSpawnProtection();
+  }
   joinStateRef.current = effectiveGate;
   // Sandbox window = gate locked (joining). While it is open the
   // tank is DRIVABLE/firable inside the pen (slice 2 replaces the
@@ -514,6 +541,10 @@ export function GameScene({ playerName }: GameSceneProps) {
     spawnNearCancelledRef.current = false;
     spawnNearResultRef.current = null;
     setSpawnNearInfo(null);
+    spawnArenaEnteredRef.current = false;
+    spawnProtectedUntilRef.current = 0;
+    spawnProtectedLastSecRef.current = 0;
+    setSpawnProtectedLeft(0);
     joinStartedAtRef.current = nowMs();
     setJoinEpoch((e) => e + 1);
     setNetStatus({ state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, topicPeers: 0, transports: [], ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0 });
@@ -736,6 +767,10 @@ export function GameScene({ playerName }: GameSceneProps) {
         // pre-hit hp/alive. Ref-first makes both hits land exactly once
         // and in order; damageFighter already no-ops on a dead fighter.
         if (msg.victim !== localPeerIdRef.current) return;
+        // Spawn protection: ignore the claim entirely (no shield/HP
+        // drain, no death) while protected. The E2E inject surface
+        // clears the deadline before calling in (see below).
+        if (isSpawnProtected(spawnProtectedUntilRef.current, nowSeconds())) return;
         const cur = fightersRef.current[localKey];
         if (!cur?.alive) return;
         const now = nowSeconds();
@@ -759,6 +794,9 @@ export function GameScene({ playerName }: GameSceneProps) {
         // already dropped re-deliveries. Sender-binding in netClient
         // guarantees attacker === publisher.
         if (msg.victim !== localPeerIdRef.current) return;
+        // Spawn protection also blocks ram kills (no damage, knockback
+        // or death while protected).
+        if (isSpawnProtected(spawnProtectedUntilRef.current, nowSeconds())) return;
         const cur = fightersRef.current[localKey];
         if (!cur?.alive) return;
         const now = nowSeconds();
@@ -812,6 +850,13 @@ export function GameScene({ playerName }: GameSceneProps) {
       const statusEl = document.querySelector('[data-testid="p2p-status"]');
       const victim = statusEl?.textContent?.split(':')[3] ?? '';
       if (!victim) return false;
+      // Test-only surface: clear spawn protection first so E2E
+      // death/respawn tests exercise the real damage path even when
+      // injected inside the fresh-spawn window. Real remote `hit`
+      // claims never clear it (only firing does).
+      spawnProtectedUntilRef.current = 0;
+      spawnProtectedLastSecRef.current = 0;
+      setSpawnProtectedLeft(0);
       handleRemoteMessageRef.current({ kind: 'hit', victim, shooter: 'e2e-inject', shooterName: 'E2E', damage }, victim);
       return true;
     };
@@ -1203,8 +1248,13 @@ export function GameScene({ playerName }: GameSceneProps) {
     // Commit the ref-claimed state; spread (not identity-gated) so a
     // commit that lands after a concurrent damage lands on the latest.
     setFighters((prev) => (prev[key] ? { ...prev, [key]: claimedState } : prev));
-    if (key === localKey) publishLocalStateNowRef.current();
-  }, []);
+    if (key === localKey) {
+      // Respawned local tank: fresh spawn protection (local only —
+      // dummies/pen targets never get it).
+      activateSpawnProtection();
+      publishLocalStateNowRef.current();
+    }
+  }, [activateSpawnProtection]);
 
   // respawn ticker
   useEffect(() => {
@@ -1255,6 +1305,10 @@ export function GameScene({ playerName }: GameSceneProps) {
     const gunDamage = gunDamageFromUpgrades(ecoRef.current);
     if (!tank || !me?.alive || cooldownRef.current > 0) return;
     if (!tank.getMuzzleWorld(_mp, _md)) return;
+    // Firing in the live arena ends spawn protection immediately
+    // (sandbox shots do not: protection only arms on arena entry, so
+    // there is nothing to clear while locked in the pen).
+    if (!sandbox && isSpawnProtected(spawnProtectedUntilRef.current, nowSeconds())) clearSpawnProtection();
     const effectiveCooldown = sandbox ? FIRE_COOLDOWN : derived.reloadSeconds;
     cooldownRef.current = effectiveCooldown;
     cooldownDurationRef.current = effectiveCooldown;
@@ -1289,7 +1343,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         dir: { x: shell.dir.x, y: shell.dir.y, z: shell.dir.z },
       });
     }
-  }, [playerName, pushShell]);
+  }, [playerName, pushShell, clearSpawnProtection]);
 
   const fireRef = useRef(fire);
   fireRef.current = fire;
@@ -1374,6 +1428,10 @@ export function GameScene({ playerName }: GameSceneProps) {
     (rec: { victim?: string; shooter?: string; at?: { x: number; y: number; z: number }; shellId?: number; damage?: number }) => {
       entityImpactLogRef.current = { victim: rec.victim, shooter: rec.shooter, simHp: rec.victim?.startsWith('entity:') ? entitySimsRef.current.get(rec.victim.slice('entity:'.length))?.hp : undefined };
       if (rec.victim === localKey) {
+        // Spawn protection absorbs entity shells too: no notice, no
+        // shield/HP drain while protected (the burst in Shells still
+        // shows the impact shimmer).
+        if (isSpawnProtected(spawnProtectedUntilRef.current, nowSeconds())) return;
         showNotice(shieldRef.current >= (rec.damage ?? SHELL_DAMAGE) ? 'Shield absorbed hit' : '💥 Hit! Hull damaged');
         tankRef.current?.kickVisual?.('impact');
         // Entity-owned shell (2026-12-16): the victim's OWN sim detected
@@ -1686,6 +1744,11 @@ export function GameScene({ playerName }: GameSceneProps) {
         // impact burst/onImpact still fire in Shells (visual + claim
         // publication are in handleImpact, gated on shooter===local).
         if (!localSimShouldApplyShellHit({ shooter, victimKey: key, localKey, localKeys: LOCAL_FIGHTER_KEYS })) return false;
+        // Spawn protection: a local-sim shell (own/dummy) must not
+        // damage the freshly spawned local tank either. Remote shells
+        // are already excluded above (their `hit` claim owns damage
+        // and is spawn-guarded in handleRemoteMessage).
+        if (key === localKey && isSpawnProtected(spawnProtectedUntilRef.current, nowSeconds())) return false;
         // Compute `died` SYNCHRONOUSLY from the ref, not inside the
         // setFighters updater: React does not run updaters before the
         // next line executes, so the old `died = r.died` inside the
@@ -1757,6 +1820,30 @@ export function GameScene({ playerName }: GameSceneProps) {
   // centre dash and NEVER expire (up to 260 permanent planes); now paired
   // strips drop every TREAD_MARK_SPACING of travel and fade via
   // pruneTreads/treadOpacity (see constants.ts + Effects.TreadMark).
+  // Nested (like FrameDriver) so it closes over the spawn refs:
+  // keeps the spawn Shield bubble glued to the local tank's world
+  // pose every frame. Only mounted while shieldMax === 0 (Tank
+  // mounts its own pool-driven Shield when a shield pool exists —
+  // that one cannot see spawn protection without a Tank prop).
+  function ShieldFollower({ bodyRef, poolRef, protectedUntilRef }: {
+    bodyRef: React.RefObject<import('@react-three/rapier').RapierRigidBody | null>;
+    poolRef: React.RefObject<number>;
+    protectedUntilRef: React.RefObject<number>;
+  }) {
+    const anchor = useRef<THREE.Group>(null);
+    useFrame(() => {
+      const g = anchor.current;
+      const tank = tankRef.current?.group;
+      if (!g) return;
+      if (tank) tank.getWorldPosition(g.position);
+    });
+    return (
+      <group ref={anchor}>
+        <Shield body={bodyRef} pool={poolRef} protectedUntil={protectedUntilRef} />
+      </group>
+    );
+  }
+
   function FrameDriver() {
     const { clock } = useThree();
     useFrame((state, delta) => {
@@ -1797,6 +1884,17 @@ export function GameScene({ playerName }: GameSceneProps) {
         if (isNoticeExpired(age, noticeLifeFor(noticeDestroyed.current))) {
           noticeRaisedAt.current = null;
           setNotice(null);
+        }
+      }
+      // Spawn-protection HUD countdown: setState ONLY when the whole
+      // second changes (or flips to 0 at expiry) — never per frame.
+      if (spawnProtectedUntilRef.current > 0) {
+        const rem = spawnProtectionRemaining(spawnProtectedUntilRef.current, nowSeconds());
+        const sec = Math.ceil(rem);
+        if (sec !== spawnProtectedLastSecRef.current) {
+          spawnProtectedLastSecRef.current = sec;
+          if (sec <= 0) spawnProtectedUntilRef.current = 0;
+          setSpawnProtectedLeft(sec);
         }
       }
       // Kill-feed expiry (performance clock, same as the raise stamps).
@@ -1957,6 +2055,20 @@ export function GameScene({ playerName }: GameSceneProps) {
   const noticeLife = noticeLifeFor(noticeDestroyed.current);
   const hp = fighters[localKey]?.hp ?? MAX_HP;
   const alive = fighters[localKey]?.alive ?? true;
+  // Spawn-protection bubble follower: Shield reads the body's live
+  // linvel to drive its shader, so it needs a RapierRigidBody-shaped
+  // handle. TankRef.rigidBody is set AFTER mount (useImperativeHandle
+  // without deps re-reads the ref each render), so this lazy proxy
+  // forwards linvel() to the mounted tank body (null-safe pre-mount).
+  const localShieldBodyRef = useMemo(() => ({
+    current: {
+      linvel: () => tankRef.current?.rigidBody?.linvel() ?? { x: 0, y: 0, z: 0 },
+    } as unknown as import('@react-three/rapier').RapierRigidBody,
+  }), []);
+  // Always mount Shield for the local tank (even at shieldMax 0, when
+  // Tank passes no shield pool) so spawn protection has its bubble;
+  // pool={shieldRef} keeps the existing shield-pool rendering.
+  const spawnShieldPoolRef = useMemo(() => ({ current: 0 }), []);
   // Touch epoch invalidation (BUG-QAE230-1): a finger held down
   // across the death→respawn gate keeps its pointer capture; its
   // moves after respawn would re-assert the pre-death deflection
@@ -2045,6 +2157,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         <Physics gravity={[0, -9.81, 0]}>
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
+            {alive && stats.shieldMax > 0 ? null : alive ? <group position={SPAWN_POSITION} name="spawn-shield-follower"><ShieldFollower bodyRef={localShieldBodyRef} poolRef={spawnShieldPoolRef} protectedUntilRef={spawnProtectedUntilRef} /></group> : null}
             <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} hpBarAlways={false} onColliderCollisionEnter={handleRamCollision} turretMultiplier={stats.turretMultiplier} speedMultiplier={stats.speedMultiplier} shield={stats.shieldMax ? shieldRef : undefined} approachVelocity={approachVelocity} />
             {DUMMIES.map((d) => (
               <Tank
@@ -2116,7 +2229,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       </Canvas>
       </div>
       {touchLayout && !touchCss.landscape && !joinHold && !feed.length && <LandscapePrompt />}
-      <Hud level={stats.level} shield={shieldView} speedMultiplier={stats.speedMultiplier} playerName={playerName} hp={hp} cooldownEndsAtSeconds={cooldownEndsAt} cooldownDurationSeconds={cooldownDurationSeconds} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} netStatus={netStatus} touchLayout={touchLayout} touchCss={touchCss} />
+      <Hud level={stats.level} shield={shieldView} speedMultiplier={stats.speedMultiplier} playerName={playerName} hp={hp} cooldownEndsAtSeconds={cooldownEndsAt} cooldownDurationSeconds={cooldownDurationSeconds} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} spawnProtectedSeconds={spawnProtectedLeft} netStatus={netStatus} touchLayout={touchLayout} touchCss={touchCss} />
       <UpgradeMenu shortLandscape={touchCss.landscape} touchLayout={touchLayout} eco={eco} open={upgradeOpen} onToggle={() => setUpgradeOpen((o) => !o)} onBuy={buyArenaUpgrade} />
       <span data-testid="shield-value" style={{ display: 'none' }}>{Math.round(shieldView)}</span>
       <MiniMap tankRef={tankRef} walls={walls} blipsRef={blipsRef} compact={touchLayout} radarSizePx={touchLayout ? touchCss.radarSizePx : undefined} radarBottomPx={touchLayout ? touchCss.radarBottomPx : undefined} radarRightPx={touchLayout ? touchCss.radarRightPx : undefined} />

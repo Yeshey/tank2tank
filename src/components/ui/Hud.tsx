@@ -47,6 +47,9 @@ interface HudProps {
   /** lifetime of the current notice kind (hit vs destroyed); see constants.noticeLifeSeconds */
   noticeLifeSeconds?: number;
   netStatus?: NetStatus;
+  /** whole seconds of spawn protection left (0/absent = none); shown
+   *  inside the HP pill so no new floating box can overlap controls */
+  spawnProtectedSeconds?: number;
   /** touch layout (phones): compact pills that never collide with the
    *  thumbsticks/FIRE button, and touch wording in the controls hint */
   touchLayout?: boolean;
@@ -69,7 +72,7 @@ const pill: React.CSSProperties = {
 
 /** Minimal pill HUD matching docs/reference/arena-view.jpg:
  *  name/status badge (TL), health+reload (BL), scoreboard (TR), kill feed. */
-export function Hud({ playerName, level, speedMultiplier, shield, hp, cooldownEndsAtSeconds = 0, cooldownDurationSeconds = FIRE_COOLDOWN, pendingUpgrade, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, touchLayout = false, touchCss }: HudProps) {
+export function Hud({ playerName, level, speedMultiplier, shield, hp, cooldownEndsAtSeconds = 0, cooldownDurationSeconds = FIRE_COOLDOWN, pendingUpgrade, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, spawnProtectedSeconds = 0, touchLayout = false, touchCss }: HudProps) {
   const effectiveUpgrade = pendingUpgrade ?? (netStatus as (NetStatus & { pendingUpgrade?: { version: string; rootCid: string; ready: boolean } | null }) | undefined)?.pendingUpgrade ?? null;
   const cooldownDuration = Number.isFinite(cooldownDurationSeconds) && cooldownDurationSeconds > 0 ? cooldownDurationSeconds : FIRE_COOLDOWN;
   const css = touchCss ?? touchLayoutCss();
@@ -282,6 +285,7 @@ export function Hud({ playerName, level, speedMultiplier, shield, hp, cooldownEn
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>
           <span>HP {Math.round(hp)}/{MAX_HP}</span>
           {shield > 0 && <span style={{ color: '#1376b2' }}>◆ {Math.round(shield)}</span>}
+          {spawnProtectedSeconds > 0 && <span data-testid="spawn-protection-badge" style={{ color: '#1376b2', fontWeight: 700 }}>{touchLayout ? `🛡️ ${spawnProtectedSeconds}s` : `🛡️ SAFE ${spawnProtectedSeconds}s`}</span>}
           <span style={{ opacity: 0.6 }}>{cooldownLeft > 0.02 ? (touchLayout && shield > 0 ? 'LOAD' : 'RELOADING…') : 'READY'}</span>
         </div>
         <div style={{ height: 8, borderRadius: 999, background: HUD_HP_TRACK_COLOR, marginTop: 6, overflow: 'hidden' }}>

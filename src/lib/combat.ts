@@ -63,6 +63,29 @@ export function applyDamage(hp: number, _maxHp: number, damage: number): DamageR
   return { hp: next, died: next <= 0 && hp > 0 };
 }
 
+/** Seconds of invincibility for a freshly spawned / respawned local
+ *  tank. Protection ends early the moment the local player fires
+ *  their first shot (see GameScene fire()). */
+export const SPAWN_PROTECTION_SECONDS = 5;
+
+/** True iff spawn protection is active at `nowS`. Fail-closed: a
+ *  null/undefined/non-finite deadline or clock reading is never
+ *  protected, and the exact expiry instant (`nowS === protectedUntilS`)
+ *  is already unprotected. Pure so the window is unit-tested. */
+export function isSpawnProtected(protectedUntilS: number | null | undefined, nowS: number): boolean {
+  if (typeof protectedUntilS !== 'number' || !Number.isFinite(protectedUntilS)) return false;
+  if (!Number.isFinite(nowS)) return false;
+  return nowS < protectedUntilS;
+}
+
+/** Seconds of spawn protection left at `nowS` (0 when invalid or
+ *  expired). Pure counterpart of isSpawnProtected. */
+export function spawnProtectionRemaining(protectedUntilS: number | null | undefined, nowS: number): number {
+  if (typeof protectedUntilS !== 'number' || !Number.isFinite(protectedUntilS)) return 0;
+  if (!Number.isFinite(nowS)) return 0;
+  return Math.max(0, protectedUntilS - nowS);
+}
+
 export interface FighterState {
   key: string;
   name: string;

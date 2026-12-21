@@ -47,7 +47,7 @@ export interface Target {
 }
 
 interface ShellsProps {
-  shells: Shell[];
+  shellsRef: React.RefObject<Shell[]>;
   wallGrid: SpatialBoxGrid<BoxXZ & { id: string; wall: WallBox }>;
   targets: React.RefObject<Target[]>;
   /** standing sandbox pen walls (XZ boxes with stable ids) — shells
@@ -82,7 +82,7 @@ const MAX_INSTANCED_SHELLS = 256;
 
 /** Steps shells deterministically against maze boxes + tank targets using the
  *  pure swept-segment tests in src/lib/combat.ts. */
-export function Shells({ shells, wallGrid, targets, sandboxWalls: sandboxBoxes, onSandboxHit, stashWalls: stashBoxes, onStashHit, onWallHit, onExpire, onImpact, onKill, extraBurstsRef }: ShellsProps) {
+export function Shells({ shellsRef, wallGrid, targets, sandboxWalls: sandboxBoxes, onSandboxHit, stashWalls: stashBoxes, onStashHit, onWallHit, onExpire, onImpact, onKill, extraBurstsRef }: ShellsProps) {
   const shellMeshRef = useRef<THREE.InstancedMesh>(null);
   // Bursts are a ref-owned pool rendered by the instanced
   // ImpactBurstPool (#29953679 Lane 1, TOP MISSION B tail) — previously
@@ -97,6 +97,7 @@ export function Shells({ shells, wallGrid, targets, sandboxWalls: sandboxBoxes, 
   wallGridRef.current = wallGrid;
 
   useFrame(({ clock }, delta) => {
+    const shells = shellsRef.current;
     const inst = shellMeshRef.current;
     shellLive = shells.length > 0;
     // Expire impact bursts in place even when no shells are in flight
@@ -116,7 +117,7 @@ export function Shells({ shells, wallGrid, targets, sandboxWalls: sandboxBoxes, 
       }
     }
     if (!shells.length) {
-      if (inst) {
+      if (inst && inst.count !== 0) {
         inst.count = 0;
         inst.instanceMatrix.needsUpdate = true;
       }
@@ -256,7 +257,7 @@ export function Shells({ shells, wallGrid, targets, sandboxWalls: sandboxBoxes, 
         args={[shellGeo, shellMat, MAX_INSTANCED_SHELLS]}
         frustumCulled={false}
       />
-      <CombatLight shells={shells} burstsRef={burstsRef} />
+      <CombatLight shellsRef={shellsRef} burstsRef={burstsRef} />
       <ImpactBurstPool burstsRef={burstsRef} />
     </>
   );

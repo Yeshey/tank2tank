@@ -161,9 +161,20 @@ export function GameScene({ playerName }: GameSceneProps) {
     fightersPrevRef.current = fighters;
   }
   const killsRef = useRef<Record<string, number>>({});
-  const [shells, setShells] = useState<Shell[]>([]);
-  const shellsRef = useRef(shells);
-  shellsRef.current = shells;
+  // Shells are a ref-owned pool (Round-3): pushing/expiring a shell
+  // must NEVER re-render this component — Shells.tsx already draws
+  // them from one instancedMesh per frame. The hidden shell-count
+  // span is synced straight to the DOM so test MutationObservers
+  // still fire the instant a shot lands.
+  const shellsRef = useRef<Shell[]>([]);
+  const shellCountElRef = useRef<HTMLSpanElement | null>(null);
+  const syncShellCountDom = useCallback(() => {
+    if (shellCountElRef.current) shellCountElRef.current.textContent = String(shellsRef.current.length);
+  }, []);
+  const pushShell = useCallback((shell: Shell) => {
+    shellsRef.current.push(shell);
+    syncShellCountDom();
+  }, [syncShellCountDom]);
   const shellId = useRef(1);
   const cooldownRef = useRef(0);
   // Reload-bar stamp (display only): set ONCE per shot; Hud ticks its own
@@ -649,7 +660,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           round: msg.name === 'Siege Turtle' ? 'siege' : 'hostile',
         };
         remoteFireCount.current++;
-        setShells((s) => [...s, shell]);
+        pushShell(shell);
       } else if (msg.kind === 'wallHit') {
         applyWallDamage(msg.wallId, msg.damage, false, msg.at);
       } else if (msg.kind === 'wallDown') {
@@ -739,7 +750,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         publishLocalStateNowRef.current();
       }
     },
-    [remoteWorld, entityWorld, refreshRoster, showNotice, applyWallDamage, shieldSplit, aiConsensus, launch, confirmRam],
+    [remoteWorld, entityWorld, refreshRoster, showNotice, applyWallDamage, shieldSplit, aiConsensus, launch, confirmRam, pushShell],
   );
   const handleRemoteMessageRef = useRef(handleRemoteMessage);
   handleRemoteMessageRef.current = handleRemoteMessage;
@@ -1165,9 +1176,9 @@ export function GameScene({ playerName }: GameSceneProps) {
         const f = fightersRef.current[d.key];
         blips.push({ x: _mp.x, z: _mp.z, color: d.color, dead: !f?.alive });
       }
-      for (const { tank, pose } of remoteWorld.poses()) {
+      remoteWorld.forEachPose((tank, pose) => {
         blips.push({ x: pose.x, z: pose.z, color: tank.color, dead: !pose.alive });
-      }
+      });
       for (const e of entityWorld.list()) {
         if (!e.alive) continue;
         blips.push({ x: e.x, z: e.z, color: e.entityKind === 'boss' ? '#902999' : e.entityKind === 'ai' ? '#db4834' : '#bb962e', sizePx: e.entityKind === 'boss' ? 6 : 3 });
@@ -1207,7 +1218,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       damage: gunDamage,
       round: derived.heavyMultiplier > 1 ? 'heavy' : derived.damageMultiplier > 1 ? 'piercing' : 'standard',
     };
-    setShells((s) => [...s, shell]);
+    pushShell(shell);
     // Cosmetic recoil (#29953660): barrel droop spring kick — visual only.
     tank.kickVisual?.('recoil');
     // broadcast the shot so remote peers simulate the same shell
@@ -1225,7 +1236,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         dir: { x: shell.dir.x, y: shell.dir.y, z: shell.dir.z },
       });
     }
-  }, [playerName]);
+  }, [playerName, pushShell]);
 
   const fireRef = useRef(fire);
   fireRef.current = fire;
@@ -1294,8 +1305,16 @@ export function GameScene({ playerName }: GameSceneProps) {
   }, []);
 
   const expireShells = useCallback((ids: number[]) => {
-    setShells((s) => s.filter((sh) => !ids.includes(sh.id)));
-  }, []);
+    if (ids.length === 0) return;
+    const gone = new Set(ids);
+    const arr = shellsRef.current;
+    let w = 0;
+    for (let r = 0; r < arr.length; r++) {
+      if (!gone.has(arr[r].id)) arr[w++] = arr[r];
+    }
+    arr.length = w;
+    syncShellCountDom();
+  }, [syncShellCountDom]);
 
   const entityImpactLogRef = useRef<{ victim?: string; shooter?: string; simHp?: number } | null>(null);
   const handleImpact = useCallback(
@@ -1723,7 +1742,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           const players: { peerId: string; x: number; z: number }[] = [];
           const lg = tankRef.current?.group;
           if (lg && fightersRef.current[localKey]?.alive) { lg.getWorldPosition(_tp); players.push({ peerId: selfId, x: _tp.x, z: _tp.z }); }
-          for (const p of remoteWorld.poses()) if (p.pose.alive) players.push({ peerId: p.tank.peerId, x: p.pose.x, z: p.pose.z });
+          remoteWorld.forEachPose((tank, pose) => { if (pose.alive) players.push({ peerId: tank.peerId, x: pose.x, z: pose.z }); });
           if (players.length) {
             const [cx, cz] = chunkOfWorld(players[0].x, players[0].z);
             const epoch = committeeEpochAt(Date.now());
@@ -1749,7 +1768,7 @@ export function GameScene({ playerName }: GameSceneProps) {
                 walls: nearbyWalls(sim.x, sim.z),
                 onFire: (from, dir) => {
                   const shell: Shell = { id: shellId.current++, from: new THREE.Vector3(from.x, from.y, from.z), origin: new THREE.Vector3(sim!.x, from.y, sim!.z), dir: new THREE.Vector3(dir.x, dir.y, dir.z), speed: SHELL_SPEED, life: SHELL_LIFE, owner: entityVictimId(sim!.entityId), round: sim!.entityId === 'boss-siege' ? 'siege' : 'hostile' };
-                  setShells((s) => [...s, shell]);
+                  pushShell(shell);
                   const net = netRef.current;
                   if (net) net.publish({ kind: 'fire', peerId: selfId, name: sim!.name, seq: shell.id, t: nowMs(), from: { x: from.x, y: from.y, z: from.z }, dir: { x: dir.x, y: dir.y, z: dir.z } });
                 },
@@ -1960,7 +1979,7 @@ export function GameScene({ playerName }: GameSceneProps) {
             <Entities world={entityWorld} />
             {wrecks.map((wreck) => <WreckFlight key={wreck.id} wreck={wreck} onBurst={airburst} />)}
             <Shells
-              shells={shells}
+              shellsRef={shellsRef}
               wallGrid={wallGrid}
               targets={targetsRef}
               sandboxWalls={sandboxWallBoxes(sandboxWallHp, !sandboxActive)}
@@ -2000,7 +2019,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       <span data-testid="join-stage-value" style={{ display: 'none' }}>{effectiveGate.stage}</span>
       <span data-testid="hp-value" style={{ display: 'none' }}>{Math.round(hp)}</span>
       <span data-testid="hpbar-value" style={{ display: 'none' }}>{hp}:{Math.round(hp)}</span>
-      <span data-testid="shell-count" style={{ display: 'none' }}>{shells.length}</span>
+      <span data-testid="shell-count" ref={shellCountElRef} style={{ display: 'none' }}>0</span>
       <span data-testid="spawn-near-value" style={{ display: 'none' }}>{spawnNearInfo ? `${spawnNearInfo.fallback ? 1 : 0}:${spawnNearInfo.anchorPeerId ?? '-'}:${spawnNearInfo.radius ?? '-'}` : 'pending'}</span>
       <span data-testid="sandbox-points-value" style={{ display: 'none' }}>{sandboxEco.points}:{sandboxEco.damageLevel}:{sandboxEco.heavyLevel}</span>
       <span data-testid="sandbox-wall-value" style={{ display: 'none' }}>{Object.values(sandboxWallHp).filter((h) => h > 0).length}</span>

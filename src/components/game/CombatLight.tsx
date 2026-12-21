@@ -47,6 +47,9 @@ function createBatch() {
   const quad = new THREE.PlaneGeometry();
   geo.setIndex(quad.index);
   geo.setAttribute('position', quad.attributes.position);
+  // The instanced geometry now owns the index/position attribute;
+  // dispose the temporary quad shell immediately (no leak).
+  quad.dispose();
   const buffer = new THREE.InstancedInterleavedBuffer(new Float32Array(capacity * 12), 12, 1);
   buffer.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('originRadius', new THREE.InterleavedBufferAttribute(buffer, 4, 0));
@@ -54,7 +57,12 @@ function createBatch() {
   geo.setAttribute('tint', new THREE.InterleavedBufferAttribute(buffer, 4, 8));
   geo.instanceCount = 0;
   let count = 0;
+  let lastCount = -1;
   const color = new THREE.Color();
+  // Cached RGB per unique tint string: `color.set(tint)` re-parsed
+  // the CSS hex on every particle (up to ~76k/sec in a firefight).
+  // Parse once per distinct hex, then write components directly.
+  const rgbCache = new Map<string, [number, number, number]>();
   function add(x: number, y: number, z: number, width: number, tint: string, alpha: number, dx = 0, dy = 0, dz = 0) {
     if (count >= capacity || alpha <= 0) return;
     const i = count++ * 12;
@@ -67,29 +75,48 @@ function createBatch() {
     data[i + 5] = dy;
     data[i + 6] = dz;
     data[i + 7] = dx || dy || dz ? 1 : 0;
-    color.set(tint).toArray(data, i + 8);
+    let rgb = rgbCache.get(tint);
+    if (!rgb) {
+      color.set(tint);
+      rgb = [color.r, color.g, color.b];
+      rgbCache.set(tint, rgb);
+    }
+    data[i + 8] = rgb[0];
+    data[i + 9] = rgb[1];
+    data[i + 10] = rgb[2];
     data[i + 11] = alpha;
   }
   function flush() {
-    geo.instanceCount = count;
+    if (count !== lastCount || count > 0) geo.instanceCount = count;
     if (count) {
       buffer.clearUpdateRanges();
       buffer.addUpdateRange(0, count * 12);
       buffer.needsUpdate = true;
     }
+    lastCount = count;
     count = 0;
   }
   return { geo, add, flush };
 }
 
-export function CombatLight({ shells, burstsRef }: {
-  shells: Shell[];
+export function CombatLight({ shellsRef, burstsRef }: {
+  shellsRef: React.RefObject<Shell[]>;
   burstsRef: React.RefObject<BurstRecord[]>;
 }) {
   const batch = useMemo(createBatch, []);
-  useEffect(() => () => batch.geo.dispose(), [batch]);
+  const material = useMemo(() => new THREE.ShaderMaterial({
+    vertexShader,
+    fragmentShader,
+    transparent: true,
+    depthWrite: false,
+    toneMapped: false,
+  }), []);
+  useEffect(() => () => {
+    batch.geo.dispose();
+    material.dispose();
+  }, [batch, material]);
   useFrame(({ clock }) => {
-    for (const shell of shells) {
+    for (const shell of shellsRef.current) {
       if (shell.life <= 0) continue;
       const { from, dir, round } = shell;
       const age = SHELL_LIFE - shell.life;
@@ -130,8 +157,6 @@ export function CombatLight({ shells, burstsRef }: {
     batch.flush();
   });
   return (
-    <mesh geometry={batch.geo} frustumCulled={false} renderOrder={4}>
-      <shaderMaterial vertexShader={vertexShader} fragmentShader={fragmentShader} transparent depthWrite={false} toneMapped={false} />
-    </mesh>
+    <mesh geometry={batch.geo} material={material} frustumCulled={false} renderOrder={4} />
   );
 }

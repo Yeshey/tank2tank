@@ -5,7 +5,7 @@ import { CID } from 'multiformats/cid';
 import { multiaddr } from '@multiformats/multiaddr';
 import { WebRTCDirect as WebRTCDirectMatcher, WebSockets as WebSocketsMatcher, WebSocketsSecure, WebTransport as WebTransportMatcher } from '@multiformats/multiaddr-matcher';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isKuboDeadWebTransportAddr, isUnclaimableWebTransportAddr, isUnclaimableWebRtcDirectAddr, isUnclaimableWebSocketAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isKuboDeadWebTransportAddr, isUnclaimableWebTransportAddr, isUnclaimableWebRtcDirectAddr, isUnclaimableWebSocketAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, canDialWebRtcViaRelay, shouldStayOnlineAfterRelayRelease, parseBootstrapMeta, claimGreeterSeq, claimPeerIntroSeq, claimEntityAttestSeq, claimEntityChallengeSeq, claimUpgradeManifestSeq, CTRL_TOPIC, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -1921,7 +1921,7 @@ describe('nextBootstrapDialTargets (BUG-26: single-flight bootstrap dials)', () 
     } finally { warnSpy.mockRestore(); }
     expect(PUBLISH_HARD_DEADLINE_MS).toBeGreaterThan(0);
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
-    expect(src).toContain('await withPublishDeadline(async () => { await pubsub.publish(targetTopic, encodeMessage(msg)); })'); // #29953770: routed topic (plain default, shard for state+oracle)
+    expect(src).toContain('await withPublishDeadline(async () => { await pubsub.publish(targetTopic, encodeMessageBinary(msg)); })'); // #29953770: routed topic (plain default, shard for state+oracle)
     expect(src).not.toContain('await pubsub?.publish?.(topic, encodeMessage(msg));');
     expect(src).toContain('publish hard deadline exceeded after');
   });
@@ -2380,7 +2380,10 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
   });
   it('source guard: tryUpgradeToWebRTC gates on the dialable reservation predicate (#29953690)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
-    expect(src).toContain('if (!canAttemptUpgradeDialable(node.getMultiaddrs().map((ma) => ma.toString()), browserCaps))');
+    // Phase-1 S3: the trigger uses the relaxed relay gate (original
+    // predicate still gates inside it + stays exported unchanged).
+    expect(src).toContain('if (!canDialWebRtcViaRelay(node.getMultiaddrs().map((ma) => ma.toString()), status.relayPeers, browserCaps))');
+    expect(src).toContain('canAttemptUpgradeDialable(ownAddrs, caps)');
   });
   // #29953683: the DCUtR trigger gate — RTC-less browsers must never
   // dial (webRTC transport unregistered since #29953682); RTC-present
@@ -2399,7 +2402,7 @@ describe('canAttemptUpgrade (BUG-12: reservation gate)', () => {
     // so an RTC-less browser stamps nothing and dials nothing.
     const trigger = src.indexOf('const tryUpgradeToWebRTC');
     const gate = src.indexOf('if (!canDialWebRtcUpgrade(browserCaps)) return;', trigger);
-    const claim = src.indexOf('claimUpgradeAttempt(upgradeAttempts, peerIdStr, Date.now())', trigger);
+    const claim = src.indexOf('claimUpgradeAttempt(upgradeAttempts, peerIdStr, Date.now(), 4_000)', trigger);
     expect(gate).toBeGreaterThan(trigger);
     expect(claim).toBeGreaterThan(gate);
   });
@@ -2798,7 +2801,7 @@ describe('httpsOnlineTransport + transportLabel (BUG-36: HTTPS secure-transport 
     // the upgrade-completion readers route through the same predicate
     // via the BUG-39 safe accessors (never an unguarded .toString() scan)
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
-    expect(src.match(/isDirectWebrtcConnAddr\(connAddrString\(c\)\)/g)?.length).toBe(3); // +1: #29953767 diag direct-WebRTC conn collection (same BUG-39 safe accessor); summarizeConnEvidence reads via a local addr var (addrString path), so the count stays 3
+    expect(src.match(/isDirectWebrtcConnAddr\(connAddrString\(c\)\)/g)?.length).toBe(5); // +1: #29953767 diag collection; +2 Phase-1: currentDirectPeerIds + vicinity-evict scan (same BUG-39 safe accessor); summarizeConnEvidence reads via a local addr var (addrString path)
     expect(src).not.toMatch(/remoteAddr\.toString\(\)/);
     expect(src).not.toMatch(/remotePeer\.toString\(\)/);
   });
@@ -3158,7 +3161,7 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     // #29953746: publish read stays optional-chained; the call itself
     // is raced (see withPublishDeadline test) so no bare await remains.
     expect(src).toContain('if (pubsub?.publish)');
-    expect(src).toContain('await withPublishDeadline(async () => { await pubsub.publish(targetTopic, encodeMessage(msg)); })'); // #29953770: routed topic (plain default, shard for state+oracle)
+    expect(src).toContain('await withPublishDeadline(async () => { await pubsub.publish(targetTopic, encodeMessageBinary(msg)); })'); // #29953770: routed topic (plain default, shard for state+oracle)
   });
   // #29953749 (TOP Safari residual, post-start pubsub leg): the
   // #29953740 `?.` chains guard a MISSING pubsub, but the PRESENT
@@ -3195,9 +3198,9 @@ describe('Safari listen invariant sweep (#29953696: cross-product no-dead-listen
     expect(src).toContain("safePubsubWire('addEventListener(subscription-change)'");
     expect(src).toContain("safePubsubWire('addEventListener(gossipsub:graft)'");
     expect(src).toContain("safePubsubWire('addEventListener(gossipsub:prune)'");
-    // exactly seven call sites: the five post-create legs above + the two
-    // spatial sync legs (#29953770: subscribe/unsubscribe(spatial))
-    expect(src.match(/safePubsubWire\('/g)?.length).toBe(7);
+    // exactly eight call sites: the five post-create legs above + the two
+    // spatial sync legs (#29953770) + the Phase-1 CTRL_TOPIC subscribe
+    expect(src.match(/safePubsubWire\('/g)?.length).toBe(8);
     expect(src).not.toContain("\n      pubsub?.subscribe?.(topic);");
     expect(src).not.toContain("\n      pubsub?.addEventListener?.('message'");
   });
@@ -3323,38 +3326,46 @@ describe('S2 gossipsub commute (#29953770): GOSSIPSUB_OPTS + spatial sharding', 
     expect(src).not.toContain('floodPublish: true');
   });
 
-  it('wiring: spatial routing is opt-in (oracle unset ⇒ plain topic byte-identical path)', () => {
+  it('wiring: spatial routing is cold-start-safe (shard only once meshed, plain-topic fallback)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     // option + oracle guards
     expect(src).toContain('spatialPosition?:');
-    expect(src).toContain("msg.kind === 'state' && spatialPosition");
-    // state routes to the shard; everything else stays on the plain topic
-    expect(src).toContain('targetTopic = spatialTopicFor(pos.x, pos.z, spatialShardWorld);');
-    expect(src).toContain('await pubsub.publish(targetTopic, encodeMessage(msg))');
+    expect(src).toContain('} else if (spatialPosition) {');
+    // shard topic computed + used only when subscribers exist there
+    expect(src).toContain('const shardTopic = spatialTopicFor(pos.x, pos.z, spatialShardWorld);');
+    expect(src).toContain("getSubscribers?.(shardTopic)");
+    expect(src).toContain('if ((shardSubs?.length ?? 0) > 0) targetTopic = shardTopic;');
+    // control kinds → CTRL_TOPIC, bye → plain topic, binary encoding on publish
+    expect(src).toContain("msg.kind === 'greeter' || msg.kind === 'peerIntro' || msg.kind === 'upgradeManifest'");
+    expect(src).toContain('targetTopic = CTRL_TOPIC;');
+    expect(src).toContain("msg.kind === 'bye'");
+    expect(src).toContain('await pubsub.publish(targetTopic, encodeMessageBinary(msg))');
+    expect(src).toContain('encodeMessageBinary');
     // subscriptions sync on start + 1Hz timer, cleared on stop
     expect(src).toContain('syncSpatialSubscriptions(pubsub)');
     expect(src).toContain('clearInterval(spatialTimer)');
     // topicJoined stays the plain-topic subscribe verdict (join gate unchanged)
     expect(src).toContain('topicJoined: topicWired');
+    // CTRL_TOPIC subscribed alongside the game topic, unsubscribed on stop
+    expect(src).toContain("safePubsubWire('subscribe(ctrl)', () => pubsub?.subscribe?.(CTRL_TOPIC))");
+    expect(src).toContain('pubsub?.unsubscribe?.(CTRL_TOPIC)');
   });
 
-  // Lane-0 #29953776 (S2 gate): GameScene wiring is behind a TWO-factor
-  // build-flag gate. Default (flags unset) ⇒ oracle undefined ⇒ plain
-  // topic. Returning to the pre-#29953776 GameScene (no oracle passed)
-  // must flip the GameScene wiring test RED.
-  it('spatialShardingEnabled: both flags required, malformed ⇒ off', () => {
-    const on = { VITE_SPATIAL_SHARDING: '1', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '1000' };
-    expect(spatialShardingEnabled(on)).toBe(true);
-    expect(spatialShardingEnabled({})).toBe(false);
-    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1' })).toBe(false);
-    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '1000' })).toBe(false);
-    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: 'true', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '1000' })).toBe(false);
-    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: 'abc' })).toBe(false);
-    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '1.5' })).toBe(false);
-    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '0' })).toBe(false);
-    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '  ' })).toBe(false);
-    expect(spatialShardingEnabled(undefined as never)).toBe(false);
-    expect(spatialShardingEnabled(null as never)).toBe(false);
+  // Phase-1: spatial sharding DEFAULT ON. Only the explicit kill
+  // switch (VITE_SPATIAL_SHARDING='0'|'false') disables it — unset or
+  // malformed values stay enabled (cold-start-safe routing makes
+  // default-on partition-free).
+  it('spatialShardingEnabled: default ON, explicit 0/false kill switch only', () => {
+    expect(spatialShardingEnabled({})).toBe(true); // unset ⇒ on
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1' })).toBe(true);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: 'true' })).toBe(true);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '0' })).toBe(false);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: 'false' })).toBe(false);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: '1000' })).toBe(true);
+    expect(spatialShardingEnabled({ VITE_SPATIAL_SHARDING: '1', VITE_SPATIAL_SHARDING_PUBLISHER_COUNT: 'abc' })).toBe(true);
+    expect(spatialShardingEnabled(undefined as never)).toBe(true);
+    expect(spatialShardingEnabled(null as never)).toBe(true);
+    expect(spatialShardingEnabled()).toBe(true); // default env (test/import.meta) unset ⇒ on
   });
 
   it('wiring: GameScene passes an oracle ONLY behind the two-factor gate', () => {
@@ -3486,5 +3497,128 @@ describe('encap-prefixed WT/WRD/WS forms die at all gates (#29956403 audit #14)'
     expect(isKuboDeadWebTransportAddr(KUBO_WT4)).toBe(true);
     expect(isBrowserDialableBootstrapAddr(KUBO_WT4)).toBe(false);
     expect(shouldDenyDial(KUBO_WT4, 'https:', FULL)).toBe(true);
+  });
+});
+
+// --- Phase-1 integration (2026-12-21): S3 fast-connect gate, Phase-1
+// sender-binding + dedup, bootstrap meta, ephemeral-relay online
+// preservation, CTRL_TOPIC + vicinity/greeter wiring pins. ---
+describe('Phase-1 integration: S3 gate + binding/dedup + meta + relay release', () => {
+  const BARE = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const OTHER = '12D3KooWQ9fGcS3xV5mN7pR2tY8wZ4aB6cD1eF3gH5jK7mN9pQ2rS4tU';
+  const RELAY = '12D3KooWRelayPeerIdForTestsOnly000000000000000000000001';
+  const RELAYS = new Set([canonicalPeerId(RELAY)]);
+  const FULL = { webTransport: true, rtcPeerConnection: true };
+  const NO_RTC = { webTransport: true, rtcPeerConnection: false };
+
+  it('canDialWebRtcViaRelay: reservation OR (RTC + relayPeers>0); RTC-absent never dials', () => {
+    const wssRes = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWRelayPeerIdExample00000000000000000000000/p2p-circuit/p2p/us';
+    // own-reservation leg (unchanged predicate) passes even with 0 relay peers
+    expect(canDialWebRtcViaRelay([wssRes], 0, FULL)).toBe(true);
+    expect(canDialWebRtcViaRelay([wssRes], 0, NO_RTC)).toBe(true); // dialable reservation (bare/ws legs pass sans RTC in the old gate)
+    // S3 relaxation: no reservation yet, but RTC + a live relay peer ⇒ dial now
+    expect(canDialWebRtcViaRelay([], 1, FULL)).toBe(true);
+    expect(canDialWebRtcViaRelay(['/webrtc'], 2, FULL)).toBe(true);
+    expect(canDialWebRtcViaRelay(null, 1, FULL)).toBe(true);
+    // no relay peer and no reservation ⇒ wait
+    expect(canDialWebRtcViaRelay([], 0, FULL)).toBe(false);
+    expect(canDialWebRtcViaRelay([], -1, FULL)).toBe(false);
+    expect(canDialWebRtcViaRelay([], NaN, FULL)).toBe(false);
+    // RTC-absent browsers never take the relay leg (no transport registered)
+    expect(canDialWebRtcViaRelay([], 5, NO_RTC)).toBe(false);
+    expect(canDialWebRtcViaRelay(undefined, 5, NO_RTC)).toBe(false);
+  });
+
+  it('bindMessageToSender + scrub: all 5 Phase-1 kinds bind to sender, spoofs drop, relay admits', () => {
+    const mk = (peerId: string): NetMessage[] => [
+      { kind: 'greeter', peerId, region: 'r:0,0', seq: 1, t: 0, directPeers: 1, maxFanIn: 25, draining: false, multiaddrs: [] },
+      { kind: 'peerIntro', peerId, targetPeerId: OTHER, introducedPeerId: OTHER, seq: 1, t: 0, multiaddrs: ['/webrtc/p2p/x'] },
+      { kind: 'entityAttest', peerId, entityId: 'boss-1', epoch: 1, tick: 2, event: 'kill', winnerPeerId: OTHER, stateHash: 'h', seq: 1, t: 0 },
+      { kind: 'entityChallenge', peerId, accusedPeerId: OTHER, entityId: 'boss-1', epoch: 1, tick: 2, reason: 'r', expectedHash: 'a', observedHash: 'b', seq: 1, t: 0 },
+      { kind: 'upgradeManifest', peerId, version: '0.2.0', rootCid: 'bafy-test', minProtocol: 1, rolloutWindowS: 60, issuedAt: 1, sig: 'sig', seq: 1, t: 0 },
+    ];
+    for (const m of mk(BARE)) expect(bindMessageToSender(m, BARE, RELAYS).admitted).toBe(true);
+    for (const m of mk(OTHER)) expect(bindMessageToSender(m, BARE, RELAYS).admitted).toBe(false); // claim != sender
+    for (const m of mk(OTHER)) expect(bindMessageToSender(m, RELAY, RELAYS).admitted).toBe(true); // relay exemption
+    for (const m of mk(BARE)) expect(bindMessageToSender(m, '', RELAYS).admitted).toBe(false); // fail closed
+    // scrub canonicalizes the extra peer-id fields on the new kinds
+    const cidForm = CID.createV1(0x72, peerIdFromString(BARE).toMultihash()).toString();
+    const intro = scrubMessagePeerIds({ kind: 'peerIntro', peerId: cidForm, targetPeerId: cidForm, introducedPeerId: cidForm, seq: 1, t: 0, multiaddrs: ['/webrtc/p2p/x'] });
+    expect(intro.kind).toBe('peerIntro');
+    if (intro.kind === 'peerIntro') {
+      expect(intro.peerId).toBe(BARE);
+      expect(intro.targetPeerId).toBe(BARE);
+      expect(intro.introducedPeerId).toBe(BARE);
+    }
+    const attest = scrubMessagePeerIds({ kind: 'entityAttest', peerId: BARE, entityId: 'e', epoch: 1, tick: 1, event: 'kill', winnerPeerId: cidForm, stateHash: 'h', seq: 1, t: 0 });
+    if (attest.kind === 'entityAttest') expect(attest.winnerPeerId).toBe(BARE);
+    const chal = scrubMessagePeerIds({ kind: 'entityChallenge', peerId: BARE, accusedPeerId: cidForm, entityId: 'e', epoch: 1, tick: 1, reason: 'r', expectedHash: 'a', observedHash: 'b', seq: 1, t: 0 });
+    if (chal.kind === 'entityChallenge') expect(chal.accusedPeerId).toBe(BARE);
+  });
+
+  it('Phase-1 seq dedup: first delivery wins per kind, repeats (direct+relay) drop', () => {
+    const claimers = [claimGreeterSeq, claimPeerIntroSeq, claimEntityAttestSeq, claimEntityChallengeSeq, claimUpgradeManifestSeq];
+    for (const claim of claimers) {
+      const seen: Map<string, Set<number>> = new Map();
+      expect(claim(seen, BARE, 7)).toBe(true);
+      expect(claim(seen, BARE, 7)).toBe(false); // re-delivery
+      expect(claim(seen, BARE, 8)).toBe(true);
+      expect(claim(seen, OTHER, 7)).toBe(true); // per-peer keyspace
+      expect(claim(seen, '', 1)).toBe(false);
+      expect(claim(seen, BARE, NaN)).toBe(false);
+    }
+    // wiring pin: handler claims all 5 before delivery
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    for (const frag of ['claimGreeterSeq(admittedGreeterSeqs', 'claimPeerIntroSeq(admittedPeerIntroSeqs', 'claimEntityAttestSeq(admittedEntityAttestSeqs', 'claimEntityChallengeSeq(admittedEntityChallengeSeqs', 'claimUpgradeManifestSeq(admittedUpgradeManifestSeqs']) {
+      expect(src).toContain(frag);
+    }
+  });
+
+  it('parseBootstrapMeta: cid + version + bootstrap extracted, junk dropped, parseBootstrapJson unchanged', () => {
+    const WSS = '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    const meta = parseBootstrapMeta({ bootstrap: [WSS], cid: 'bafyrea-test-cid', version: '0.2.0' });
+    expect(meta.bootstrap).toEqual([WSS]);
+    expect(meta.cid).toBe('bafyrea-test-cid');
+    expect(meta.version).toBe('0.2.0');
+    expect(parseBootstrapMeta({ bootstrap: [WSS] })).toEqual({ bootstrap: [WSS] });
+    expect(parseBootstrapMeta({ bootstrap: [WSS], cid: 42, version: '' }).bootstrap).toEqual([WSS]);
+    expect(parseBootstrapMeta({ bootstrap: [WSS], cid: '  ', version: ' 0.2.0 ' }).version).toBe('0.2.0');
+    expect(parseBootstrapMeta(null)).toEqual({ bootstrap: [] });
+    expect(parseBootstrapMeta('x')).toEqual({ bootstrap: [] });
+    // shipped files carry version 0.2.0 and keep the exact bootstrap list
+    for (const rel of ['public/bootstrap.json', 'docs/deploy/bootstrap.json']) {
+      const shipped = JSON.parse(readFileSync(resolve(process.cwd(), rel), 'utf8')) as Record<string, unknown>;
+      expect(shipped.version, rel).toBe('0.2.0');
+      const m = parseBootstrapMeta(shipped);
+      expect(m.version, rel).toBe('0.2.0');
+      expect(m.bootstrap, rel).toEqual(DEFAULT_BOOTSTRAP);
+    }
+  });
+
+  it('ephemeral relay: relayReleased + direct peers stays online; without direct peers it does not', () => {
+    expect(shouldStayOnlineAfterRelayRelease(true, 3)).toBe(true);
+    expect(shouldStayOnlineAfterRelayRelease(true, 1)).toBe(true);
+    expect(shouldStayOnlineAfterRelayRelease(true, 0)).toBe(false);
+    expect(shouldStayOnlineAfterRelayRelease(false, 3)).toBe(false);
+    expect(shouldStayOnlineAfterRelayRelease(true, NaN)).toBe(false);
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    expect(src).toContain('shouldStayOnlineAfterRelayRelease(relayReleased, directWebrtcNow)');
+    expect(src).toContain('maxConnections: 48');
+    expect(src).toContain('vicinityMesh.shouldUpgradeToDirect(peerIdStr, currentDirectPeerIds())');
+    expect(src).toContain('vicinityMesh.pruneStalePositions(Date.now())');
+    expect(src).toContain('vicinityMesh.selectPeersToDisconnect(directNow)');
+    expect(src).toContain('vicinityMesh.updatePeerPosition(from, bound.msg.x, bound.msg.z, Date.now())');
+    expect(src).toContain('vicinityMesh.removePeer(bound.msg.peerId)');
+    expect(src).toContain('Date.now() - firstSeenAt > 15_000');
+    expect(src).toContain('claimUpgradeAttempt(upgradeAttempts, peerIdStr, Date.now(), 4_000)');
+    expect(src).toContain('new VicinityMesh()');
+    expect(src).toContain('new GreeterPool()');
+    expect(src).toContain('greeterPool.evaluateRole(');
+    expect(src).toContain("decision.relayAction === 'release-relay'");
+    expect(src).toContain("decision.relayAction === 'hold-self-heal'");
+    expect(src).toContain('resolveSeedCid(window.location');
+    expect(src).toContain('prefetchUpgradeCid(ipfsHandleRef.current?.helia, m.rootCid)');
+    expect(src).toContain('verifyManifestSignature(manifest, authorityPubkey)');
+    expect(CTRL_TOPIC).toBe('tank2tank/ctrl/v1');
   });
 });

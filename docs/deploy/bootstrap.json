@@ -1,6 +1,7 @@
 {
   "game": "tank2tank",
   "topic": "tank2tank/v1",
+  "version": "0.2.0",
   "discoveryTopic": "_peer-discovery._p2p._pubsub",
   "kuboPeerId": "12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ",
   "bootstrap": [

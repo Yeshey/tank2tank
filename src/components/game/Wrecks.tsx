@@ -16,6 +16,8 @@ export interface Wreck {
   scale: number;
 }
 
+const hideHpBar = (bar: Group | null) => { if (bar) bar.visible = false; };
+
 /** A dead fighter's Rapier body parks immediately. Its tumbling visual
  *  carries the contact momentum until the airburst, without a collider. */
 export function WreckFlight({ wreck, onBurst }: { wreck: Wreck; onBurst: (w: Wreck, x: number, y: number, z: number) => void }) {
@@ -38,7 +40,7 @@ export function WreckFlight({ wreck, onBurst }: { wreck: Wreck; onBurst: (w: Wre
   });
   return (
     <group ref={group} scale={wreck.scale} position={[wreck.x, 0.45, wreck.z]}>
-      <TankModel color={wreck.color} turretRef={null} hpBarRef={(bar) => { if (bar) bar.visible = false; }} />
+      <TankModel color={wreck.color} turretRef={null} hpBarRef={hideHpBar} />
     </group>
   );
 }

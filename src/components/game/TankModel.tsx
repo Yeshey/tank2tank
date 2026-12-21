@@ -2,7 +2,8 @@ import { forwardRef, useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import {
   pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledTrackLoopGeometry,
-  pooledStandardMaterial, pooledBasicMaterial, pooledPlaneGeometry,
+  pooledStandardMaterial, pooledBasicMaterial, pooledPlaneGeometry, pooledMergedGeometry,
+  type MergePart,
 } from '../../helpers/pooledGeometry';
 import {
   BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, BODY_EDGE_RADIUS, BODY_SMOOTHNESS,
@@ -65,9 +66,41 @@ const turretLift = 0.18;
 const gunHeight = BARREL_Y_OFFSET + turretLift;
 const muzzleTip = BARREL_Z_OFFSET - BARREL_LENGTH / 2 - barrelExtension;
 
+/** Static (non-spinning) wheel parts for the merged AI/boss/wreck tanks,
+ *  baked to tank-root space: the old per-side parent group
+ *  (scale [1, 0.63, 0.76], position [0, -0.12, 0]) composed with the
+ *  inner rotZ(90deg) wheel frame. One compose matrix stays exact
+ *  because S*Rz = Rz*diag(0.63, 1, 0.76) for S = diag(1, 0.63, 0.76)
+ *  (rotZ90 conjugates the squash onto x), and the bolt offset maps as
+ *  S*Rz*(mx, my, 0) = (-my, 0.63*mx, 0) — pixel-identical transforms. */
+function mergedWheelParts(middle: THREE.BufferGeometry, corner: THREE.BufferGeometry, bolt: boolean): MergePart[] {
+  const parts: MergePart[] = [];
+  for (const side of [-1, 1]) {
+    WHEEL_ZS.forEach((z, wheelIndex) => {
+      const isCorner = wheelIndex === 0 || wheelIndex === WHEEL_ZS.length - 1;
+      const pos: [number, number, number] = [
+        side * (WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET),
+        WHEEL_Y_OFFSET * 0.63 - 0.12,
+        z * 0.76,
+      ];
+      if (bolt) {
+        const mx = isCorner ? WHEEL_CORNER_BOLT_OFFSET : WHEEL_BOLT_OFFSET;
+        const my = -side * (WHEEL_THICKNESS / 2 + WHEEL_BOLT_THICKNESS / 2 - 0.005);
+        pos[0] += -my;
+        pos[1] += 0.63 * mx;
+        parts.push({ geo: corner, position: pos, rotation: [0, 0, Math.PI / 2], scale: [0.63, 1, 0.76] });
+      } else {
+        parts.push({ geo: isCorner ? corner : middle, position: pos, rotation: [0, 0, Math.PI / 2], scale: [0.63, 1, 0.76] });
+      }
+    });
+  }
+  return parts;
+}
+
 export const TankModel = forwardRef<THREE.Group, TankModelProps>(
   ({ turretRef, muzzleRef, barrelRef, wheelRefs, hpBarRef, hpBarFillRef, color = TANK_HULL_COLOR, ...props }, ref) => {
-    const geos = useMemo(() => ({
+    const geos = useMemo(() => {
+      const geos = {
       hull: pooledRoundedBoxGeometry(BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH * 1.38, BODY_SMOOTHNESS, BODY_EDGE_RADIUS * 0.6),
       deck: pooledRoundedBoxGeometry(BODY_WIDTH * 1.43, 0.16, BODY_DEPTH * 1.45, 2, 0.07),
       // Continuous track loop per side (#29953728): stadium RING whose
@@ -103,7 +136,51 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       // per frame (width fractions), so geometry is 1x1 for every tank.
       hpBarTrack: pooledPlaneGeometry(1, 1),
       hpBarFill: pooledPlaneGeometry(1, 1),
-    }), []);
+      };
+      // Rigid same-material assemblies merged ONCE per app lifetime
+      // (pooledMergedGeometry): identical geometry/transforms, 1 draw
+      // call each instead of 2-4. `geos.turret` / `geos.barrel` keys now
+      // hold the merged assemblies (their component geometries stay
+      // above as geos.dome / geos.mantlet / geos.rim / geos.hatch).
+      const hullAssembly = pooledMergedGeometry('tank-hull', () => [
+        { geo: geos.hull, position: [0, 0, 0] },
+        { geo: geos.deck, position: [0, 0.27, 0] },
+      ]);
+      const trackBandAssembly = pooledMergedGeometry('tank-tracks', () => [-1, 1].flatMap((side) => [
+        {
+          geo: geos.trackBand,
+          position: [
+            side * (BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET),
+            (WHEEL_Y_OFFSET - TREAD_Y_DROP) * 0.63 - 0.12,
+            0,
+          ] as [number, number, number],
+          scale: [1, 0.63, 0.76] as [number, number, number],
+        },
+        {
+          geo: geos.trackPanel,
+          position: [
+            side * (BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET - (TRACK_BAND_THICKNESS - TRACK_PANEL_THICKNESS) / 2),
+            (WHEEL_Y_OFFSET - TREAD_Y_DROP) * 0.63 - 0.12,
+            0,
+          ] as [number, number, number],
+          scale: [1, 0.63, 0.76] as [number, number, number],
+        },
+      ]));
+      const turret = pooledMergedGeometry(`tank-turret:${barrelScale[0]},${turretLift},${gunHeight}`, () => [
+        { geo: geos.dome, position: [0, TURRET_DOME_Y_OFFSET, 0], scale: [1, TURRET_DOME_SQUASH, 1] },
+        { geo: geos.turret, position: [0, turretLift, 0] },
+        { geo: geos.mantlet, position: [0, gunHeight, MANTLET_Z_OFFSET], rotation: [Math.PI / 2, 0, 0], scale: barrelScale },
+      ]);
+      const barrel = pooledMergedGeometry(`tank-barrel:${barrelScale[0]},${barrelExtension},${gunHeight},${muzzleTip}`, () => [
+        { geo: geos.barrel, position: [0, gunHeight, BARREL_Z_OFFSET - barrelExtension / 2], rotation: [Math.PI / 2, 0, 0], scale: barrelScale },
+        { geo: geos.rim, position: [0, gunHeight, muzzleTip + MUZZLE_RIM_THICKNESS / 2], rotation: [Math.PI / 2, 0, 0], scale: barrelScale },
+        { geo: geos.hatch, position: [TURRET_HATCH_X_OFFSET, TURRET_HATCH_Y_OFFSET, TURRET_HATCH_Z_OFFSET], scale: [1.6, 2, 1.6] },
+      ]);
+      const staticWheels = pooledMergedGeometry('tank-static-wheels', () => mergedWheelParts(geos.wheel, geos.cornerWheel, false));
+      const staticHubs = pooledMergedGeometry('tank-static-hubs', () => mergedWheelParts(geos.hub, geos.cornerHub, false));
+      const staticBolts = pooledMergedGeometry('tank-static-bolts', () => mergedWheelParts(geos.bolt, geos.bolt, true));
+      return { ...geos, hullAssembly, trackBandAssembly, turret, barrel, staticWheels, staticHubs, staticBolts };
+    }, []);
     const mats = useMemo(() => ({
       hull: pooledStandardMaterial({ color, metalness: HULL_METALNESS, roughness: HULL_ROUGHNESS, envMapIntensity: HULL_ENVMAP_INTENSITY }),
       tread: pooledStandardMaterial({ color: TREAD_COLOR, metalness: TREAD_METALNESS, roughness: TREAD_ROUGHNESS }),
@@ -133,8 +210,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
     useEffect(() => () => { hpFillMat.dispose(); }, [hpFillMat]);
     return (
     <group ref={ref} {...props}>
-      <mesh geometry={geos.hull} material={mats.hull} castShadow receiveShadow />
-      <mesh geometry={geos.deck} material={mats.hull} position={[0, 0.27, 0]} castShadow receiveShadow />
+      <mesh geometry={geos.hullAssembly} material={mats.hull} castShadow receiveShadow />
 
       {/* Floating HP bar (#29953745 Lane 1) — billboard group whose
           quaternion the OWNER copies from the camera every frame
@@ -158,17 +234,12 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
           stadium band wraps the tall corner wheels (ends of WHEEL_ZS)
           and the smaller pale middles sit inside the loop. Band +
           panel are centred on the wheel-centre line; the panel is
-          recessed inboard so the wheels stand proud of it. */}
-      {[-1, 1].map((side) => (
+          recessed inboard so the wheels stand proud of it. Both
+          sides (band + panel) merge into ONE tread draw call with
+          the parent scale/offset baked in (tank-root space). */}
+      <mesh geometry={geos.trackBandAssembly} material={mats.tread} castShadow receiveShadow />
+      {wheelRefs ? [-1, 1].map((side) => (
         <group key={side} scale={[1, 0.63, 0.76]} position={[0, -0.12, 0]}>
-          <mesh geometry={geos.trackBand} material={mats.tread}
-            position={[side * (BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET), WHEEL_Y_OFFSET - TREAD_Y_DROP, 0]}
-            castShadow receiveShadow
-          />
-          <mesh geometry={geos.trackPanel} material={mats.tread}
-            position={[side * (BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET - (TRACK_BAND_THICKNESS - TRACK_PANEL_THICKNESS) / 2), WHEEL_Y_OFFSET - TREAD_Y_DROP, 0]}
-            receiveShadow
-          />
           {WHEEL_ZS.map((z, wheelIndex) => {
             // Ref: pale disc + dark hub cap on the charcoal tread. Both
             // cylinders share the wheel centre (hub thicker, so its cap
@@ -200,7 +271,13 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             );
           })}
         </group>
-      ))}
+      )) : (
+        <>
+          <mesh geometry={geos.staticWheels} material={mats.wheel} />
+          <mesh geometry={geos.staticHubs} material={mats.hub} />
+          <mesh geometry={geos.staticBolts} material={mats.bolt} />
+        </>
+      )}
 
       {/* Turret + barrel with hollow muzzle. Inner group squashes Y
           (TURRET_VISUAL_SCALE_Y) so the turret reads as a low wide dome
@@ -218,24 +295,10 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             reading as an egg on a box in crops). Squash Y only on the
             mesh — geometry/material stay pooled, aim/muzzle math (outer
             barrel group) untouched. */}
-        <mesh geometry={geos.dome} material={mats.turret} castShadow receiveShadow position={[0, TURRET_DOME_Y_OFFSET, 0]} scale={[1, TURRET_DOME_SQUASH, 1]} />
-        {/* Roof hatch (#29953698): dark disc half-embedded in the dome
-            top-rear-left, axis vertical in the turret frame — the
-            reference cupola's hatch read. Y derived from the dome
-            sphere equation in constants.ts. Inner-squash frame: the
-            dome mesh squash applies only to the dome, hatch Y is
-            already squash-corrected. */}
-        <mesh geometry={geos.hatch} material={mats.hatch} scale={[1.6, 2, 1.6]} position={[TURRET_HATCH_X_OFFSET, TURRET_HATCH_Y_OFFSET, TURRET_HATCH_Z_OFFSET]} />
-        <mesh geometry={geos.turret} material={mats.turret} castShadow receiveShadow position={[0, turretLift, 0]} />
-        <mesh geometry={geos.barrel} scale={barrelScale} material={mats.barrel} castShadow position={[0, gunHeight, BARREL_Z_OFFSET - barrelExtension / 2]} rotation={[Math.PI / 2, 0, 0]} />
-        {/* Mantlet collar (#29953699): blue ring at the barrel root on the
-            dome face (same turret material, no shadow cast — root detail). */}
-        <mesh geometry={geos.mantlet} scale={barrelScale} material={mats.turret} position={[0, gunHeight, MANTLET_Z_OFFSET]} rotation={[Math.PI / 2, 0, 0]} />
-        {/* hollow muzzle: pale rim lip + inset black bore (#29953686) */}
-        <mesh geometry={geos.rim} scale={barrelScale} material={mats.rim}
-          position={[0, gunHeight, muzzleTip + MUZZLE_RIM_THICKNESS / 2]}
-          rotation={[Math.PI / 2, 0, 0]}
-        />
+        <mesh geometry={geos.turret} material={mats.turret} castShadow receiveShadow />
+        <mesh geometry={geos.barrel} material={mats.barrel} castShadow />
+        {/* hollow muzzle: inset black bore (#29953686) stays its own
+            mesh (basic material, not the barrel paint) */}
         <mesh geometry={geos.bore} scale={barrelScale} material={mats.bore}
           position={[0, gunHeight, muzzleTip - MUZZLE_BORE_INSET]}
           rotation={[Math.PI / 2, 0, 0]}

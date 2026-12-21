@@ -76,3 +76,36 @@
   .home-screen-box button:hover {
     background-color: var(--accent-hover);
   }
+
+  .home-screen-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .home-screen-box button.home-screen-install-btn {
+    padding: 9px 18px;
+    font-size: 0.95em;
+    background-color: var(--entry-background);
+    color: var(--entry-title);
+    border: 1px solid var(--entry-input-border);
+  }
+
+  .home-screen-box button.home-screen-install-btn:hover {
+    background-color: var(--entry-background);
+    border-color: var(--accent);
+  }
+
+  .home-screen-hints {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .home-screen-box p.home-screen-pwa-hint {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.3;
+    color: var(--entry-title);
+    font-weight: 600;
+  }

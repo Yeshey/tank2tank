@@ -106,6 +106,77 @@ fi
 if [ -n "${IPFS_GATEWAY:-}" ] && [ -z "${PIN_SKIP_VERIFY:-}" ]; then
   node "$(dirname "$0")/verify-pin.mjs" --gateway "$IPFS_GATEWAY" "$CID"
 fi
+# Keep skyloft's Tailscale Serve :8451 live directory automatically in sync
+# on every clean pin so bootstrap.json, /app/, and the dashboard never drift
+# behind the pinned CID. Opt out with PIN_SKIP_LIVE_SYNC=1 (or PIN_ALLOW_DIRTY=1).
+LIVE_DIR="${TANK2TANK_LIVE_DIR:-/home/yeshey/Documents/tank2tank-live}"
+if [ -z "${PIN_SKIP_LIVE_SYNC:-}" ] && [ -z "${PIN_ALLOW_DIRTY:-}" ] && [ -d "$LIVE_DIR" ] && [ -w "$LIVE_DIR" ]; then
+  COMMIT_SHORT=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+  TMP_APP="$LIVE_DIR/app.tmp.$$"
+  rm -rf "$TMP_APP"
+  cp -a "$DIR" "$TMP_APP"
+  rm -rf "$LIVE_DIR/app"
+  mv "$TMP_APP" "$LIVE_DIR/app"
+  node - "$LIVE_DIR" "$CID" "$COMMIT_SHORT" <<'EOF'
+const fs = require('node:fs');
+const path = require('node:path');
+const [liveDir, cid, commit] = process.argv.slice(2);
+const bsPath = path.join(liveDir, 'bootstrap.json');
+let prev = {};
+try { prev = JSON.parse(fs.readFileSync(bsPath, 'utf8')); } catch { prev = {}; }
+const gw = prev.ipfsGatewayHttps || 'https://skyloft.tailb6874b.ts.net:8452';
+const updatedAt = new Date().toISOString();
+const next = {
+  ...prev,
+  updatedAt,
+  commit,
+  latestCid: cid,
+  publicUrl: 'https://tank2tank-pc5.pages.dev/',
+  ipfsGatewayHttps: gw,
+  ipfsGatewayAppUrl: `${gw}/ipfs/${cid}/`,
+  livePreviewUrl: prev.livePreviewUrl || 'https://skyloft.tailb6874b.ts.net:8451/app/',
+};
+fs.writeFileSync(bsPath, JSON.stringify(next, null, 2) + '\n');
+const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Tank2Tank — Live IPFS &amp; CDN Status</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #f6f8fa; color: #1c2833; max-width: 680px; margin: 40px auto; padding: 0 20px; line-height: 1.5; }
+    .card { background: #fff; border-radius: 14px; padding: 24px 28px; box-shadow: 0 6px 24px rgba(15,23,42,0.08); }
+    h1 { margin: 0 0 8px; font-size: 1.8rem; }
+    a.btn { display: inline-block; margin: 6px 8px 6px 0; padding: 10px 18px; border-radius: 8px; text-decoration: none; font-weight: 600; }
+    a.primary { background: #3b82f6; color: #fff; }
+    a.secondary { background: #e8eef5; color: #1c2833; }
+    code { background: #f0f4f8; padding: 2px 6px; border-radius: 4px; word-break: break-all; }
+    .meta { font-size: 0.9rem; color: #52657a; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Tank2Tank</h1>
+    <p>Latest pinned build synced automatically by <code>scripts/pin.sh</code>.</p>
+    <div>
+      <a class="btn primary" href="https://tank2tank-pc5.pages.dev/">Play Public (CDN + PWA)</a>
+      <a class="btn secondary" href="${next.ipfsGatewayAppUrl}">Play via Tailscale IPFS Gateway</a>
+      <a class="btn secondary" href="./app/">Play Tailscale Mirror (/app/)</a>
+    </div>
+    <div class="meta">
+      <div><strong>Commit:</strong> <code>${commit}</code></div>
+      <div><strong>Pinned CID:</strong> <code>${cid}</code></div>
+      <div><strong>Updated:</strong> <code>${updatedAt}</code></div>
+      <div><strong>Bootstrap JSON:</strong> <a href="./bootstrap.json">./bootstrap.json</a></div>
+    </div>
+  </div>
+</body>
+</html>
+`;
+fs.writeFileSync(path.join(liveDir, 'index.html'), html);
+EOF
+  echo "pin.sh: synced $LIVE_DIR (bootstrap.json, app/, index.html) -> commit=$COMMIT_SHORT cid=$CID" >&2
+fi
 echo "pinned $DIR -> $CID"
 # BUG-38 follow-up (P3): after the dashboard republishes bootstrap.json
 # for this CID, prove the advertised commit names the pinned tree.

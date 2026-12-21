@@ -9,16 +9,28 @@ libp2p/WebRTC. The game bundle is distributed over IPFS from `skyloft`
 blocks to each other, so `skyloft` stays lightly loaded). Deeper context:
 `AGENTS.md`, `ROADMAP.md`, `MEMORY.md`, `WORKFLOW.md`.
 
-## Play (live, via IPFS)
+## Play (live)
 
-- **Live app / bootstrap dashboard:** https://skyloft.tailb6874b.ts.net:8451/
-  (the served `bootstrap.json` there carries `latestCid`, Kubo multiaddrs
-  and the gateway app URL)
-- **Game from the pinned IPFS CID:**
-  https://skyloft.tailb6874b.ts.net:8452/ipfs/<CID>/
-  (substitute `latestCid` from the dashboard above — the repo bootstrap
-  files deliberately carry no CID; a CID is only named by a pin, see
-  *Publish to IPFS* below)
+- **Primary public URL (anyone on the open internet, auto-deployed from `main`):**
+  **https://tank2tank-pc5.pages.dev/**
+  (Cloudflare Pages CDN frontend — connects directly to `skyloft` Kubo + peer
+  browsers via WebTransport/WebRTC and seeds the pinned IPFS CID over Bitswap.
+  **Installable as a fullscreen PWA** so mobile browser bars disappear!)
+- **Playing fullscreen on phones (Brave / Chrome / Safari):**
+  Install Tank2Tank as a PWA so the browser address/tab bar goes away completely:
+  - **Android (Brave / Chrome):** open https://tank2tank-pc5.pages.dev/, tap
+    **Install App (Fullscreen)** on the title screen (or browser menu `⋮ → Install app`
+    / `Add to Home screen`), then launch **Tank2Tank** from your home screen.
+  - **iOS (Safari):** open https://tank2tank-pc5.pages.dev/, tap **Share → Add to Home Screen**,
+    then launch **Tank2Tank** from your home screen.
+- **Tailscale IPFS dashboard & gateway (Tailnet-only, auto-synced on every `scripts/pin.sh`):**
+  - Dashboard / `bootstrap.json` (`latestCid`, Kubo multiaddrs, gateway URL):
+    https://skyloft.tailb6874b.ts.net:8451/
+  - Direct pinned IPFS CID gateway:
+    https://skyloft.tailb6874b.ts.net:8452/ipfs/<CID>/
+    (substitute `latestCid` from the dashboard above — the repo bootstrap
+    files deliberately carry no CID; a CID is only named by a pin, see
+    *Publish to IPFS* below)
 - Enter a callsign, click **Start Game**. **Desktop:** `WASD`/arrows
   drive, mouse aims the turret (view pans slightly toward the cursor),
   click or `Space` fires. **On phones/tablets** (touch/coarse pointer or
@@ -130,9 +142,12 @@ committed tree that produced it) — commit/stash and rebuild, or
 reachable (`IPFS_API=/dns4/127.0.0.1/tcp/5001` on `skyloft`, or the
 remote runner's tunnel from `hyrulecastle`).
 
-The pin alone doesn't announce the game: the new CID must also be
-published in the served `:8451/bootstrap.json` (`latestCid`) — that
-dashboard update is host-side (outer workflow / human), not a repo edit.
+When run cleanly on `skyloft`, `pin.sh` also automatically syncs
+`/home/yeshey/Documents/tank2tank-live` (`bootstrap.json`, `app/`, and
+`index.html` served on `:8451`) so the Tailscale dashboard and gateway
+pointer never drift behind the latest pinned CID (`PIN_SKIP_LIVE_SYNC=1`
+opts out). Every push to `main` also auto-deploys `dist/` to Cloudflare
+Pages (`https://tank2tank-pc5.pages.dev/` via `.github/workflows/cdn-deploy.yml`).
 The repo's `docs/deploy/bootstrap.json` and `public/bootstrap.json`
 carry **no CID field**; they carry the bootstrap multiaddr list, which
 must exactly mirror `DEFAULT_BOOTSTRAP` in `src/lib/netClient.ts`

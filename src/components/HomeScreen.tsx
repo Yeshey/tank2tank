@@ -2,6 +2,13 @@ import React, { useEffect, useState } from 'react';
 import './HomeScreen.css'; // We'll create this CSS file
 import { isTouchLayoutEnabled, homeScreenScale } from '../constants';
 import { useTouchLayout } from '../hooks/useTouchLayout';
+import {
+  canTriggerNativeInstall,
+  isIosBrowser,
+  isStandalonePwa,
+  subscribePwaInstall,
+  triggerNativeInstall,
+} from '../lib/pwaInstall';
 
 interface HomeScreenProps {
   onStart: (name: string) => void; // Callback function when starting
@@ -35,6 +42,20 @@ export function HomeScreen({ onStart }: HomeScreenProps) {
     return () => { vv.removeEventListener('resize', sync); vv.removeEventListener('scroll', sync); };
   }, []);
   const scale = homeScreenScale({ visualViewportHeightPx: vvHeight });
+  const touchEnabled = isTouchLayoutEnabled();
+  const [canInstall, setCanInstall] = useState(() => canTriggerNativeInstall());
+  const [standalone, setStandalone] = useState(() => isStandalonePwa());
+  useEffect(() => subscribePwaInstall(() => {
+    setCanInstall(canTriggerNativeInstall());
+    setStandalone(isStandalonePwa());
+  }), []);
+
+  const handleInstallClick = () => {
+    void triggerNativeInstall().then(() => {
+      setCanInstall(canTriggerNativeInstall());
+      setStandalone(isStandalonePwa());
+    });
+  };
 
   const handleStartClick = () => {
     if (playerName.trim()) {
@@ -54,6 +75,7 @@ export function HomeScreen({ onStart }: HomeScreenProps) {
     }
   };
 
+  const showPwaGuidance = touchEnabled && !standalone;
 
   return (
     <div className="home-screen-container">
@@ -69,12 +91,35 @@ export function HomeScreen({ onStart }: HomeScreenProps) {
           maxLength={20} // Optional: limit name length
           autoFocus // Focus the input on load
         />
-        <button onClick={handleStartClick}>Start Game</button>
-        <p data-testid="controls-hint" style={{ marginTop: 12, fontSize: 13, opacity: 0.75 }}>
-          {isTouchLayoutEnabled()
-            ? 'Touch twin sticks · Turn sideways for a larger view. Drive left, aim right, or drag FIRE to aim and shoot.'
-            : '⌨️ WASD to drive · mouse to aim · click / Space to fire.'}
-        </p>
+        <div className="home-screen-actions">
+          <button onClick={handleStartClick}>Start Game</button>
+          {showPwaGuidance && canInstall && (
+            <button
+              type="button"
+              className="home-screen-install-btn"
+              data-testid="pwa-install-btn"
+              onClick={handleInstallClick}
+            >
+              Install App (Fullscreen)
+            </button>
+          )}
+        </div>
+        <div className="home-screen-hints">
+          <p data-testid="controls-hint" style={{ marginTop: 4, marginBottom: 0, fontSize: 13, opacity: 0.75 }}>
+            {touchEnabled
+              ? 'Touch twin sticks · Drive left, aim right, drag FIRE to shoot.'
+              : '⌨️ WASD to drive · mouse to aim · click / Space to fire.'}
+          </p>
+          {showPwaGuidance && (
+            <p data-testid="pwa-install-hint" className="home-screen-pwa-hint">
+              {isIosBrowser()
+                ? 'Fullscreen (no bar): tap Share → Add to Home Screen, then open Tank2Tank.'
+                : canInstall
+                  ? 'Tap Install App above to play fullscreen with no browser bar.'
+                  : 'Fullscreen (no bar): menu ⋮ → Install app / Add to Home screen.'}
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );

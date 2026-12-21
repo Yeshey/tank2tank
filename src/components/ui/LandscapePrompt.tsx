@@ -1,15 +1,19 @@
 import { useState } from 'react';
+import { isStandalonePwa } from '../../lib/pwaInstall';
 
 /** A player gesture is required for fullscreen. Browsers without orientation
- * locking still get the fitted playfield and can rotate the device manually. */
+ * locking still get fullscreen (hides mobile browser bars) and can rotate manually. */
 export function LandscapePrompt() {
   const [manual, setManual] = useState(false);
   const orientation = screen.orientation as ScreenOrientation & { lock?: (mode: 'landscape') => Promise<void> };
-  const supported = document.fullscreenEnabled && typeof orientation?.lock === 'function';
+  const inFullscreen = typeof document !== 'undefined' && Boolean(document.fullscreenElement);
+  const supported = typeof document !== 'undefined' && Boolean(document.fullscreenEnabled) && !inFullscreen && !isStandalonePwa();
   async function enter() {
     try {
       if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
-      await orientation.lock?.('landscape');
+      if (typeof orientation?.lock === 'function') {
+        await orientation.lock('landscape').catch(() => undefined);
+      }
     } catch {
       setManual(true);
     }

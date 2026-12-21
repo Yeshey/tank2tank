@@ -507,34 +507,153 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
 export const encodeMessage = (m: NetMessage): Uint8Array =>
   new TextEncoder().encode(JSON.stringify(m));
 
-// --- Compact binary codec for the hot-path `state` message -------------
+// --- Compact binary codec for hot-path messages -----------------------
 // `state` is published at ~20 Hz per peer and carried everything-hot:
 // JSON costs ~230 B + stringify/parse GC per peer per tick on every
-// receiver. v1 layout (little-endian throughout):
-//   magic     3 B   [0x54, 0x32, 0x01] = 'T','2',v1
-//   flags     1 B   bit 0 = alive (other bits reserved, must be 0
-//                   when decoding — a future flag bit is a new version)
-//   seq       u32   (wraps at 2^32 — seq is only an ordering/dedup key
-//                    within a session; SnapshotBuffer drops seq <= last
-//                    so a wrapped publisher simply stops advancing,
-//                    exactly the JSON path's behaviour past u32 too)
-//   t         f64   sender performance.now() ms
-//   x, z, hullYaw, turretYaw, speed, hp   6 x f32
-//   peerId, name, color  u8-length-prefixed UTF-8 (lengths are BYTE
-//                    lengths; the encoder rejects strings that cannot
-//                    fit or would fail `isNetMessage`)
-// That is 3+1+4+8+24 = 40 B fixed + strings (~60-100 B total for a
-// real 52-char peer id). Any other kind falls back to JSON UTF-8
-// (leading 0x7b '{'), so the wire stays 100% JSON-interoperable for
-// everything except `state`, and `decodeMessage` auto-detects.
-// `encodeMessage` above stays JSON for back-compat (existing tests
-// and any external JSON consumers keep working byte-for-byte).
+// receiver. All layouts little-endian throughout, sharing the
+// 0x54,0x32 ('T2') magic; the third byte is the frame tag:
+//
+//   0x01 `state` (v1, byte-compatible with the original encoder):
+//     flags 1 B  bit0 = alive (other bits must be 0 when decoding)
+//     seq u32 (wraps at 2^32 — ordering/dedup key within a session)
+//     t f64, x/z/hullYaw/turretYaw/speed/hp 6 x f32
+//     peerId, name, color u8-length-prefixed UTF-8
+//     Fixed part: 3+1+4+8+24 = 40 B + strings.
+//
+//   0x02 `entity`: flags (bit0 alive, bit1 hasHp always 1,
+//     bits2-3 entityKind 0=ai/1=boss/2=polygon, bits4-7 must be 0),
+//     seq u32, t f64, x/z/hullYaw/turretYaw/hp/maxHp/scale 7 x f32,
+//     level u16, peerId/entityId/name u8-strings, then trailer
+//     speed f32 + value f32 (required by isNetMessage + the entity
+//     extrapolation/bounty consumers; appended AFTER the strings so
+//     every spec'd offset above is honoured verbatim).
+//   0x03 `fire`: seq u32, t f64, from.xyz + dir.xyz 6 x f32,
+//     peerId u8-string, then trailer `name` u8-string (fire.name is
+//     required by isNetMessage; same trailer rationale as entity).
+//   0x04 `hit`: flags (bit0 hasSeq, bits1-7 must be 0), damage f32,
+//     optional seq u32, shooter/shooterName/victim u8-strings.
+//   0x05 `ram`: flags (bit0 hasSeq, bits1-7 must be 0), damage f32,
+//     relativeSpeed f32, optional seq u32, attacker/attackerName/
+//     victim u8-strings, then trailer t f64 (required by
+//     isNetMessage; same trailer rationale).
+//
+// Any string >255 UTF-8 bytes, or a field the binary frame cannot
+// represent validly, falls back to JSON; every other kind keeps the
+// JSON fallback (leading 0x7b '{'), so the wire stays 100%
+// JSON-interoperable for everything except the binary kinds above,
+// and `decodeMessage` auto-detects. `encodeMessage` above stays JSON
+// for back-compat (existing tests and any external JSON consumers
+// keep working byte-for-byte).
 const STATE_MAGIC = [0x54, 0x32, 0x01] as const;
 const STATE_FIXED_LEN = 3 + 1 + 4 + 8 + 6 * 4; // magic+flags+seq+t+6xf32
 const STATE_FLAG_ALIVE = 0x01;
 
-/** Binary-encode a message: compact v1 for `state`, JSON otherwise. */
+const BIN_TAG_ENTITY = 0x02;
+const BIN_TAG_FIRE = 0x03;
+const BIN_TAG_HIT = 0x04;
+const BIN_TAG_RAM = 0x05;
+const ENTITY_FIXED_LEN = 3 + 1 + 4 + 8 + 7 * 4 + 2; // magic+flags+seq+t+7xf32+level u16 = 46
+const ENTITY_TRAILER_LEN = 4 + 4; // speed f32 + value f32, after the strings
+const ENTITY_FLAG_ALIVE = 0x01;
+const ENTITY_FLAG_HAS_HP = 0x02; // always set by this encoder (hp/maxHp always ride)
+const ENTITY_KIND_CODE: Record<EntityKind, number> = { ai: 0, boss: 1, polygon: 2 };
+const ENTITY_KIND_DECODE: readonly EntityKind[] = ['ai', 'boss', 'polygon'];
+const FIRE_FIXED_LEN = 3 + 4 + 8 + 6 * 4; // magic+seq+t+6xf32 = 39 (name trailer string follows peerId)
+const HIT_FIXED_LEN = 3 + 1 + 4; // magic+flags+damage = 8 (+4 when seq present)
+const RAM_FIXED_LEN = 3 + 1 + 4 + 4; // magic+flags+damage+relativeSpeed = 12 (+4 when seq present)
+const RAM_TRAILER_LEN = 8; // t f64, after the strings
+const BIN_FLAG_HAS_SEQ = 0x01;
+
+/** Encode strings for a binary frame; null when any exceeds the u8 prefix. */
+const encodeU8Strings = (values: string[]): Uint8Array[] | null => {
+  const enc = new TextEncoder();
+  const parts = values.map((v) => enc.encode(v));
+  return parts.some((p) => p.length > 255) ? null : parts;
+};
+
+const writeU8Strings = (out: Uint8Array, parts: Uint8Array[], off: number): number => {
+  for (const p of parts) {
+    out[off] = p.length;
+    out.set(p, off + 1);
+    off += 1 + p.length;
+  }
+  return off;
+};
+
+/** Binary-encode a message: compact frames for state/entity/fire/hit/ram, JSON otherwise. */
 export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
+  if (m.kind === 'entity') {
+    const kindCode = ENTITY_KIND_CODE[m.entityKind];
+    const parts = encodeU8Strings([m.peerId, m.entityId, m.name]);
+    if (parts === null || kindCode === undefined) return encodeMessage(m);
+    const total = ENTITY_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0) + ENTITY_TRAILER_LEN;
+    const out = new Uint8Array(total);
+    const view = new DataView(out.buffer);
+    out[0] = 0x54; out[1] = 0x32; out[2] = BIN_TAG_ENTITY;
+    out[3] = (m.alive ? ENTITY_FLAG_ALIVE : 0) | ENTITY_FLAG_HAS_HP | (kindCode << 2);
+    view.setUint32(4, m.seq >>> 0, true);
+    view.setFloat64(8, m.t, true);
+    view.setFloat32(16, m.x, true);
+    view.setFloat32(20, m.z, true);
+    view.setFloat32(24, m.hullYaw, true);
+    view.setFloat32(28, m.turretYaw, true);
+    view.setFloat32(32, m.hp, true);
+    view.setFloat32(36, m.maxHp, true);
+    view.setFloat32(40, m.scale, true);
+    view.setUint16(44, m.level, true);
+    const off = writeU8Strings(out, parts, ENTITY_FIXED_LEN);
+    view.setFloat32(off, m.speed, true);
+    view.setFloat32(off + 4, m.value, true);
+    return out;
+  }
+  if (m.kind === 'fire') {
+    const parts = encodeU8Strings([m.peerId, m.name]);
+    if (parts === null) return encodeMessage(m);
+    const total = FIRE_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0);
+    const out = new Uint8Array(total);
+    const view = new DataView(out.buffer);
+    out[0] = 0x54; out[1] = 0x32; out[2] = BIN_TAG_FIRE;
+    view.setUint32(3, m.seq >>> 0, true);
+    view.setFloat64(7, m.t, true);
+    view.setFloat32(15, m.from.x, true);
+    view.setFloat32(19, m.from.y, true);
+    view.setFloat32(23, m.from.z, true);
+    view.setFloat32(27, m.dir.x, true);
+    view.setFloat32(31, m.dir.y, true);
+    view.setFloat32(35, m.dir.z, true);
+    writeU8Strings(out, parts, FIRE_FIXED_LEN);
+    return out;
+  }
+  if (m.kind === 'hit') {
+    const parts = encodeU8Strings([m.shooter, m.shooterName, m.victim]);
+    if (parts === null) return encodeMessage(m);
+    const hasSeq = m.seq !== undefined;
+    const total = HIT_FIXED_LEN + (hasSeq ? 4 : 0) + parts.reduce((n, p) => n + 1 + p.length, 0);
+    const out = new Uint8Array(total);
+    const view = new DataView(out.buffer);
+    out[0] = 0x54; out[1] = 0x32; out[2] = BIN_TAG_HIT;
+    out[3] = hasSeq ? BIN_FLAG_HAS_SEQ : 0;
+    view.setFloat32(4, m.damage, true);
+    if (hasSeq) view.setUint32(8, (m.seq as number) >>> 0, true);
+    writeU8Strings(out, parts, HIT_FIXED_LEN + (hasSeq ? 4 : 0));
+    return out;
+  }
+  if (m.kind === 'ram') {
+    const parts = encodeU8Strings([m.attacker, m.attackerName, m.victim]);
+    if (parts === null) return encodeMessage(m);
+    const hasSeq = m.seq !== undefined;
+    const total = RAM_FIXED_LEN + (hasSeq ? 4 : 0) + parts.reduce((n, p) => n + 1 + p.length, 0) + RAM_TRAILER_LEN;
+    const out = new Uint8Array(total);
+    const view = new DataView(out.buffer);
+    out[0] = 0x54; out[1] = 0x32; out[2] = BIN_TAG_RAM;
+    out[3] = hasSeq ? BIN_FLAG_HAS_SEQ : 0;
+    view.setFloat32(4, m.damage, true);
+    view.setFloat32(8, m.relativeSpeed, true);
+    if (hasSeq) view.setUint32(12, (m.seq as number) >>> 0, true);
+    const off = writeU8Strings(out, parts, RAM_FIXED_LEN + (hasSeq ? 4 : 0));
+    view.setFloat64(off, m.t, true);
+    return out;
+  }
   if (m.kind !== 'state') return encodeMessage(m);
   const enc = new TextEncoder();
   const parts = [enc.encode(m.peerId), enc.encode(m.name), enc.encode(m.color)];
@@ -613,13 +732,139 @@ const decodeStateBinary = (data: Uint8Array): StateMessage | null => {
   return isNetMessage(m) ? m : null;
 };
 
+/** Read `count` u8-length-prefixed UTF-8 strings from `off`; null on
+ *  truncation or invalid UTF-8. Returns strings + the offset past them
+ *  (trailer/verifier reads what follows). */
+const readU8Strings = (data: Uint8Array, off: number, count: number): { strings: string[]; off: number } | null => {
+  const dec = new TextDecoder('utf-8', { fatal: true });
+  const strings: string[] = [];
+  try {
+    for (let i = 0; i < count; i++) {
+      if (off >= data.length) return null;
+      const len = data[off];
+      off += 1;
+      if (off + len > data.length) return null;
+      strings.push(dec.decode(data.subarray(off, off + len)));
+      off += len;
+    }
+  } catch {
+    return null; // invalid UTF-8
+  }
+  return { strings, off };
+};
+
+/** Decode a 0x02 `entity` frame; null on any truncation/corruption. */
+const decodeEntityBinary = (data: Uint8Array): EntityMessage | null => {
+  if (data.length < ENTITY_FIXED_LEN + 3 + ENTITY_TRAILER_LEN) return null;
+  const flags = data[3];
+  if (flags & 0xf0) return null; // bits 4..7 must be 0
+  if (!(flags & ENTITY_FLAG_HAS_HP)) return null; // this codec always carries hp
+  const kindCode = (flags >> 2) & 0x03;
+  if (kindCode > 2) return null; // 3 is not an EntityKind
+  const entityKind = ENTITY_KIND_DECODE[kindCode];
+  // DataView over the caller's buffer honours byteOffset (pooled slabs).
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const seq = view.getUint32(4, true);
+  const t = view.getFloat64(8, true);
+  const x = view.getFloat32(16, true);
+  const z = view.getFloat32(20, true);
+  const hullYaw = view.getFloat32(24, true);
+  const turretYaw = view.getFloat32(28, true);
+  const hp = view.getFloat32(32, true);
+  const maxHp = view.getFloat32(36, true);
+  const scale = view.getFloat32(40, true);
+  const level = view.getUint16(44, true);
+  const read = readU8Strings(data, ENTITY_FIXED_LEN, 3);
+  if (read === null) return null;
+  if (read.off + ENTITY_TRAILER_LEN > data.length) return null;
+  const speed = view.getFloat32(read.off, true);
+  const value = view.getFloat32(read.off + 4, true);
+  if (read.off + ENTITY_TRAILER_LEN !== data.length) return null; // trailing bytes
+  const m: EntityMessage = {
+    kind: 'entity', peerId: read.strings[0], entityId: read.strings[1], entityKind,
+    name: read.strings[2], seq, t, x, z, hullYaw, turretYaw, speed, hp, maxHp,
+    alive: (flags & ENTITY_FLAG_ALIVE) !== 0, level, scale, value,
+  };
+  return isNetMessage(m) ? m : null;
+};
+
+/** Decode a 0x03 `fire` frame; null on any truncation/corruption. */
+const decodeFireBinary = (data: Uint8Array): FireMessage | null => {
+  if (data.length < FIRE_FIXED_LEN + 2) return null; // fixed + 2 length bytes minimum
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const seq = view.getUint32(3, true);
+  const t = view.getFloat64(7, true);
+  const from = { x: view.getFloat32(15, true), y: view.getFloat32(19, true), z: view.getFloat32(23, true) };
+  const dir = { x: view.getFloat32(27, true), y: view.getFloat32(31, true), z: view.getFloat32(35, true) };
+  const read = readU8Strings(data, FIRE_FIXED_LEN, 2);
+  if (read === null || read.off !== data.length) return null;
+  const m: FireMessage = { kind: 'fire', peerId: read.strings[0], name: read.strings[1], seq, t, from, dir };
+  return isNetMessage(m) ? m : null;
+};
+
+/** Decode a 0x04 `hit` frame; null on any truncation/corruption. */
+const decodeHitBinary = (data: Uint8Array): HitMessage | null => {
+  if (data.length < HIT_FIXED_LEN + 3) return null; // fixed + 3 length bytes minimum
+  const flags = data[3];
+  if (flags & ~BIN_FLAG_HAS_SEQ) return null; // bits 1..7 must be 0
+  const hasSeq = (flags & BIN_FLAG_HAS_SEQ) !== 0;
+  const fixedLen = HIT_FIXED_LEN + (hasSeq ? 4 : 0);
+  if (data.length < fixedLen + 3) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const damage = view.getFloat32(4, true);
+  const seq = hasSeq ? view.getUint32(8, true) : undefined;
+  const read = readU8Strings(data, fixedLen, 3);
+  if (read === null || read.off !== data.length) return null;
+  const m: HitMessage = { kind: 'hit', victim: read.strings[2], shooter: read.strings[0], shooterName: read.strings[1], damage };
+  if (seq !== undefined) m.seq = seq;
+  return isNetMessage(m) ? m : null;
+};
+
+/** Decode a 0x05 `ram` frame; null on any truncation/corruption. */
+const decodeRamBinary = (data: Uint8Array): RamMessage | null => {
+  if (data.length < RAM_FIXED_LEN + 3 + RAM_TRAILER_LEN) return null;
+  const flags = data[3];
+  if (flags & ~BIN_FLAG_HAS_SEQ) return null; // bits 1..7 must be 0
+  const hasSeq = (flags & BIN_FLAG_HAS_SEQ) !== 0;
+  const fixedLen = RAM_FIXED_LEN + (hasSeq ? 4 : 0);
+  if (data.length < fixedLen + 3 + RAM_TRAILER_LEN) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const damage = view.getFloat32(4, true);
+  const relativeSpeed = view.getFloat32(8, true);
+  const seq = hasSeq ? view.getUint32(12, true) : undefined;
+  const read = readU8Strings(data, RAM_FIXED_LEN + (hasSeq ? 4 : 0), 3);
+  if (read === null) return null;
+  if (read.off + RAM_TRAILER_LEN > data.length) return null;
+  const t = view.getFloat64(read.off, true);
+  if (read.off + RAM_TRAILER_LEN !== data.length) return null; // trailing bytes
+  const m: RamMessage = {
+    kind: 'ram', victim: read.strings[2], attacker: read.strings[0],
+    attackerName: read.strings[1], damage, relativeSpeed, t,
+  };
+  if (seq !== undefined) m.seq = seq;
+  return isNetMessage(m) ? m : null;
+};
+
 /** True if `data` carries the v1 binary-state magic. */
 export const isBinaryStateFrame = (data: Uint8Array): boolean =>
   data.length >= 3 && data[0] === STATE_MAGIC[0] && data[1] === STATE_MAGIC[1] && data[2] === STATE_MAGIC[2];
 
+/** True if `data` carries any compact binary frame magic (0x01..0x05). */
+export const isBinaryFrame = (data: Uint8Array): boolean =>
+  data.length >= 3 && data[0] === 0x54 && data[1] === 0x32 && data[2] >= 0x01 && data[2] <= 0x05;
+
 export const decodeMessage = (data: Uint8Array): NetMessage | null => {
   try {
-    if (isBinaryStateFrame(data)) return decodeStateBinary(data);
+    if (data.length >= 3 && data[0] === 0x54 && data[1] === 0x32) {
+      switch (data[2]) {
+        case 0x01: return decodeStateBinary(data);
+        case BIN_TAG_ENTITY: return decodeEntityBinary(data);
+        case BIN_TAG_FIRE: return decodeFireBinary(data);
+        case BIN_TAG_HIT: return decodeHitBinary(data);
+        case BIN_TAG_RAM: return decodeRamBinary(data);
+        default: return null; // unknown version tag: not a frame we speak
+      }
+    }
     const parsed: unknown = JSON.parse(new TextDecoder().decode(data));
     return isNetMessage(parsed) ? parsed : null;
   } catch {
@@ -741,7 +986,11 @@ export class SnapshotBuffer {
     this.clockOffsetMs = null;
   }
 
-  sample(nowMs: number): PoseSnapshot | null {
+  /** Sample at `nowMs`. With `out` (a caller-owned scratch pose) the
+   *  result is written into it and returned — zero allocation per
+   *  sample, for per-frame render loops; without it a fresh pose is
+   *  allocated exactly as before (callers may keep the reference). */
+  sample(nowMs: number, out?: PoseSnapshot): PoseSnapshot | null {
     const n = this.snaps.length;
     if (n === 0) return null;
     const newest = this.snaps[n - 1];
@@ -754,16 +1003,16 @@ export class SnapshotBuffer {
       const capped = Math.min(ageMs, MAX_EXTRAPOLATION_MS) / 1000;
       const vx = Math.sin(newest.msg.hullYaw) * newest.msg.speed;
       const vz = Math.cos(newest.msg.hullYaw) * newest.msg.speed;
-      return {
-        x: newest.msg.x + vx * capped,
-        z: newest.msg.z + vz * capped,
-        hullYaw: newest.msg.hullYaw,
-        turretYaw: newest.msg.turretYaw,
-        speed: newest.msg.speed,
-        hp: newest.msg.hp,
-        alive: newest.msg.alive,
-        extrapolating: ageMs > 0,
-      };
+      const pose = out ?? ({} as PoseSnapshot);
+      pose.x = newest.msg.x + vx * capped;
+      pose.z = newest.msg.z + vz * capped;
+      pose.hullYaw = newest.msg.hullYaw;
+      pose.turretYaw = newest.msg.turretYaw;
+      pose.speed = newest.msg.speed;
+      pose.hp = newest.msg.hp;
+      pose.alive = newest.msg.alive;
+      pose.extrapolating = ageMs > 0;
+      return pose;
     }
 
     // Find surrounding pair (binary search on localT).
@@ -779,16 +1028,16 @@ export class SnapshotBuffer {
     const a = aEntry.msg;
     const span = this.snaps[lo].localT - aEntry.localT;
     const f = span > 0 ? Math.max(0, Math.min(1, (target - aEntry.localT) / span)) : 0;
-    return {
-      x: a.x + (b.x - a.x) * f,
-      z: a.z + (b.z - a.z) * f,
-      hullYaw: lerpAngle(a.hullYaw, b.hullYaw, f),
-      turretYaw: lerpAngle(a.turretYaw, b.turretYaw, f),
-      speed: a.speed + (b.speed - a.speed) * f,
-      hp: b.hp,
-      alive: b.alive,
-      extrapolating: false,
-    };
+    const pose = out ?? ({} as PoseSnapshot);
+    pose.x = a.x + (b.x - a.x) * f;
+    pose.z = a.z + (b.z - a.z) * f;
+    pose.hullYaw = lerpAngle(a.hullYaw, b.hullYaw, f);
+    pose.turretYaw = lerpAngle(a.turretYaw, b.turretYaw, f);
+    pose.speed = a.speed + (b.speed - a.speed) * f;
+    pose.hp = b.hp;
+    pose.alive = b.alive;
+    pose.extrapolating = false;
+    return pose;
   }
 }
 

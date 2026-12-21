@@ -4,10 +4,16 @@ import {
   decodeMessage,
   encodeMessage,
   encodeMessageBinary,
+  isBinaryFrame,
   isBinaryStateFrame,
   isNetMessage,
   lerpAngle,
+  type EntityMessage,
+  type FireMessage,
+  type HitMessage,
   type NetMessage,
+  type PoseSnapshot,
+  type RamMessage,
   type StateMessage,
 } from './protocol';
 
@@ -405,10 +411,10 @@ describe('binary state codec (encodeMessageBinary)', () => {
     expect(out.t).toBe(m.t); // t is float64: exact
   });
 
-  it('non-state kinds fall back to JSON (leading 0x7b) and still decode', () => {
+  it('fire rides the 0x03 binary frame; low-frequency kinds fall back to JSON (leading 0x7b)', () => {
     const fire: NetMessage = { kind: 'fire', peerId: 'p', name: 'A', seq: 1, t: 0, from: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: -1 } };
     const enc = encodeMessageBinary(fire);
-    expect(enc[0]).toBe(0x7b); // '{'
+    expect(enc[0]).toBe(0x54); expect(enc[1]).toBe(0x32); expect(enc[2]).toBe(0x03); // 'T','2',fire
     expect(isBinaryStateFrame(enc)).toBe(false);
     expect(decodeMessage(enc)).toEqual(fire);
     const greeter: NetMessage = { kind: 'greeter', peerId: 'p', region: 'eu', seq: 1, t: 2, directPeers: 1, maxFanIn: 2, draining: false, multiaddrs: [] };
@@ -565,6 +571,337 @@ describe('scaling wire types validation (greeter/peerIntro/attest/challenge/upgr
     }
     expect(decodeMessage(new TextEncoder().encode(JSON.stringify({ ...greeter, directPeers: -3 })))).toBeNull();
     expect(decodeMessage(new TextEncoder().encode(JSON.stringify({ ...manifest, rolloutWindowS: 999999 })))).toBeNull();
+  });
+});
+
+// Round-2 full binary wire codec (tags 0x02 entity / 0x03 fire /
+// 0x04 hit / 0x05 ram): round-trips at float32 precision, <50% of
+// the JSON size for realistic payloads, and adversarial decodes
+// (every truncation, trailing bytes, unknown tags/flags, NaN/Inf
+// floats, pooled subarrays, >255-byte string JSON fallback).
+// NOTE: entity/fire/ram also carry speed/value, name and t in a
+// trailer AFTER the u8-strings — those fields are required by
+// isNetMessage (and entity speed/value by consumers), so a frame
+// without them could never decode validly.
+describe('binary codec round-2: entity/fire/hit/ram', () => {
+  const LONG_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ'; // realistic 52-char peer id
+  const entity = (over: Partial<EntityMessage> = {}): EntityMessage => ({
+    kind: 'entity', peerId: LONG_ID, entityId: 'boss-bugcub-1', entityKind: 'boss',
+    name: 'Bug Cube', seq: 42, t: 1234.5, x: 10.5, z: -4.25, hullYaw: 1, turretYaw: 0.5,
+    speed: 3.5, hp: 900, maxHp: 1000, alive: true, level: 3, scale: 2.5, value: 500, ...over,
+  });
+  const fireMsg = (over: Partial<FireMessage> = {}): FireMessage => ({
+    kind: 'fire', peerId: LONG_ID, name: 'Shooter', seq: 7, t: 987.5,
+    from: { x: 1.5, y: 2.25, z: -3 }, dir: { x: 0, y: 0, z: -1 }, ...over,
+  });
+  const hitMsg = (over: Partial<HitMessage> = {}): HitMessage => ({
+    kind: 'hit', victim: LONG_ID, shooter: '12D3KooWOtherPeerIdForShooter0123456789abcde',
+    shooterName: 'Shooter', damage: 34, ...over,
+  });
+  const ramMsg = (over: Partial<RamMessage> = {}): RamMessage => ({
+    kind: 'ram', victim: LONG_ID, attacker: '12D3KooWOtherPeerIdForAttacker0123456789abc',
+    attackerName: 'Attacker', damage: 12.5, relativeSpeed: 8.5, t: 4321.25, ...over,
+  });
+
+  it('entity: round-trips ai/boss/polygon, alive and dead, with the 0x02 tag + flags', () => {
+    for (const entityKind of ['ai', 'boss', 'polygon'] as const) {
+      const m = entity({ entityKind });
+      const bin = encodeMessageBinary(m);
+      expect(bin[0]).toBe(0x54); expect(bin[1]).toBe(0x32); expect(bin[2]).toBe(0x02);
+      // flags: bit0 alive, bit1 hasHp=1, bits2-3 kind, bits4-7 = 0
+      expect(bin[3] & 1).toBe(1);
+      expect(bin[3] & 2).toBe(2);
+      expect(bin[3] & 0xf0).toBe(0);
+      expect(bin[3] >> 2).toBe({ ai: 0, boss: 1, polygon: 2 }[entityKind]);
+      expect(decodeMessage(bin)).toEqual(m);
+    }
+    const dead = entity({ alive: false, hp: 0, level: 0, speed: 0 });
+    const deadBin = encodeMessageBinary(dead);
+    expect(deadBin[3] & 1).toBe(0);
+    expect(decodeMessage(deadBin)).toEqual(dead);
+    // unicode name survives the u8-prefixed string
+    const uni = entity({ name: 'Tänker 🚀', entityKind: 'ai' });
+    expect(decodeMessage(encodeMessageBinary(uni))).toEqual(uni);
+  });
+
+  it('entity: f32 fields round-trip at float32 precision; seq/t/level exact', () => {
+    const m = entity({ x: 0.1, z: 1 / 3, scale: 1.7, value: 123.456, hp: 33.333, seq: 0xffffffff, level: 1000 });
+    const out = decodeMessage(encodeMessageBinary(m)) as EntityMessage;
+    expect(out).not.toBeNull();
+    expect(out.x).toBeCloseTo(Math.fround(0.1), 6);
+    expect(out.value).toBeCloseTo(Math.fround(123.456), 3);
+    expect(out.seq).toBe(0xffffffff); // u32 wraps/stays exact at the top of the range
+    expect(out.t).toBe(m.t); // f64 exact
+    expect(out.level).toBe(m.level);
+  });
+
+  it('fire: round-trips with the 0x03 tag (name included) at f32 precision', () => {
+    const m = fireMsg({ from: { x: 0.1, y: 0, z: 1 / 3 }, dir: { x: 0.5, y: 0, z: -0.5 } });
+    const bin = encodeMessageBinary(m);
+    expect(bin[0]).toBe(0x54); expect(bin[1]).toBe(0x32); expect(bin[2]).toBe(0x03);
+    const out = decodeMessage(bin) as FireMessage;
+    expect(out).not.toBeNull();
+    expect(out.from.x).toBeCloseTo(Math.fround(0.1), 6);
+    expect(out.from.z).toBeCloseTo(Math.fround(1 / 3), 6);
+    expect(out).toEqual(fireMsg({ from: { x: Math.fround(0.1), y: 0, z: Math.fround(1 / 3) }, dir: { x: 0.5, y: 0, z: -0.5 } }));
+  });
+
+  it('hit: round-trips with and without seq; hasSeq flag rides bit0 only', () => {
+    const withSeq = hitMsg({ seq: 9 });
+    const b1 = encodeMessageBinary(withSeq);
+    expect(b1[2]).toBe(0x04); expect(b1[3]).toBe(0x01);
+    expect(decodeMessage(b1)).toEqual(withSeq);
+    const legacy = hitMsg();
+    const b0 = encodeMessageBinary(legacy);
+    expect(b0[3]).toBe(0x00);
+    const out0 = decodeMessage(b0) as HitMessage;
+    expect(out0).toEqual(legacy);
+    expect('seq' in out0).toBe(false); // absent stays absent (legacy dedup path)
+    // damage is f32 on the wire
+    const out1 = decodeMessage(encodeMessageBinary(hitMsg({ damage: 0.1, seq: 1 }))) as HitMessage;
+    expect(out1.damage).toBeCloseTo(Math.fround(0.1), 6);
+  });
+
+  it('ram: round-trips with and without seq (t trailer preserved)', () => {
+    const withSeq = ramMsg({ seq: 5 });
+    const b1 = encodeMessageBinary(withSeq);
+    expect(b1[2]).toBe(0x05); expect(b1[3]).toBe(0x01);
+    expect(decodeMessage(b1)).toEqual(withSeq);
+    const legacy = ramMsg();
+    const b0 = encodeMessageBinary(legacy);
+    expect(b0[3]).toBe(0x00);
+    const out0 = decodeMessage(b0) as RamMessage;
+    expect(out0).toEqual(legacy);
+    expect('seq' in out0).toBe(false);
+    expect(out0.t).toBe(4321.25); // f64 trailer exact
+  });
+
+  // Size: with REAL 52-char peer ids the binary floor is
+  // fixed + ids, so <50% of JSON is reachable only where the JSON
+  // field count is high (`entity`, 17 fields). fire/hit/ram carry
+  // 2-3 ids + few fields: their JSON overhead (~80 B of keys) over a
+  // ~100 B binary floor caps the saving at ~35-45% — asserted at
+  // the true bound per kind rather than pretending 50%.
+  it('binary frames are far smaller than JSON for realistic payloads (entity <50%; fire/hit/ram at their id-floor bound)', () => {
+    const cases: [NetMessage, number][] = [
+      [entity({ entityId: 'boss-bugcub-elite-1', name: 'Bug Cube Elite' }), 0.5],
+      [fireMsg({}), 0.6],
+      [hitMsg({ seq: 9 }), 0.68],
+      [hitMsg(), 0.68],
+      [ramMsg({ seq: 5 }), 0.65],
+      [ramMsg(), 0.65],
+    ];
+    for (const [m, ratio] of cases) {
+      const bin = encodeMessageBinary(m);
+      expect(isBinaryFrame(bin)).toBe(true);
+      expect(bin.length).toBeLessThan(encodeMessage(m).length * ratio);
+    }
+  });
+
+  it('low-frequency kinds keep the JSON fallback and still decode', () => {
+    const jsonKinds: NetMessage[] = [
+      { kind: 'bye', peerId: LONG_ID },
+      { kind: 'wallHit', peerId: LONG_ID, wallId: 'w:0,0:h:6:0', seq: 3, t: 42, damage: 34, at: { x: 1, y: 1, z: 2 } },
+      { kind: 'wallDown', peerId: LONG_ID, wallId: 'w:0,0:h:6:0', seq: 4, t: 43 },
+      { kind: 'fx', peerId: LONG_ID, fx: 'crack', targetId: 'w:0,0:h:6:0', seq: 8, t: 52, at: { x: 0, y: 0.5, z: 0 } },
+      { kind: 'greeter', peerId: LONG_ID, region: 'eu', seq: 1, t: 2, directPeers: 1, maxFanIn: 2, draining: false, multiaddrs: [] },
+      { kind: 'peerIntro', peerId: LONG_ID, targetPeerId: 't', introducedPeerId: 'i', seq: 1, t: 2, multiaddrs: ['/webrtc'] },
+      { kind: 'entityAttest', peerId: LONG_ID, entityId: 'boss-1', epoch: 1, tick: 2, event: 'kill', stateHash: 'h', seq: 3, t: 4 },
+      { kind: 'entityChallenge', peerId: LONG_ID, accusedPeerId: 'a', entityId: 'boss-1', epoch: 1, tick: 2, reason: 'r', expectedHash: 'e', observedHash: 'o', seq: 3, t: 4 },
+      { kind: 'upgradeManifest', peerId: LONG_ID, version: '1', rootCid: 'bafy', minProtocol: 1, rolloutWindowS: 60, issuedAt: 1, sig: 's', seq: 3, t: 4 },
+    ];
+    for (const m of jsonKinds) {
+      const enc = encodeMessageBinary(m);
+      expect(enc[0]).toBe(0x7b); // '{' JSON fallback
+      expect(decodeMessage(enc)).toEqual(m);
+    }
+  });
+
+  it('>255-byte UTF-8 strings fall back to JSON for every binary kind', () => {
+    // 100 rockets = 400 UTF-8 bytes > u8 prefix; char count stays
+    // within the isNetMessage id/text caps so the JSON path admits it.
+    const cases: NetMessage[] = [
+      entity({ peerId: '🚀'.repeat(100) }),
+      fireMsg({ peerId: '🚀'.repeat(100) }),
+      hitMsg({ shooter: '🚀'.repeat(100) }),
+      ramMsg({ attacker: '🚀'.repeat(100) }),
+    ];
+    for (const m of cases) {
+      const enc = encodeMessageBinary(m);
+      expect(enc[0]).toBe(0x7b);
+      expect(decodeMessage(enc)).toEqual(m);
+    }
+  });
+
+  it('adversarial: every strict truncation of every binary kind decodes null, never throws', () => {
+    const frames = [
+      encodeMessageBinary(entity({})),
+      encodeMessageBinary(entity({ entityKind: 'ai', alive: false, hp: 0 })),
+      encodeMessageBinary(fireMsg({})),
+      encodeMessageBinary(hitMsg({ seq: 9 })),
+      encodeMessageBinary(hitMsg()),
+      encodeMessageBinary(ramMsg({ seq: 5 })),
+      encodeMessageBinary(ramMsg()),
+    ];
+    for (const bin of frames) {
+      for (let len = 0; len < bin.length; len++) {
+        expect(decodeMessage(bin.subarray(0, len))).toBeNull();
+      }
+      expect(decodeMessage(bin)).not.toBeNull(); // the intact frame still decodes
+    }
+  });
+
+  it('adversarial: trailing byte, unknown version tags, unknown magic', () => {
+    const frames = [
+      encodeMessageBinary(entity({})),
+      encodeMessageBinary(fireMsg({})),
+      encodeMessageBinary(hitMsg({ seq: 9 })),
+      encodeMessageBinary(ramMsg({ seq: 5 })),
+    ];
+    for (const bin of frames) {
+      expect(decodeMessage(new Uint8Array([...bin, 0x00]))).toBeNull();
+      expect(decodeMessage(new Uint8Array([...bin, 0xff]))).toBeNull();
+      for (const tag of [0x00, 0x06, 0x07, 0xff]) {
+        const bad = new Uint8Array(bin);
+        bad[2] = tag;
+        expect(decodeMessage(bad)).toBeNull();
+      }
+      const badMagic = new Uint8Array(bin);
+      badMagic[1] = 0x33;
+      expect(decodeMessage(badMagic)).toBeNull();
+    }
+  });
+
+  it('adversarial: unknown flag bits rejected (entity high bits / kind 3 / no-hp; hit+ram bits 1-7)', () => {
+    const ent = encodeMessageBinary(entity({ entityKind: 'boss' }));
+    for (const mutate of [
+      (b: Uint8Array) => { b[3] |= 0x10; }, // bit4
+      (b: Uint8Array) => { b[3] |= 0x80; }, // bit7
+      (b: Uint8Array) => { b[3] = (b[3] & ~(3 << 2)) | (3 << 2); }, // kind code 3: not an EntityKind
+      (b: Uint8Array) => { b[3] &= ~0x02; }, // hasHp must be 1 in this codec
+    ]) {
+      const bad = new Uint8Array(ent);
+      mutate(bad);
+      expect(decodeMessage(bad)).toBeNull();
+    }
+    const hit = encodeMessageBinary(hitMsg({ seq: 9 }));
+    const ram = encodeMessageBinary(ramMsg({ seq: 5 }));
+    for (const frame of [hit, ram]) {
+      for (const bit of [0x02, 0x40, 0x80]) {
+        const bad = new Uint8Array(frame);
+        bad[3] |= bit;
+        expect(decodeMessage(bad)).toBeNull();
+      }
+    }
+    // Clearing hasSeq on a frame that HAS a seq shifts every string
+    // offset -> the following bytes misparse and validation rejects.
+    const hitNoSeqFlag = new Uint8Array(hit);
+    hitNoSeqFlag[3] = 0x00;
+    expect(decodeMessage(hitNoSeqFlag)).toBeNull();
+  });
+
+  it('adversarial: NaN/Infinity/out-of-range floats fail isNetMessage (null, never throws)', () => {
+    // entity x (offset 16), speed trailer (last 8 bytes), scale (40)
+    const ent = encodeMessageBinary(entity({}));
+    const badX = new Uint8Array(ent);
+    new DataView(badX.buffer).setFloat32(16, Number.NaN, true);
+    expect(decodeMessage(badX)).toBeNull();
+    const badSpeed = new Uint8Array(ent);
+    new DataView(badSpeed.buffer).setFloat32(ent.length - 8, Number.POSITIVE_INFINITY, true);
+    expect(decodeMessage(badSpeed)).toBeNull();
+    const badScale = new Uint8Array(ent);
+    new DataView(badScale.buffer).setFloat32(40, 0, true); // scale must be >= 0.1
+    expect(decodeMessage(badScale)).toBeNull();
+    const badLevel = new Uint8Array(ent);
+    new DataView(badLevel.buffer).setUint16(44, 1001, true); // level cap
+    expect(decodeMessage(badLevel)).toBeNull();
+    // fire dir magnitude (dir.z at 35) and a NaN from.y (19)
+    const fire = encodeMessageBinary(fireMsg({}));
+    const badDir = new Uint8Array(fire);
+    new DataView(badDir.buffer).setFloat32(35, -5, true); // |dir| must be in [0.5, 2]
+    expect(decodeMessage(badDir)).toBeNull();
+    const badFrom = new Uint8Array(fire);
+    new DataView(badFrom.buffer).setFloat32(19, Number.NaN, true);
+    expect(decodeMessage(badFrom)).toBeNull();
+    // hit damage (4): NaN, 0, negative, over-cap
+    const hit = encodeMessageBinary(hitMsg({ seq: 1 }));
+    for (const d of [Number.NaN, 0, -5, 1001, Number.POSITIVE_INFINITY]) {
+      const bad = new Uint8Array(hit);
+      new DataView(bad.buffer).setFloat32(4, d, true);
+      expect(decodeMessage(bad)).toBeNull();
+    }
+    // ram relativeSpeed (8) over the speed cap; t trailer NaN
+    const ram = encodeMessageBinary(ramMsg({ seq: 1 }));
+    const badRel = new Uint8Array(ram);
+    new DataView(badRel.buffer).setFloat32(8, 500, true);
+    expect(decodeMessage(badRel)).toBeNull();
+    const badT = new Uint8Array(ram);
+    new DataView(badT.buffer).setFloat64(ram.length - 8, Number.NaN, true);
+    expect(decodeMessage(badT)).toBeNull();
+  });
+
+  it('adversarial: invalid UTF-8 and over-claimed length prefixes rejected', () => {
+    const hit = encodeMessageBinary(hitMsg({ seq: 1 })); // strings start at 12
+    const badUtf8 = new Uint8Array(hit);
+    badUtf8[13] = 0xff; badUtf8[14] = 0xff;
+    expect(decodeMessage(badUtf8)).toBeNull();
+    const badLen = new Uint8Array(hit);
+    badLen[12] = 250; // claims 250 bytes; frame is far shorter
+    expect(decodeMessage(badLen)).toBeNull();
+    const ram = encodeMessageBinary(ramMsg()); // strings start at 12
+    const badRamUtf8 = new Uint8Array(ram);
+    badRamUtf8[13] = 0xff;
+    expect(decodeMessage(badRamUtf8)).toBeNull();
+  });
+
+  it('honours byteOffset on pooled subarrays for every binary kind', () => {
+    const msgs: NetMessage[] = [entity({}), fireMsg({}), hitMsg({ seq: 3 }), ramMsg({ seq: 4 })];
+    for (const m of msgs) {
+      const bin = encodeMessageBinary(m);
+      const slab = new Uint8Array(bin.length + 24);
+      slab.set(bin, 11);
+      const view = slab.subarray(11, 11 + bin.length);
+      expect(decodeMessage(view)).toEqual(m);
+    }
+  });
+});
+
+describe('SnapshotBuffer.sample(atMs, out) scratch target', () => {
+  it('writes into the caller-provided pose and returns it (zero alloc parity)', () => {
+    const buf = new SnapshotBuffer(0);
+    buf.push(state({ seq: 1, t: 1000, x: 0, speed: 0 }));
+    buf.push(state({ seq: 2, t: 1100, x: 10, speed: 12 }));
+    const out = {} as PoseSnapshot;
+    const got = buf.sample(1050, out);
+    expect(got).toBe(out);
+    expect(out).toEqual(buf.sample(1050)); // same values as the allocating path
+    expect(out.x).toBeCloseTo(5);
+    // reuse across frames: same object, freshly written values
+    const got2 = buf.sample(1100, out);
+    expect(got2).toBe(out);
+    expect(out.x).toBeCloseTo(10);
+  });
+
+  it('extrapolation branch also fills `out`; empty buffer still returns null', () => {
+    const buf = new SnapshotBuffer(0);
+    const out = {} as PoseSnapshot;
+    expect(buf.sample(1000, out)).toBeNull();
+    buf.push(state({ seq: 1, t: 1000, x: 0, hullYaw: Math.PI / 2, speed: 10 }));
+    expect(buf.sample(1500, out)).toBe(out);
+    expect(out.x).toBeCloseTo(2.5); // 250ms capped extrapolation
+    expect(out.extrapolating).toBe(true);
+    expect(out).toEqual(buf.sample(1500));
+  });
+
+  it('allocating path is unaffected: previously returned poses are not mutated by later samples', () => {
+    const buf = new SnapshotBuffer(0);
+    buf.push(state({ seq: 1, t: 1000, x: 0 }));
+    buf.push(state({ seq: 2, t: 1100, x: 10 }));
+    const held = buf.sample(1050)!;
+    const heldX = held.x;
+    buf.sample(1100);
+    buf.sample(1000);
+    expect(held.x).toBe(heldX);
   });
 });
 

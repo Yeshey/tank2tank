@@ -1,0 +1,3157 @@
+// Headless 60 Hz GameEngine (Phase 2 of the Babylon.js 8 + Rapier2D
+// migration — see docs/BABYLON_RAPIER2D_PLAN.md).
+//
+// This class owns the ENTIRE simulation that used to live inside
+// GameScene.tsx (the 76-ref React mirror): local tank driving + turret
+// aiming, Rapier2D-synced walls/sandbox/stash colliders, shells with
+// ricochets, rams, upgrades/economy, AI entity authority + committee
+// consensus, wrecks/treads/bursts, spawn protection, safe-vicinity
+// spawning, and the libp2p netClient bridge. It is pure TypeScript on
+// top of PhysicsWorld2D + src/lib/*: ZERO React, ZERO Three.js, ZERO
+// Babylon.js imports, so it runs identically in a browser tab, in
+// Vitest, and (later) under a Babylon render loop that only reads
+// RenderFrameState snapshots and drains VfxEvents.
+//
+// Parity rules carried over from GameScene.tsx, point by point:
+//  - keyboard latch cleared on blur/pagehide/pageshow/visibilitychange
+//    and on the alive flip; touch epoch invalidated on alive flip
+//    (BUG-QAE230-1);
+//  - turret aim arbitration via decideTurretAim (touch stick wins,
+//    hold after lift until a real mouse move, else mouse ground point),
+//    slewing at TURRET_ROTATE_SPEED * turretMultiplier (useTurretAiming);
+//  - cosmetic juice springs stepped with the same pure helpers Tank.tsx
+//    / RemoteTanks.tsx use (hullAccelInto, springTargetsInto,
+//    springStepInto, wheelTrackSpeeds, wheelTrackAngleStep);
+//  - shells step against ONE source of truth: PhysicsWorld2D.castShellRay
+//    (walls/kinematics, with face normals for ricochets) competed
+//    against circle hits at SHELL_HIT_RADIUS / entity 1.35*scale
+//    (Shells.tsx earliest-t sweep), BUG-32 local-sim guard intact;
+//  - victim-authoritative hit/ram claims, shield-first damage split,
+//    spawn protection (15 s, cleared by the first live-arena shot);
+//  - death rebuild reset (resetUpgradesOnDeath) + safe vicinity respawn;
+//  - entity authority via electEntityCommittee + stepEntityDeterministic
+//    with AI-vs-AI retaliation, throttled gossipsub publishing;
+//  - every window.__tank2tank* diagnostic hook GameScene registered.
+//
+// Old-iPhone/Safari < 16 safety: no Object.fromEntries, no
+// Object.hasOwn, no String.replaceAll anywhere in this file.
+
+import {
+  ARENA_WALL_HP,
+  BODY_DEPTH,
+  BODY_WIDTH,
+  BURST_TANK_COLOR,
+  BURST_WALL_COLOR,
+  FIRE_COOLDOWN,
+  IMPACT_BURST_MAX,
+  INITIAL_SPAWN_HULL_YAW,
+  PLAYER_COLORS,
+  RESPAWN_DELAY,
+  SANDBOX_POINTS_PER_KILL,
+  SANDBOX_POINTS_PER_TARGET_KILL,
+  SANDBOX_POINTS_PER_WALL_BREAK,
+  SANDBOX_POINTS_PER_WALL_HIT,
+  SANDBOX_TARGETS,
+  SHELL_DAMAGE,
+  SHELL_HIT_RADIUS,
+  SHELL_LIFE,
+  SHELL_SPEED,
+  SPAWN_POSITION,
+  TANK_COLLIDER_HALF_WIDTH_PAD,
+  TANK_GROUND_Y,
+  TREAD_MARK_MAX,
+  TREAD_MARK_MIN_SPEED,
+  TURRET_ROTATE_SPEED,
+  WHEEL_ZS,
+  decideTurretAim,
+  hullAccelInto,
+  isNoticeExpired,
+  joinStageFor,
+  keysAreStuck,
+  nameTagSpeedEmaStep,
+  NAME_TAG_MOVING_SPEED_UPS,
+  noticeLifeSeconds as noticeLifeFor,
+  nowMs,
+  pruneBursts,
+  pruneKillFeed,
+  pruneTreads,
+  pushKillFeedEntry,
+  sandboxDamageWall,
+  sandboxWalls,
+  screenRelativeDriveAxes,
+  shouldDropTread,
+  spawnClearHeading,
+  springKickInto,
+  springStepInto,
+  springTargetsInto,
+  touchAimDirection,
+  viewElevationSin,
+  wheelTrackAngleStep,
+  wheelTrackSpeeds,
+  type JoinGateState,
+  type KillFeedEntry,
+  type SandboxEconomy,
+  type SpringState,
+} from '../constants';
+import {
+  applyBulletJitter,
+  damageFighter,
+  isSpawnProtected,
+  localSimShouldApplyShellHit,
+  reflectDirXZ,
+  segmentPointT,
+  spawnProtectionRemaining,
+  SPAWN_PROTECTION_SECONDS,
+  type BoxXZ,
+  type FighterState,
+} from '../lib/combat';
+import {
+  CHARGE_COST,
+  closingSpeed,
+  computeRamKnockback,
+  ramClaimForContact,
+  remoteVelocityFromPose,
+  shieldRamDamage,
+} from '../lib/ramCollision';
+import {
+  AiConsensusTracker,
+  committeeEpochAt,
+  electEntityCommittee,
+  hashEntityState,
+  type EntityCommittee,
+} from '../lib/aiConsensus';
+import {
+  chunkEntities,
+  damageEntity,
+  entityAnchors,
+  entityVictimId,
+  initialEntityState,
+  retaliateEntity,
+  stepEntityDeterministic,
+  type EntityState,
+} from '../lib/entities';
+import { EntityWorld } from '../lib/entityWorld';
+import { chunkOfWorld, getChunkWalls, getChunksAround, type WallBox } from '../lib/maze';
+import { createNetClient, spatialShardingEnabled, type NetClient, type NetStatus } from '../lib/netClient';
+import { canonicalPeerId } from '../lib/peerId';
+import { angleDelta, type NetMessage, type PoseSnapshot } from '../lib/protocol';
+import { RemoteWorld, type RemoteTank } from '../lib/remoteWorld';
+import { pickSafeVicinitySpawn, shouldMoveOnInitialJoin, type SpawnNearResult } from '../lib/spawnNearPeers';
+import { SpatialBoxGrid } from '../lib/spatialGrid';
+import {
+  damageStashWall,
+  findStashNear,
+  stashAllWallBoxes,
+  stashContainsPoint,
+  stashWallInitialHp,
+  stashesAround,
+  STASH_LOOT_POINTS,
+  type StashRoom,
+} from '../lib/worldEvents';
+import {
+  awardPoints,
+  buyUpgrade as buyUpgradePure,
+  deriveUpgrades,
+  gunDamageFromUpgrades,
+  initialUpgrades,
+  resetUpgradesOnDeath,
+  POINTS_PER_ENTITY_KILL,
+  type DerivedUpgrades,
+  type UpgradeState,
+  type UpgradeTrack,
+} from '../lib/upgrades';
+import { invalidateTouchInputEpoch, resetTouchInput, touchInput, touchInputEpoch } from '../helpers/touchInput';
+import { PhysicsWorld2D, LOCAL_TANK_ID } from './physics2d';
+import type {
+  DummyRenderState,
+  EntityRenderState,
+  HudSnapshot,
+  KinematicBodyDef,
+  LocalTankRenderState,
+  RamContactEvent,
+  RemoteTankRenderState,
+  RenderFrameState,
+  SandboxWallRenderState,
+  ShellRayHit,
+  SimBurst,
+  SimScar,
+  SimShell,
+  SimTread,
+  SimWreck,
+  StashRenderState,
+  TankDriveInput,
+  TankJuiceState,
+  VfxEvent,
+  WallColliderDef,
+} from './types';
+import type { RadarBlip } from '../components/ui/MiniMap';
+import type { ScoreEntry } from '../components/ui/Hud';
+
+export interface GameEngineOptions {
+  playerName: string;
+  /** Headless/unit-test mode: never creates a libp2p client; the join
+   *  gate reads as the labelled offline choice (unlocked, no pen). */
+  disableNetwork?: boolean;
+  /** Mount the two legacy range dummies (GameScene ?dummies=1 set). */
+  dummies?: boolean;
+  /** Pin the join gate at the topic stage (E2E ?holdJoin=1 parity). */
+  holdJoin?: boolean;
+  /** Register the window.__tank2tank* diagnostic hooks in start(). */
+  registerWindowDiagnostics?: boolean;
+  /** Auto-run a rAF tick loop from start() in browsers (default true).
+   *  The Babylon renderer drives tick() itself and should pass false. */
+  autoTick?: boolean;
+}
+
+const LOCAL_KEY = 'local';
+/** Effective self id used for committee elections / victim checks
+ *  before a real peer id exists (headless solo authority). */
+const HEADLESS_SELF_ID = 'local';
+const COLLIDER_RANGE = 80; // task parity: kinematic sync radius (world units)
+const SHELL_Y = TANK_GROUND_Y + 0.55;
+const MUZZLE_FORWARD = 2.4; // turret offset + barrel tip, along turret dir
+const HUD_SNAPSHOT_INTERVAL_S = 0.1; // <=10 Hz throttled HUD notifications
+const BLIPS_INTERVAL_S = 0.12;
+const ENTITY_PUBLISH_INTERVAL_S = 0.1;
+
+interface DummyDef {
+  key: string;
+  name: string;
+  color: string;
+  x: number;
+  z: number;
+}
+const RANGE_DUMMIES: DummyDef[] = [
+  { key: 'dummy-orange', name: 'Range Orange', color: PLAYER_COLORS[1], x: 18, z: 3 },
+  { key: 'dummy-green', name: 'Range Green', color: PLAYER_COLORS[2], x: 9, z: -10 },
+];
+const SANDBOX_TARGET_DEFS: DummyDef[] = SANDBOX_TARGETS.map((t) => ({
+  key: t.key,
+  name: t.name,
+  color: t.color,
+  x: t.x,
+  z: t.z,
+}));
+const SANDBOX_TARGET_KEYS: ReadonlySet<string> = new Set(SANDBOX_TARGETS.map((t) => t.key));
+
+const wrapAngle = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
+const clampStep = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+
+interface JuiceSim {
+  pitch: SpringState;
+  roll: SpringState;
+  bob: SpringState;
+  recoil: SpringState;
+  squash: SpringState;
+  prevVx: number;
+  prevVz: number;
+  prevYaw: number | null;
+  seeded: boolean;
+  resync: boolean;
+  wheelAngleLeft: number;
+  wheelAngleRight: number;
+  wheelAngles: number[];
+  acc: { fwdAcc: number; latAcc: number };
+  tgt: { pitch: number; roll: number; bob: number };
+  trk: { left: number; right: number };
+}
+function makeJuice(): JuiceSim {
+  return {
+    pitch: { x: 0, v: 0 },
+    roll: { x: 0, v: 0 },
+    bob: { x: 0, v: 0 },
+    recoil: { x: 0, v: 0 },
+    squash: { x: 0, v: 0 },
+    prevVx: 0,
+    prevVz: 0,
+    prevYaw: null,
+    seeded: false,
+    resync: true,
+    wheelAngleLeft: 0,
+    wheelAngleRight: 0,
+    wheelAngles: new Array<number>(WHEEL_ZS.length * 2).fill(0),
+    acc: { fwdAcc: 0, latAcc: 0 },
+    tgt: { pitch: 0, roll: 0, bob: 0 },
+    trk: { left: 0, right: 0 },
+  };
+}
+function juiceSnapshot(j: JuiceSim): TankJuiceState {
+  const wheelAngle = (j.wheelAngleLeft + j.wheelAngleRight) / 2;
+  return {
+    pitch: j.pitch.x,
+    roll: j.roll.x,
+    bob: j.bob.x,
+    recoil: j.recoil.x,
+    squash: j.squash.x,
+    wheelAngle,
+    wheelAngleLeft: j.wheelAngleLeft,
+    wheelAngleRight: j.wheelAngleRight,
+    wheelAngles: j.wheelAngles.slice(),
+  };
+}
+
+interface DummySim {
+  def: DummyDef;
+  sandboxOnly: boolean;
+  turretYaw: number;
+}
+interface RemoteSample {
+  tank: RemoteTank;
+  pose: PoseSnapshot;
+}
+interface ShellTarget {
+  key: string;
+  kind: 'local' | 'dummy' | 'remote' | 'entity';
+  x: number;
+  z: number;
+  radius: number;
+  name: string;
+  entityId?: string;
+}
+interface LastImpact {
+  victim?: string;
+  shooter?: string;
+  at?: { x: number; y: number; z: number };
+  shellId?: number;
+  damage?: number;
+}
+
+type BoxWithId = BoxXZ & { id: string; wall: WallBox };
+
+const idleNetStatus = (): NetStatus => ({
+  state: 'connecting',
+  peerId: '',
+  peers: 0,
+  relayPeers: 0,
+  playerPeers: 0,
+  topicPeers: 0,
+  transports: [],
+  ipfsCid: null,
+  ipfsSeeded: false,
+  blocksFetched: 0,
+  bytesFetched: 0,
+  blocksServed: 0,
+  bytesServed: 0,
+});
+
+export class GameEngine {
+  readonly physics: PhysicsWorld2D;
+  private readonly playerName: string;
+  private readonly disableNetwork: boolean;
+  private readonly wantDummies: boolean;
+  private readonly holdJoin: boolean;
+  private readonly registerDiagnostics: boolean;
+  private readonly autoTick: boolean;
+
+  private disposed = false;
+  private running = false;
+  private rafId = 0;
+  private lastRafMs = 0;
+
+  // --- clock (sim domain; deterministic, advances only inside tick) ---
+  private elapsed = 0;
+
+  // --- local fighter / economy ---
+  private fighters: Record<string, FighterState> = {};
+  private readonly kills: Record<string, number> = {};
+  private eco: UpgradeState = initialUpgrades();
+  private shield = 0;
+  private hpRegenAcc = 0;
+  private cooldownLeft = 0;
+  private cooldownEndsAt = 0;
+  private cooldownDuration = FIRE_COOLDOWN;
+  private spawnProtectedUntil = 0;
+  private localAlivePrev = true;
+  private localAliveChangedAt: number | null = null;
+  private readonly dummyAliveChangedAt = new Map<string, number>();
+
+  // --- input ---
+  private keys: Record<string, boolean> = {};
+  private lastTouchEpoch = touchInputEpoch;
+  private heldAimDir: { x: number; z: number } | null = null;
+  private autoAimGroundPoint: { x: number; z: number } | null = null;
+  private turretYaw: number = INITIAL_SPAWN_HULL_YAW;
+
+  // --- pose cache (last physics step) ---
+  private pose = { x: SPAWN_POSITION[0], z: SPAWN_POSITION[2], hullYaw: INITIAL_SPAWN_HULL_YAW, vx: 0, vz: 0, speed: 0, moving: false };
+
+  // --- juice ---
+  private readonly localJuice: JuiceSim = makeJuice();
+  private readonly remoteJuice = new Map<string, JuiceSim & { prevX: number | null; prevZ: number | null; speedEma: number; recoilPrevYaw: number | null; lastRecoilAt: number | null }>();
+  private readonly remoteMoving = new Map<string, boolean>();
+
+  // --- world streaming ---
+  private walls: WallBox[] = [];
+  private wallsVersion = 0;
+  private wallGrid: SpatialBoxGrid<BoxWithId> = new SpatialBoxGrid<BoxWithId>([]);
+  private readonly nearbyScratch: WallBox[] = [];
+  private readonly wallById = new Map<string, WallBox>();
+  private lastStreamKey = '';
+  private readonly destroyedWalls = new Set<string>();
+  private readonly wallDamage = new Map<string, number>();
+  private readonly scars = new Map<string, SimScar>();
+  private scarsVersion = 0;
+  private readonly sandboxWallHp: Record<string, number> = {};
+  private readonly sandboxDefs = sandboxWalls();
+  private readonly stashWallHp: Record<string, number> = {};
+  private readonly lootedStashes = new Set<string>();
+  private streamedStashes: StashRoom[] = [];
+  private stashesVersion = 0;
+  stashTarget: StashRoom | null = null;
+
+  // --- shells / fx state ---
+  private shells: SimShell[] = [];
+  private bursts: SimBurst[] = [];
+  private treads: SimTread[] = [];
+  private treadsVersion = 0;
+  private wrecks: SimWreck[] = [];
+  private readonly recentRams = new Map<string, SimWreck>();
+  private readonly vfxQueue: VfxEvent[] = [];
+  private shellIdSeq = 1;
+  private burstIdSeq = 1;
+  private treadIdSeq = 1;
+  private wreckIdSeq = 1;
+  private threadAnchor: { x: number; z: number } | null = null;
+  private remoteFireCount = 0;
+  private lastImpact: LastImpact | null = null;
+
+  // --- HUD ---
+  private feed: KillFeedEntry[] = [];
+  private feedIdSeq = 1;
+  private notice: string | null = null;
+  private noticeRaisedAt: number | null = null;
+  private noticeDestroyed = false;
+  private blips: RadarBlip[] = [];
+  private blipAcc = 0;
+  private readonly hudListeners = new Set<(snap: HudSnapshot) => void>();
+  private lastHudNotifyAt = -1;
+
+  // --- dummies / remotes / entities ---
+  private readonly dummySims = new Map<string, DummySim>();
+  private readonly remoteWorld = new RemoteWorld();
+  private readonly entityWorld = new EntityWorld();
+  private readonly entitySims = new Map<string, EntityState>();
+  private readonly committees = new Map<string, EntityCommittee>();
+  private readonly aiConsensus = new AiConsensusTracker();
+  private entityPublishAcc = 0;
+  private readonly entityLastNetPub = new Map<string, { at: number; hp: number; alive: boolean }>();
+  private lastRemoteSample: RemoteSample[] = [];
+  private witnessClips = 0;
+
+  // --- networking / join gate ---
+  private net: NetClient | null = null;
+  private netStatus: NetStatus = idleNetStatus();
+  private localPeerId = '';
+  private seq = 1;
+  private offlineChosen = false;
+  private forceEnterArena = false;
+  private arenaEntered = false;
+  private spawnArenaEntered = false;
+  private sceneReady = false;
+  private joinStartedAtMs = nowMs();
+  private playersFirstSeenAtMs: number | null = null;
+  private joinGate: JoinGateState = joinStageFor({ elapsedMs: 0, sceneReady: false });
+  private sandboxActive = true;
+  private publishAcc = 0;
+  private pruneAcc = 0;
+  private lastPublish: { x: number; z: number; hullYaw: number; turretYaw: number; hp: number; alive: boolean; at: number } | null = null;
+  private rosterKey = '';
+  private readonly syncedWallPeers = new Set<string>();
+  private readonly ramLastClaim = new Map<string, number>();
+  private ramSeq = 1;
+  private spawnNearPlaced = false;
+  private spawnNearInFlight = false;
+  private spawnNearCancelled = false;
+  private spawnNearInfo: SpawnNearResult | null = null;
+  private spawnNearLastTryAt = -Infinity;
+  private respawnSalt = 0;
+  localRespawnPos: [number, number, number] = [SPAWN_POSITION[0], SPAWN_POSITION[1], SPAWN_POSITION[2]];
+
+  private constructor(physics: PhysicsWorld2D, options: GameEngineOptions) {
+    this.physics = physics;
+    this.playerName = options.playerName || 'Player';
+    this.disableNetwork = options.disableNetwork === true;
+    this.wantDummies = options.dummies === true;
+    this.holdJoin = options.holdJoin === true;
+    this.registerDiagnostics = options.registerWindowDiagnostics === true;
+    this.autoTick = options.autoTick !== false;
+    if (this.disableNetwork) {
+      this.netStatus = { ...idleNetStatus(), state: 'offline' };
+    }
+    this.fighters[LOCAL_KEY] = {
+      key: LOCAL_KEY,
+      name: this.playerName,
+      color: PLAYER_COLORS[0],
+      hp: deriveUpgrades(this.eco).maxHp,
+      alive: true,
+      respawnAt: null,
+    };
+    if (this.wantDummies) {
+      for (const def of RANGE_DUMMIES) {
+        this.fighters[def.key] = { key: def.key, name: def.name, color: def.color, hp: 100, alive: true, respawnAt: null };
+        this.dummySims.set(def.key, { def, sandboxOnly: false, turretYaw: 0 });
+      }
+    }
+    for (const def of SANDBOX_TARGET_DEFS) {
+      this.fighters[def.key] = { key: def.key, name: def.name, color: def.color, hp: 100, alive: true, respawnAt: null };
+      this.dummySims.set(def.key, { def, sandboxOnly: true, turretYaw: 0 });
+    }
+    for (const w of this.sandboxDefs) this.sandboxWallHp[w.id] = w.hp;
+    this.streamWalls(this.pose.x, this.pose.z);
+    this.recomputeGate();
+    this.sandboxActive = !this.joinGate.unlocked && this.joinGate.stage !== 'ready';
+  }
+
+  static async create(options: GameEngineOptions): Promise<GameEngine> {
+    const physics = await PhysicsWorld2D.create(SPAWN_POSITION[0], SPAWN_POSITION[2], INITIAL_SPAWN_HULL_YAW);
+    return new GameEngine(physics, options);
+  }
+
+  // ------------------------------------------------------------------
+  // Lifecycle
+  // ------------------------------------------------------------------
+
+  start(): void {
+    if (this.running || this.disposed) return;
+    this.running = true;
+    this.spawnNearCancelled = false;
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this.onKeyDown);
+      window.addEventListener('keyup', this.onKeyUp);
+      window.addEventListener('blur', this.clearKeys);
+      window.addEventListener('pagehide', this.clearKeys);
+      window.addEventListener('pageshow', this.clearKeys);
+      window.addEventListener('pointermove', this.onPointerMove);
+      window.addEventListener('pointerdown', this.onPointerDown);
+      document.addEventListener('visibilitychange', this.onVisibility);
+      this.syncKeysSurface();
+      if (this.autoTick) {
+        this.lastRafMs = nowMs();
+        const loop = (ms: number) => {
+          if (!this.running) return;
+          const dt = Math.min(0.1, Math.max(0, (ms - this.lastRafMs) / 1000));
+          this.lastRafMs = ms;
+          this.tick(dt, this.autoAimGroundPoint);
+          this.rafId = requestAnimationFrame(loop);
+        };
+        this.rafId = requestAnimationFrame(loop);
+      }
+    }
+    if (this.registerDiagnostics) this.registerWindowDiagnosticsNow();
+    if (!this.disableNetwork && !this.net) void this.startNetwork();
+  }
+
+  stop(): void {
+    const wasRunning = this.running;
+    this.running = false;
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.onKeyDown);
+      window.removeEventListener('keyup', this.onKeyUp);
+      window.removeEventListener('blur', this.clearKeys);
+      window.removeEventListener('pagehide', this.clearKeys);
+      window.removeEventListener('pageshow', this.clearKeys);
+      window.removeEventListener('pointermove', this.onPointerMove);
+      window.removeEventListener('pointerdown', this.onPointerDown);
+      document.removeEventListener('visibilitychange', this.onVisibility);
+    }
+    if (this.registerDiagnostics) this.unregisterWindowDiagnostics();
+    this.spawnNearCancelled = true;
+    if (this.net) {
+      const net = this.net;
+      this.net = null;
+      const pid = this.localPeerId;
+      if (pid) {
+        try {
+          net.publish({ kind: 'bye', peerId: pid });
+        } catch {
+          // never throw during teardown
+        }
+      }
+      void net.stop().catch(() => undefined);
+    }
+    void wasRunning;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.stop();
+    this.disposed = true;
+    this.hudListeners.clear();
+    this.physics.dispose();
+  }
+
+  private async startNetwork(): Promise<void> {
+    let client: NetClient;
+    try {
+      const spatialPosition = spatialShardingEnabled()
+        ? () => {
+            const p = this.physics.getLocalPose();
+            return { x: p.x, z: p.z };
+          }
+        : undefined;
+      client = createNetClient((msg, from) => this.handleRemoteMessage(msg, from), { spatialPosition });
+    } catch {
+      return;
+    }
+    this.net = client;
+    client.onStatus((s) => {
+      this.netStatus = s;
+      if (s.peerId) this.localPeerId = s.peerId;
+      this.recomputeGate();
+      this.notifyHudNow();
+    });
+    try {
+      await client.start();
+    } catch (e) {
+      this.netStatus = { ...idleNetStatus(), state: 'error', error: String(e) };
+      this.recomputeGate();
+      this.notifyHudNow();
+    }
+  }
+
+  private restartNetwork(): void {
+    if (this.net) {
+      const net = this.net;
+      this.net = null;
+      const pid = this.localPeerId;
+      if (pid) {
+        try {
+          net.publish({ kind: 'bye', peerId: pid });
+        } catch {
+          // teardown must never throw
+        }
+      }
+      void net.stop().catch(() => undefined);
+    }
+    if (!this.disableNetwork) void this.startNetwork();
+  }
+
+  // ------------------------------------------------------------------
+  // DOM listeners (browser only; registered by start())
+  // ------------------------------------------------------------------
+
+  private readonly onKeyDown = (e: KeyboardEvent): void => {
+    this.keys[e.key.toLowerCase()] = true;
+    this.syncKeysSurface();
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (e.repeat) return;
+      const t = e.target as { tagName?: string } | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+      this.fire();
+    }
+  };
+  private readonly onKeyUp = (e: KeyboardEvent): void => {
+    this.keys[e.key.toLowerCase()] = false;
+    this.syncKeysSurface();
+  };
+  private readonly clearKeys = (): void => {
+    this.keys = {};
+    this.syncKeysSurface();
+  };
+  private readonly onVisibility = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') this.clearKeys();
+  };
+  private readonly onPointerMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'mouse') touchInput.mouseMovedSinceTouch = true;
+  };
+  private readonly onPointerDown = (e: PointerEvent): void => {
+    if (e.button === 0 && e.pointerType === 'mouse') this.fire();
+  };
+  private syncKeysSurface(): void {
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __tank2tankKeys?: Record<string, boolean> }).__tank2tankKeys = this.keys;
+    }
+  }
+
+  setKeys(keys: Record<string, boolean>): void {
+    const next: Record<string, boolean> = {};
+    if (keys) {
+      for (const k of Object.keys(keys)) next[k.toLowerCase()] = keys[k] === true;
+    }
+    this.keys = next;
+    this.syncKeysSurface();
+  }
+
+  setAimGroundPoint(point: { x: number; z: number } | null): void {
+    this.autoAimGroundPoint = point;
+  }
+
+  // ------------------------------------------------------------------
+  // Small accessors used by diagnostics/tests
+  // ------------------------------------------------------------------
+
+  get elapsedTime(): number {
+    return this.elapsed;
+  }
+  get peerId(): string {
+    return this.localPeerId;
+  }
+  get witnessClipCount(): number {
+    return this.witnessClips;
+  }
+  private effectiveSelfId(): string {
+    return this.localPeerId || HEADLESS_SELF_ID;
+  }
+  private stats(): DerivedUpgrades {
+    return deriveUpgrades(this.eco);
+  }
+  private localFighter(): FighterState {
+    return this.fighters[LOCAL_KEY];
+  }
+
+  // ------------------------------------------------------------------
+  // Join gate
+  // ------------------------------------------------------------------
+
+  private recomputeGate(): JoinGateState {
+    const now = nowMs();
+    if (this.netStatus.playerPeers > 0 && this.playersFirstSeenAtMs === null) {
+      this.playersFirstSeenAtMs = now;
+    }
+    const gate = joinStageFor({
+      elapsedMs: now - this.joinStartedAtMs,
+      totalMs: 20_000,
+      status: this.netStatus,
+      sceneReady: this.sceneReady,
+      offlineChosen: this.offlineChosen,
+      forceEnterArena: this.forceEnterArena || this.arenaEntered,
+      nowMs: now,
+      playersFirstSeenAtMs: this.playersFirstSeenAtMs,
+    });
+    let effective = gate;
+    if (this.holdJoin && !this.offlineChosen && this.netStatus.state !== 'error' && !this.arenaEntered && !this.forceEnterArena) {
+      // E2E holdJoin pin: the gate stays locked in the sandbox pen
+      // until playOffline()/enterAnyway() (GameScene parity).
+      effective = { ...gate, stage: 'topic', stageIndex: 3, unlocked: false };
+    } else if (this.holdJoin && this.forceEnterArena && !this.offlineChosen && this.netStatus.state !== 'error') {
+      effective = { ...gate, stage: 'ready', stageIndex: 4, unlocked: true, timedOut: false };
+    } else if (this.arenaEntered && !this.offlineChosen && this.netStatus.state !== 'error') {
+      effective = { ...gate, stage: 'ready', stageIndex: 4, unlocked: true, timedOut: false };
+    }
+    if (effective.stage === 'ready') this.arenaEntered = true;
+    const unlockedNow = effective.unlocked && (effective.stage === 'ready' || effective.stage === 'offline');
+    if (unlockedNow && !this.spawnArenaEntered) {
+      this.spawnArenaEntered = true;
+      // Activate on the SIM clock: the deadline must be in elapsed
+      // seconds (tick-domain), never wall time — using elapsed here
+      // keeps the 15 s window measured in simulated seconds.
+      this.spawnProtectedUntil = this.elapsed + SPAWN_PROTECTION_SECONDS;
+    }
+    this.joinGate = effective;
+    this.sandboxActive = !effective.unlocked && effective.stage !== 'ready';
+    return effective;
+  }
+
+  playOffline(): void {
+    this.offlineChosen = true;
+    this.recomputeGate();
+    this.notifyHudNow();
+  }
+
+  retryJoin(): void {
+    this.playersFirstSeenAtMs = null;
+    this.arenaEntered = false;
+    this.forceEnterArena = false;
+    this.offlineChosen = false;
+    this.spawnNearPlaced = false;
+    this.spawnNearInFlight = false;
+    this.spawnNearCancelled = false;
+    this.spawnNearInfo = null;
+    this.spawnArenaEntered = false;
+    this.spawnProtectedUntil = 0;
+    this.joinStartedAtMs = nowMs();
+    this.netStatus = idleNetStatus();
+    this.recomputeGate();
+    this.restartNetwork();
+    this.notifyHudNow();
+  }
+
+  enterAnyway(): void {
+    this.forceEnterArena = true;
+    this.recomputeGate();
+    this.notifyHudNow();
+  }
+
+  setSceneReady(): void {
+    this.sceneReady = true;
+    this.recomputeGate();
+    this.notifyHudNow();
+  }
+
+  // ------------------------------------------------------------------
+  // Spawn protection / notices / feed
+  // ------------------------------------------------------------------
+
+  private activateSpawnProtection(): void {
+    this.spawnProtectedUntil = this.elapsed + SPAWN_PROTECTION_SECONDS;
+  }
+  private clearSpawnProtection(): void {
+    this.spawnProtectedUntil = 0;
+  }
+  private showNotice(text: string, destroyed = false): void {
+    this.notice = text;
+    this.noticeDestroyed = destroyed;
+    this.noticeRaisedAt = this.elapsed;
+    this.notifyHudNow();
+  }
+  private pushFeed(text: string): void {
+    this.feed = pushKillFeedEntry(this.feed, { id: this.feedIdSeq++, text, bornAt: this.elapsed });
+    this.notifyHudNow();
+  }
+
+  // ------------------------------------------------------------------
+  // HUD snapshot + subscription
+  // ------------------------------------------------------------------
+
+  subscribeHud(listener: (snap: HudSnapshot) => void): () => void {
+    this.hudListeners.add(listener);
+    return () => {
+      this.hudListeners.delete(listener);
+    };
+  }
+
+  private notifyHudNow(): void {
+    if (this.hudListeners.size === 0) return;
+    this.lastHudNotifyAt = this.elapsed;
+    const snap = this.getHudSnapshot();
+    for (const listener of this.hudListeners) {
+      try {
+        listener(snap);
+      } catch {
+        // a broken HUD listener must never break the sim loop
+      }
+    }
+  }
+
+  getHudSnapshot(): HudSnapshot {
+    const me = this.localFighter();
+    const stats = this.stats();
+    const scores: ScoreEntry[] = [];
+    for (const f of Object.values(this.fighters)) {
+      if (!this.sandboxActive && SANDBOX_TARGET_KEYS.has(f.key)) continue;
+      scores.push({
+        id: f.key,
+        name: f.name,
+        color: f.color,
+        kills: f.key === LOCAL_KEY ? (this.kills[LOCAL_KEY] ?? 0) : 0,
+        hp: f.hp,
+        alive: f.alive,
+      });
+    }
+    for (const t of this.remoteWorld.list()) {
+      scores.push({
+        id: t.peerId,
+        name: t.name,
+        color: t.color,
+        kills: this.kills[t.peerId] ?? 0,
+        hp: t.hp,
+        alive: t.alive,
+      });
+    }
+    const ecoCopy: UpgradeState = {
+      points: this.eco.points,
+      spentPoints: this.eco.spentPoints,
+      survivalBankS: this.eco.survivalBankS,
+      levels: { ...this.eco.levels },
+    };
+    return {
+      playerName: this.playerName,
+      hp: me?.hp ?? stats.maxHp,
+      maxHp: stats.maxHp,
+      alive: me?.alive ?? true,
+      shield: Math.round(this.shield),
+      level: stats.level,
+      speedMultiplier: stats.speedMultiplier,
+      cooldownEndsAtSeconds: this.cooldownEndsAt,
+      cooldownDurationSeconds: this.cooldownDuration,
+      scores,
+      feed: this.feed.slice(),
+      notice: this.notice,
+      noticeRaisedAtSeconds: this.noticeRaisedAt,
+      noticeLifeSeconds: noticeLifeFor(this.noticeDestroyed),
+      spawnProtectedSeconds: Math.ceil(
+        spawnProtectionRemaining(this.spawnProtectedUntil || null, this.elapsed),
+      ),
+      netStatus: this.netStatus,
+      eco: ecoCopy,
+      stats,
+      sandboxEco: {
+        points: this.eco.points,
+        damageLevel: this.eco.levels.damage,
+        heavyLevel: this.eco.levels.heavy,
+      } satisfies SandboxEconomy,
+      sandboxActive: this.sandboxActive,
+      joinGate: this.joinGate,
+      joinHold: !this.joinGate.unlocked && this.joinGate.stage !== 'ready',
+      spawnNearInfo: this.spawnNearInfo,
+      walls: this.walls,
+      blips: this.blips.slice(),
+      shellCount: this.shells.length,
+    };
+  }
+
+  // ------------------------------------------------------------------
+  // Upgrades
+  // ------------------------------------------------------------------
+
+  buyUpgrade(track: UpgradeTrack): boolean {
+    if (!this.localFighter()?.alive) return false;
+    const prev = this.eco;
+    const next = buyUpgradePure(prev, track);
+    if (next === prev) return false;
+    this.eco = next;
+    if (track === 'maxHp') {
+      const deltaHp = Math.max(0, deriveUpgrades(next).maxHp - deriveUpgrades(prev).maxHp);
+      const cur = this.localFighter();
+      if (cur?.alive && deltaHp > 0) {
+        this.fighters[LOCAL_KEY] = { ...cur, hp: Math.min(deriveUpgrades(next).maxHp, cur.hp + deltaHp) };
+      }
+    }
+    this.physics.setLocalTankScale(this.stats().tankScale);
+    this.notifyHudNow();
+    return true;
+  }
+
+  buySandboxUpgrade(track: 'damage' | 'heavy'): boolean {
+    const prev = this.eco;
+    const next = buyUpgradePure(prev, track);
+    if (next === prev) return false;
+    this.eco = next;
+    this.physics.setLocalTankScale(this.stats().tankScale);
+    this.notifyHudNow();
+    return true;
+  }
+
+  private award(amount: number): void {
+    this.eco = awardPoints(this.eco, amount);
+  }
+
+  // ------------------------------------------------------------------
+  // Damage helpers
+  // ------------------------------------------------------------------
+
+  private shieldSplit(damage: number): number {
+    if (this.shield <= 0) return damage;
+    const absorbed = Math.min(this.shield, Math.max(0, damage));
+    this.shield -= absorbed;
+    return damage - absorbed;
+  }
+
+  /**
+   * Apply damage to the local fighter (shield-first). Returns true iff
+   * this hit killed. Death parks the physics body immediately.
+   */
+  private damageLocalFighter(
+    damage: number,
+    opts: { attackerId: string; attackerName: string; kind: 'hit' | 'ram' | 'entity' },
+  ): boolean {
+    const cur = this.localFighter();
+    if (!cur?.alive) return false;
+    const now = this.elapsed;
+    const r = damageFighter(cur, this.shieldSplit(damage), now, RESPAWN_DELAY);
+    if (r.state === cur) return false;
+    this.fighters[LOCAL_KEY] = r.state;
+    springKickInto(this.localJuice.squash, this.localJuice.squash, 4);
+    if (r.died) {
+      this.localAliveChangedAt = now;
+      this.kills[opts.attackerId] = (this.kills[opts.attackerId] ?? 0) + 1;
+      if (opts.kind === 'ram') {
+        this.pushFeed(`💥 ${opts.attackerName} rammed ${cur.name} to death`);
+      } else {
+        this.pushFeed(`🎯 ${opts.attackerName} destroyed ${cur.name}`);
+      }
+      this.showNotice('💀 Destroyed — respawning…', true);
+      this.physics.parkLocalTank();
+    } else if (r.state.hp < cur.hp) {
+      if (opts.kind === 'ram') {
+        this.showNotice(`💥 Rammed by ${opts.attackerName}!`, false);
+      } else if (opts.kind === 'entity') {
+        this.showNotice('💥 Hit! Hull damaged', false);
+      } else {
+        this.showNotice(`💥 Hit by ${opts.attackerName}!`, false);
+      }
+    }
+    this.publishLocalStateNow();
+    this.notifyHudNow();
+    return r.died;
+  }
+
+  /**
+   * Local-sim shell hit on a local/dummy fighter. Returns true iff the
+   * fighter died. BUG-32 guard + spawn protection live here (the same
+   * pure guard GameScene's Target.applyHit used).
+   */
+  private applyHitToFighter(key: string, shooter: string, damage: number): boolean {
+    const localKeys = this.localFighterKeys();
+    if (!localSimShouldApplyShellHit({ shooter, victimKey: key, localKey: LOCAL_KEY, localKeys })) return false;
+    if (key === LOCAL_KEY && isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed)) return false;
+    const cur = this.fighters[key];
+    if (!cur) return false;
+    const r = damageFighter(cur, damage, this.elapsed, RESPAWN_DELAY);
+    this.fighters[key] = r.state;
+    if (key !== LOCAL_KEY && r.died) this.markAliveChanged(key);
+    return r.died;
+  }
+
+  private localFighterKeys(): ReadonlySet<string> {
+    const set = new Set<string>([LOCAL_KEY]);
+    for (const d of RANGE_DUMMIES) set.add(d.key);
+    for (const d of SANDBOX_TARGET_DEFS) set.add(d.key);
+    return set;
+  }
+
+  private markAliveChanged(key: string): void {
+    if (key === LOCAL_KEY) this.localAliveChangedAt = this.elapsed;
+    else this.dummyAliveChangedAt.set(key, this.elapsed);
+  }
+
+  private handleKillFighter(victimKey: string): void {
+    const victim = this.fighters[victimKey];
+    this.kills[LOCAL_KEY] = (this.kills[LOCAL_KEY] ?? 0) + 1;
+    this.pushFeed(`🎯 ${this.playerName} destroyed ${victim?.name ?? victimKey}`);
+    const pts = SANDBOX_TARGET_KEYS.has(victimKey) ? SANDBOX_POINTS_PER_TARGET_KILL : SANDBOX_POINTS_PER_KILL;
+    this.award(pts);
+    this.notifyHudNow();
+  }
+
+  private handleKillEntity(sim: EntityState): void {
+    this.pushFeed(`🎯 ${this.playerName} destroyed ${sim.name}`);
+    const pts = sim.kind === 'polygon' ? sim.value : Math.max(POINTS_PER_ENTITY_KILL, sim.value);
+    this.award(pts);
+    this.notifyHudNow();
+  }
+
+  // ------------------------------------------------------------------
+  // Walls / sandbox / stash damage
+  // ------------------------------------------------------------------
+
+  private applyWallDamage(
+    wallId: string,
+    damage: number,
+    broadcast: boolean,
+    at?: { x: number; y: number; z: number },
+    shellSeq?: number,
+    earnPoints = false,
+  ): boolean {
+    if (this.destroyedWalls.has(wallId)) return false;
+    const total = (this.wallDamage.get(wallId) ?? 0) + Math.max(0, damage);
+    this.wallDamage.set(wallId, total);
+    if (at && total < ARENA_WALL_HP) {
+      const wb = this.wallById.get(wallId);
+      if (wb) {
+        this.scars.delete(wallId);
+        this.scars.set(wallId, {
+          wallId,
+          x: at.x,
+          y: at.y,
+          z: at.z,
+          wallX: wb.position[0],
+          wallZ: wb.position[2],
+          width: wb.size[0],
+          depth: wb.size[2],
+          damage: total,
+          maxHp: ARENA_WALL_HP,
+        });
+        if (this.scars.size > 96) {
+          const first = this.scars.keys().next();
+          if (!first.done) this.scars.delete(first.value);
+        }
+        this.scarsVersion++;
+      }
+    }
+    const net = this.net;
+    const selfId = this.localPeerId;
+    if (broadcast && net && selfId && at) {
+      net.publish({ kind: 'wallHit', peerId: selfId, wallId, seq: shellSeq ?? 0, t: nowMs(), damage, at });
+    }
+    if (total >= ARENA_WALL_HP) {
+      this.destroyedWalls.add(wallId);
+      this.scars.delete(wallId);
+      this.scarsVersion++;
+      this.wallDamage.delete(wallId);
+      this.physics.removeWall(wallId);
+      this.lastStreamKey = ''; // force a re-stream without the dead wall
+      if (broadcast && net && selfId) {
+        net.publish({ kind: 'wallDown', peerId: selfId, wallId, seq: shellSeq ?? 0, t: nowMs() });
+      }
+      if (earnPoints) this.award(SANDBOX_POINTS_PER_WALL_BREAK);
+      if (at) {
+        this.pushBurst(at.x, at.y, at.z, BURST_WALL_COLOR, 2.2, 'wall');
+        this.vfxQueue.push({ type: 'wallBreak', x: at.x, y: at.y, z: at.z, width: 6, depth: 1.4 });
+      }
+      this.notifyHudNow();
+      return true;
+    }
+    if (earnPoints) this.award(SANDBOX_POINTS_PER_WALL_HIT);
+    return false;
+  }
+
+  private handleSandboxHit(wallId: string, damage: number): void {
+    const cur = this.sandboxWallHp[wallId];
+    if (cur === undefined || cur <= 0) return;
+    const next = sandboxDamageWall(cur, damage);
+    this.sandboxWallHp[wallId] = next;
+    const broke = next <= 0 && cur > 0;
+    this.award(SANDBOX_POINTS_PER_WALL_HIT + (broke ? SANDBOX_POINTS_PER_WALL_BREAK : 0));
+    if (broke) this.showNotice('🧱 Sandbox wall broken — breakout!', false);
+    this.notifyHudNow();
+  }
+
+  private handleStashHit(wallId: string, damage: number): void {
+    if (!wallId.startsWith('stash-')) return;
+    const initialHp = stashWallInitialHp(wallId);
+    if (initialHp <= 0) return;
+    const base = this.stashWallHp[wallId] ?? initialHp;
+    if (base <= 0) return;
+    const next = damageStashWall(base, damage);
+    this.stashWallHp[wallId] = next;
+    this.stashesVersion++;
+    const broke = next <= 0 && base > 0;
+    const net = this.net;
+    const selfId = this.localPeerId;
+    if (net && selfId) {
+      net.publish({ kind: 'wallHit', peerId: selfId, wallId, seq: this.seq++, t: nowMs(), damage, at: { x: 0, y: TANK_GROUND_Y, z: 0 } });
+      if (broke) net.publish({ kind: 'wallDown', peerId: selfId, wallId, seq: this.seq++, t: nowMs() });
+    }
+    if (broke) {
+      this.showNotice('🗝️ Stash wall blasted open!', false);
+      const chamber = this.streamedStashes.find((s) => wallId.endsWith(`${s.chunk[0]},${s.chunk[1]}`));
+      if (chamber) {
+        this.pushBurst(chamber.center.x, TANK_GROUND_Y + 0.6, chamber.center.z, BURST_WALL_COLOR, 2.2, 'wall');
+        this.vfxQueue.push({
+          type: 'wallBreak',
+          x: chamber.center.x,
+          y: TANK_GROUND_Y + 0.6,
+          z: chamber.center.z,
+          width: chamber.aabb.maxX - chamber.aabb.minX,
+          depth: 0.9,
+        });
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Bursts / wrecks
+  // ------------------------------------------------------------------
+
+  private pushBurst(x: number, y: number, z: number, color: string, energy: number, kind: SimBurst['kind'], dx?: number, dz?: number): void {
+    this.bursts.push({ id: this.burstIdSeq++, x, y, z, color, bornAt: this.elapsed, dx, dz, energy, kind });
+    if (this.bursts.length > IMPACT_BURST_MAX) {
+      this.bursts.splice(0, this.bursts.length - IMPACT_BURST_MAX);
+    }
+  }
+
+  private launchWreck(wreck: SimWreck): void {
+    if (this.wrecks.length > 3) this.wrecks.splice(0, this.wrecks.length - 3);
+    this.wrecks.push({ ...wreck, start: this.elapsed });
+  }
+
+  private confirmRam(key: string): void {
+    const wreck = this.recentRams.get(key);
+    if (!wreck) return;
+    this.recentRams.delete(key);
+    if (this.elapsed - wreck.start < 1.25) this.launchWreck(wreck);
+  }
+
+  private stepWrecks(): void {
+    if (this.wrecks.length === 0) return;
+    const survivors: SimWreck[] = [];
+    for (const w of this.wrecks) {
+      const t = this.elapsed - w.start;
+      if (t >= 0.52) {
+        const bx = w.x + Math.min(0.52, t) * w.vx;
+        const bz = w.z + Math.min(0.52, t) * w.vz;
+        const by = 0.45 + 9.5 * 0.52 - 10.5 * 0.52 * 0.52;
+        this.pushBurst(bx, by, bz, '#ff5b15', 2.8, 'explosion');
+        this.vfxQueue.push({ type: 'explosion', x: bx, y: by, z: bz, color: '#ff5b15', scale: w.scale });
+      } else {
+        survivors.push(w);
+      }
+    }
+    this.wrecks = survivors;
+  }
+
+  // ------------------------------------------------------------------
+  // World streaming + physics sync
+  // ------------------------------------------------------------------
+
+  private streamWalls(x: number, z: number): void {
+    const chunks = getChunksAround(x, z, 1);
+    let key = '';
+    for (const [cx, cz] of chunks) key += `${cx},${cz};`;
+    key += `d${this.destroyedWalls.size}`;
+    if (key === this.lastStreamKey) return;
+    this.lastStreamKey = key;
+    const out: WallBox[] = [];
+    for (const [cx, cz] of chunks) {
+      for (const w of getChunkWalls(cx, cz)) {
+        if (!this.destroyedWalls.has(w.id)) out.push(w);
+      }
+    }
+    this.walls = out;
+    this.wallsVersion++;
+    this.wallById.clear();
+    const boxes: BoxWithId[] = [];
+    for (const w of out) {
+      this.wallById.set(w.id, w);
+      boxes.push({
+        wall: w,
+        id: w.id,
+        minX: w.position[0] - w.size[0] / 2,
+        maxX: w.position[0] + w.size[0] / 2,
+        minZ: w.position[2] - w.size[2] / 2,
+        maxZ: w.position[2] + w.size[2] / 2,
+      });
+    }
+    this.wallGrid = new SpatialBoxGrid<BoxWithId>(boxes);
+    const rooms = stashesAround(x, z, 1);
+    const prevIds = this.streamedStashes.map((s) => s.id).join('|');
+    const nextIds = rooms.map((s) => s.id).join('|');
+    this.streamedStashes = rooms;
+    void prevIds;
+    if (prevIds !== nextIds) this.stashesVersion++;
+  }
+
+  private nearbyWalls(x: number, z: number): WallBox[] {
+    this.nearbyScratch.length = 0;
+    this.wallGrid.querySegment(x - 6, z - 6, x + 6, z + 6, (box) => {
+      this.nearbyScratch.push(box.wall);
+    });
+    return this.nearbyScratch;
+  }
+
+  private buildWallColliderDefs(): WallColliderDef[] {
+    const defs: WallColliderDef[] = [];
+    for (const w of this.walls) {
+      defs.push({ id: w.id, x: w.position[0], z: w.position[2], width: w.size[0], depth: w.size[2], kind: 'maze' });
+    }
+    if (this.sandboxActive) {
+      for (const d of this.sandboxDefs) {
+        if ((this.sandboxWallHp[d.id] ?? d.hp) <= 0) continue;
+        defs.push(
+          d.axis === 'x'
+            ? { id: d.id, x: d.x, z: d.z, width: d.len, depth: 0.9, kind: 'sandbox' }
+            : { id: d.id, x: d.x, z: d.z, width: 0.9, depth: d.len, kind: 'sandbox' },
+        );
+      }
+    }
+    for (const room of this.streamedStashes) {
+      for (const b of stashAllWallBoxes(room, this.stashWallHp)) {
+        defs.push({
+          id: b.id,
+          x: (b.minX + b.maxX) / 2,
+          z: (b.minZ + b.maxZ) / 2,
+          width: b.maxX - b.minX,
+          depth: b.maxZ - b.minZ,
+          kind: 'stash',
+        });
+      }
+    }
+    return defs;
+  }
+
+  private sampleRemotes(): RemoteSample[] {
+    const out: RemoteSample[] = [];
+    this.remoteWorld.forEachPose((tank, pose) => {
+      out.push({ tank, pose: { ...pose } });
+    });
+    return out;
+  }
+
+  private syncPhysicsColliders(localX: number, localZ: number, remotes: RemoteSample[]): void {
+    this.physics.syncWalls(this.buildWallColliderDefs());
+    const halfW = BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD;
+    const halfD = BODY_DEPTH / 2;
+    const kins: KinematicBodyDef[] = [];
+    for (const { tank, pose } of remotes) {
+      if (!pose.alive) continue;
+      const dx = pose.x - localX;
+      const dz = pose.z - localZ;
+      if (dx * dx + dz * dz > COLLIDER_RANGE * COLLIDER_RANGE) continue;
+      kins.push({ id: tank.peerId, kind: 'remote', x: pose.x, z: pose.z, yaw: pose.hullYaw, halfWidth: halfW, halfDepth: halfD });
+    }
+    for (const sim of this.entitySims.values()) {
+      if (!sim.alive) continue;
+      kins.push({
+        id: sim.entityId,
+        kind: 'entity',
+        x: sim.x,
+        z: sim.z,
+        yaw: sim.hullYaw,
+        halfWidth: halfW * sim.scale,
+        halfDepth: halfD * sim.scale,
+      });
+    }
+    for (const e of this.entityWorld.list()) {
+      if (!e.alive || this.entitySims.has(e.entityId)) continue;
+      kins.push({
+        id: e.entityId,
+        kind: 'entity',
+        x: e.x,
+        z: e.z,
+        yaw: e.hullYaw,
+        halfWidth: halfW * e.scale,
+        halfDepth: halfD * e.scale,
+      });
+    }
+    for (const sim of this.dummySims.values()) {
+      const f = this.fighters[sim.def.key];
+      if (!f?.alive) continue;
+      if (sim.sandboxOnly && !this.sandboxActive) continue;
+      kins.push({
+        id: sim.def.key,
+        kind: 'dummy',
+        x: sim.def.x,
+        z: sim.def.z,
+        yaw: 0,
+        halfWidth: halfW,
+        halfDepth: halfD,
+      });
+    }
+    this.physics.syncKinematics(kins);
+  }
+
+  // ------------------------------------------------------------------
+  // Firing
+  // ------------------------------------------------------------------
+
+  fire(): boolean {
+    if (this.disposed) return false;
+    this.recomputeGate();
+    const me = this.localFighter();
+    if (!me?.alive || this.cooldownLeft > 0) return false;
+    const sandbox = this.sandboxActive;
+    const stats = this.stats();
+    if (!sandbox && isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed)) {
+      this.clearSpawnProtection();
+    }
+    const effectiveCooldown = sandbox ? FIRE_COOLDOWN : stats.reloadSeconds;
+    this.cooldownLeft = effectiveCooldown;
+    this.cooldownDuration = effectiveCooldown;
+    this.cooldownEndsAt = this.elapsed + effectiveCooldown;
+    const dirX = Math.sin(this.turretYaw);
+    const dirZ = Math.cos(this.turretYaw);
+    const jittered = applyBulletJitter({ x: dirX, y: 0, z: dirZ });
+    const scale = stats.tankScale;
+    const mx = this.pose.x + dirX * MUZZLE_FORWARD * scale;
+    const mz = this.pose.z + dirZ * MUZZLE_FORWARD * scale;
+    const bounces = sandbox ? 0 : stats.ricochetBounces;
+    const shell: SimShell = {
+      id: this.shellIdSeq++,
+      x: mx,
+      y: SHELL_Y,
+      z: mz,
+      originX: this.pose.x,
+      originZ: this.pose.z,
+      dirX: jittered.x,
+      dirZ: jittered.z,
+      speed: SHELL_SPEED,
+      life: SHELL_LIFE,
+      maxLife: SHELL_LIFE,
+      owner: LOCAL_KEY,
+      damage: gunDamageFromUpgrades(this.eco),
+      bouncesLeft: bounces > 0 ? bounces : undefined,
+      round: stats.heavyMultiplier > 1 ? 'heavy' : stats.damageMultiplier > 1 ? 'piercing' : 'standard',
+    };
+    this.shells.push(shell);
+    springKickInto(this.localJuice.recoil, this.localJuice.recoil, 6);
+    this.vfxQueue.push({ type: 'muzzleFlash', x: mx, y: shell.y, z: mz, dirX: jittered.x, dirZ: jittered.z, round: shell.round });
+    this.publishLocalStateNow();
+    if (!sandbox && this.net && this.localPeerId) {
+      this.net.publish({
+        kind: 'fire',
+        peerId: this.localPeerId,
+        name: this.playerName,
+        seq: shell.id,
+        t: nowMs(),
+        from: { x: mx, y: shell.y, z: mz },
+        dir: { x: jittered.x, y: 0, z: jittered.z },
+        ...(bounces > 0 ? { bounces } : {}),
+      });
+    }
+    this.notifyHudNow();
+    return true;
+  }
+
+  // ------------------------------------------------------------------
+  // Shell simulation (PhysicsWorld2D raycast + circle targets)
+  // ------------------------------------------------------------------
+
+  private buildShellTargets(remotes: RemoteSample[]): ShellTarget[] {
+    const targets: ShellTarget[] = [];
+    const me = this.localFighter();
+    if (me?.alive) {
+      targets.push({ key: LOCAL_KEY, kind: 'local', x: this.pose.x, z: this.pose.z, radius: SHELL_HIT_RADIUS, name: me.name });
+    }
+    for (const sim of this.dummySims.values()) {
+      const f = this.fighters[sim.def.key];
+      if (!f?.alive) continue;
+      if (sim.sandboxOnly && !this.sandboxActive) continue;
+      targets.push({ key: sim.def.key, kind: 'dummy', x: sim.def.x, z: sim.def.z, radius: SHELL_HIT_RADIUS, name: f.name });
+    }
+    for (const { tank, pose } of remotes) {
+      if (!pose.alive) continue;
+      targets.push({ key: tank.peerId, kind: 'remote', x: pose.x, z: pose.z, radius: SHELL_HIT_RADIUS, name: tank.name });
+    }
+    const seen = new Set<string>();
+    for (const sim of this.entitySims.values()) {
+      seen.add(sim.entityId);
+      if (!sim.alive) continue;
+      targets.push({
+        key: entityVictimId(sim.entityId),
+        kind: 'entity',
+        x: sim.x,
+        z: sim.z,
+        radius: 1.35 * sim.scale,
+        name: sim.name,
+        entityId: sim.entityId,
+      });
+    }
+    for (const e of this.entityWorld.list()) {
+      if (seen.has(e.entityId) || !e.alive) continue;
+      targets.push({
+        key: entityVictimId(e.entityId),
+        kind: 'entity',
+        x: e.x,
+        z: e.z,
+        radius: 1.35 * e.scale,
+        name: e.name,
+        entityId: e.entityId,
+      });
+    }
+    return targets;
+  }
+
+  private publishHitClaim(victimKey: string, shooterId: string, shooterName: string, damage: number, shellId: number): void {
+    if (!this.net || !this.localPeerId) return;
+    this.net.publish({
+      kind: 'hit',
+      victim: victimKey,
+      shooter: shooterId,
+      shooterName,
+      damage: Math.min(1000, Math.max(1, Math.round(damage))),
+      seq: shellId,
+    });
+  }
+
+  private stepShells(dt: number, remotes: RemoteSample[]): void {
+    if (this.shells.length === 0) return;
+    const targets = this.buildShellTargets(remotes);
+    const survivors: SimShell[] = [];
+    for (const shell of this.shells) {
+      if (shell.life <= 0) continue;
+      const flight = Math.min(dt, shell.life);
+      shell.life -= dt;
+      const prevX = shell.originX ?? shell.x;
+      const prevZ = shell.originZ ?? shell.z;
+      shell.originX = undefined;
+      shell.originZ = undefined;
+      const nextX = shell.x + shell.dirX * shell.speed * flight;
+      const nextZ = shell.z + shell.dirZ * shell.speed * flight;
+      const segLen = Math.hypot(nextX - prevX, nextZ - prevZ);
+      const exclude = new Set<string>();
+      exclude.add(shell.owner);
+      if (shell.owner === LOCAL_KEY) exclude.add(LOCAL_TANK_ID);
+      const rayHit: ShellRayHit | null =
+        segLen > 1e-9
+          ? this.physics.castShellRay(prevX, prevZ, shell.dirX, shell.dirZ, segLen, { excludeIds: exclude })
+          : null;
+      let bestT = rayHit ? rayHit.t : Infinity;
+      let bestTarget: ShellTarget | null = null;
+      let bestKind: 'circle' | 'ray-target' | null = null;
+      for (const t of targets) {
+        if (t.key === shell.owner) continue;
+        const ct = segmentPointT({ x: prevX, y: 0, z: prevZ }, { x: nextX, y: 0, z: nextZ }, t.x, t.z, t.radius);
+        if (ct !== null && ct < bestT) {
+          bestT = ct;
+          bestTarget = t;
+          bestKind = 'circle';
+        }
+      }
+      // A kinematic ray hit whose circle test lost (shell clipped the
+      // collider box outside the circle radius) still counts as a tank hit.
+      if (rayHit && (rayHit.kind === 'remote' || rayHit.kind === 'entity' || rayHit.kind === 'dummy') && bestTarget === null) {
+        const found = targets.find((t) => t.key === rayHit.id || t.entityId === rayHit.id);
+        if (found) {
+          bestTarget = found;
+          bestKind = 'ray-target';
+          bestT = rayHit.t;
+        }
+      }
+      const hitWall = rayHit && bestTarget === null && (rayHit.kind === 'wall' || rayHit.kind === 'sandbox' || rayHit.kind === 'stash');
+      if (bestTarget !== null || hitWall) {
+        const hitX = rayHit && bestKind !== 'circle' ? rayHit.x : prevX + (nextX - prevX) * bestT;
+        const hitZ = rayHit && bestKind !== 'circle' ? rayHit.z : prevZ + (nextZ - prevZ) * bestT;
+        const dmg = shell.damage ?? SHELL_DAMAGE;
+        const isTankHit = bestTarget !== null;
+        this.pushBurst(hitX, shell.y, hitZ, isTankHit ? BURST_TANK_COLOR : BURST_WALL_COLOR, shell.round === 'heavy' ? 1.65 : 1, isTankHit ? 'tank' : 'wall', shell.dirX, shell.dirZ);
+        this.lastImpact = { victim: bestTarget?.key, shooter: shell.owner, at: { x: hitX, y: shell.y, z: hitZ }, shellId: shell.id, damage: dmg };
+        let willRicochet = false;
+        if (shell.replica) {
+          // Replica shells only draw impacts; damage arrives via the
+          // shooter's victim-authoritative claims.
+          if (!isTankHit) this.vfxQueue.push({ type: 'impact', x: hitX, y: shell.y, z: hitZ, color: BURST_WALL_COLOR, energy: 1, isWall: true });
+        } else if (isTankHit && bestTarget) {
+          this.resolveShellTankHit(bestTarget, shell, dmg, hitX, hitZ);
+        } else if (rayHit) {
+          let broke = false;
+          if (rayHit.kind === 'wall') {
+            broke = this.applyWallDamage(rayHit.id, dmg, true, { x: hitX, y: shell.y, z: hitZ }, shell.id, shell.owner === LOCAL_KEY);
+          } else if (rayHit.kind === 'sandbox') {
+            this.handleSandboxHit(rayHit.id, dmg);
+          } else if (rayHit.kind === 'stash') {
+            this.handleStashHit(rayHit.id, dmg);
+          }
+          void broke;
+        }
+        if (!isTankHit && (shell.bouncesLeft ?? 0) > 0 && shell.life > 0 && rayHit) {
+          willRicochet = true;
+          shell.bouncesLeft = (shell.bouncesLeft ?? 0) - 1;
+          const reflected = reflectDirXZ({ x: shell.dirX, y: 0, z: shell.dirZ }, rayHit.nx, rayHit.nz);
+          shell.dirX = reflected.x;
+          shell.dirZ = reflected.z;
+          shell.x = hitX + rayHit.nx * 0.12;
+          shell.z = hitZ + rayHit.nz * 0.12;
+          this.vfxQueue.push({ type: 'ricochet', x: hitX, y: shell.y, z: hitZ, nx: rayHit.nx, nz: rayHit.nz, dirX: reflected.x, dirZ: reflected.z });
+          survivors.push(shell);
+        } else if (!isTankHit && !shell.replica) {
+          this.vfxQueue.push({ type: 'impact', x: hitX, y: shell.y, z: hitZ, color: BURST_WALL_COLOR, energy: shell.round === 'heavy' ? 1.65 : 1, isWall: true });
+        }
+        if (!willRicochet) continue; // shell consumed
+        continue;
+      }
+      if (shell.life <= 0) continue;
+      shell.x = nextX;
+      shell.z = nextZ;
+      survivors.push(shell);
+    }
+    this.shells = survivors;
+  }
+
+  private resolveShellTankHit(target: ShellTarget, shell: SimShell, dmg: number, hitX: number, hitZ: number): void {
+    const owner = shell.owner;
+    if (target.kind === 'entity' && target.entityId) {
+      const sim = this.entitySims.get(target.entityId);
+      if (sim) {
+        const died = damageEntity(sim, dmg);
+        if (!died && owner.startsWith('entity:')) {
+          const attackerId = owner.slice('entity:'.length);
+          if (attackerId !== target.entityId) retaliateEntity(sim, attackerId);
+        }
+        if (died) {
+          if (owner === LOCAL_KEY) {
+            this.handleKillEntity(sim);
+          } else if (owner.startsWith('entity:')) {
+            const attackerId = owner.slice('entity:'.length);
+            this.kills[owner] = (this.kills[owner] ?? 0) + 1;
+            const label = this.entitySims.get(attackerId)?.name ?? this.entityWorld.get(attackerId)?.name ?? attackerId;
+            this.pushFeed(`🎯 ${label} destroyed ${sim.name}`);
+          } else {
+            this.publishHitClaim(target.key, this.effectiveSelfId(), this.playerName, dmg, shell.id);
+          }
+        }
+        return;
+      }
+      // Not our authority: claim to the authority (local or AI shooter only,
+      // mirroring GameScene.handleImpact).
+      if (owner === LOCAL_KEY || owner.startsWith('entity:')) {
+        const aiSim = owner.startsWith('entity:') ? this.entitySims.get(owner.slice('entity:'.length)) : undefined;
+        this.publishHitClaim(target.key, this.effectiveSelfId(), aiSim?.name ?? this.playerName, dmg, shell.id);
+      }
+      return;
+    }
+    if (target.kind === 'remote') {
+      // Victim-authoritative: claim only (local shooter or AI shooter).
+      if (owner === LOCAL_KEY || owner.startsWith('entity:')) {
+        const aiSim = owner.startsWith('entity:') ? this.entitySims.get(owner.slice('entity:'.length)) : undefined;
+        this.publishHitClaim(target.key, this.effectiveSelfId(), aiSim?.name ?? this.playerName, dmg, shell.id);
+      }
+      this.vfxQueue.push({ type: 'impact', x: hitX, y: shell.y, z: hitZ, color: BURST_TANK_COLOR, energy: 1, isWall: false });
+      return;
+    }
+    // local / dummy fighter target
+    if (target.kind === 'local' && owner.startsWith('entity:')) {
+      // Entity shells have no shooter machine to claim from; the victim
+      // sim applies here directly (GameScene.handleImpact leg), shield-first.
+      if (isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed)) {
+        this.vfxQueue.push({ type: 'shieldHit', x: hitX, y: shell.y, z: hitZ, intensity: 1 });
+        return;
+      }
+      const shieldBefore = this.shield;
+      const died = this.damageLocalFighter(dmg, { attackerId: owner, attackerName: 'Enemy', kind: 'entity' });
+      if (shieldBefore > 0) {
+        this.vfxQueue.push({ type: 'shieldHit', x: hitX, y: shell.y, z: hitZ, intensity: Math.min(1, shieldBefore / Math.max(1, dmg)) });
+      }
+      void died;
+      return;
+    }
+    const died = this.applyHitToFighter(target.key, owner, dmg);
+    if (target.key === LOCAL_KEY) {
+      springKickInto(this.localJuice.squash, this.localJuice.squash, 4);
+    }
+    if (died && owner === LOCAL_KEY) {
+      this.handleKillFighter(target.key);
+    }
+    this.vfxQueue.push({ type: 'impact', x: hitX, y: shell.y, z: hitZ, color: BURST_TANK_COLOR, energy: died ? 2.4 : 1, isWall: false });
+  }
+
+  // ------------------------------------------------------------------
+  // Ram collisions
+  // ------------------------------------------------------------------
+
+  private processRamContacts(contacts: RamContactEvent[], approachVx: number, approachVz: number, remotes: RemoteSample[]): void {
+    if (contacts.length === 0) return;
+    const me = this.localFighter();
+    if (!me?.alive) return;
+    const approach = { x: approachVx, z: approachVz };
+    const stats = this.stats();
+    for (const contact of contacts) {
+      let victimKey: string | null = null;
+      let otherVel = { x: 0, z: 0 };
+      let otherYaw = 0;
+      let color = '#c2571b';
+      let scale = 1;
+      let isPolygon = false;
+      let polygonLevel: number | undefined;
+      let localSimTarget = false;
+      let isDummy = false;
+      let isEntity = false;
+      if (contact.otherKind === 'remote') {
+        const peerId = canonicalPeerId(contact.otherId);
+        const sample = remotes.find((r) => canonicalPeerId(r.tank.peerId) === peerId);
+        const pose = sample?.pose ?? this.remoteWorld.get(peerId)?.buffer.latest;
+        if (!pose) continue;
+        victimKey = peerId;
+        otherVel = remoteVelocityFromPose(pose.hullYaw, pose.speed);
+        otherYaw = pose.hullYaw;
+        color = sample?.tank.color ?? this.remoteWorld.get(peerId)?.color ?? color;
+      } else if (contact.otherKind === 'entity') {
+        const sim = this.entitySims.get(contact.otherId);
+        const meta = sim ?? this.entityWorld.get(contact.otherId);
+        if (!meta) continue;
+        victimKey = entityVictimId(contact.otherId);
+        isEntity = true;
+        localSimTarget = sim !== undefined;
+        otherVel = remoteVelocityFromPose(meta.hullYaw, meta.speed);
+        otherYaw = meta.hullYaw;
+        scale = meta.scale;
+        isPolygon = meta.kind === 'polygon';
+        polygonLevel = isPolygon ? meta.level : undefined;
+        color = isPolygon ? '' : this.fighters[victimKey]?.color || '#c2571b';
+      } else {
+        const f = this.fighters[contact.otherId];
+        if (!f) continue;
+        victimKey = contact.otherId;
+        isDummy = true;
+        localSimTarget = true;
+        color = f.color;
+      }
+      if (!victimKey || victimKey === this.effectiveSelfId()) continue;
+      const normal = { x: contact.otherX - this.pose.x, z: contact.otherZ - this.pose.z };
+      const approachSpeed = closingSpeed(approach, { x: 0, z: 0 }, normal);
+      if (approachSpeed < 1) continue; // stationary victim must not mirror
+      const closing = closingSpeed(approach, otherVel, normal);
+      const now = this.elapsed;
+      const claim = ramClaimForContact({ victimPeerId: victimKey, closingSpeed: closing }, now, this.ramLastClaim.get(victimKey));
+      if (!claim) continue;
+      for (const [id, at] of this.ramLastClaim) {
+        if (now - at > 2) {
+          this.ramLastClaim.delete(id);
+          this.recentRams.delete(id);
+        }
+      }
+      this.ramLastClaim.set(victimKey, now);
+      const charged = shieldRamDamage(approachSpeed, closing, this.shield);
+      const damage = Math.round((charged || claim.damage) * stats.bodyDamageMultiplier);
+      if (charged) this.shieldSplit(CHARGE_COST);
+      const kb = computeRamKnockback(normal, closing);
+      if (!charged) this.physics.applyLocalImpulse(-kb.x, -kb.z);
+      springKickInto(this.localJuice.squash, this.localJuice.squash, 4);
+      const midX = (this.pose.x + contact.otherX) / 2;
+      const midZ = (this.pose.z + contact.otherZ) / 2;
+      this.pushBurst(midX, 0.85, midZ, charged ? '#00cfff' : '#ffb74d', charged ? 1.7 : 1, 'ram');
+      this.vfxQueue.push({
+        type: 'shieldRam',
+        x: midX,
+        y: 0.85,
+        z: midZ,
+        targetX: contact.otherX,
+        targetZ: contact.otherZ,
+        charged: charged > 0,
+      });
+      const wreck: SimWreck = {
+        id: this.wreckIdSeq++,
+        start: now,
+        x: contact.otherX,
+        z: contact.otherZ,
+        vx: kb.x * 0.29,
+        vz: kb.z * 0.29,
+        yaw: otherYaw,
+        color,
+        scale,
+        kind: isPolygon ? 'polygon' : 'tank',
+        polygonLevel,
+      };
+      if (isDummy && victimKey) {
+        const died = this.applyHitToFighter(victimKey, LOCAL_KEY, damage);
+        if (died) {
+          this.launchWreck(wreck);
+          this.handleKillFighter(victimKey);
+        }
+        continue;
+      }
+      if (isEntity && localSimTarget && victimKey) {
+        const sim = this.entitySims.get(contact.otherId);
+        if (sim) {
+          const died = damageEntity(sim, damage);
+          if (died) {
+            this.launchWreck(wreck);
+            this.handleKillEntity(sim);
+          }
+        }
+        continue;
+      }
+      // Remote (or non-authority entity): wreck only on victim/authority
+      // confirmation (confirmRam); publish the claim now.
+      this.recentRams.set(victimKey, wreck);
+      if (this.net && this.localPeerId) {
+        if (isEntity) {
+          this.net.publish({ kind: 'hit', victim: victimKey, shooter: this.localPeerId, shooterName: this.playerName, damage, seq: this.shellIdSeq++ });
+        } else {
+          this.net.publish({
+            kind: 'ram',
+            victim: victimKey,
+            attacker: this.localPeerId,
+            attackerName: this.playerName,
+            damage,
+            relativeSpeed: claim.relativeSpeed,
+            seq: this.ramSeq++,
+            t: nowMs(),
+          });
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Respawn
+  // ------------------------------------------------------------------
+
+  private respawnFighter(key: string): void {
+    const cur = this.fighters[key];
+    if (!cur?.alive && cur?.respawnAt !== null && cur?.respawnAt !== undefined && this.elapsed >= cur.respawnAt) {
+      // claim below via the shared path
+    } else if (cur?.alive || !cur?.respawnAt) {
+      return;
+    }
+    if (key === LOCAL_KEY) {
+      let sx = SPAWN_POSITION[0];
+      let sz = SPAWN_POSITION[2];
+      const others = this.lastRemoteSample.map(({ tank, pose }) => {
+        const p = tank.buffer.latest ?? pose;
+        return { peerId: tank.peerId, x: p.x, z: p.z };
+      });
+      if (others.length > 0) {
+        const spot = pickSafeVicinitySpawn({
+          players: others,
+          selfPeerId: this.localPeerId,
+          salt: ++this.respawnSalt,
+          destroyedWallIds: this.destroyedWalls,
+        });
+        sx = spot.x;
+        sz = spot.z;
+      }
+      this.localRespawnPos = [sx, SPAWN_POSITION[1], sz];
+      const yaw = spawnClearHeading({ x: sx, z: sz }, this.walls).yaw;
+      this.fighters[LOCAL_KEY] = { ...cur, hp: 100, alive: true, respawnAt: null };
+      this.localAliveChangedAt = this.elapsed;
+      this.eco = resetUpgradesOnDeath(this.eco);
+      this.shield = 0;
+      this.hpRegenAcc = 0;
+      this.physics.setLocalTankScale(this.stats().tankScale);
+      this.physics.teleportLocalTank(sx, sz, yaw);
+      this.turretYaw = yaw;
+      this.pose = { x: sx, z: sz, hullYaw: yaw, vx: 0, vz: 0, speed: 0, moving: false };
+      this.resyncLocalJuice();
+      this.threadAnchor = null;
+      this.activateSpawnProtection();
+      this.publishLocalStateNow();
+      this.notifyHudNow();
+      return;
+    }
+    this.fighters[key] = { ...cur, hp: 100, alive: true, respawnAt: null };
+    if (key !== LOCAL_KEY) this.markAliveChanged(key);
+  }
+
+  private checkRespawns(): void {
+    for (const f of Object.values(this.fighters)) {
+      if (!f.alive && f.respawnAt !== null && this.elapsed >= f.respawnAt) {
+        this.respawnFighter(f.key);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Teleport (diagnostics / staging)
+  // ------------------------------------------------------------------
+
+  teleportLocal(x: number, z: number, yaw?: number): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
+    const pose = this.physics.getLocalPose();
+    const targetYaw = yaw !== undefined && Number.isFinite(yaw) ? yaw : pose.hullYaw;
+    this.physics.teleportLocalTank(x, z, targetYaw);
+    if (yaw !== undefined && Number.isFinite(yaw)) this.turretYaw = targetYaw;
+    this.pose = { x, z, hullYaw: targetYaw, vx: 0, vz: 0, speed: 0, moving: false };
+    this.localRespawnPos = [x, SPAWN_POSITION[1], z];
+    this.resyncLocalJuice();
+    this.threadAnchor = null;
+    this.publishLocalStateNow();
+    return true;
+  }
+
+  private resyncLocalJuice(): void {
+    const j = this.localJuice;
+    j.pitch.x = 0;
+    j.pitch.v = 0;
+    j.roll.x = 0;
+    j.roll.v = 0;
+    j.bob.x = 0;
+    j.bob.v = 0;
+    j.wheelAngleLeft = 0;
+    j.wheelAngleRight = 0;
+    for (let i = 0; i < j.wheelAngles.length; i++) j.wheelAngles[i] = 0;
+    j.prevVx = 0;
+    j.prevVz = 0;
+    j.prevYaw = null;
+    j.seeded = false;
+    j.resync = true;
+  }
+
+  // ------------------------------------------------------------------
+  // Juice stepping (pure helpers, Tank.tsx / RemoteTanks.tsx parity)
+  // ------------------------------------------------------------------
+
+  private stepLocalJuice(dt: number): void {
+    const j = this.localJuice;
+    const vel = this.pose;
+    const vx = vel.vx;
+    const vz = vel.vz;
+    const yawNow = vel.hullYaw;
+    if (j.resync) {
+      j.resync = false;
+      j.pitch.x = 0;
+      j.pitch.v = 0;
+      j.roll.x = 0;
+      j.roll.v = 0;
+      j.bob.x = 0;
+      j.bob.v = 0;
+      j.wheelAngleLeft = 0;
+      j.wheelAngleRight = 0;
+      for (let i = 0; i < j.wheelAngles.length; i++) j.wheelAngles[i] = 0;
+      j.prevVx = vx;
+      j.prevVz = vz;
+      j.prevYaw = null;
+      j.seeded = false;
+    }
+    if (j.seeded && vx * vx + vz * vz > 625) {
+      j.prevVx = vx;
+      j.prevVz = vz;
+      j.prevYaw = yawNow;
+    }
+    if (!j.seeded) {
+      j.prevVx = vx;
+      j.prevVz = vz;
+      j.prevYaw = yawNow;
+      j.seeded = true;
+    }
+    const alive = this.localFighter()?.alive === true;
+    let fwdSpeed = 0;
+    let yawRate = 0;
+    if (!alive || dt <= 0) {
+      j.tgt.pitch = 0;
+      j.tgt.roll = 0;
+      j.tgt.bob = 0;
+    } else {
+      hullAccelInto(j.acc, j.prevVx, j.prevVz, vx, vz, yawNow, dt);
+      fwdSpeed = vx * Math.sin(yawNow) + vz * Math.cos(yawNow);
+      const dYaw = angleDelta(j.prevYaw ?? yawNow, yawNow);
+      yawRate = dt > 0 ? dYaw / dt : 0;
+      springTargetsInto(j.tgt, j.acc.fwdAcc, j.acc.latAcc, Math.hypot(vx, vz));
+    }
+    j.prevVx = vx;
+    j.prevVz = vz;
+    j.prevYaw = yawNow;
+    const steps = Math.max(1, Math.ceil(dt * 60));
+    const step = dt > 0 ? dt / steps : 0;
+    if (step > 0) {
+      for (let i = 0; i < steps; i++) {
+        springStepInto(j.pitch, j.pitch, j.tgt.pitch, step);
+        springStepInto(j.roll, j.roll, j.tgt.roll, step);
+        springStepInto(j.bob, j.bob, j.tgt.bob, step);
+        springStepInto(j.recoil, j.recoil, 0, step, 140, 0.3);
+        springStepInto(j.squash, j.squash, 0, step, 120, 0.4);
+      }
+    }
+    wheelTrackSpeeds(j.trk, fwdSpeed, yawRate);
+    j.wheelAngleLeft = wheelTrackAngleStep(j.wheelAngleLeft, j.trk.left, dt);
+    j.wheelAngleRight = wheelTrackAngleStep(j.wheelAngleRight, j.trk.right, dt);
+    for (let wi = 0; wi < j.wheelAngles.length; wi++) {
+      const sideIdx = wi < WHEEL_ZS.length ? wi : wi - WHEEL_ZS.length;
+      const speed = wi < WHEEL_ZS.length ? j.trk.left : j.trk.right;
+      j.wheelAngles[wi] = wheelTrackAngleStep(j.wheelAngles[wi], speed, dt, sideIdx);
+    }
+  }
+
+  private remoteJuiceFor(peerId: string): JuiceSim & { prevX: number | null; prevZ: number | null; speedEma: number; recoilPrevYaw: number | null; lastRecoilAt: number | null } {
+    let j = this.remoteJuice.get(peerId);
+    if (!j) {
+      j = { ...makeJuice(), prevX: null, prevZ: null, speedEma: 0, recoilPrevYaw: null, lastRecoilAt: null };
+      this.remoteJuice.set(peerId, j);
+    }
+    return j;
+  }
+
+  private stepRemoteJuice(peerId: string, pose: PoseSnapshot, dt: number): void {
+    const j = this.remoteJuiceFor(peerId);
+    const prevX = j.prevX;
+    const prevZ = j.prevZ;
+    if (prevX !== null && prevZ !== null && dt > 0) {
+      const inst = Math.hypot(pose.x - prevX, pose.z - prevZ) / dt;
+      j.speedEma = nameTagSpeedEmaStep(j.speedEma, inst, dt);
+    }
+    j.prevX = pose.x;
+    j.prevZ = pose.z;
+    this.remoteMoving.set(peerId, pose.alive && j.speedEma > NAME_TAG_MOVING_SPEED_UPS);
+    if (!pose.alive || dt <= 0) {
+      j.tgt.pitch = 0;
+      j.tgt.roll = 0;
+      j.tgt.bob = 0;
+      return;
+    }
+    if (!j.seeded) {
+      j.prevVx = 0;
+      j.prevVz = 0;
+      j.seeded = true;
+    }
+    if (j.recoilPrevYaw !== null) {
+      const dYaw = Math.abs(angleDelta(j.recoilPrevYaw, pose.turretYaw));
+      if (dYaw > 0.35 && (j.lastRecoilAt === null || this.elapsed - j.lastRecoilAt > 0.1)) {
+        j.lastRecoilAt = this.elapsed;
+        springKickInto(j.recoil, j.recoil, 6);
+      }
+    }
+    j.recoilPrevYaw = pose.turretYaw;
+    const vx = prevX !== null && dt > 0 ? (pose.x - (prevX as number)) / dt : 0;
+    const vz = prevZ !== null && dt > 0 ? (pose.z - (prevZ as number)) / dt : 0;
+    hullAccelInto(j.acc, j.prevVx, j.prevVz, vx, vz, pose.hullYaw, dt);
+    springTargetsInto(j.tgt, j.acc.fwdAcc, j.acc.latAcc, Math.hypot(vx, vz));
+    springStepInto(j.pitch, j.pitch, j.tgt.pitch, dt);
+    springStepInto(j.roll, j.roll, j.tgt.roll, dt);
+    springStepInto(j.bob, j.bob, j.tgt.bob, dt);
+    springStepInto(j.recoil, j.recoil, 0, dt, 140, 0.3);
+    j.prevVx = vx;
+    j.prevVz = vz;
+    const fwdSpeed = vx * Math.sin(pose.hullYaw) + vz * Math.cos(pose.hullYaw);
+    const yawRate = j.prevYaw !== null && dt > 0 ? angleDelta(j.prevYaw, pose.hullYaw) / dt : 0;
+    j.prevYaw = pose.hullYaw;
+    wheelTrackSpeeds(j.trk, fwdSpeed, yawRate);
+    j.wheelAngleLeft = wheelTrackAngleStep(j.wheelAngleLeft, j.trk.left, dt);
+    j.wheelAngleRight = wheelTrackAngleStep(j.wheelAngleRight, j.trk.right, dt);
+    for (let wi = 0; wi < j.wheelAngles.length; wi++) {
+      const sideIdx = wi < WHEEL_ZS.length ? wi : wi - WHEEL_ZS.length;
+      const speed = wi < WHEEL_ZS.length ? j.trk.left : j.trk.right;
+      j.wheelAngles[wi] = wheelTrackAngleStep(j.wheelAngles[wi], speed, dt, sideIdx);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Turret aiming
+  // ------------------------------------------------------------------
+
+  private stepTurretAim(dt: number, aimGroundPoint: { x: number; z: number } | null): void {
+    if (dt <= 0) return;
+    const aimMag = Math.hypot(touchInput.aim.x || 0, touchInput.aim.y || 0);
+    const source = decideTurretAim({
+      aimActive: touchInput.aim.active,
+      aimMagnitude: aimMag,
+      touchUsed: touchInput.aimTouched === true,
+      mouseMovedSinceTouch: touchInput.mouseMovedSinceTouch === true,
+    });
+    const slew = (targetYaw: number) => {
+      const maxStep = TURRET_ROTATE_SPEED * this.stats().turretMultiplier * dt;
+      const delta = angleDelta(this.turretYaw, targetYaw);
+      this.turretYaw = wrapAngle(this.turretYaw + clampStep(delta, -maxStep, maxStep));
+    };
+    if (source === 'touch') {
+      touchInput.aimTouched = true;
+      touchInput.mouseMovedSinceTouch = false;
+      const dir = touchAimDirection({ x: touchInput.aim.x, y: touchInput.aim.y / viewElevationSin });
+      if (dir) {
+        this.heldAimDir = dir;
+        slew(Math.atan2(dir.x, dir.z));
+      }
+      return;
+    }
+    if (source === 'hold') {
+      if (this.heldAimDir) slew(Math.atan2(this.heldAimDir.x, this.heldAimDir.z));
+      return;
+    }
+    if (aimGroundPoint && Number.isFinite(aimGroundPoint.x) && Number.isFinite(aimGroundPoint.z)) {
+      const dx = aimGroundPoint.x - this.pose.x;
+      const dz = aimGroundPoint.z - this.pose.z;
+      if (dx * dx + dz * dz > 1e-9) slew(Math.atan2(dx, dz));
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Entities (authority sim + consensus + throttled publishing)
+  // ------------------------------------------------------------------
+
+  private stepEntities(dt: number): void {
+    if (!this.joinGate.unlocked) return;
+    const selfId = this.effectiveSelfId();
+    const players: { peerId: string; x: number; z: number }[] = [];
+    const me = this.localFighter();
+    if (me?.alive) players.push({ peerId: selfId, x: this.pose.x, z: this.pose.z });
+    for (const { tank, pose } of this.lastRemoteSample) {
+      if (pose.alive) players.push({ peerId: tank.peerId, x: pose.x, z: pose.z });
+    }
+    if (players.length === 0) return;
+    const [cx, cz] = chunkOfWorld(players[0].x, players[0].z);
+    const epoch = committeeEpochAt(nowMs());
+    const specs = [...entityAnchors()];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) specs.push(...chunkEntities(cx + dx, cz + dz));
+    }
+    const otherEntities: { peerId: string; x: number; z: number }[] = [];
+    for (const e of this.entityWorld.list()) {
+      if (e.alive && e.entityKind !== 'polygon') {
+        const liveSim = this.entitySims.get(e.entityId);
+        otherEntities.push({ peerId: e.entityId, x: liveSim ? liveSim.x : e.x, z: liveSim ? liveSim.z : e.z });
+      }
+    }
+    for (const sim of this.entitySims.values()) {
+      if (sim.alive && sim.kind !== 'polygon' && !otherEntities.some((o) => o.peerId === sim.entityId)) {
+        otherEntities.push({ peerId: sim.entityId, x: sim.x, z: sim.z });
+      }
+    }
+    const seenSpec = new Set<string>();
+    for (const anchor of specs) {
+      if (seenSpec.has(anchor.entityId)) continue;
+      seenSpec.add(anchor.entityId);
+      const committee = electEntityCommittee(anchor.entityId, anchor, players, epoch, this.aiConsensus.untrustedSet());
+      this.committees.set(anchor.entityId, committee);
+      if (committee.primary !== selfId) {
+        this.entitySims.delete(anchor.entityId);
+        continue;
+      }
+      let sim = this.entitySims.get(anchor.entityId);
+      if (!sim) {
+        const seen = this.entityWorld.get(anchor.entityId);
+        sim = seen
+          ? {
+              entityId: seen.entityId,
+              kind: seen.entityKind,
+              name: seen.name,
+              x: seen.x,
+              z: seen.z,
+              hullYaw: seen.hullYaw,
+              turretYaw: seen.turretYaw,
+              speed: seen.speed,
+              hp: seen.hp,
+              maxHp: seen.maxHp,
+              alive: seen.alive,
+              level: seen.level,
+              scale: seen.scale,
+              value: seen.value,
+              seq: seen.seq,
+              respawnInS: 0,
+              wanderX: seen.x,
+              wanderZ: seen.z,
+              anchorX: seen.x,
+              anchorZ: seen.z,
+              fireInS: 1.5,
+            }
+          : initialEntityState(anchor);
+        this.entitySims.set(anchor.entityId, sim);
+      }
+      const wasAlive = sim.alive;
+      const prevX = sim.x;
+      const prevZ = sim.z;
+      const walls = this.nearbyWalls(sim.x, sim.z).slice();
+      let firedBossCharge = false;
+      stepEntityDeterministic(sim, dt, players, {
+        walls,
+        otherEntities,
+        onFire: (from, dir) => {
+          void dir;
+          const shell: SimShell = {
+            id: this.shellIdSeq++,
+            x: from.x,
+            y: from.y,
+            z: from.z,
+            originX: from.x,
+            originZ: from.z,
+            dirX: dir.x,
+            dirZ: dir.z,
+            speed: SHELL_SPEED,
+            life: SHELL_LIFE,
+            maxLife: SHELL_LIFE,
+            owner: entityVictimId(sim?.entityId ?? anchor.entityId),
+            round: sim?.entityId === 'boss-siege' ? 'siege' : 'hostile',
+          };
+          this.shells.push(shell);
+          springKickInto(this.localJuice.recoil, this.localJuice.recoil, 0);
+          if (sim && sim.kind === 'boss' && !firedBossCharge) {
+            firedBossCharge = true;
+            this.vfxQueue.push({ type: 'bossCharge', x: sim.x, y: from.y, z: sim.z, turretYaw: sim.turretYaw, entityId: sim.entityId });
+          }
+          if (this.net && this.localPeerId) {
+            this.net.publish({
+              kind: 'fire',
+              peerId: this.localPeerId,
+              name: sim?.name ?? 'Enemy',
+              seq: shell.id,
+              t: nowMs(),
+              from: { x: from.x, y: from.y, z: from.z },
+              dir: { x: dir.x, y: 0, z: dir.z },
+            });
+          }
+        },
+      });
+      // Optional peer-witness check (logged/tracked, never drops locally):
+      // our own authority step must never clip a wall we synced.
+      if (committee.witnesses.includes(selfId) || committee.committee.length > 0) {
+        const halfW = (BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD) * sim.scale;
+        const halfD = (BODY_DEPTH / 2) * sim.scale;
+        const verdict = this.physics.verifyPeerMove(prevX, prevZ, sim.x, sim.z, halfW, halfD, sim.hullYaw);
+        if (verdict.clipped) this.witnessClips++;
+      }
+      if (wasAlive && !sim.alive && this.net && this.localPeerId) {
+        const stateHash = hashEntityState({ entityId: sim.entityId, tick: sim.seq, x: sim.x, z: sim.z, hp: sim.hp, maxHp: sim.maxHp, alive: sim.alive });
+        this.net.publish({ kind: 'entityAttest', peerId: this.localPeerId, entityId: sim.entityId, epoch, tick: sim.seq, event: 'kill', stateHash, seq: this.seq++, t: nowMs() });
+      }
+    }
+    for (const id of [...this.entitySims.keys()]) {
+      if (!seenSpec.has(id)) this.entitySims.delete(id);
+    }
+    for (const id of [...this.committees.keys()]) {
+      if (!seenSpec.has(id)) this.committees.delete(id);
+    }
+    this.entityPublishAcc += dt;
+    if (this.entityPublishAcc >= ENTITY_PUBLISH_INTERVAL_S) {
+      this.entityPublishAcc = 0;
+      this.entityWorld.prune();
+      const nowPub = nowMs();
+      const hasRemotePeers = (this.netStatus.playerPeers ?? 0) > 0 || this.remoteWorld.size > 0;
+      for (const id of [...this.entityLastNetPub.keys()]) {
+        if (!this.entitySims.has(id)) this.entityLastNetPub.delete(id);
+      }
+      for (const sim of this.entitySims.values()) {
+        const msg: NetMessage = {
+          kind: 'entity',
+          peerId: this.effectiveSelfId(),
+          entityId: sim.entityId,
+          entityKind: sim.kind,
+          name: sim.name,
+          seq: sim.seq,
+          t: nowPub,
+          x: sim.x,
+          z: sim.z,
+          hullYaw: sim.hullYaw,
+          turretYaw: sim.turretYaw,
+          speed: sim.speed,
+          hp: sim.hp,
+          maxHp: sim.maxHp,
+          alive: sim.alive,
+          level: sim.level,
+          scale: sim.scale,
+          value: sim.value,
+        };
+        this.entityWorld.applyEntity(msg as never);
+        if (this.net && hasRemotePeers && this.localPeerId) {
+          const prev = this.entityLastNetPub.get(sim.entityId);
+          const stateFlipped = !prev || prev.hp !== sim.hp || prev.alive !== sim.alive;
+          let nearRemote = false;
+          if (players.length > 1) {
+            for (let pi = 1; pi < players.length; pi++) {
+              const ddx = players[pi].x - sim.x;
+              const ddz = players[pi].z - sim.z;
+              if (ddx * ddx + ddz * ddz <= 120 * 120) {
+                nearRemote = true;
+                break;
+              }
+            }
+          } else {
+            nearRemote = true;
+          }
+          const intervalMs = sim.kind === 'polygon' ? 2000 : nearRemote ? 250 : 2000;
+          if (stateFlipped || (nearRemote && nowPub - (prev?.at ?? 0) >= intervalMs)) {
+            this.entityLastNetPub.set(sim.entityId, { at: nowPub, hp: sim.hp, alive: sim.alive });
+            this.net.publish({ ...msg, peerId: this.localPeerId });
+          }
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Networking: publish + remote message handling
+  // ------------------------------------------------------------------
+
+  private publishLocalStateNow(): boolean {
+    if (!this.joinGate.unlocked) return false;
+    const client = this.net;
+    if (!client || !this.localPeerId) return false;
+    const me = this.localFighter();
+    const hp = me?.hp ?? 100;
+    const alive = me?.alive ?? true;
+    client.publish({
+      kind: 'state',
+      peerId: this.localPeerId,
+      seq: this.seq++,
+      t: nowMs(),
+      name: this.playerName,
+      color: PLAYER_COLORS[0],
+      x: this.pose.x,
+      z: this.pose.z,
+      hullYaw: this.pose.hullYaw,
+      turretYaw: this.turretYaw,
+      speed: this.pose.speed,
+      hp,
+      alive,
+    });
+    this.lastPublish = { x: this.pose.x, z: this.pose.z, hullYaw: this.pose.hullYaw, turretYaw: this.turretYaw, hp, alive, at: nowMs() };
+    return true;
+  }
+
+  private refreshRoster(): void {
+    const list = this.remoteWorld.list().map((t) => ({ peerId: t.peerId, name: t.name, color: t.color }));
+    const key = list.map((t) => `${t.peerId}:${t.name}:${t.color}`).sort().join('|');
+    if (key === this.rosterKey) return;
+    this.rosterKey = key;
+    try {
+      this.net?.reportPlayers(list.map((t) => t.peerId));
+    } catch {
+      // diagnostics only
+    }
+    let hasNewPeer = false;
+    for (const p of list) {
+      if (!this.syncedWallPeers.has(p.peerId)) {
+        this.syncedWallPeers.add(p.peerId);
+        hasNewPeer = true;
+      }
+    }
+    const net = this.net;
+    const selfId = this.localPeerId;
+    if (hasNewPeer && net && selfId) {
+      const now = nowMs();
+      let sent = 0;
+      for (const wallId of this.destroyedWalls) {
+        if (sent++ >= 64) break;
+        net.publish({ kind: 'wallDown', peerId: selfId, wallId, seq: this.seq++, t: now });
+      }
+      for (const wallId of Object.keys(this.stashWallHp)) {
+        if ((this.stashWallHp[wallId] ?? 1) <= 0 && sent++ < 64) {
+          net.publish({ kind: 'wallDown', peerId: selfId, wallId, seq: this.seq++, t: now });
+        }
+      }
+    }
+    this.notifyHudNow();
+  }
+
+  injectRemoteMessage(msg: NetMessage, from?: string): void {
+    const sender = from ?? (msg as { peerId?: string }).peerId ?? '';
+    this.handleRemoteMessage(msg, sender);
+  }
+
+  handleRemoteMessage(msg: NetMessage, from: string): void {
+    void from;
+    if (msg.kind === 'state') {
+      if (canonicalPeerId(msg.peerId) === canonicalPeerId(this.effectiveSelfId()) && this.localPeerId) return;
+      const prevLatest = this.remoteWorld.get(msg.peerId)?.buffer.latest ?? null;
+      const isNewPeer = !this.remoteWorld.get(msg.peerId);
+      this.remoteWorld.applyState(msg);
+      if (isNewPeer) this.publishLocalStateNow();
+      // Optional peer-witness wall-clip check on the sender's claimed move.
+      if (prevLatest && msg.alive) {
+        const verdict = this.physics.verifyPeerMove(
+          prevLatest.x,
+          prevLatest.z,
+          msg.x,
+          msg.z,
+          BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD,
+          BODY_DEPTH / 2,
+          msg.hullYaw,
+        );
+        if (verdict.clipped) this.witnessClips++;
+      }
+      if (!msg.alive && !this.remoteWorld.get(msg.peerId)?.alive) this.confirmRam(canonicalPeerId(msg.peerId));
+      this.refreshRoster();
+      this.trySpawnNearOnJoin();
+      return;
+    }
+    if (msg.kind === 'entityAttest') {
+      const committee = this.committees.get(msg.entityId);
+      this.aiConsensus.recordAttestation(
+        {
+          peerId: msg.peerId,
+          entityId: msg.entityId,
+          epoch: msg.epoch,
+          tick: msg.tick,
+          event: msg.event,
+          ...(msg.winnerPeerId !== undefined ? { winnerPeerId: msg.winnerPeerId } : {}),
+          stateHash: msg.stateHash,
+        },
+        committee?.committee ?? [msg.peerId],
+      );
+      return;
+    }
+    if (msg.kind === 'entityChallenge') {
+      const committee = this.committees.get(msg.entityId);
+      this.aiConsensus.recordChallenge(
+        { peerId: msg.peerId, accusedPeerId: msg.accusedPeerId, entityId: msg.entityId, epoch: msg.epoch, tick: msg.tick, reason: msg.reason, expectedHash: msg.expectedHash, observedHash: msg.observedHash },
+        committee?.committee ?? [],
+      );
+      return;
+    }
+    if (msg.kind === 'entity') {
+      if (msg.peerId === this.localPeerId) return;
+      const committee = this.committees.get(msg.entityId);
+      const res = this.entityWorld.applyEntityWithValidation(msg, committee?.primary);
+      if (res.accepted && !msg.alive) this.confirmRam(entityVictimId(msg.entityId));
+      if (!res.accepted && res.violation && committee && this.localPeerId && committee.witnesses.includes(this.localPeerId)) {
+        const epoch = committeeEpochAt(nowMs());
+        const observedHash = hashEntityState({ entityId: msg.entityId, tick: msg.seq, x: msg.x, z: msg.z, hp: msg.hp, maxHp: msg.maxHp, alive: msg.alive });
+        const challenge = {
+          peerId: this.localPeerId,
+          accusedPeerId: msg.peerId,
+          entityId: msg.entityId,
+          epoch,
+          tick: msg.seq,
+          reason: res.violation,
+          expectedHash: committee.primary ?? '',
+          observedHash,
+        };
+        this.aiConsensus.recordChallenge(challenge, committee.committee);
+        this.net?.publish({ kind: 'entityChallenge', peerId: this.localPeerId, accusedPeerId: msg.peerId, entityId: msg.entityId, epoch, tick: msg.seq, reason: res.violation, expectedHash: challenge.expectedHash, observedHash, seq: this.seq++, t: nowMs() });
+      } else if (res.accepted && !msg.alive && committee && this.localPeerId && committee.witnesses.includes(this.localPeerId)) {
+        const epoch = committeeEpochAt(nowMs());
+        const stateHash = hashEntityState({ entityId: msg.entityId, tick: msg.seq, x: msg.x, z: msg.z, hp: msg.hp, maxHp: msg.maxHp, alive: msg.alive });
+        this.net?.publish({ kind: 'entityAttest', peerId: this.localPeerId, entityId: msg.entityId, epoch, tick: msg.seq, event: 'kill', stateHash, seq: this.seq++, t: nowMs() });
+      }
+      return;
+    }
+    if (msg.kind === 'bye') {
+      this.remoteWorld.remove(msg.peerId);
+      this.remoteJuice.delete(canonicalPeerId(msg.peerId));
+      this.refreshRoster();
+      return;
+    }
+    if (msg.kind === 'fire') {
+      if (msg.peerId === this.localPeerId) return;
+      const shell: SimShell = {
+        id: this.shellIdSeq++,
+        x: msg.from.x,
+        y: msg.from.y,
+        z: msg.from.z,
+        originX: msg.from.x,
+        originZ: msg.from.z,
+        dirX: msg.dir.x,
+        dirZ: msg.dir.z,
+        speed: SHELL_SPEED,
+        life: SHELL_LIFE,
+        maxLife: SHELL_LIFE,
+        owner: canonicalPeerId(msg.peerId),
+        replica: true,
+        bouncesLeft: msg.bounces && msg.bounces > 0 ? msg.bounces : undefined,
+        round: msg.name === 'Siege Turtle' ? 'siege' : 'hostile',
+      };
+      this.shells.push(shell);
+      this.remoteFireCount++;
+      const j = this.remoteJuice.get(canonicalPeerId(msg.peerId));
+      if (j) springKickInto(j.recoil, j.recoil, 6);
+      return;
+    }
+    if (msg.kind === 'wallHit' && msg.wallId.startsWith('stash-')) {
+      const initial = stashWallInitialHp(msg.wallId);
+      if (initial > 0) {
+        const cur = this.stashWallHp[msg.wallId] ?? initial;
+        if (cur > 0) {
+          this.stashWallHp[msg.wallId] = damageStashWall(cur, msg.damage);
+          this.stashesVersion++;
+        }
+      }
+      return;
+    }
+    if (msg.kind === 'wallHit') {
+      this.applyWallDamage(msg.wallId, msg.damage, false, msg.at);
+      return;
+    }
+    if (msg.kind === 'wallDown' && msg.wallId.startsWith('stash-')) {
+      if ((this.stashWallHp[msg.wallId] ?? stashWallInitialHp(msg.wallId)) > 0) {
+        this.stashWallHp[msg.wallId] = 0;
+        this.stashesVersion++;
+      }
+      return;
+    }
+    if (msg.kind === 'wallDown') {
+      if (!this.destroyedWalls.has(msg.wallId)) {
+        this.destroyedWalls.add(msg.wallId);
+        this.scars.delete(msg.wallId);
+        this.scarsVersion++;
+        this.wallDamage.delete(msg.wallId);
+        this.physics.removeWall(msg.wallId);
+        this.lastStreamKey = '';
+      }
+      return;
+    }
+    if (msg.kind === 'hit' && msg.victim.startsWith('entity:')) {
+      const entityId = msg.victim.slice('entity:'.length);
+      const sim = this.entitySims.get(entityId);
+      if (!sim) return;
+      const died = damageEntity(sim, msg.damage);
+      if (died) {
+        this.kills[msg.shooter] = (this.kills[msg.shooter] ?? 0) + 1;
+        this.pushFeed(`🎯 ${msg.shooterName} destroyed ${sim.name}`);
+      }
+      return;
+    }
+    if (msg.kind === 'hit') {
+      if (canonicalPeerId(msg.victim) !== canonicalPeerId(this.effectiveSelfId())) return;
+      if (isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed)) return;
+      this.damageLocalFighter(msg.damage, { attackerId: msg.shooter, attackerName: msg.shooterName, kind: 'hit' });
+      return;
+    }
+    if (msg.kind === 'ram') {
+      if (canonicalPeerId(msg.victim) !== canonicalPeerId(this.effectiveSelfId())) return;
+      if (isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed)) return;
+      const cur = this.localFighter();
+      if (!cur?.alive) return;
+      const died = this.damageLocalFighter(msg.damage, { attackerId: msg.attacker, attackerName: msg.attackerName, kind: 'ram' });
+      const attackerPose = this.lastRemoteSample.find((r) => canonicalPeerId(r.tank.peerId) === canonicalPeerId(msg.attacker))?.pose;
+      if (attackerPose) {
+        const kb = computeRamKnockback({ x: this.pose.x - attackerPose.x, z: this.pose.z - attackerPose.z }, msg.relativeSpeed);
+        if (died) {
+          this.launchWreck({
+            id: this.wreckIdSeq++,
+            start: this.elapsed,
+            x: this.pose.x,
+            z: this.pose.z,
+            vx: kb.x * 0.29,
+            vz: kb.z * 0.29,
+            yaw: this.pose.hullYaw,
+            color: cur.color,
+            scale: 1,
+            kind: 'tank',
+          });
+        }
+        if (kb.x !== 0 || kb.z !== 0) this.physics.applyLocalImpulse(kb.x, kb.z);
+        this.pushBurst((this.pose.x + attackerPose.x) / 2, TANK_GROUND_Y + 0.6, (this.pose.z + attackerPose.z) / 2, '#ffb74d', 1, 'ram');
+      }
+      return;
+    }
+    // fx / greeter / peerIntro / upgradeManifest: inert at this layer.
+  }
+
+  // ------------------------------------------------------------------
+  // Safe-vicinity initial join placement
+  // ------------------------------------------------------------------
+
+  private trySpawnNearOnJoin(): void {
+    if (this.spawnNearPlaced || this.spawnNearInFlight || this.spawnNearCancelled) return;
+    if (!this.joinGate.unlocked || this.joinGate.stage === 'offline' || this.offlineChosen) return;
+    if (!this.net || !this.localPeerId) return;
+    if (this.lastRemoteSample.length === 0 && this.remoteWorld.size === 0) return;
+    if (this.elapsed - this.spawnNearLastTryAt < 0.5) return;
+    void this.runSpawnNearJoin();
+  }
+
+  private async runSpawnNearJoin(): Promise<void> {
+    this.spawnNearInFlight = true;
+    this.spawnNearLastTryAt = this.elapsed;
+    try {
+      const client = this.net;
+      if (!client || !this.localPeerId) return;
+      let rtts: { peerId: string; rttMs: number; direct: boolean }[] = [];
+      try {
+        rtts = await client.measurePeerRtts();
+      } catch {
+        rtts = [];
+      }
+      if (this.spawnNearCancelled || this.disposed) return;
+      const rttById = new Map<string, { peerId: string; rttMs: number; direct: boolean }>();
+      for (const r of rtts) rttById.set(canonicalPeerId(r.peerId), r);
+      const candidates: { peerId: string; rttMs?: number | null; direct?: boolean; x: number; z: number }[] = [];
+      for (const { tank, pose } of this.remoteWorld.poses()) {
+        const anchorPose = tank.buffer.latest ?? pose;
+        const r = rttById.get(canonicalPeerId(tank.peerId));
+        candidates.push({ peerId: tank.peerId, rttMs: r ? r.rttMs : undefined, direct: r ? r.direct : false, x: anchorPose.x, z: anchorPose.z });
+      }
+      const safe = pickSafeVicinitySpawn({ players: candidates, selfPeerId: this.localPeerId, destroyedWallIds: this.destroyedWalls });
+      const myPos = this.physics.getLocalPose();
+      const isMover =
+        !safe.fallback &&
+        safe.anchorPeerId !== null &&
+        safe.anchorPose !== null &&
+        shouldMoveOnInitialJoin({ selfPeerId: this.localPeerId, anchorPeerId: safe.anchorPeerId, selfPos: { x: myPos.x, z: myPos.z }, anchorPos: safe.anchorPose });
+      const matchedRtt = safe.anchorPeerId ? rttById.get(canonicalPeerId(safe.anchorPeerId))?.rttMs ?? null : null;
+      const res: SpawnNearResult = {
+        x: safe.x,
+        z: safe.z,
+        anchorPeerId: safe.anchorPeerId,
+        anchorRttMs: matchedRtt,
+        radius: safe.radius,
+        fallback: safe.fallback,
+        placed: isMover,
+        anchorPose: safe.anchorPose,
+      };
+      this.spawnNearInfo = res;
+      this.notifyHudNow();
+      if (this.spawnNearCancelled) return;
+      if (res.fallback) return; // solo/all-walled: stay, retry on a later tick
+      this.spawnNearPlaced = true;
+      if (!isMover) return;
+      if (!this.localFighter()?.alive) return;
+      this.localRespawnPos = [res.x, SPAWN_POSITION[1], res.z];
+      const yaw = spawnClearHeading({ x: res.x, z: res.z }, this.walls).yaw;
+      this.physics.teleportLocalTank(res.x, res.z, yaw);
+      this.turretYaw = yaw;
+      this.pose = { x: res.x, z: res.z, hullYaw: yaw, vx: 0, vz: 0, speed: 0, moving: false };
+      this.resyncLocalJuice();
+      this.threadAnchor = null;
+      this.publishLocalStateNow();
+    } finally {
+      this.spawnNearInFlight = false;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Tick — the whole 60 Hz simulation in one deterministic pass
+  // ------------------------------------------------------------------
+
+  tick(dtRaw: number, aimGroundPoint: { x: number; z: number } | null): RenderFrameState {
+    const dt = Number.isFinite(dtRaw) ? Math.max(0, Math.min(dtRaw, 0.1)) : 0;
+    if (!this.disposed) {
+      this.elapsed += dt;
+      this.recomputeGate();
+
+      // Touch epoch invalidation (BUG-QAE230-1).
+      if (this.lastTouchEpoch !== touchInputEpoch) {
+        this.lastTouchEpoch = touchInputEpoch;
+        resetTouchInput();
+      }
+
+      if (this.cooldownLeft > 0) this.cooldownLeft = Math.max(0, this.cooldownLeft - dt);
+
+      // Spawn protection expiry.
+      if (this.spawnProtectedUntil > 0 && this.elapsed >= this.spawnProtectedUntil) {
+        this.spawnProtectedUntil = 0;
+      }
+
+      // Respawn due fighters (local teleport + dummy revive).
+      this.checkRespawns();
+
+      const me = this.localFighter();
+      const alive = me?.alive === true;
+      if (alive !== this.localAlivePrev) {
+        this.localAlivePrev = alive;
+        this.clearKeys();
+        invalidateTouchInputEpoch();
+        this.lastTouchEpoch = touchInputEpoch;
+        if (!alive) this.physics.parkLocalTank();
+      }
+
+      // Touch FIRE poll (cooldown inside fire() gates cadence).
+      if (alive && touchInput.firing) this.fire();
+
+      // Stream + sync colliders from the pre-step pose.
+      const posePre = this.physics.getLocalPose();
+      this.streamWalls(posePre.x, posePre.z);
+      const remotes = this.sampleRemotes();
+      this.lastRemoteSample = remotes;
+      this.syncPhysicsColliders(posePre.x, posePre.z, remotes);
+
+      // Drive input (useTankControls parity).
+      const keys = keysAreStuck(this.keys, alive) ? {} : this.keys;
+      const fwdX = Math.sin(posePre.hullYaw);
+      const fwdZ = Math.cos(posePre.hullYaw);
+      const stick = screenRelativeDriveAxes(touchInput.drive, { x: fwdX, z: fwdZ });
+      const keysAxis = Number(!!(keys.w || keys.arrowup)) - Number(!!(keys.s || keys.arrowdown));
+      const keyTurn = (keys.a || keys.q || keys.arrowleft ? 1 : 0) - (keys.d || keys.arrowright ? 1 : 0);
+      const demand = alive ? keysAxis || (touchInput.drive.active ? stick.throttle : 0) : 0;
+      const stats = this.stats();
+      const input: TankDriveInput = {
+        demand,
+        keyTurn: alive ? keyTurn : 0,
+        touchActive: alive && touchInput.drive.active,
+        touchTurn: stick.turn,
+        speedMultiplier: stats.speedMultiplier,
+        turnMultiplier: stats.turnMultiplier,
+      };
+      const step = this.physics.step(input, dt);
+      this.pose = { x: step.x, z: step.z, hullYaw: step.hullYaw, vx: step.vx, vz: step.vz, speed: step.speed, moving: step.moving };
+      if (this.localFighter()?.alive) {
+        this.stepTurretAim(dt, aimGroundPoint);
+      }
+
+      // Ram contacts from the step just taken.
+      this.processRamContacts(step.ramContacts, step.approachVx, step.approachVz, remotes);
+
+      // Entities + shells.
+      this.stepEntities(dt);
+      this.stepShells(dt, remotes);
+
+      // Regen (FrameDriver parity).
+      this.stepRegen(dt);
+
+      // Notice / feed expiry.
+      if (this.noticeRaisedAt !== null) {
+        const age = Math.max(0, this.elapsed - this.noticeRaisedAt);
+        if (isNoticeExpired(age, noticeLifeFor(this.noticeDestroyed))) {
+          this.noticeRaisedAt = null;
+          this.notice = null;
+        }
+      }
+      const liveFeed = pruneKillFeed(this.feed, this.elapsed);
+      if (liveFeed !== this.feed) this.feed = liveFeed;
+
+      // Juice (local + remotes), dummy turret sweeps.
+      this.stepLocalJuice(dt);
+      for (const { tank, pose } of remotes) this.stepRemoteJuice(tank.peerId, pose, dt);
+      for (const sim of this.dummySims.values()) {
+        const f = this.fighters[sim.def.key];
+        if (f?.alive) {
+          sim.turretYaw = Math.sin(this.elapsed * 0.35) * 0.9;
+        }
+      }
+
+      // Treads (distance-spaced) + prune.
+      this.stepTreads();
+      const liveTreads = pruneTreads(this.treads, this.elapsed);
+      if (liveTreads !== this.treads) {
+        this.treads = liveTreads;
+        this.treadsVersion++;
+      }
+      this.bursts = pruneBursts(this.bursts, this.elapsed);
+      this.stepWrecks();
+
+      // Stash entry loot.
+      if (this.localFighter()?.alive) {
+        for (const room of this.streamedStashes) {
+          if (!this.lootedStashes.has(room.id) && stashContainsPoint(room, this.pose.x, this.pose.z)) {
+            this.lootedStashes.add(room.id);
+            this.stashesVersion++;
+            this.award(STASH_LOOT_POINTS);
+            this.showNotice(`🎁 Stash looted! +${STASH_LOOT_POINTS} pts`, false);
+            break;
+          }
+        }
+      }
+
+      // Timers: state publish (20 Hz active / 4 Hz idle), remote prune, blips.
+      this.publishAcc += dt;
+      if (this.publishAcc >= 0.05) {
+        this.publishAcc = 0;
+        if (this.joinGate.unlocked && this.net && this.localPeerId) {
+          const meNow = this.localFighter();
+          const hp = meNow?.hp ?? 100;
+          const aliveNow = meNow?.alive ?? true;
+          const last = this.lastPublish;
+          const changed =
+            !last ||
+            Math.hypot(this.pose.x - last.x, this.pose.z - last.z) > 0.02 ||
+            Math.abs(this.pose.hullYaw - last.hullYaw) > 0.01 ||
+            Math.abs(this.turretYaw - last.turretYaw) > 0.01 ||
+            hp !== last.hp ||
+            aliveNow !== last.alive;
+          if (changed || nowMs() - (last?.at ?? 0) >= 250) this.publishLocalStateNow();
+        }
+      }
+      this.pruneAcc += dt;
+      if (this.pruneAcc >= 1) {
+        this.pruneAcc = 0;
+        let connected: string[] = [];
+        try {
+          connected = this.net?.connectedPlayerPeerIds() ?? [];
+        } catch {
+          connected = [];
+        }
+        let connEvidence: Parameters<RemoteWorld['prune']>[2] = undefined;
+        try {
+          connEvidence = this.net?.connEvidence() ?? undefined;
+        } catch {
+          connEvidence = undefined;
+        }
+        if (this.remoteWorld.prune(undefined, connected, connEvidence).length > 0) this.refreshRoster();
+      }
+      this.blipAcc += dt;
+      if (this.blipAcc >= BLIPS_INTERVAL_S) {
+        this.blipAcc = 0;
+        this.rebuildBlips(remotes);
+      }
+
+      // Safe-vicinity join placement watcher.
+      this.trySpawnNearOnJoin();
+
+      // Throttled HUD notification (<=10 Hz).
+      if (this.elapsed - this.lastHudNotifyAt >= HUD_SNAPSHOT_INTERVAL_S) {
+        this.notifyHudNow();
+      }
+    }
+    return this.getRenderState();
+  }
+
+  private stepRegen(dt: number): void {
+    const cur = this.localFighter();
+    if (!cur?.alive || dt <= 0) return;
+    const s = this.stats();
+    if (this.shield < s.shieldMax && s.shieldRegenPerSecond > 0) {
+      this.shield = Math.min(s.shieldMax, this.shield + dt * s.shieldRegenPerSecond);
+    } else if (this.shield > s.shieldMax) {
+      this.shield = s.shieldMax;
+    }
+    if (cur.hp < s.maxHp && s.hpRegenPerSecond > 0) {
+      this.hpRegenAcc += dt * s.hpRegenPerSecond;
+      const whole = Math.floor(this.hpRegenAcc);
+      if (whole >= 1) {
+        this.hpRegenAcc -= whole;
+        const nextHp = Math.min(s.maxHp, cur.hp + whole);
+        if (nextHp !== cur.hp) this.fighters[LOCAL_KEY] = { ...cur, hp: nextHp };
+      }
+    } else {
+      this.hpRegenAcc = 0;
+      if (cur.hp > s.maxHp) this.fighters[LOCAL_KEY] = { ...cur, hp: s.maxHp };
+    }
+  }
+
+  private stepTreads(): void {
+    const me = this.localFighter();
+    if (!me?.alive) {
+      this.threadAnchor = null;
+      return;
+    }
+    if (this.pose.speed > TREAD_MARK_MIN_SPEED) {
+      const a = this.threadAnchor;
+      if (!a || shouldDropTread(a.x, a.z, this.pose.x, this.pose.z)) {
+        this.threadAnchor = { x: this.pose.x, z: this.pose.z };
+        this.treads.push({ id: this.treadIdSeq++, x: this.pose.x, z: this.pose.z, yaw: this.pose.hullYaw, bornAt: this.elapsed });
+        if (this.treads.length > TREAD_MARK_MAX) {
+          this.treads.splice(0, this.treads.length - TREAD_MARK_MAX);
+        }
+        this.treadsVersion++;
+      }
+    } else {
+      this.threadAnchor = null;
+    }
+  }
+
+  private rebuildBlips(remotes: RemoteSample[]): void {
+    const blips: RadarBlip[] = [];
+    for (const sim of this.dummySims.values()) {
+      if (sim.sandboxOnly && !this.sandboxActive) continue;
+      const f = this.fighters[sim.def.key];
+      blips.push({ x: sim.def.x, z: sim.def.z, color: sim.def.color, dead: !f?.alive });
+    }
+    for (const { tank, pose } of remotes) {
+      blips.push({ x: pose.x, z: pose.z, color: tank.color, dead: !pose.alive });
+    }
+    for (const e of this.entityWorld.list()) {
+      if (!e.alive) continue;
+      const sim = this.entitySims.get(e.entityId);
+      blips.push({
+        x: sim ? sim.x : e.x,
+        z: sim ? sim.z : e.z,
+        color: e.entityKind === 'boss' ? '#902999' : e.entityKind === 'ai' ? '#db4834' : '#bb962e',
+        sizePx: e.entityKind === 'boss' ? 6 : 3,
+      });
+    }
+    for (const sim of this.entitySims.values()) {
+      if (!sim.alive || this.entityWorld.get(sim.entityId)) continue;
+      blips.push({
+        x: sim.x,
+        z: sim.z,
+        color: sim.kind === 'boss' ? '#902999' : sim.kind === 'ai' ? '#db4834' : '#bb962e',
+        sizePx: sim.kind === 'boss' ? 6 : 3,
+      });
+    }
+    for (const shell of this.shells) {
+      blips.push({ x: shell.x, z: shell.z, color: shell.owner === LOCAL_KEY ? '#de910a' : '#ec4141', sizePx: 1.7 });
+    }
+    this.blips = blips;
+  }
+
+  // ------------------------------------------------------------------
+  // Render state
+  // ------------------------------------------------------------------
+
+  getRenderState(): RenderFrameState {
+    const me = this.localFighter();
+    const stats = this.stats();
+    const localTank: LocalTankRenderState = {
+      x: this.pose.x,
+      y: TANK_GROUND_Y,
+      z: this.pose.z,
+      hullYaw: this.pose.hullYaw,
+      turretYaw: this.turretYaw,
+      vx: this.pose.vx,
+      vz: this.pose.vz,
+      speed: this.pose.speed,
+      alive: me?.alive ?? true,
+      aliveChangedAt: this.localAliveChangedAt,
+      hp: me?.hp ?? stats.maxHp,
+      maxHp: stats.maxHp,
+      scale: stats.tankScale,
+      color: PLAYER_COLORS[0],
+      name: me?.name ?? this.playerName,
+      shield: this.shield,
+      shieldMax: stats.shieldMax,
+      spawnProtected: isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed),
+      spawnProtectedUntil: this.spawnProtectedUntil,
+      moving: this.pose.moving,
+      juice: juiceSnapshot(this.localJuice),
+    };
+    const dummies: DummyRenderState[] = [];
+    for (const sim of this.dummySims.values()) {
+      const f = this.fighters[sim.def.key];
+      dummies.push({
+        key: sim.def.key,
+        name: sim.def.name,
+        color: sim.def.color,
+        x: sim.def.x,
+        y: TANK_GROUND_Y,
+        z: sim.def.z,
+        hullYaw: 0,
+        turretYaw: sim.turretYaw,
+        alive: f?.alive ?? false,
+        aliveChangedAt: this.dummyAliveChangedAt.get(sim.def.key) ?? null,
+        hp: f?.hp ?? 0,
+        maxHp: 100,
+        sandboxOnly: sim.sandboxOnly,
+      });
+    }
+    const remotes: RemoteTankRenderState[] = [];
+    const sample = this.lastRemoteSample.length > 0 ? this.lastRemoteSample : this.sampleRemotes();
+    for (const { tank, pose } of sample) {
+      const j = this.remoteJuice.get(tank.peerId);
+      remotes.push({
+        peerId: tank.peerId,
+        name: tank.name,
+        color: tank.color,
+        x: pose.x,
+        y: TANK_GROUND_Y,
+        z: pose.z,
+        hullYaw: pose.hullYaw,
+        turretYaw: pose.turretYaw,
+        speed: pose.speed,
+        hp: pose.hp,
+        maxHp: 100,
+        alive: pose.alive,
+        aliveChangedAt: null,
+        moving: this.remoteMoving.get(tank.peerId) ?? false,
+        juice: j ? juiceSnapshot(j) : juiceSnapshot(makeJuice()),
+      });
+    }
+    const entities: EntityRenderState[] = [];
+    const seenEntity = new Set<string>();
+    for (const e of this.entityWorld.list()) {
+      seenEntity.add(e.entityId);
+      const sim = this.entitySims.get(e.entityId);
+      entities.push({
+        entityId: e.entityId,
+        kind: e.entityKind,
+        name: e.name,
+        x: sim ? sim.x : e.x,
+        y: TANK_GROUND_Y,
+        z: sim ? sim.z : e.z,
+        hullYaw: sim ? sim.hullYaw : e.hullYaw,
+        turretYaw: sim ? sim.turretYaw : e.turretYaw,
+        speed: sim ? sim.speed : e.speed,
+        hp: sim ? sim.hp : e.hp,
+        maxHp: e.maxHp,
+        alive: sim ? sim.alive : e.alive,
+        level: e.level,
+        scale: e.scale,
+      });
+    }
+    for (const sim of this.entitySims.values()) {
+      if (seenEntity.has(sim.entityId)) continue;
+      entities.push({
+        entityId: sim.entityId,
+        kind: sim.kind,
+        name: sim.name,
+        x: sim.x,
+        y: TANK_GROUND_Y,
+        z: sim.z,
+        hullYaw: sim.hullYaw,
+        turretYaw: sim.turretYaw,
+        speed: sim.speed,
+        hp: sim.hp,
+        maxHp: sim.maxHp,
+        alive: sim.alive,
+        level: sim.level,
+        scale: sim.scale,
+      });
+    }
+    const sandboxWallsRender: SandboxWallRenderState[] = this.sandboxActive
+      ? this.sandboxDefs
+          .filter((d) => (this.sandboxWallHp[d.id] ?? d.hp) > 0)
+          .map((d) => ({ id: d.id, x: d.x, z: d.z, axis: d.axis, len: d.len, hpLeft: this.sandboxWallHp[d.id] ?? d.hp, hpMax: d.hp }))
+      : [];
+    const stashes: StashRenderState[] = this.streamedStashes.map((room) => ({
+      room,
+      wallHp: { ...this.stashWallHp },
+      looted: this.lootedStashes.has(room.id),
+    }));
+    const queue = this.vfxQueue;
+    return {
+      elapsedTime: this.elapsed,
+      localTank,
+      dummies,
+      remotes,
+      entities,
+      walls: this.walls,
+      wallsVersion: this.wallsVersion,
+      scars: [...this.scars.values()],
+      scarsVersion: this.scarsVersion,
+      sandboxActive: this.sandboxActive,
+      sandboxWalls: sandboxWallsRender,
+      sandboxVersion: this.sandboxWallHpVersion(),
+      stashes,
+      stashesVersion: this.stashesVersion,
+      shells: this.shells,
+      bursts: this.bursts,
+      treads: this.treads,
+      treadsVersion: this.treadsVersion,
+      wrecks: this.wrecks,
+      drainVfxEvents: () => {
+        if (queue.length === 0) return [];
+        return queue.splice(0, queue.length);
+      },
+    };
+  }
+
+  private sandboxWallHpVersion(): number {
+    // Cheap monotonic derivation: sum of live pen-wall hp shrinks as
+    // walls break; renderers keying on change also see sandboxActive.
+    let v = 0;
+    for (const d of this.sandboxDefs) v += Math.max(0, this.sandboxWallHp[d.id] ?? d.hp);
+    return v;
+  }
+
+  // ------------------------------------------------------------------
+  // Window diagnostics (window.__tank2tank* parity with GameScene)
+  // ------------------------------------------------------------------
+
+  private targetKeysForDiagnostics(): string[] {
+    const keys: string[] = [LOCAL_KEY];
+    for (const sim of this.dummySims.values()) keys.push(sim.def.key);
+    for (const t of this.remoteWorld.list()) keys.push(t.peerId);
+    const seen = new Set<string>();
+    for (const e of this.entityWorld.list()) {
+      seen.add(e.entityId);
+      keys.push(entityVictimId(e.entityId));
+    }
+    for (const sim of this.entitySims.values()) {
+      if (!seen.has(sim.entityId)) keys.push(entityVictimId(sim.entityId));
+    }
+    return keys;
+  }
+
+  private registerWindowDiagnosticsNow(): void {
+    if (typeof window === 'undefined') return;
+    const w = window as unknown as Record<string, unknown>;
+    w.__tank2tankPlayerPose = () => ({
+      x: this.pose.x,
+      z: this.pose.z,
+      hullYaw: this.pose.hullYaw,
+      bodyYaw: this.pose.hullYaw,
+      renderedYaw: this.pose.hullYaw,
+    });
+    w.__tank2tankTurretYaw = () => this.turretYaw;
+    w.__tank2tankDummyPos = () => {
+      const sim = this.dummySims.get('dummy-orange');
+      return sim ? { x: sim.def.x, z: sim.def.z } : null;
+    };
+    w.__tank2tankEntities = () => {
+      const sims = [...this.entitySims.values()].map((s) => ({ entityId: s.entityId, hp: s.hp, alive: s.alive, x: s.x, z: s.z }));
+      if (sims.length) return sims;
+      return this.entityWorld.list().map((m) => ({ entityId: m.entityId, hp: m.hp, alive: m.alive, x: m.x, z: m.z }));
+    };
+    w.__tank2tankLastImpact = () => this.lastImpact;
+    w.__tank2tankTargetKeys = () => this.targetKeysForDiagnostics();
+    w.__tank2tankDestroyedWalls = () => [...this.destroyedWalls];
+    w.__tank2tankDeadDbg = () => {
+      const local = this.localFighter();
+      const dummies: unknown[] = [];
+      for (const sim of this.dummySims.values()) {
+        const f = this.fighters[sim.def.key];
+        dummies.push({ key: sim.def.key, alive: f?.alive ?? false, hp: f?.hp ?? 0 });
+      }
+      return {
+        local: {
+          alive: local?.alive ?? false,
+          hp: local?.hp ?? 0,
+          parked: this.physics.getLocalPose().parked,
+          respawnAt: local?.respawnAt ?? null,
+        },
+        dummies,
+      };
+    };
+    w.__tank2tankRemoteFireCount = () => this.remoteFireCount;
+    w.__tank2tankTreadInstances = () => this.treads.length * 2;
+    w.__tank2tankJuice = () => {
+      const j = juiceSnapshot(this.localJuice);
+      return { pitch: j.pitch, roll: j.roll, bob: j.bob, recoil: j.recoil, squash: j.squash, wheelAngle: j.wheelAngle, wheelAngleLeft: j.wheelAngleLeft, wheelAngleRight: j.wheelAngleRight, wheelAngles: j.wheelAngles };
+    };
+    w.__tank2tankAiConsensus = () => ({ untrusted: [...this.aiConsensus.untrustedSet()], activeEntities: this.entityWorld.size });
+    w.__tank2tankSpawnNear = () => this.spawnNearInfo;
+    w.__tank2tankRemotePrune = () => this.remoteWorld.lastPruneDecisions;
+    w.__tank2tankInjectHit = (damage: number) => {
+      const victim = this.effectiveSelfId();
+      if (!victim) return false;
+      // Test-only surface: clear spawn protection first so E2E
+      // death/respawn tests exercise the real damage path.
+      this.clearSpawnProtection();
+      this.handleRemoteMessage({ kind: 'hit', victim, shooter: 'e2e-inject', shooterName: 'E2E', damage }, victim);
+      return true;
+    };
+    w.__tank2tankRemoteShellHit = () => {
+      const applies = localSimShouldApplyShellHit({ shooter: 'remote-peer-e2e', victimKey: LOCAL_KEY, localKey: LOCAL_KEY, localKeys: this.localFighterKeys() });
+      if (!applies) return false;
+      const cur = this.localFighter();
+      if (!cur) return false;
+      const r = damageFighter(cur, SHELL_DAMAGE, this.elapsed, RESPAWN_DELAY);
+      this.fighters[LOCAL_KEY] = r.state;
+      return true;
+    };
+    w.__tank2tankInjectRemotes = (count: number): number => {
+      if (!Number.isFinite(count) || count <= 0) return 0;
+      const n = Math.min(64, Math.floor(count));
+      const t = nowMs();
+      for (let i = 0; i < n; i++) {
+        const dupName = i === 0 ? this.playerName : null;
+        this.handleRemoteMessage(
+          {
+            kind: 'state',
+            peerId: `e2e-remote-${i}`,
+            seq: this.seq++,
+            t,
+            name: dupName ?? `E2E-${i}`,
+            color: '#888888',
+            x: 50 + i * 3,
+            z: 50 + i * 3,
+            hullYaw: 0,
+            turretYaw: 0,
+            speed: 0,
+            hp: dupName ? 66 : 100,
+            alive: true,
+          },
+          `e2e-remote-${i}`,
+        );
+      }
+      return n;
+    };
+    w.__tank2tankInjectKillFeed = (count: number): number => {
+      if (!Number.isFinite(count) || count <= 0) return 0;
+      const n = Math.min(64, Math.floor(count));
+      for (let i = 0; i < n; i++) this.pushFeed(`E2E kill ${i}`);
+      return n;
+    };
+    w.__tank2tankInjectNetError = (message: string): boolean => {
+      if (typeof message !== 'string' || message.trim().length === 0) {
+        if (this.netStatus.state === 'error') this.netStatus = idleNetStatus();
+      } else {
+        this.netStatus = { ...idleNetStatus(), state: 'error', error: message };
+      }
+      this.recomputeGate();
+      this.notifyHudNow();
+      return true;
+    };
+    w.__tank2tankStash = () => {
+      const s = findStashNear(this.pose.x, this.pose.z);
+      this.stashTarget = s;
+      if (!s) return null;
+      return {
+        id: s.id,
+        chunk: s.chunk,
+        center: s.center,
+        weakWall: s.weakWall,
+        hp: this.stashWallHp[s.weakWall.id] ?? s.weakWallHp,
+        looted: this.lootedStashes.has(s.id),
+      };
+    };
+    w.__tank2tankStashHit = (wallId: string, damage: number): boolean => {
+      const before = this.stashWallHp[wallId] ?? stashWallInitialHp(wallId);
+      this.handleStashHit(wallId, damage);
+      return (this.stashWallHp[wallId] ?? stashWallInitialHp(wallId)) !== before;
+    };
+    w.__tank2tankTeleport = (x: number, y: number, z: number): boolean => {
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+      return this.teleportLocal(x, z);
+    };
+    w.__tank2tankSandbox = () => ({
+      points: this.eco.points,
+      damageLevel: this.eco.levels.damage,
+      heavyLevel: this.eco.levels.heavy,
+      wallHp: { ...this.sandboxWallHp },
+      active: this.sandboxActive,
+    });
+    w.__tank2tankSandboxHit = (wallId: string, damage: number): boolean => {
+      const before = this.sandboxWallHp[wallId];
+      this.handleSandboxHit(wallId, damage);
+      return this.sandboxWallHp[wallId] !== before;
+    };
+    w.__tank2tankSandboxBuy = (track: 'damage' | 'heavy'): boolean => {
+      this.buySandboxUpgrade(track);
+      return true;
+    };
+    w.__tank2tankSandboxTargets = () =>
+      SANDBOX_TARGET_DEFS.map((d) => {
+        const f = this.fighters[d.key];
+        return { key: d.key, name: d.name, x: d.x, z: d.z, hp: f?.hp ?? 0, alive: f?.alive ?? false };
+      });
+    w.__tank2tankKeys = this.keys;
+  }
+
+  private unregisterWindowDiagnostics(): void {
+    if (typeof window === 'undefined') return;
+    const w = window as unknown as Record<string, unknown>;
+    const names = [
+      '__tank2tankPlayerPose',
+      '__tank2tankTurretYaw',
+      '__tank2tankDummyPos',
+      '__tank2tankEntities',
+      '__tank2tankLastImpact',
+      '__tank2tankTargetKeys',
+      '__tank2tankDestroyedWalls',
+      '__tank2tankDeadDbg',
+      '__tank2tankRemoteFireCount',
+      '__tank2tankTreadInstances',
+      '__tank2tankJuice',
+      '__tank2tankAiConsensus',
+      '__tank2tankSpawnNear',
+      '__tank2tankRemotePrune',
+      '__tank2tankInjectHit',
+      '__tank2tankRemoteShellHit',
+      '__tank2tankInjectRemotes',
+      '__tank2tankInjectKillFeed',
+      '__tank2tankInjectNetError',
+      '__tank2tankStash',
+      '__tank2tankStashHit',
+      '__tank2tankTeleport',
+      '__tank2tankSandbox',
+      '__tank2tankSandboxHit',
+      '__tank2tankSandboxBuy',
+      '__tank2tankSandboxTargets',
+    ];
+    for (const name of names) delete w[name];
+  }
+}
+
+// (module-local helpers were inlined into the class above)

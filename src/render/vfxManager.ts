@@ -18,7 +18,7 @@
 //     zero allocation on the 60 Hz path (module scratch objects only).
 //   - SELECTIVE half-res GlowLayer: `setExcludedByDefault(true)` +
 //     `addIncludedOnlyMesh(...)` so ONLY luminous VFX (shells, electric
-//     arcs, shield bubble, impact cores) glow — never the white studio
+//     arcs, impact cores) glow — never the white studio
 //     floor, walls or tanks.
 //   - No Object.fromEntries / Object.hasOwn / String.replaceAll anywhere.
 import { GlowLayer } from '@babylonjs/core/Layers/glowLayer';
@@ -109,8 +109,6 @@ const MAX_SHELLS = 256;
 const MAX_SPARKS = 224;
 const ARC_POOL = 8;
 const ARC_POINTS = 9;
-// Material.alphaMode literals (Babylon Material): 1 = ALPHA_ADD, 2 = ALPHA_COMBINE.
-const ALPHA_ADD = 1;
 
 const _v = new Vector3();
 const _v2 = new Vector3();
@@ -163,7 +161,10 @@ varying float vRim;
 void main(void) {
   vLocal = position;
   vec4 worldPos = world * vec4(position, 1.0);
-  vec3 normalW = normalize(mat3(world) * normal);
+  // Inverse-transpose for the nonuniformly scaled shield ellipsoid.
+  mat3 basis = mat3(world);
+  vec3 norm2 = vec3(dot(basis[0], basis[0]), dot(basis[1], basis[1]), dot(basis[2], basis[2]));
+  vec3 normalW = normalize(basis * (normal / norm2));
   vec3 viewDir = normalize(cameraPosition - worldPos.xyz);
   vRim = 1.0 - abs(dot(normalW, viewDir));
   gl_Position = worldViewProjection * vec4(position, 1.0);
@@ -184,11 +185,12 @@ void main(void) {
   float x = atan(vLocal.x, vLocal.z) + 13.0 * floor(uSeconds * 19.0);
   float y = vLocal.y - 0.24 * sin(3.0 * x) - 0.32 * noise1(x * 8.0) - 0.17 * noise1(x * 29.0);
   float bolt = min(abs(y), abs(y + 0.28 * sin(x * 4.0) + 0.09 * noise1(x * 42.0)) + 0.014);
-  float arc = uCharge * (exp(-bolt * 55.0) + 0.45 * exp(-bolt * 13.0));
-  float glow = pow(clamp(vRim, 0.0, 1.0), 2.2);
-  vec3 cyan = mix(vec3(0.015, 0.38, 0.98), vec3(0.55, 1.0, 1.0), min(1.0, arc + glow * 0.3));
-  float a = min(0.98, (0.055 + 0.68 * glow) * uStrength + arc);
-  gl_FragColor = vec4(cyan * (0.55 + glow * 0.75 + arc), a);
+  float rim = clamp(vRim, 0.0, 1.0);
+  float arc = uCharge * (exp(-bolt * 43.0) + 0.28 * exp(-bolt * 10.0));
+  float glint = 0.5 + 0.5 * sin(6.0 * vLocal.x + 4.0 * vLocal.z + uSeconds * 3.0);
+  vec3 cyan = mix(vec3(0.01, 0.63, 0.96), vec3(0.74, 1.0, 1.0), min(1.0, arc + glint * rim * 0.5));
+  float alpha = uStrength * (0.012 + 0.22 * rim + 0.86 * rim * rim) + arc * (0.17 + rim);
+  gl_FragColor = vec4(cyan, min(0.9, alpha));
 }
 `;
 
@@ -264,11 +266,12 @@ export class VfxManager {
     // --- Selective half-res glow: ONLY luminous VFX meshes glow. ---------
     this._glow = new GlowLayer('tank2tank-glow', scene, {
       mainTextureRatio: 0.5,
-      blurKernelSize: 24,
+      blurKernelSize: 14,
       mainTextureSamples: 1,
     });
-    this._glow.intensity = 0.55;
+    this._glow.intensity = 0.16;
     this._glow.setExcludedByDefault(true);
+    this._glow.isEnabled = false;
 
     // --- Procedural soft particle textures (zero network fetches). -------
     this._softTex = makeSoftTexture(scene, 'tank2tank-smoke-soft', false);
@@ -276,8 +279,7 @@ export class VfxManager {
 
     // --- Particle systems (all start stopped with emitRate 0; sync drives
     //     them via emitRate for continuous effects and manualEmitCount
-    //     for one-shot bursts). updateSpeed is set to dt every frame in
-    //     sync() so particle.lifeTime values are true seconds. ------------
+    //     for one-shot bursts).
     this._muzzleSmoke = this._makeParticles('tank2tank-muzzle-smoke', 48, this._softTex, 0);
     this._damageSmoke = this._makeParticles('tank2tank-damage-smoke', 120, this._softTex, 0);
     this._explosionSmoke = this._makeParticles('tank2tank-explosion-smoke', 90, this._softTex, 0);
@@ -287,25 +289,25 @@ export class VfxManager {
     configureSmoke(this._muzzleSmoke, {
       blend: ParticleSystem.BLENDMODE_STANDARD,
       dir1: [-0.35, 0.0, -0.35], dir2: [0.35, 0.5, 0.35],
-      power: [0.8, 1.6], life: [0.35, 0.65], size: [0.35, 0.7],
-      color1: [0.93, 0.94, 0.95, 0.5], color2: [0.85, 0.87, 0.89, 0.35],
+      power: [0.8, 1.6], life: [0.35, 0.65], size: [0.5, 0.95],
+      color1: [0.71, 0.76, 0.82, 0.62], color2: [0.86, 0.89, 0.92, 0.52],
     });
     configureSmoke(this._damageSmoke, {
       blend: ParticleSystem.BLENDMODE_STANDARD,
       dir1: [-0.18, 0.75, -0.18], dir2: [0.18, 1.25, 0.18],
       power: [0.5, 1.0], life: [0.9, 1.6], size: [0.5, 1.15],
-      color1: [0.42, 0.44, 0.47, 0.34], color2: [0.55, 0.57, 0.60, 0.22],
+      color1: [0.56, 0.61, 0.68, 0.43], color2: [0.78, 0.82, 0.86, 0.32],
       gravityY: 0.45,
     });
     configureSmoke(this._explosionSmoke, {
       blend: ParticleSystem.BLENDMODE_STANDARD,
       dir1: [-1.1, -0.1, -1.1], dir2: [1.1, 1.3, 1.1],
       power: [1.2, 3.0], life: [0.8, 1.5], size: [0.9, 1.9],
-      color1: [0.62, 0.58, 0.52, 0.55], color2: [0.78, 0.74, 0.68, 0.3],
+      color1: [0.65, 0.69, 0.73, 0.5], color2: [0.88, 0.9, 0.92, 0.45],
       gravityY: 0.8,
     });
     configureSmoke(this._explosionFire, {
-      blend: ParticleSystem.BLENDMODE_ADD,
+      blend: ParticleSystem.BLENDMODE_STANDARD,
       dir1: [-1.0, -0.2, -1.0], dir2: [1.0, 1.4, 1.0],
       power: [1.6, 3.6], life: [0.25, 0.5], size: [0.7, 1.5],
       color1: [1.0, 0.72, 0.3, 0.85], color2: [1.0, 0.42, 0.12, 0.55],
@@ -314,40 +316,44 @@ export class VfxManager {
       blend: ParticleSystem.BLENDMODE_STANDARD,
       dir1: [-0.85, 0.05, -0.85], dir2: [0.85, 1.15, 0.85],
       power: [0.8, 2.0], life: [0.45, 0.85], size: [0.45, 1.05],
-      color1: [0.79, 0.81, 0.84, 0.5], color2: [0.87, 0.89, 0.91, 0.28],
+      color1: [0.69, 0.74, 0.8, 0.58], color2: [0.87, 0.89, 0.91, 0.28],
       gravityY: -2.2,
     });
     for (const ps of this._particleSystems) ps.start();
 
     // --- Shells (elongated sphere, per-instance round colour). ----------
-    // Opaque on purpose: the GlowLayer skips alpha-blended materials
-    // (`_canRenderMesh`), so a glowed pool must stay opaque — brightness
-    // comes from the per-instance colour times emissive (1.9x).
     const shellMat = this._makeUnlitMaterial('tank2tank-shells', false);
     shellMat.transparencyMode = Material.MATERIAL_OPAQUE;
-    shellMat.emissiveColor.copyFromFloats(1.9, 1.9, 1.9);
     this._shellMesh = CreateSphere('tank2tank-shells', { segments: 10, diameter: 2 }, scene);
     this._shellMesh.material = shellMat;
     this._initPool(this._shellMesh, this._shellMatrices, this._shellColors, MAX_SHELLS);
     this._glow.addIncludedOnlyMesh(this._shellMesh);
 
-    // --- Tracer wakes (flat additive quad trailing each shell). ---------
+    // --- Tracer wakes (tapered translucent quad trailing each shell). ---------
     const wakeMat = this._makeUnlitMaterial('tank2tank-wakes', false);
+    wakeMat.backFaceCulling = false;
     wakeMat.transparencyMode = Material.MATERIAL_ALPHABLEND;
-    wakeMat.alphaMode = ALPHA_ADD;
-    wakeMat.alpha = 0.999;
     this._wakeMesh = CreatePlane('tank2tank-wakes', {
-      width: 1, height: 1, sideOrientation: Mesh.DOUBLESIDE,
+      width: 1, height: 1,
     }, scene);
+    // PlaneBuilder orders corners left-bottom through right-top. Use a
+    // vertex alpha ramp so the wake disappears at its trailing end.
+    const corners = this._wakeMesh.getVerticesData(VertexBuffer.PositionKind)!;
+    const wakeTint: number[] = [];
+    for (let i = 0; i < corners.length; i += 3) {
+      const head = corners[i] > 0;
+      if (!head) corners[i + 1] *= 0.16;
+      wakeTint.push(1, 1, 1, head ? 1 : 0);
+    }
+    this._wakeMesh.setVerticesData(VertexBuffer.PositionKind, corners);
+    this._wakeMesh.setVerticesData(VertexBuffer.ColorKind, wakeTint);
+    this._wakeMesh.hasVertexAlpha = true;
     this._wakeMesh.material = wakeMat;
     this._initPool(this._wakeMesh, this._wakeMatrices, this._wakeColors, MAX_SHELLS);
 
     // --- Burst cores (shrinking flash sphere, glows). --------------------
     const coreMat = this._makeUnlitMaterial('tank2tank-burst-cores', false);
     coreMat.transparencyMode = Material.MATERIAL_ALPHABLEND;
-    coreMat.alphaMode = ALPHA_ADD;
-    coreMat.alpha = 0.999;
-    coreMat.emissiveColor.copyFromFloats(1.6, 1.6, 1.6);
     this._burstCoreMesh = CreateSphere('tank2tank-burst-cores', {
       segments: 12, diameter: IMPACT_SPHERE_RADIUS * 2,
     }, scene);
@@ -358,23 +364,18 @@ export class VfxManager {
     // --- Burst rings (expanding shockwave torus, flat on the ground). ---
     const ringMat = this._makeUnlitMaterial('tank2tank-burst-rings', false);
     ringMat.transparencyMode = Material.MATERIAL_ALPHABLEND;
-    ringMat.alphaMode = ALPHA_ADD;
-    ringMat.alpha = 0.999;
-    ringMat.emissiveColor.copyFromFloats(1.25, 1.25, 1.25);
     this._burstRingMesh = CreateTorus('tank2tank-burst-rings', {
       diameter: IMPACT_RING_OUTER_RADIUS * 2, thickness: 0.14, tessellation: 24,
-      sideOrientation: Mesh.DOUBLESIDE,
     }, scene);
     this._burstRingMesh.material = ringMat;
     this._initPool(this._burstRingMesh, this._burstRingMatrices, this._burstRingColors, IMPACT_BURST_MAX);
 
     // --- Spark streaks (oriented planes, ballistic records). ------------
     const sparkMat = this._makeUnlitMaterial('tank2tank-sparks', false);
+    sparkMat.backFaceCulling = false;
     sparkMat.transparencyMode = Material.MATERIAL_ALPHABLEND;
-    sparkMat.alphaMode = ALPHA_ADD;
-    sparkMat.alpha = 0.999;
     this._sparkMesh = CreatePlane('tank2tank-sparks', {
-      width: 1, height: 1, sideOrientation: Mesh.DOUBLESIDE,
+      width: 1, height: 1,
     }, scene);
     this._sparkMesh.material = sparkMat;
     this._initPool(this._sparkMesh, this._sparkMatrices, this._sparkColors, MAX_SPARKS);
@@ -388,11 +389,11 @@ export class VfxManager {
     // --- Tread marks (paired strips, matrices rebuilt only on version
     //     change; per-instance alpha written every frame). ----------------
     const treadMat = this._makeUnlitMaterial('tank2tank-treads', true);
+    treadMat.backFaceCulling = false;
     treadMat.transparencyMode = Material.MATERIAL_ALPHABLEND;
-    treadMat.alpha = 0.999; // < 1 so Babylon enables alpha blending.
     this._treadRgb = hexToRgb(TREAD_MARK_COLOR);
     this._treadMesh = CreatePlane('tank2tank-treads', {
-      width: TREAD_MARK_WIDTH, height: TREAD_MARK_LENGTH, sideOrientation: Mesh.DOUBLESIDE,
+      width: TREAD_MARK_WIDTH, height: TREAD_MARK_LENGTH,
     }, scene);
     this._treadMesh.material = treadMat;
     this._initPool(this._treadMesh, this._treadMatrices, this._treadColors, TREAD_MARK_MAX * 2);
@@ -408,28 +409,26 @@ export class VfxManager {
       uniforms: ['worldViewProjection', 'world', 'cameraPosition', 'uSeconds', 'uCharge', 'uStrength'],
       samplers: [],
     });
-    this._shieldMat.backFaceCulling = false;
+    this._shieldMat.backFaceCulling = true;
     this._shieldMat.disableDepthWrite = true;
     this._shieldMesh = CreateSphere('tank2tank-shield', { segments: 32, diameter: 2 }, scene);
     this._shieldMesh.material = this._shieldMat;
-    this._shieldMesh.scaling.copyFromFloats(1.58, 1.21, 1.95);
     this._shieldMesh.isPickable = false;
     this._shieldMesh.alwaysSelectAsActiveMesh = true;
-    this._shieldMesh.renderingGroupId = 3;
+    this._shieldMesh.renderingGroupId = 0;
+    this._shieldMesh.alphaIndex = 2;
     this._shieldMesh.setEnabled(false);
-    this._glow.addIncludedOnlyMesh(this._shieldMesh);
-    this._glow.referenceMeshToUseItsOwnMaterial(this._shieldMesh);
 
     // --- Electric arc pool (updatable jagged line meshes). --------------
     const seedPoints: Vector3[] = [];
     for (let i = 0; i < ARC_POINTS; i++) seedPoints.push(new Vector3(0, -100, 0));
     for (let i = 0; i < ARC_POOL; i++) {
       const mesh = CreateLines(`tank2tank-arc-${i}`, {
-        points: seedPoints, updatable: true, useVertexAlpha: false,
+        points: seedPoints, updatable: true, useVertexAlpha: true,
       }, scene);
       mesh.isPickable = false;
       mesh.alwaysSelectAsActiveMesh = true;
-      mesh.renderingGroupId = 4;
+      mesh.renderingGroupId = 2;
       mesh.setEnabled(false);
       this._glow.addIncludedOnlyMesh(mesh);
       this._glow.referenceMeshToUseItsOwnMaterial(mesh);
@@ -454,13 +453,10 @@ export class VfxManager {
     const now = Number.isFinite(frame.elapsedTime) ? frame.elapsedTime : 0;
     const tank = frame.localTank;
 
-    // Babylon advances particle age by `updateSpeed` per animate() call;
-    // pinning it to dt makes lifeTime values true seconds at any FPS.
     // manualEmitCount >= 0 would starve the emit-rate drive (Babylon
     // resets it to 0 after a manual burst), so restore -1 every frame
     // BEFORE event handling — one-shots set it >= 0 right before animate.
     for (const ps of this._particleSystems) {
-      ps.updateSpeed = dtSec;
       if (ps.manualEmitCount === 0) ps.manualEmitCount = -1;
     }
 
@@ -478,7 +474,7 @@ export class VfxManager {
           muzzleEmitter.direction2.copyFromFloats(
             _v.x + 0.35, _v.y + 0.35, _v.z + 0.35,
           );
-          this._muzzleSmoke.manualEmitCount = 3;
+          this._muzzleSmoke.manualEmitCount = 7;
           // Brief bright spark fan at the muzzle (CombatLight age<0.13 quad).
           for (let i = 0; i < 4; i++) {
             const sp = rand(2.5, 5);
@@ -492,7 +488,7 @@ export class VfxManager {
         }
         case 'impact': {
           this._emitAt(this._dust, ev.x, ev.y, ev.z);
-          this._dust.manualEmitCount += ev.isWall ? 5 : 3;
+          this._dust.manualEmitCount += ev.isWall ? 9 : 4;
           const rgb = burstRgb(ev.color);
           const n = ev.energy > 1.4 ? 7 : 5;
           for (let i = 0; i < n; i++) {
@@ -507,14 +503,10 @@ export class VfxManager {
           break;
         }
         case 'ricochet': {
-          // Reflect the incoming direction about the surface normal and
-          // fan bright sparks along the bounce.
-          const dot = ev.dirX * ev.nx + ev.dirZ * ev.nz;
-          const rx = ev.dirX - 2 * dot * ev.nx;
-          const rz = ev.dirZ - 2 * dot * ev.nz;
-          const rl = Math.hypot(rx, rz) || 1;
-          const ux = rx / rl;
-          const uz = rz / rl;
+          // GameEngine already supplied the reflected direction.
+          const rl = Math.hypot(ev.dirX, ev.dirZ) || 1;
+          const ux = ev.dirX / rl;
+          const uz = ev.dirZ / rl;
           for (let i = 0; i < 10; i++) {
             const spreadA = rand(-0.6, 0.6);
             const ca = Math.cos(spreadA);
@@ -597,16 +589,21 @@ export class VfxManager {
           break;
         }
         case 'bossCharge': {
-          // Violet energy crackle around the charging boss muzzle.
+          // The event origin is the chassis center. Carry the discharge
+          // forward to the muzzle, including the boss scale.
           const hx = Math.sin(ev.turretYaw);
           const hz = Math.cos(ev.turretYaw);
-          this._spawnArc('burst', 0.35, 0.62, 0.34, 1.0,
-            ev.x, ev.y, ev.z, ev.x, ev.y, ev.z, -hz, hx, 0.55);
+          const boss = frame.entities.find((e) => e.entityId === ev.entityId);
+          const reach = 2.35 * (boss?.scale ?? 1);
+          const x = ev.x + hx * reach; const z = ev.z + hz * reach;
+          const siege = ev.entityId === 'boss-siege';
+          this._spawnArc('burst', 0.35, siege ? 0.62 : 1, siege ? 0.34 : 0.14, siege ? 1 : 0.32,
+            x, ev.y, z, x, ev.y, z, -hz, hx, 0.55);
           for (let i = 0; i < 6; i++) {
             this._spawnSpark(
-              ev.x, ev.y, ev.z,
+              x, ev.y, z,
               rand(-2.5, 2.5), rand(0.2, 2.5), rand(-2.5, 2.5),
-              now, rand(0.15, 0.3), 0.72, 0.4, 1.0, 0.9,
+              now, rand(0.15, 0.3), siege ? 0.72 : 1, 0.4, siege ? 1 : 0.32, 0.9,
             );
           }
           break;
@@ -627,7 +624,9 @@ export class VfxManager {
     } else {
       this._damageSmoke.emitRate = 0;
     }
-    this._damageSmokePos.copyFromFloats(tank.x, tank.y + 0.55, tank.z);
+    this._damageSmokePos.copyFromFloats(
+      tank.x - Math.sin(tank.hullYaw) * tank.scale, tank.y + 0.55, tank.z - Math.cos(tank.hullYaw) * tank.scale,
+    );
     this._damageSmoke.emitter = this._damageSmokePos;
 
     // --- Shells + tracer wakes --------------------------------------------
@@ -639,10 +638,10 @@ export class VfxManager {
       const rgb = ROUND_RGB[sh.round];
       const age = Math.max(0, sh.maxLife - sh.life);
       const grown = Math.min(age * sh.speed, size[1]);
-      const len = grown + size[0] * 0.9;
+      const len = size[0] * 0.95 + grown * 0.13;
       const yaw = Math.atan2(-sh.dirZ, sh.dirX);
       Quaternion.RotationYawPitchRollToRef(yaw, 0, 0, _quat);
-      _scale.copyFromFloats(len * 0.5, size[0] * 0.28, size[0] * 0.28);
+      _scale.copyFromFloats(len * 0.5, size[0] * 0.21, size[0] * 0.21);
       _v.copyFromFloats(sh.x, sh.y, sh.z);
       Matrix.ComposeToRef(_scale, _quat, _v, _mat);
       _mat.copyToArray(this._shellMatrices, i * 16);
@@ -654,9 +653,9 @@ export class VfxManager {
 
       // Tracer wake: flat quad trailing behind the shell head.
       const wakeLen = Math.min(grown * 1.1 + 0.6, size[1] * 1.7);
-      const back = wakeLen * 0.5 - size[0] * 0.4;
+      const back = wakeLen * 0.5;
       Quaternion.RotationYawPitchRollToRef(yaw, -Math.PI / 2, 0, _quat2);
-      _scale.copyFromFloats(wakeLen, size[0] * 0.85, 1);
+      _scale.copyFromFloats(wakeLen, size[0] * 0.45, 1);
       _v.copyFromFloats(
         sh.x - sh.dirX * back,
         sh.y,
@@ -668,9 +667,11 @@ export class VfxManager {
       this._wakeColors[ci] = rgb[0];
       this._wakeColors[ci + 1] = rgb[1];
       this._wakeColors[ci + 2] = rgb[2];
-      this._wakeColors[ci + 3] = 0.42 * lifeFade;
+      this._wakeColors[ci + 3] = 0.78 * lifeFade;
     }
+    this._shellMesh.isVisible = shellCount > 0;
     this._shellMesh.thinInstanceCount = shellCount;
+    this._wakeMesh.isVisible = shellCount > 0;
     this._wakeMesh.thinInstanceCount = shellCount;
     if (shellCount > 0) {
       this._shellMesh.thinInstanceBufferUpdated('matrix');
@@ -706,19 +707,20 @@ export class VfxManager {
       this._burstCoreColors[ci + 1] = rgb[1];
       this._burstCoreColors[ci + 2] = rgb[2];
       this._burstCoreColors[ci + 3] = 0.85 * vis.opacity;
-      // Shockwave ring: expands flat on the ground (pitch -90° lays the
-      // torus XY plane into XZ) + fades.
-      Quaternion.RotationYawPitchRollToRef(0, -Math.PI / 2, 0, _quat2);
+      // Babylon toruses already lie in XZ.
+      _v.y = 0.055;
       const ringScale = vis.ringScale * energy;
       _scale.copyFromFloats(ringScale, ringScale, ringScale);
-      Matrix.ComposeToRef(_scale, _quat2, _v, _mat);
+      Matrix.ComposeToRef(_scale, _quat, _v, _mat);
       _mat.copyToArray(this._burstRingMatrices, i * 16);
       this._burstRingColors[ci] = rgb[0];
       this._burstRingColors[ci + 1] = rgb[1];
       this._burstRingColors[ci + 2] = rgb[2];
       this._burstRingColors[ci + 3] = 0.65 * vis.opacity;
     }
+    this._burstCoreMesh.isVisible = burstCount > 0;
     this._burstCoreMesh.thinInstanceCount = burstCount;
+    this._burstRingMesh.isVisible = burstCount > 0;
     this._burstRingMesh.thinInstanceCount = burstCount;
     if (burstCount > 0) {
       this._burstCoreMesh.thinInstanceBufferUpdated('matrix');
@@ -769,6 +771,7 @@ export class VfxManager {
       this._sparkColors[ci + 3] = fade;
       sparkCount++;
     }
+    this._sparkMesh.isVisible = sparkCount > 0;
     this._sparkMesh.thinInstanceCount = sparkCount;
     if (sparkCount > 0) {
       this._sparkMesh.thinInstanceBufferUpdated('matrix');
@@ -793,6 +796,7 @@ export class VfxManager {
         Matrix.ComposeToRef(_scale, _quat, _v, _mat);
         _mat.copyToArray(this._treadMatrices, i * 32 + 16);
       }
+      this._treadMesh.isVisible = pairCount > 0;
       this._treadMesh.thinInstanceCount = pairCount * 2;
       if (pairCount > 0) this._treadMesh.thinInstanceBufferUpdated('matrix');
     }
@@ -824,11 +828,12 @@ export class VfxManager {
     this._shieldMesh.setEnabled(shieldVisible);
     if (shieldVisible) {
       this._shieldMesh.position.copyFromFloats(tank.x, tank.y + 0.15, tank.z);
+      this._shieldMesh.scaling.copyFromFloats(1.75 * tank.scale, 1.48 * tank.scale, 2.15 * tank.scale);
       this._shieldMesh.rotation.set(0, tank.hullYaw, 0);
       if (spawnProt && tank.shield <= 0) {
         // Spawn protection with no shield pool: gentle pulsing shimmer.
-        this._shieldMat.setFloat('uStrength', 0.55 + 0.25 * Math.sin(now * 8));
-        this._shieldMat.setFloat('uCharge', 0.25);
+        this._shieldMat.setFloat('uStrength', 0.72 + 0.14 * Math.sin(now * 4));
+        this._shieldMat.setFloat('uCharge', 0.42);
       } else {
         this._shieldMat.setFloat('uStrength', Math.min(1, 0.38 + tank.shield / 40));
         // Ram-charge intensification (Shield.tsx): crackle scales with
@@ -841,7 +846,8 @@ export class VfxManager {
       this._shieldMat.setFloat('uSeconds', now);
     }
 
-    // --- Electric arcs --------------------------------------------------------
+    // Avoid two full-screen blurs when there is no luminous geometry.
+    let glowActive = shellCount > 0 || burstCount > 0;
     for (const arc of this._arcs) {
       if (!arc.active) continue;
       arc.age += dtSec;
@@ -850,10 +856,12 @@ export class VfxManager {
         arc.mesh.setEnabled(false);
         continue;
       }
+      glowActive = true;
       this._updateArcPoints(arc);
       const fade = 1 - arc.age / arc.life;
       arc.mesh.alpha = Math.min(1, fade * 1.6);
     }
+    this._glow.isEnabled = glowActive;
   }
 
   /** Dispose every particle system, the glow layer, textures, shader,
@@ -893,6 +901,8 @@ export class VfxManager {
     ps.particleTexture = texture;
     ps.isBillboardBased = true;
     ps.billboardMode = ParticleSystem.BILLBOARDMODE_ALL;
+    // Babylon multiplies updateSpeed by its frame ratio (dt * 60).
+    ps.updateSpeed = 1 / 60;
     ps.emitRate = emitRate;
     ps.manualEmitCount = -1; // -1 = drive from emitRate; >=0 = one-shot burst
     ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
@@ -906,9 +916,9 @@ export class VfxManager {
     mat.disableLighting = true;
     mat.diffuseColor.copyFromFloats(1, 1, 1);
     mat.specularColor.copyFromFloats(0, 0, 0);
-    mat.emissiveColor.copyFromFloats(0, 0, 0);
+    mat.emissiveColor.setAll(1);
     mat.disableDepthWrite = !depthWrite;
-    mat.backFaceCulling = false;
+    mat.backFaceCulling = true;
     this._materials.push(mat);
     return mat;
   }
@@ -919,7 +929,8 @@ export class VfxManager {
     mesh.isPickable = false;
     mesh.alwaysSelectAsActiveMesh = true;
     mesh.doNotSyncBoundingInfo = true;
-    mesh.renderingGroupId = 2;
+    mesh.renderingGroupId = 0;
+    mesh.isVisible = false;
     mesh.thinInstanceSetBuffer('matrix', matrices, 16, false);
     mesh.thinInstanceSetBuffer(VertexBuffer.ColorInstanceKind, colors, 4, false);
     mesh.thinInstanceCount = 0;
@@ -927,6 +938,7 @@ export class VfxManager {
   }
 
   private _emitAt(ps: ParticleSystem, x: number, y: number, z: number): void {
+    if (ps.manualEmitCount < 0) ps.manualEmitCount = 0;
     const e = ps.emitter;
     if (e instanceof Vector3) {
       e.copyFromFloats(x, y, z);
@@ -1029,11 +1041,9 @@ export class VfxManager {
   }
 
   private _updateArcPoints(arc: ArcRecord): void {
-    const pts = arc.mesh.getVerticesData('position');
     // CreateLines with `instance` rewrites the vertex data from points;
     // we rebuild geometrically-correct points into a scratch array and
     // hand them to the builder (Babylon copies into the updatable buffer).
-    void pts;
     const points = _arcScratch;
     if (arc.mode === 'line') {
       // Jagged bolt A->B with perpendicular jitter, ends pinned.

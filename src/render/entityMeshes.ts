@@ -23,14 +23,14 @@ import type { Scene } from '@babylonjs/core/scene';
 import { angleDelta } from '../lib/protocol';
 import { classifyRenderLod, distSqToCameraFocus } from '../lib/renderLod';
 import {
-  BARREL_LENGTH, BARREL_Y_OFFSET, BARREL_Z_OFFSET, CAMERA_X_OFFSET, CAMERA_Z_OFFSET,
+  CAMERA_X_OFFSET, CAMERA_Z_OFFSET,
   HP_BAR_FILL_HEIGHT, HP_BAR_OPACITY, HP_BAR_TRACK_HEIGHT, HP_BAR_WIDTH,
-  MUZZLE_BORE_INSET, TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET,
+  TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET,
   TURRET_VISUAL_SCALE_Y, hpBarView,
 } from '../constants';
 import type { EntityRenderState, SimWreck } from '../engine/types';
 import {
-  createRoundedBoxVertexData, createTankGeometryKit, type TankGeometryKit,
+  createRoundedBoxVertexData, createTankGeometryKit, tankBoreTransform, type TankGeometryKit,
 } from './tankMeshes';
 
 // ---------------------------------------------------------------------------
@@ -49,14 +49,9 @@ const _AXIS_Z = new Vector3(0, 0, 1);
 const _ONE = new Vector3(1, 1, 1);
 const _ZERO = new Vector3(0, 0, 0);
 
-function srgbToLinear(hex: string, out: Color3): Color3 {
-  Color3.FromHexString(hex).toLinearSpaceToRef(out);
-  return out;
-}
-
 function paint(name: string, scene: Scene, hex: string, roughness = 0.7, metallic = 0.05): StandardMaterial {
   const mat = new StandardMaterial(name, scene);
-  srgbToLinear(hex, mat.diffuseColor);
+  mat.diffuseColor.fromHexString(hex);
   mat.specularColor.setAll(0.08 + metallic * 0.4);
   mat.roughness = roughness;
   return mat;
@@ -155,12 +150,7 @@ export class EntityRenderer {
     this.ownsKit = !kit;
     Matrix.TranslationToRef(0, TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET, this.turretGroupM);
     Matrix.ScalingToRef(1, TURRET_VISUAL_SCALE_Y, 1, this.squashM);
-    Matrix.ComposeToRef(
-      new Vector3(0.55, 0.55, 0.55),
-      Quaternion.RotationAxis(_AXIS_X, -Math.PI / 2),
-      new Vector3(0, BARREL_Y_OFFSET + 0.18, (BARREL_Z_OFFSET - BARREL_LENGTH / 2 - 0.6) - MUZZLE_BORE_INSET),
-      this.boreLocalM,
-    );
+    tankBoreTransform(this.boreLocalM);
     const cast = options.onShadowMesh;
 
     // Polygon tiers.
@@ -174,6 +164,7 @@ export class EntityRenderer {
       mesh.isPickable = false;
       const matrices = new Float32Array(ENTITY_MAX * 16);
       mesh.thinInstanceSetBuffer('matrix', matrices, 16, false);
+      mesh.alwaysSelectAsActiveMesh = true;
       mesh.thinInstanceCount = 0;
       this.polygonMeshes.push(mesh);
       this.polygonMatrices.push(matrices);
@@ -186,13 +177,17 @@ export class EntityRenderer {
     const turretMat = paint('entity-turret', scene, '#ffffff', 0.6, 0);
     const barrelMat = paint('entity-barrel', scene, '#ffffff', 0.6, 0);
     const makePart = (template: Mesh, name: string, mat: StandardMaterial, casts: boolean, colored: boolean) => {
+      // Babylon stores instance attributes on Geometry. Sharing the kit's
+      // vertex bindings lets the next pool replace this pool's matrices.
       const mesh = template.clone(name, null) as Mesh;
-      mesh.isVisible = true;
+      mesh.makeGeometryUnique();
+      mesh.isVisible = false;
       mesh.material = mat;
       mesh.receiveShadows = true;
       mesh.isPickable = false;
       const matrices = new Float32Array(ENTITY_MAX * 16);
       mesh.thinInstanceSetBuffer('matrix', matrices, 16, false);
+      mesh.alwaysSelectAsActiveMesh = true;
       mesh.thinInstanceCount = 0;
       let colors: Float32Array | null = null;
       if (colored) {
@@ -222,6 +217,7 @@ export class EntityRenderer {
     pod.thinInstanceSetBuffer('matrix', this.podMatrices, 16, false);
     pod.thinInstanceRegisterAttribute('color', 4);
     pod.thinInstanceSetBuffer('color', this.podColors, 4, false);
+    pod.alwaysSelectAsActiveMesh = true;
     pod.thinInstanceCount = 0;
     this.podMesh = pod;
     if (cast) cast(pod);
@@ -230,7 +226,7 @@ export class EntityRenderer {
     const beam = new Mesh('entity-warning-beam', scene);
     CreatePlaneVertexData({ width: 1, height: 1 }).applyToMesh(beam);
     const beamMat = new StandardMaterial('entity-warning-beam', scene);
-    srgbToLinear(WARNING_BEAM_COLOR, beamMat.diffuseColor);
+    beamMat.emissiveColor.fromHexString(WARNING_BEAM_COLOR);
     beamMat.disableLighting = true;
     beamMat.alpha = 0.58;
     beamMat.backFaceCulling = false;
@@ -239,24 +235,27 @@ export class EntityRenderer {
     beam.isPickable = false;
     beam.renderingGroupId = 2;
     beam.thinInstanceSetBuffer('matrix', this.beamMatrices, 16, false);
+    beam.alwaysSelectAsActiveMesh = true;
     beam.thinInstanceCount = 0;
     this.beamMesh = beam;
 
     const marker = new Mesh('entity-warning-marker', scene);
     createRoundedBoxVertexData(0.33, 0.33, 0.33, 0.16, 2).applyToMesh(marker);
     const markerMat = new StandardMaterial('entity-warning-marker', scene);
-    srgbToLinear(WARNING_MARKER_COLOR, markerMat.diffuseColor);
+    markerMat.emissiveColor.fromHexString(WARNING_MARKER_COLOR);
     markerMat.disableLighting = true;
     marker.material = markerMat;
     marker.isVisible = true;
     marker.isPickable = false;
     marker.thinInstanceSetBuffer('matrix', this.markerMatrices, 16, false);
+    marker.alwaysSelectAsActiveMesh = true;
     marker.thinInstanceCount = 0;
     this.markerMesh = marker;
 
     // Wreck pools: one tank pool (per-instance colour) + per-tier prisms.
     this.wreckTankMat = paint('wreck-hull', scene, '#ffffff', 0.65, 0.05);
     const wreckHull = this.kit.hullAssembly.clone('wreck-hull', null) as Mesh;
+    wreckHull.makeGeometryUnique();
     wreckHull.material = this.wreckTankMat;
     wreckHull.isVisible = true;
     wreckHull.receiveShadows = true;
@@ -264,6 +263,7 @@ export class EntityRenderer {
     wreckHull.thinInstanceSetBuffer('matrix', this.wreckTankMatrices, 16, false);
     wreckHull.thinInstanceRegisterAttribute('color', 4);
     wreckHull.thinInstanceSetBuffer('color', this.wreckTankColors, 4, false);
+    wreckHull.alwaysSelectAsActiveMesh = true;
     wreckHull.thinInstanceCount = 0;
     this.wreckTankMesh = wreckHull;
     for (let tier = 1; tier <= 4; tier++) {
@@ -275,6 +275,7 @@ export class EntityRenderer {
       m.isPickable = false;
       const matrices = new Float32Array(WRECK_MAX * 16);
       m.thinInstanceSetBuffer('matrix', matrices, 16, false);
+      m.alwaysSelectAsActiveMesh = true;
       m.thinInstanceCount = 0;
       this.wreckPolygonMeshes.push(m);
       this.wreckPolygonMatrices.push(matrices);
@@ -289,7 +290,8 @@ export class EntityRenderer {
     const track = this.kit.hpBarTrack.clone('entity-hp-track', root) as Mesh;
     track.material = this.kit.materials.hpTrack;
     track.scaling.set(HP_BAR_WIDTH, HP_BAR_TRACK_HEIGHT, 1);
-    track.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    root.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    track.alphaIndex = 0;
     track.isPickable = false;
     track.renderingGroupId = 3;
     const fillMat = new StandardMaterial('entity-hp-fill', this.scene);
@@ -299,10 +301,9 @@ export class EntityRenderer {
     const fill = this.kit.hpBarFill.clone('entity-hp-fill', root) as Mesh;
     fill.material = fillMat;
     fill.scaling.set(HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, 1);
-    fill.position.z = 0.01;
-    fill.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    fill.alphaIndex = 1;
     fill.isPickable = false;
-    fill.renderingGroupId = 4;
+    fill.renderingGroupId = 3;
     const slot: HpSlot = { root, track, fill, fillMat, entityId, lastColor: '' };
     this.hpSlots.push(slot);
     this.hpByEntity.set(entityId, slot);
@@ -338,8 +339,8 @@ export class EntityRenderer {
 
       if (e.kind === 'polygon') {
         const tier = Math.max(1, Math.min(4, Math.floor(e.level) || 1));
+        if (polyCounts[tier] >= ENTITY_MAX) continue;
         const slot = polyCounts[tier]++;
-        if (slot >= ENTITY_MAX) continue;
         Quaternion.RotationAxisToRef(_AXIS_Y, spin + e.hullYaw, _q);
         _v2.setAll(scale);
         _v.set(e.x, e.y + polygonTierY(tier) * scale, e.z);
@@ -362,21 +363,21 @@ export class EntityRenderer {
 
         const write = (partIdx: number, local: Matrix | null) => {
           const part = this.tankParts[partIdx];
-          if (local) { _m.multiplyToRef(local, _m2); _m2.copyToArray(part.matrices, idx * 16); }
+          if (local) { local.multiplyToRef(_m, _m2); _m2.copyToArray(part.matrices, idx * 16); }
           else _m.copyToArray(part.matrices, idx * 16);
         };
         write(0, null); write(1, null); write(2, null); write(3, null);
 
         Quaternion.RotationAxisToRef(_AXIS_Y, turretYawLocal, _q);
         Matrix.ComposeToRef(_ONE, _q, _ZERO, turretChain);
-        turretGroupM.multiplyToRef(turretChain, turretChain);
-        turretChain.multiplyToRef(squashM, turretChain);
+        turretChain.multiplyToRef(turretGroupM, turretChain);
+        squashM.multiplyToRef(turretChain, turretChain);
         write(4, turretChain);
         write(5, turretChain);
-        turretChain.multiplyToRef(boreLocalM, chain);
+        boreLocalM.multiplyToRef(turretChain, chain);
         write(6, chain);
 
-        srgbToLinear(colorHex, _color);
+        _color.fromHexString(colorHex);
         for (const pi of [0, 4, 5]) {
           const part = this.tankParts[pi];
           if (part.colors) {
@@ -391,7 +392,7 @@ export class EntityRenderer {
         if (e.kind === 'boss') {
           const podLen = e.entityId === 'boss-siege' ? 2.3 : 1.25;
           const podHex = e.entityId === 'boss-siege' ? BOSS_SIEGE_POD_COLOR : BOSS_POD_COLOR;
-          srgbToLinear(podHex, _color);
+          _color.fromHexString(podHex);
           for (const side of [-1, 1]) {
             if (podCount >= ENTITY_MAX * 2) break;
             // Pod local: x offset ±1.07, y 0.48, z 0.15, z-scale = podLen.
@@ -401,7 +402,7 @@ export class EntityRenderer {
               new Vector3(side * 1.07, 0.48, 0.15),
               _m2,
             );
-            _m.multiplyToRef(_m2, _m2);
+            _m2.multiplyToRef(_m, _m2);
             _m2.copyToArray(this.podMatrices, podCount * 16);
             this.podColors[podCount * 4] = _color.r;
             this.podColors[podCount * 4 + 1] = _color.g;
@@ -414,18 +415,18 @@ export class EntityRenderer {
         // Telegraph volley warning while locked & stationary (near only).
         if (e.alive && e.speed < 0.05 && lod === 'near' && beamCount < ENTITY_MAX) {
           const pulse = 1 + 0.2 * Math.sin(elapsedTime * 28);
-          Quaternion.RotationAxisToRef(_AXIS_Y, e.turretYaw - Math.PI, _q);
-          _v2.set(0.09 * scale * pulse, 1, 6 * scale);
+          Quaternion.RotationYawPitchRollToRef(e.turretYaw, -Math.PI / 2, 0, _q);
+          _v2.set(0.09 * scale * pulse, 6 * scale, 1);
           _v.set(e.x, 0.07 * scale, e.z);
           // Beam plane lies flat pointing -Z in turret space: offset the
           // centre 5.3*scale ahead along the turret forward.
           const fx = Math.sin(e.turretYaw); const fz = Math.cos(e.turretYaw);
-          _v.x = e.x - fx * 5.3 * scale;
-          _v.z = e.z - fz * 5.3 * scale;
+          _v.x = e.x + fx * 5.3 * scale;
+          _v.z = e.z + fz * 5.3 * scale;
           Matrix.ComposeToRef(_v2, _q, _v, _m2);
           _m2.copyToArray(this.beamMatrices, beamCount * 16);
           // Muzzle marker cube at 2.35 ahead, y 0.5.
-          _v.set(e.x - fx * 2.35 * scale, 0.5 * scale, e.z - fz * 2.35 * scale);
+          _v.set(e.x + fx * 2.35 * scale, 0.5 * scale, e.z + fz * 2.35 * scale);
           _v2.setAll(scale);
           Matrix.ComposeToRef(_v2, _q, _v, _m2);
           _m2.copyToArray(this.markerMatrices, beamCount * 16);
@@ -451,12 +452,12 @@ export class EntityRenderer {
           slot.track.isVisible = show;
           slot.fill.isVisible = show;
           if (show) {
-            slot.track.scaling.set(viewW, HP_BAR_TRACK_HEIGHT * scale, 1);
-            slot.fill.scaling.set(viewW * view.fraction, HP_BAR_FILL_HEIGHT * scale, 1);
+            slot.track.scaling.set(viewW, HP_BAR_TRACK_HEIGHT * Math.max(1, scale), 1);
+            slot.fill.scaling.set(viewW * view.fraction, HP_BAR_FILL_HEIGHT * Math.max(1, scale), 1);
             slot.fill.position.x = -(viewW * (1 - view.fraction)) / 2;
             if (slot.lastColor !== view.color) {
               slot.lastColor = view.color;
-              srgbToLinear(view.color, slot.fillMat.diffuseColor);
+              slot.fillMat.emissiveColor.fromHexString(view.color);
             }
           }
         }
@@ -477,22 +478,27 @@ export class EntityRenderer {
 
     for (let tier = 1; tier <= 4; tier++) {
       const mesh = this.polygonMeshes[tier - 1];
+      mesh.isVisible = polyCounts[tier] > 0;
       mesh.thinInstanceCount = polyCounts[tier];
       if (polyCounts[tier] > 0) mesh.thinInstanceBufferUpdated('matrix');
     }
     for (const part of this.tankParts) {
+      part.mesh.isVisible = tankCount.n > 0;
       part.mesh.thinInstanceCount = tankCount.n;
       if (tankCount.n > 0) {
         part.mesh.thinInstanceBufferUpdated('matrix');
         if (part.colors) part.mesh.thinInstanceBufferUpdated('color');
       }
     }
+    this.podMesh.isVisible = podCount > 0;
     this.podMesh.thinInstanceCount = podCount;
     if (podCount > 0) {
       this.podMesh.thinInstanceBufferUpdated('matrix');
       this.podMesh.thinInstanceBufferUpdated('color');
     }
+    this.beamMesh.isVisible = beamCount > 0;
     this.beamMesh.thinInstanceCount = beamCount;
+    this.markerMesh.isVisible = beamCount > 0;
     this.markerMesh.thinInstanceCount = beamCount;
     if (beamCount > 0) {
       this.beamMesh.thinInstanceBufferUpdated('matrix');
@@ -523,14 +529,14 @@ export class EntityRenderer {
 
       if (w.kind === 'polygon') {
         const tier = Math.max(1, Math.min(4, Math.floor(w.polygonLevel ?? 1) || 1));
+        if (polyCounts[tier] >= WRECK_MAX) continue;
         const slot = polyCounts[tier]++;
-        if (slot >= WRECK_MAX) continue;
         _m.copyToArray(this.wreckPolygonMatrices[tier - 1], slot * 16);
       } else {
         if (tankN >= WRECK_MAX) continue;
         _m.copyToArray(this.wreckTankMatrices, tankN * 16);
         const hex = typeof w.color === 'string' && w.color.length > 0 ? w.color : '#888888';
-        srgbToLinear(hex, _color);
+        _color.fromHexString(hex);
         this.wreckTankColors[tankN * 4] = _color.r;
         this.wreckTankColors[tankN * 4 + 1] = _color.g;
         this.wreckTankColors[tankN * 4 + 2] = _color.b;
@@ -538,6 +544,7 @@ export class EntityRenderer {
         tankN++;
       }
     }
+    this.wreckTankMesh.isVisible = tankN > 0;
     this.wreckTankMesh.thinInstanceCount = tankN;
     if (tankN > 0) {
       this.wreckTankMesh.thinInstanceBufferUpdated('matrix');
@@ -545,6 +552,7 @@ export class EntityRenderer {
     }
     for (let tier = 1; tier <= 4; tier++) {
       const mesh = this.wreckPolygonMeshes[tier - 1];
+      mesh.isVisible = polyCounts[tier] > 0;
       mesh.thinInstanceCount = polyCounts[tier];
       if (polyCounts[tier] > 0) mesh.thinInstanceBufferUpdated('matrix');
     }

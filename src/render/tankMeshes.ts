@@ -12,6 +12,7 @@
 import { CreateBoxVertexData } from '@babylonjs/core/Meshes/Builders/boxBuilder';
 import { CreateCylinderVertexData } from '@babylonjs/core/Meshes/Builders/cylinderBuilder';
 import { CreatePlaneVertexData } from '@babylonjs/core/Meshes/Builders/planeBuilder';
+import { CreateTorusVertexData } from '@babylonjs/core/Meshes/Builders/torusBuilder';
 import { CreateSphereVertexData } from '@babylonjs/core/Meshes/Builders/sphereBuilder';
 import { Mesh } from '@babylonjs/core/Meshes/mesh';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData';
@@ -32,7 +33,7 @@ import {
   HULL_METALNESS, HULL_ROUGHNESS, IMPACT_SQUASH_MAX, MANTLET_LENGTH, MANTLET_RADIUS,
   MANTLET_SEGMENTS, MANTLET_Z_OFFSET, MUZZLE_BORE_INSET,
   MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_THICKNESS, MUZZLE_RIM_RADIUS_FACTOR,
-  MUZZLE_RIM_SEGMENTS, MUZZLE_RIM_THICKNESS, NAME_TAG_CANVAS_HEIGHT, NAME_TAG_CANVAS_WIDTH,
+  MUZZLE_RIM_SEGMENTS, NAME_TAG_CANVAS_HEIGHT, NAME_TAG_CANVAS_WIDTH,
   NAME_TAG_FONT_PX, NAME_TAG_FONT_WEIGHT, NAME_TAG_HALO_COLOR, NAME_TAG_HALO_LINE_WIDTH_PX,
   NAME_TAG_HEIGHT, NAME_TAG_MAX_OPACITY, NAME_TAG_MOVING_OPACITY, NAME_TAG_TEXT_COLOR,
   NAME_TAG_WIDTH, NAME_TAG_Y_OFFSET, TRACK_BAND_THICKNESS, TRACK_BAND_WIDTH, TRACK_CURVE_SEGMENTS,
@@ -46,7 +47,7 @@ import {
   WHEEL_CORNER_RADIUS, WHEEL_HUB_COLOR, WHEEL_HUB_RADIUS, WHEEL_HUB_SEGMENTS,
   WHEEL_HUB_THICKNESS, WHEEL_RADIUS, WHEEL_SEGMENTS, WHEEL_THICKNESS, WHEEL_X_OFFSET,
   WHEEL_Y_OFFSET, WHEEL_ZS, destroyedScaleAt, fitNameTagFontPx, hpBarView, nameTagOpacityAt,
-  nameTagSpriteOpacity, TANK_GROUND_Y,
+  nameTagSpriteOpacity, TANK_GROUND_Y, PLAYER_COLORS,
 } from '../constants';
 import type { DummyRenderState, LocalTankRenderState, RemoteTankRenderState } from '../engine/types';
 
@@ -64,15 +65,29 @@ const _m = new Matrix();
 const _m2 = new Matrix();
 const _color = new Color3(0, 0, 0);
 
-// Three.js TankModel baked constants (kept identical on purpose).
+// Shared dimensions for local, remote and AI assemblies.
 const BARREL_EXTENSION = 0.6;
 const BARREL_SCALE_XZ = 0.55;
 const TURRET_LIFT = 0.18;
 const GUN_HEIGHT = BARREL_Y_OFFSET + TURRET_LIFT;
 const MUZZLE_TIP = BARREL_Z_OFFSET - BARREL_LENGTH / 2 - BARREL_EXTENSION;
-const TRACK_SQUASH_Y = 0.63;
-const TRACK_SQUASH_Z = 0.76;
-const TRACK_GROUP_Y = -0.12;
+const BORE_RADIUS = BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR;
+const LIP_RADIUS = BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR;
+const LIP_DEPTH = (LIP_RADIUS - BORE_RADIUS) * BARREL_SCALE_XZ / 2;
+const BORE_Z = MUZZLE_TIP + LIP_DEPTH - MUZZLE_BORE_INSET;
+
+export function tankBoreTransform(out: Matrix): void {
+  Matrix.ComposeToRef(
+    _v2.setAll(BARREL_SCALE_XZ),
+    Quaternion.RotationAxisToRef(_AXIS_X, -Math.PI / 2, _q),
+    _v.set(0, GUN_HEIGHT, BORE_Z), out,
+  );
+}
+
+const TRACK_SQUASH_Y = 0.74;
+const TRACK_SQUASH_Z = 0.79;
+const TRACK_GROUP_Y = (WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH - WHEEL_Y_OFFSET) * TRACK_SQUASH_Y - TANK_GROUND_Y;
+const MIDDLE_RADIUS = WHEEL_RADIUS * 1.36;
 const TRACK_SHOE_COUNT = 32;
 const TRACK_SHOE_COLOR = '#48515c';
 
@@ -92,12 +107,19 @@ export function createRoundedBoxVertexData(
   radius: number,
   smoothness: number,
 ): VertexData {
-  const segments = Math.max(2, Math.round(smoothness) * 2);
+  if (radius <= 0) return CreateBoxVertexData({ width: w, height: h, depth: d });
+  const steps = Math.max(1, Math.round(smoothness));
+  const segments = steps * 2 + 1;
   const r = Math.max(0, Math.min(radius, w / 2, h / 2, d / 2));
   const ix = Math.max(0, w / 2 - r);
   const iy = Math.max(0, h / 2 - r);
   const iz = Math.max(0, d / 2 - r);
+  // Sample the fillets densely and span each flat face with a single quad.
+  const coordinate = (i: number, inner: number) => i <= steps
+    ? -inner - r * (1 - i / steps)
+    : inner + r * ((i - steps - 1) / steps);
   const verts: number[] = [];
+  const normals: number[] = [];
   const idx: number[] = [];
   const push = (x: number, y: number, z: number): number => {
     // Snap the box-surface point onto the rounded box: clamp to the inner
@@ -109,6 +131,7 @@ export function createRoundedBoxVertexData(
     const len = Math.hypot(dx, dy, dz);
     if (len > 1e-9) { dx = dx / len * r; dy = dy / len * r; dz = dz / len * r; }
     else { dx = (x < 0 ? -r : r); dy = 0; dz = 0; }
+    normals.push(dx / r, dy / r, dz / r);
     verts.push(cx + dx, cy + dy, cz + dz);
     return verts.length / 3 - 1;
   };
@@ -117,12 +140,9 @@ export function createRoundedBoxVertexData(
     for (let j = 0; j <= segments; j++) {
       grid.push([]);
       for (let i = 0; i <= segments; i++) {
-        const u = (i / segments) * 2 - 1;
-        const v = (j / segments) * 2 - 1;
-        let x = 0; let y = 0; let z = 0;
-        if (fixed === 'x') { x = sign * w / 2; y = v * h / 2; z = u * d / 2; }
-        else if (fixed === 'y') { y = sign * h / 2; x = u * w / 2; z = v * d / 2; }
-        else { z = sign * d / 2; x = u * w / 2; y = v * h / 2; }
+        const x = fixed === 'x' ? sign * w / 2 : coordinate(i, ix);
+        const y = fixed === 'y' ? sign * h / 2 : coordinate(j, iy);
+        const z = fixed === 'z' ? sign * d / 2 : coordinate(fixed === 'x' ? i : j, iz);
         grid[j].push(push(x, y, z));
       }
     }
@@ -130,9 +150,8 @@ export function createRoundedBoxVertexData(
       for (let i = 0; i < segments; i++) {
         const a = grid[j][i]; const b = grid[j][i + 1];
         const c = grid[j + 1][i]; const e = grid[j + 1][i + 1];
-        if (fixed === 'x') { if (sign > 0) idx.push(a, c, b, b, c, e); else idx.push(a, b, c, b, e, c); }
-        else if (fixed === 'y') { if (sign > 0) idx.push(a, b, c, b, e, c); else idx.push(a, c, b, b, c, e); }
-        else { if (sign > 0) idx.push(a, c, b, b, c, e); else idx.push(a, b, c, b, e, c); }
+        if ((fixed === 'z') === (sign > 0)) idx.push(a, c, b, b, c, e);
+        else idx.push(a, b, c, b, e, c);
       }
     }
   };
@@ -140,8 +159,6 @@ export function createRoundedBoxVertexData(
   const out = new VertexData();
   out.positions = verts;
   out.indices = idx;
-  const normals = new Float32Array(verts.length);
-  VertexData.ComputeNormals(verts, idx, normals);
   out.normals = normals;
   out.uvs = new Float32Array((verts.length / 3) * 2);
   return out;
@@ -170,7 +187,7 @@ export function createTrackLoopVertexData(
       const t = -Math.PI / 2 + (i / seg) * Math.PI;
       pts.push([a + r * Math.cos(t), r * Math.sin(t)]);
     }
-    for (let i = 1; i <= seg; i++) {
+    for (let i = 0; i <= seg; i++) {
       const t = Math.PI / 2 + (i / seg) * Math.PI;
       pts.push([-a + r * Math.cos(t), r * Math.sin(t)]);
     }
@@ -192,7 +209,7 @@ export function createTrackLoopVertexData(
   for (const [z, y] of outer) { outerL.push(pushV(-hx, y, z)); outerR.push(pushV(hx, y, z)); }
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
-    quad(outerL[i], outerR[i], outerL[j], outerR[j]);
+    quad(outerL[i], outerL[j], outerR[j], outerR[i]);
   }
   if (inner) {
     const innerL: number[] = []; const innerR: number[] = [];
@@ -200,7 +217,7 @@ export function createTrackLoopVertexData(
     const m = inner.length;
     for (let i = 0; i < m; i++) {
       const j = (i + 1) % m;
-      quad(innerL[j], innerR[j], innerL[i], innerR[i]);
+      quad(innerL[j], innerL[i], innerR[i], innerR[j]);
     }
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
@@ -270,14 +287,14 @@ export interface TankGeometryKit {
   dispose(): void;
 }
 
-function srgbToLinear(hex: string, out: Color3): Color3 {
-  Color3.FromHexString(hex).toLinearSpaceToRef(out);
-  return out;
+// The HUD palette is intentionally darker than the lit blue enamel.
+function tankPaint(hex: string): string {
+  return hex === PLAYER_COLORS[0] ? '#368ce0' : hex;
 }
 
 function paintMaterial(name: string, scene: Scene, colorHex: string, metalness: number, roughness: number, envMapIntensity?: number): StandardMaterial {
   const mat = new StandardMaterial(name, scene);
-  srgbToLinear(colorHex, mat.diffuseColor);
+  mat.diffuseColor.fromHexString(tankPaint(colorHex));
   mat.specularColor.setAll(metalness > 0 ? 0.18 : 0.12);
   mat.roughness = roughness;
   if (envMapIntensity !== undefined && envMapIntensity > 0.2) {
@@ -320,10 +337,8 @@ function mergedMesh(name: string, scene: Scene, parts: { data: VertexData }[]): 
   return mesh;
 }
 
-/** Static (non-spinning) wheel parts baked to tank-root space — identical
- *  math to TankModel.mergedWheelParts: parent scale (1, 0.63, 0.76) at
- *  (0,-0.12,0) composed with the inner rotZ(90deg) wheel frame, middle
- *  wheels staggered lower by (cornerR - R). */
+/** Bake the same local alignment and parent squash as the spinning wheels.
+ * Babylon composes local matrices before their parents. */
 function staticWheelParts(
   middle: Mesh, corner: Mesh,
 ): { data: VertexData }[] {
@@ -332,22 +347,12 @@ function staticWheelParts(
     WHEEL_ZS.forEach((z, wheelIndex) => {
       const isCorner = wheelIndex === 0 || wheelIndex === WHEEL_ZS.length - 1;
       const x = side * (WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET);
-      const yRaw = WHEEL_Y_OFFSET - (isCorner ? 0 : WHEEL_CORNER_RADIUS - WHEEL_RADIUS);
+      const yRaw = WHEEL_Y_OFFSET - (isCorner ? 0 : WHEEL_CORNER_RADIUS - MIDDLE_RADIUS);
       const y = yRaw * TRACK_SQUASH_Y + TRACK_GROUP_Y;
-      // M = T(x, y, z*0.76) * Sparent * Rz(90deg) * Spart — the exact
-      // THREE compose (parent group scale/offset over the wheel spin
-      // frame's static cylinder alignment), baked once.
-      Matrix.ComposeToRef(
-        new Vector3(0.63, 1, 0.76),
-        Quaternion.RotationAxis(new Vector3(0, 0, 1), Math.PI / 2),
-        new Vector3(0, 0, 0),
-        _m,
-      );
+      Matrix.RotationZToRef(Math.PI / 2, _m);
       Matrix.ScalingToRef(1, TRACK_SQUASH_Y, TRACK_SQUASH_Z, _m2);
-      _m2.multiplyToRef(_m, _m);
-      Matrix.TranslationToRef(x, y, z * TRACK_SQUASH_Z, _m2);
-      _m2.multiplyToRef(_m, _m);
-      void yRaw;
+      _m.multiplyToRef(_m2, _m);
+      _m.setTranslationFromFloats(x, y, z * TRACK_SQUASH_Z);
       parts.push({ data: transformedData(isCorner ? corner : middle, _m) });
     });
   }
@@ -359,13 +364,13 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   const hull = meshFromVertexData('tank-hull', scene,
     createRoundedBoxVertexData(BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH * 1.38, BODY_EDGE_RADIUS * 0.6, BODY_SMOOTHNESS));
   const deck = meshFromVertexData('tank-deck', scene,
-    createRoundedBoxVertexData(BODY_WIDTH * 1.43, 0.16, BODY_DEPTH * 1.45, 0.07, 2));
+    createRoundedBoxVertexData(BODY_WIDTH * 1.53, 0.14, BODY_DEPTH * 1.48, 0.065, 2));
   const trackBand = meshFromVertexData('tank-track-band', scene,
     createTrackLoopVertexData(halfStraight, WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH, TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_CURVE_SEGMENTS));
   const trackPanel = meshFromVertexData('tank-track-panel', scene,
     createTrackLoopVertexData(halfStraight, TRACK_PANEL_RADIUS, TRACK_PANEL_RADIUS, TRACK_PANEL_THICKNESS, TRACK_CURVE_SEGMENTS));
   const turretBox = meshFromVertexData('tank-turret-box', scene,
-    createRoundedBoxVertexData(TURRET_RADIUS * TURRET_WIDTH_FACTOR * 1.62, TURRET_HEIGHT, TURRET_RADIUS * TURRET_DEPTH_FACTOR * 1.65, TURRET_EDGE_RADIUS * 0.72, TURRET_SMOOTHNESS));
+    createRoundedBoxVertexData(TURRET_RADIUS * TURRET_WIDTH_FACTOR * 1.53, TURRET_HEIGHT * 1.18, TURRET_RADIUS * TURRET_DEPTH_FACTOR * 1.52, TURRET_EDGE_RADIUS * 0.9, TURRET_SMOOTHNESS));
   // Dome: sphere sliced just past the equator (slice = thetaLength/PI).
   const dome = meshFromVertexData('tank-dome', scene,
     CreateSphereVertexData({
@@ -374,23 +379,25 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
       slice: Math.min(1, TURRET_DOME_THETA_FACTOR),
     }));
   const barrelTube = meshFromVertexData('tank-barrel', scene,
-    cylinderVertexData(BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH + BARREL_EXTENSION, BARREL_SEGMENTS));
+    cylinderVertexData(BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH + BARREL_EXTENSION - LIP_DEPTH, BARREL_SEGMENTS));
   const rim = meshFromVertexData('tank-rim', scene,
-    cylinderVertexData(BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR, MUZZLE_RIM_THICKNESS, MUZZLE_RIM_SEGMENTS));
+    CreateTorusVertexData({
+      diameter: LIP_RADIUS + BORE_RADIUS, thickness: LIP_RADIUS - BORE_RADIUS, tessellation: MUZZLE_RIM_SEGMENTS,
+    }));
   const hatch = meshFromVertexData('tank-hatch', scene,
     cylinderVertexData(TURRET_HATCH_RADIUS, TURRET_HATCH_RADIUS, TURRET_HATCH_THICKNESS, TURRET_HATCH_SEGMENTS));
   const bore = meshFromVertexData('tank-bore', scene,
-    cylinderVertexData(BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS));
+    cylinderVertexData(BORE_RADIUS, BORE_RADIUS, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS));
   const mantlet = meshFromVertexData('tank-mantlet', scene,
     cylinderVertexData(MANTLET_RADIUS, MANTLET_RADIUS, MANTLET_LENGTH, MANTLET_SEGMENTS));
   const wheelMiddle = meshFromVertexData('tank-wheel', scene,
-    cylinderVertexData(WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_THICKNESS, WHEEL_SEGMENTS));
+    cylinderVertexData(MIDDLE_RADIUS, MIDDLE_RADIUS, WHEEL_THICKNESS * 0.8, WHEEL_SEGMENTS));
   const wheelCorner = meshFromVertexData('tank-wheel-corner', scene,
-    cylinderVertexData(WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS, WHEEL_THICKNESS, WHEEL_SEGMENTS));
+    cylinderVertexData(WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS, WHEEL_THICKNESS * 0.8, WHEEL_SEGMENTS));
   const hubMiddle = meshFromVertexData('tank-hub', scene,
-    cylinderVertexData(WHEEL_HUB_RADIUS, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS));
+    cylinderVertexData(WHEEL_HUB_RADIUS * 1.36, WHEEL_HUB_RADIUS * 1.36, WHEEL_HUB_THICKNESS * 0.78, WHEEL_HUB_SEGMENTS));
   const hubCorner = meshFromVertexData('tank-hub-corner', scene,
-    cylinderVertexData(WHEEL_CORNER_HUB_RADIUS, WHEEL_CORNER_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS));
+    cylinderVertexData(WHEEL_CORNER_HUB_RADIUS, WHEEL_CORNER_HUB_RADIUS, WHEEL_HUB_THICKNESS * 0.78, WHEEL_HUB_SEGMENTS));
   const hpBarTrack = meshFromVertexData('tank-hp-track', scene,
     CreatePlaneVertexData({ width: 1, height: 1 }));
   const hpBarFill = meshFromVertexData('tank-hp-fill', scene,
@@ -398,14 +405,10 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   const trackShoe = meshFromVertexData('tank-shoe', scene,
     CreateBoxVertexData({ width: TRACK_BAND_THICKNESS + 0.035, height: 0.065, depth: 0.135 }));
 
-  // Merged assemblies (tank-root / turret / barrel-local space), cloned
-  // instances of the templates above — templates stay hidden, never
-  // rendered. Rotation X +90deg lays a cylinder's Y axis along -Z... in
-  // RHCS a +90deg X rotation maps +Y to +Z; the barrel points along -Z so
-  // use Rx(-90deg) to map +Y onto -Z (three.js used +PI/2 in LHCS).
-  const barrelPart = (tpl: Mesh, x: number, y: number, z: number, squash: boolean): { data: VertexData } => {
+  // Local -Z is forward. Rotate the cylinder and lip from +Y onto -Z.
+  const barrelPart = (tpl: Mesh, x: number, y: number, z: number, axialScale = 1): { data: VertexData } => {
     Matrix.ComposeToRef(
-      new Vector3(squash ? BARREL_SCALE_XZ : 1, 1, squash ? BARREL_SCALE_XZ : 1),
+      new Vector3(BARREL_SCALE_XZ, axialScale, BARREL_SCALE_XZ),
       Quaternion.RotationAxis(new Vector3(1, 0, 0), -Math.PI / 2),
       new Vector3(x, y, z),
       _m,
@@ -415,7 +418,7 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
 
   const hullAssembly = mergedMesh('tank-hull-assembly', scene, [
     { data: transformedData(hull, Matrix.Identity()) },
-    { data: transformedData(deck, Matrix.Translation(0, 0.27, 0)) },
+    { data: transformedData(deck, Matrix.Translation(0, 0.347, 0)) },
   ]);
   const trackParts: { data: VertexData }[] = [];
   for (const side of [-1, 1]) {
@@ -442,28 +445,29 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   const turretAssembly = mergedMesh('tank-turret-assembly', scene, [
     (() => {
       Matrix.ComposeToRef(
-        new Vector3(1, TURRET_DOME_SQUASH, 1),
+        new Vector3(1, TURRET_DOME_SQUASH * 1.18, 1),
         Quaternion.Identity(),
-        new Vector3(0, TURRET_DOME_Y_OFFSET, 0),
+        new Vector3(0, TURRET_DOME_Y_OFFSET + 0.07, 0),
         _m,
       );
       return { data: transformedData(dome, _m) };
     })(),
-    { data: transformedData(turretBox, Matrix.Translation(0, TURRET_LIFT, 0)) },
-    barrelPart(mantlet, 0, GUN_HEIGHT, MANTLET_Z_OFFSET, true),
-  ]);
-  const barrelAssembly = mergedMesh('tank-barrel-assembly', scene, [
-    barrelPart(barrelTube, 0, GUN_HEIGHT, BARREL_Z_OFFSET - BARREL_EXTENSION / 2, true),
-    barrelPart(rim, 0, GUN_HEIGHT, MUZZLE_TIP + MUZZLE_RIM_THICKNESS / 2, true),
+    { data: transformedData(turretBox, Matrix.Translation(0, TURRET_LIFT + 0.06, 0)) },
+    barrelPart(mantlet, 0, GUN_HEIGHT, MANTLET_Z_OFFSET),
     (() => {
       Matrix.ComposeToRef(
         new Vector3(1.6, 2, 1.6),
         Quaternion.Identity(),
-        new Vector3(TURRET_HATCH_X_OFFSET, TURRET_HATCH_Y_OFFSET, TURRET_HATCH_Z_OFFSET),
+        new Vector3(TURRET_HATCH_X_OFFSET, TURRET_HATCH_Y_OFFSET + 0.15, TURRET_HATCH_Z_OFFSET),
         _m,
       );
       return { data: transformedData(hatch, _m) };
     })(),
+  ]);
+
+  const barrelAssembly = mergedMesh('tank-barrel-assembly', scene, [
+    barrelPart(barrelTube, 0, GUN_HEIGHT, BARREL_Z_OFFSET - (BARREL_EXTENSION - LIP_DEPTH) / 2),
+    barrelPart(rim, 0, GUN_HEIGHT, MUZZLE_TIP + LIP_DEPTH, BARREL_SCALE_XZ),
   ]);
 
   const staticWheels = mergedMesh('tank-static-wheels', scene, staticWheelParts(wheelMiddle, wheelCorner));
@@ -471,6 +475,7 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
 
   const tread = paintMaterial('tank-tread', scene, TREAD_COLOR, TREAD_METALNESS, TREAD_ROUGHNESS);
   const wheel = paintMaterial('tank-wheel', scene, WHEEL_COLOR, 0, 0.85);
+  wheel.ambientColor.setAll(0.55);
   const hub = paintMaterial('tank-hub', scene, WHEEL_HUB_COLOR, 0, 0.85);
   const boreMat = new StandardMaterial('tank-bore', scene);
   boreMat.diffuseColor.setAll(0);
@@ -478,7 +483,7 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   boreMat.disableLighting = true;
   const shoe = paintMaterial('tank-shoe', scene, TRACK_SHOE_COLOR, 0.1, 0.85);
   const hpTrack = new StandardMaterial('tank-hp-track', scene);
-  srgbToLinear(HP_BAR_TRACK_COLOR, hpTrack.diffuseColor);
+  hpTrack.emissiveColor.fromHexString(HP_BAR_TRACK_COLOR);
   hpTrack.disableLighting = true;
   hpTrack.alpha = HP_BAR_OPACITY;
   hpTrack.backFaceCulling = false;
@@ -542,6 +547,8 @@ export function createNameTag(scene: Scene, name: string, parent?: TransformNode
   texture.hasAlpha = true;
   const mat = new StandardMaterial('nametag', scene);
   mat.diffuseTexture = texture;
+  mat.useAlphaFromDiffuseTexture = true;
+  mat.emissiveColor.setAll(1);
   mat.disableLighting = true;
   mat.backFaceCulling = false;
   mat.alpha = NAME_TAG_MAX_OPACITY;
@@ -552,7 +559,7 @@ export function createNameTag(scene: Scene, name: string, parent?: TransformNode
   mesh.billboardMode = Mesh.BILLBOARDMODE_ALL;
   mesh.isPickable = false;
   mesh.renderingGroupId = 2;
-  if (parent) mesh.setParent(parent);
+  if (parent) mesh.parent = parent;
   let currentName = name;
   return {
     mesh, material: mat, texture,
@@ -628,13 +635,17 @@ export class TankRig {
 
     this.root = new TransformNode('tank-root', scene);
     this.scaleNode = new TransformNode('tank-scale', scene);
-    this.scaleNode.setParent(this.root);
+    this.scaleNode.parent = this.root;
     this.juiceNode = new TransformNode('tank-juice', scene);
-    this.juiceNode.setParent(this.scaleNode);
+    this.juiceNode.parent = this.scaleNode;
 
     this.hullMat = paintMaterial('tank-hull-paint', scene, options.color, HULL_METALNESS, HULL_ROUGHNESS, HULL_ENVMAP_INTENSITY);
     this.turretMat = paintMaterial('tank-turret-paint', scene, options.color, TURRET_METALNESS, TURRET_ROUGHNESS);
+    this.turretMat.specularColor.setAll(0.42);
+    this.turretMat.specularPower = 24;
     this.barrelMat = paintMaterial('tank-barrel-paint', scene, options.color, 0, 0.6);
+    this.barrelMat.specularColor.setAll(0.65);
+    this.barrelMat.specularPower = 16;
     this.hpFillMat = new StandardMaterial('tank-hp-fill', scene);
     this.hpFillMat.disableLighting = true;
     this.hpFillMat.alpha = HP_BAR_OPACITY;
@@ -654,17 +665,16 @@ export class TankRig {
     if (this.spinningWheels) {
       for (const side of [-1, 1]) {
         const group = new TransformNode('tank-wheel-group', scene);
-        group.setParent(this.juiceNode);
-        group.scaling.setAll(1);
+        group.parent = this.juiceNode;
         group.scaling.set(1, TRACK_SQUASH_Y, TRACK_SQUASH_Z);
         group.position.set(0, TRACK_GROUP_Y, 0);
         WHEEL_ZS.forEach((z, wheelIndex) => {
           const isCorner = wheelIndex === 0 || wheelIndex === WHEEL_ZS.length - 1;
           const node = new TransformNode('tank-wheel', scene);
-          node.setParent(group);
+          node.parent = group;
           node.position.set(
             side * (WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET),
-            WHEEL_Y_OFFSET - (isCorner ? 0 : WHEEL_CORNER_RADIUS - WHEEL_RADIUS),
+            WHEEL_Y_OFFSET - (isCorner ? 0 : WHEEL_CORNER_RADIUS - MIDDLE_RADIUS),
             z,
           );
           const disc = clone(isCorner ? kit.wheelCorner : kit.wheelMiddle, 'tank-wheel-disc', node, kit.materials.wheel);
@@ -684,43 +694,45 @@ export class TankRig {
     if (options.animatedShoes) this.buildTrackShoes();
 
     this.turretNode = new TransformNode('tank-turret', scene);
-    this.turretNode.setParent(this.juiceNode);
+    this.turretNode.parent = this.juiceNode;
     this.turretNode.position.set(0, TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET);
     const squashNode = new TransformNode('tank-turret-squash', scene);
-    squashNode.setParent(this.turretNode);
+    squashNode.parent = this.turretNode;
     squashNode.scaling.set(1, TURRET_VISUAL_SCALE_Y, 1);
 
     this.barrelNode = new TransformNode('tank-barrel', scene);
-    this.barrelNode.setParent(squashNode);
-    this.turretMesh = clone(kit.turretAssembly, 'tank-turret-mesh', this.barrelNode, this.turretMat);
+    this.barrelNode.parent = squashNode;
+    this.turretMesh = clone(kit.turretAssembly, 'tank-turret-mesh', squashNode, this.turretMat);
     this.barrelMesh = clone(kit.barrelAssembly, 'tank-barrel-mesh', this.barrelNode, this.barrelMat);
     this.boreMesh = clone(kit.bore, 'tank-bore', this.barrelNode, kit.materials.bore);
-    this.boreMesh.position.set(0, GUN_HEIGHT, MUZZLE_TIP - MUZZLE_BORE_INSET);
+    this.boreMesh.position.set(0, GUN_HEIGHT, BORE_Z);
     this.boreMesh.rotation.x = -Math.PI / 2;
     this.boreMesh.scaling.set(BARREL_SCALE_XZ, BARREL_SCALE_XZ, BARREL_SCALE_XZ);
     this.boreMesh.receiveShadows = false;
+    this.barrelMesh.receiveShadows = false;
+    this.turretMesh.receiveShadows = false;
 
     this.muzzleNode = new TransformNode('tank-muzzle', scene);
-    this.muzzleNode.setParent(this.barrelNode);
+    this.muzzleNode.parent = this.barrelNode;
     this.muzzleNode.position.set(0, GUN_HEIGHT, MUZZLE_TIP);
     this.muzzleTipNode = this.muzzleNode;
 
     // Floating HP bar: billboarded track + left-anchored fill, mounted on
     // the scale node (outside juice squash) like the THREE original.
     const hpBarGroup = new TransformNode('tank-hpbar', scene);
-    hpBarGroup.setParent(this.scaleNode);
-    hpBarGroup.position.set(0, HP_BAR_Y_OFFSET, 0);
+    hpBarGroup.parent = this.scaleNode;
+    hpBarGroup.position.set(0, HP_BAR_Y_OFFSET + 0.45, 0);
+    hpBarGroup.billboardMode = Mesh.BILLBOARDMODE_ALL;
     this.hpBarTrackMesh = clone(kit.hpBarTrack, 'tank-hp-track', hpBarGroup, kit.materials.hpTrack);
     this.hpBarTrackMesh.scaling.set(HP_BAR_WIDTH, HP_BAR_TRACK_HEIGHT, 1);
-    this.hpBarTrackMesh.billboardMode = Mesh.BILLBOARDMODE_ALL;
     this.hpBarTrackMesh.isPickable = false;
     this.hpBarTrackMesh.renderingGroupId = 3;
+    this.hpBarTrackMesh.alphaIndex = 0;
     this.hpBarFillMesh = clone(kit.hpBarFill, 'tank-hp-fill', hpBarGroup, this.hpFillMat);
     this.hpBarFillMesh.scaling.set(HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, 1);
-    this.hpBarFillMesh.billboardMode = Mesh.BILLBOARDMODE_ALL;
     this.hpBarFillMesh.isPickable = false;
-    this.hpBarFillMesh.renderingGroupId = 4;
-    this.hpBarFillMesh.position.z = 0.01;
+    this.hpBarFillMesh.renderingGroupId = 3;
+    this.hpBarFillMesh.alphaIndex = 1;
 
     this.nameTag = (options.showNameTag ?? true) && options.name
       ? createNameTag(scene, options.name, this.scaleNode)
@@ -736,18 +748,16 @@ export class TankRig {
 
   private buildTrackShoes(): void {
     const shoe = this.kit.trackShoe.clone('tank-shoes', this.juiceNode) as Mesh;
+    shoe.isVisible = true;
     shoe.material = this.kit.materials.shoe;
     shoe.isPickable = false;
     shoe.receiveShadows = false;
-    // Parent squash mirrors TrackShoes.tsx: the belt lives under a
-    // (1, 0.63, 0.76) group at y=-0.12 inside the juice node. We bake the
-    // same squash into the instance matrices instead (no extra node per
-    // shoe), using a dedicated squash node for clarity.
+    // Share the same flattened stadium as the road wheels and band.
     const squash = new TransformNode('tank-shoe-squash', this.scene);
-    squash.setParent(this.juiceNode);
+    squash.parent = this.juiceNode;
     squash.scaling.set(1, TRACK_SQUASH_Y, TRACK_SQUASH_Z);
     squash.position.set(0, TRACK_GROUP_Y, 0);
-    shoe.setParent(squash);
+    shoe.parent = squash;
     const count = TRACK_SHOE_COUNT * 2;
     this.shoeMatrixBuffer = new Float32Array(count * 16);
     shoe.thinInstanceSetBuffer('matrix', this.shoeMatrixBuffer, 16, false);
@@ -840,14 +850,14 @@ export class TankRig {
       this.hpBarFillMesh.position.x = -(HP_BAR_WIDTH * (1 - view.fraction)) / 2;
       if (this.lastHpColor !== view.color) {
         this.lastHpColor = view.color;
-        srgbToLinear(view.color, this.hpFillMat.diffuseColor);
+        this.hpFillMat.emissiveColor.fromHexString(view.color);
       }
     }
 
-    // Name tag fade (parked = full, driving = dim ghost).
-    if (this.nameTag) {
-      const moving = isLocal ? (state as LocalTankRenderState).moving : false;
-      const visible = !moving && state.alive;
+    // The local name already lives in the HUD.
+    if (this.nameTag && isLocal) this.nameTag.mesh.isVisible = false;
+    else if (this.nameTag) {
+      const visible = state.alive;
       if (visible !== this.nameTagVisible) {
         this.nameTagVisible = visible;
         this.nameTagChangedAt = elapsedTime;
@@ -860,9 +870,9 @@ export class TankRig {
   }
 
   setColor(colorHex: string): void {
-    srgbToLinear(colorHex, this.hullMat.diffuseColor);
-    srgbToLinear(colorHex, this.turretMat.diffuseColor);
-    srgbToLinear(colorHex, this.barrelMat.diffuseColor);
+    this.hullMat.diffuseColor.fromHexString(tankPaint(colorHex));
+    this.turretMat.diffuseColor.fromHexString(tankPaint(colorHex));
+    this.barrelMat.diffuseColor.fromHexString(tankPaint(colorHex));
     if (this.onColorChange) this.onColorChange(colorHex);
   }
 
@@ -920,22 +930,20 @@ export class RemoteTankPool {
     this.kit = kit;
     Matrix.TranslationToRef(0, TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET, this.turretGroupM);
     Matrix.ScalingToRef(1, TURRET_VISUAL_SCALE_Y, 1, this.squashM);
-    Matrix.ComposeToRef(
-      new Vector3(BARREL_SCALE_XZ, BARREL_SCALE_XZ, BARREL_SCALE_XZ),
-      Quaternion.RotationAxis(_AXIS_X, -Math.PI / 2),
-      new Vector3(0, GUN_HEIGHT, MUZZLE_TIP - MUZZLE_BORE_INSET),
-      this.boreLocalM,
-    );
+    tankBoreTransform(this.boreLocalM);
 
     const makePart = (
       template: Mesh, name: string, mat: StandardMaterial, casts: boolean, colored: boolean,
     ): { mesh: Mesh; matrices: Float32Array; colors: Float32Array } => {
+      // Babylon stores instance attributes on Geometry. Sharing the kit's
+      // vertex bindings lets the next pool replace this pool's matrices.
       const mesh = template.clone(name, null) as Mesh;
-      mesh.isVisible = true;
+      mesh.makeGeometryUnique();
+      mesh.isVisible = false;
       mesh.material = mat;
       mesh.receiveShadows = true;
       mesh.isPickable = false;
-      mesh.alwaysSelectAsActiveMesh = false;
+      mesh.alwaysSelectAsActiveMesh = true;
       const matrices = new Float32Array(REMOTE_MAX * 16);
       mesh.thinInstanceSetBuffer('matrix', matrices, 16, false);
       mesh.thinInstanceCount = 0;
@@ -972,14 +980,16 @@ export class RemoteTankPool {
     if (this.tagSlots.length >= TAG_POOL_MAX) return null;
     const parent = new TransformNode('remote-tag-root', this.scene);
     const handle = createNameTag(this.scene, name, parent);
+    handle.mesh.billboardMode = Mesh.BILLBOARDMODE_NONE;
     handle.mesh.renderingGroupId = 2;
     const hpTrack = this.kit.hpBarTrack.clone('remote-hp-track', parent) as Mesh;
     hpTrack.material = this.kit.materials.hpTrack;
     hpTrack.scaling.set(HP_BAR_WIDTH, HP_BAR_TRACK_HEIGHT, 1);
     hpTrack.position.set(0, HP_BAR_Y_OFFSET, 0);
-    hpTrack.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    parent.billboardMode = Mesh.BILLBOARDMODE_ALL;
     hpTrack.isPickable = false;
     hpTrack.renderingGroupId = 3;
+    hpTrack.alphaIndex = 0;
     const hpFillMat = new StandardMaterial('remote-hp-fill', this.scene);
     hpFillMat.disableLighting = true;
     hpFillMat.alpha = HP_BAR_OPACITY;
@@ -987,10 +997,10 @@ export class RemoteTankPool {
     const hpFill = this.kit.hpBarFill.clone('remote-hp-fill', parent) as Mesh;
     hpFill.material = hpFillMat;
     hpFill.scaling.set(HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, 1);
-    hpFill.position.set(0, HP_BAR_Y_OFFSET, 0.01);
-    hpFill.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    hpFill.position.set(0, HP_BAR_Y_OFFSET, 0);
+    hpFill.alphaIndex = 1;
     hpFill.isPickable = false;
-    hpFill.renderingGroupId = 4;
+    hpFill.renderingGroupId = 3;
     const slot: TagSlot = { handle, hpTrack, hpFill, hpFillMat, peerId, lastHpColor: '' };
     this.tagSlots.push(slot);
     this.tagByPeer.set(peerId, slot);
@@ -1063,7 +1073,7 @@ export class RemoteTankPool {
       const writePart = (partIdx: number, local: Matrix | null) => {
         const part = this.parts[partIdx];
         if (local) {
-          _m.multiplyToRef(local, _m2);
+          local.multiplyToRef(_m, _m2);
           _m2.copyToArray(part.matrices, count * 16);
         } else {
           _m.copyToArray(part.matrices, count * 16);
@@ -1079,21 +1089,21 @@ export class RemoteTankPool {
       // barrel node on top (Rx recoil + Z kick), then the bore offset.
       Quaternion.RotationAxisToRef(_AXIS_Y, turretYawLocal, _q2);
       Matrix.ComposeToRef(_v2.set(1, 1, 1), _q2, _ZERO_V, turretChain);
-      turretGroupM.multiplyToRef(turretChain, turretChain);
-      turretChain.multiplyToRef(squashM, turretChain);
+      turretChain.multiplyToRef(turretGroupM, turretChain);
+      squashM.multiplyToRef(turretChain, turretChain);
       writePart(4, turretChain); // turret
 
       const recoil = juice ? juice.recoil : 0;
       Quaternion.RotationAxisToRef(_AXIS_X, recoil, _q2);
       _v.set(0, 0, Math.max(0, recoil) * 0.85);
       Matrix.ComposeToRef(_v2.set(1, 1, 1), _q2, _v, _m2);
-      turretChain.multiplyToRef(_m2, barrelChain);
+      _m2.multiplyToRef(turretChain, barrelChain);
       writePart(5, barrelChain); // barrel
-      barrelChain.multiplyToRef(boreLocalM, chain);
+      boreLocalM.multiplyToRef(barrelChain, chain);
       writePart(6, chain); // bore
 
       // Per-instance hull colour (hull/turret/barrel templates).
-      srgbToLinear(r.color, _color);
+      _color.fromHexString(tankPaint(r.color));
       for (const pi of [0, 4, 5]) {
         const part = this.parts[pi];
         if (part.colors) {
@@ -1111,7 +1121,7 @@ export class RemoteTankPool {
           activeTags.add(r.peerId);
           const rootNode = slot.handle.mesh.parent as TransformNode;
           rootNode.position.set(r.x, y, r.z);
-          rootNode.rotation.y = hullYawLocal;
+
           const view = hpBarView(r.hp, r.maxHp, true);
           const showBar = view.visible && r.alive && scale > 0;
           slot.hpTrack.isVisible = showBar;
@@ -1121,7 +1131,7 @@ export class RemoteTankPool {
             slot.hpFill.position.x = -(HP_BAR_WIDTH * (1 - view.fraction)) / 2;
             if (slot.lastHpColor !== view.color) {
               slot.lastHpColor = view.color;
-              srgbToLinear(view.color, slot.hpFillMat.diffuseColor);
+              slot.hpFillMat.emissiveColor.fromHexString(view.color);
             }
           }
           const nameVisible = !r.moving && r.alive;
@@ -1137,6 +1147,7 @@ export class RemoteTankPool {
     this.releaseTagsNotIn(activeTags);
 
     for (const part of this.parts) {
+      part.mesh.isVisible = count > 0;
       part.mesh.thinInstanceCount = count;
       if (count > 0) {
         part.mesh.thinInstanceBufferUpdated('matrix');

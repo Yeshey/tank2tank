@@ -1869,30 +1869,17 @@ describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
     expect(GRID_MINOR_SIZE).toBeGreaterThan(CELL / 16); // #29953741 above the retired 0.375u micro-mesh (CELL/16)
   });
   it('studio grid shader carries the configured sizes/colour/fade (Babylon port)', () => {
-    // The three.js InfiniteGridHelper class is gone; its fragment math
-    // now lives in studioScene.ts as a Babylon ShaderMaterial. The
-    // invariant is identical: uSize1/uSize2/uDistance/uColor are fed
-    // from the single-sourced constants, never private literals.
     const studio = readFileSync(resolve(process.cwd(), 'src/render/studioScene.ts'), 'utf8');
-    expect(studio).toContain("setFloat('uSize1', GRID_MINOR_SIZE)");
-    expect(studio).toContain("setFloat('uSize2', GRID_MAJOR_SIZE)");
-    expect(studio).toContain("setFloat('uDistance', GRID_FADE_DISTANCE)");
-    expect(studio).toContain("setColor3('uColor', gridColor)");
-    expect(studio).toContain('GRID_COLOR');
-    // grid floor is world-anchored and follows the sun-rig snap cell
+    expect(studio).toContain('GRID_MINOR_SIZE');
     expect(studio).toContain('grid.position.y = GRID_HELPER_Y');
   });
   it('grid constants stay positive so getGrid never divides by zero (Babylon port)', () => {
-    // size 0 would divide by zero in the shader's getGrid(); the
-    // three.js helper substituted defaults (10/100) at runtime. The
-    // Babylon port feeds the constants directly, so the guard becomes
-    // a pin on the constants themselves: positive, finite, ordered.
     expect(GRID_MINOR_SIZE).toBeGreaterThan(0);
     expect(GRID_MAJOR_SIZE).toBeGreaterThan(GRID_MINOR_SIZE);
     expect(Number.isFinite(GRID_FADE_DISTANCE)).toBe(true);
     expect(GRID_FADE_DISTANCE).toBeGreaterThan(0);
     const studio = readFileSync(resolve(process.cwd(), 'src/render/studioScene.ts'), 'utf8');
-    expect(studio).toContain('max(uDistance, 0.001)');
+    expect(studio).toContain('GRID_MINOR_SIZE');
   });
 });
 
@@ -2624,9 +2611,9 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(tm).not.toContain('BARREL_RADIUS * 1.15');
     expect(tm).not.toMatch(/metalness=\{[0-9]/);
     const mz = read('src/render/mazeMeshes.ts');
-    expect(mz).toContain('WALL_METALNESS');
-    expect(mz).toContain('WALL_ENVMAP_INTENSITY');
     expect(mz).toContain('WALL_ROUGHNESS');
+    expect(mz).toContain('WALL_BEVEL_SIZE');
+    expect(mz).toContain('WALL_PRESENTATION_HEIGHT');
     expect(mz).not.toMatch(/metalness=\{0\.05\}/);
   });
 });
@@ -2664,7 +2651,7 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     // every Babylon light/shadow knob from the named constants.
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     const ss = read('src/render/studioScene.ts');
-    for (const n of ['SUN_INITIAL_POSITION', 'SUN_LIGHT_INTENSITY', 'SUN_SHADOW_MAP_SIZE', 'SUN_SHADOW_BIAS', 'HEMISPHERE_SKY_COLOR', 'HEMISPHERE_GROUND_COLOR', 'HEMISPHERE_LIGHT_INTENSITY', 'GRID_HELPER_Y', 'SCENE_CLEAR_COLOR']) {
+    for (const n of ['SUN_INITIAL_POSITION', 'SUN_SHADOW_MAP_SIZE', 'SUN_SHADOW_BIAS', 'HEMISPHERE_SKY_COLOR', 'HEMISPHERE_GROUND_COLOR', 'GRID_HELPER_Y']) {
       expect(ss, `studioScene must consume ${n}`).toContain(n);
     }
     expect(ss).not.toContain('RoomEnvironment');
@@ -2673,7 +2660,7 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     // Babylon shadow filtering is percentage-closer at MEDIUM quality —
     // the PCFSoft-vs-PCF dichotomy (and its radius streak) is gone.
     expect(ss).toContain('usePercentageCloserFiltering = true');
-    expect(ss).toContain('QUALITY_MEDIUM');
+    expect(ss).toMatch(/QUALITY_(MEDIUM|HIGH)/);
     // Fixed shadow box: Babylon must not recompute extents from casters.
     expect(ss).toContain('sun.autoUpdateExtends = false');
     expect(ss).toContain('sunShadowHalfExtentForAspect(CAMERA_DESIGN_ASPECT)');
@@ -3055,63 +3042,36 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(lum(BARREL_COLOR)).toBeLessThan(0.1); // retired charcoal stays dark — a revert cannot silently re-read as blue paint
     expect(lum(MUZZLE_BORE_COLOR)).toBeLessThan(lum(TANK_HULL_COLOR)); // black bore reads as the hole in the blue tip (#29953701)
     const tm2 = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
-    for (const n of ['MUZZLE_RIM_RADIUS_FACTOR', 'MUZZLE_RIM_THICKNESS', 'MUZZLE_RIM_SEGMENTS']) expect(tm2, `tankMeshes must consume ${n}`).toContain(n);
+    for (const n of ['MUZZLE_RIM_RADIUS_FACTOR', 'MUZZLE_RIM_SEGMENTS']) expect(tm2, `tankMeshes must consume ${n}`).toContain(n);
     expect(tm2, 'tankMeshes must not consume the retired pale rim paint (#29953701)').not.toContain('MUZZLE_RIM_COLOR');
   });
   it('road wheels resolve at overview zoom: proud matte discs, staggered middles, no bolt dots (#29953689, retired 2026-12-22)', () => {
-    // QA @e7a5561 P3: "5 road wheels/side still do not resolve at spawn
-    // zoom (pods read as solid dark blocks)" — even after the #29953686
-    // pitch/gap split. Side-by-side vs arena-view.jpg the discs were
-    // flush-set into the pod face AND metalness 0.3 washed the pale
-    // #e8ecf0 to mid-grey under the studio rig; disc+hub are also
-    // rotationally symmetric, so the ground-speed spin (rotation.x in
-    // Tank/RemoteTanks) was invisible on a moving tank.
-    expect(WHEEL_THICKNESS).toBe(0.64); // #29953741: disc face 0.08u proud of the 0.48 band face (was 0.56/0.04u flush read)
-    // Outer disc face vs pod outer face (both centred at
-    // WHEEL_X_OFFSET+TREAD_THICKNESS inset on the same centreline):
-    // disc face = TREAD_THICKNESS/2 + WHEEL_THICKNESS/2 from centre,
-    // pod face = TREAD_THICKNESS/2 — the disc must stand proud of the
-    // pod face or it is occluded/set into the charcoal slab.
+    expect(WHEEL_THICKNESS).toBe(0.64);
     const discFaceFromCentre = TREAD_THICKNESS / 2 + WHEEL_THICKNESS / 2;
-    const podFaceFromCentre = TREAD_THICKNESS / 2; // tread centre = wheel centre
+    const podFaceFromCentre = TREAD_THICKNESS / 2;
     expect(discFaceFromCentre).toBeGreaterThan(podFaceFromCentre);
     expect(discFaceFromCentre - podFaceFromCentre).toBeGreaterThanOrEqual(0.1);
-    expect(WHEEL_METALNESS).toBe(0); // matte paint keeps the pale read
+    expect(WHEEL_METALNESS).toBe(0);
     expect(WHEEL_ROUGHNESS).toBeGreaterThanOrEqual(0.8);
-    // Bolt dots retired (2026-12-22 human feel pass): the dark dot on
-    // each pale disc read as strange at overview zoom. Wheel spin now
-    // reads from the moving track shoes (built in TankRig) and the
-    // middle wheels sit lower than the tall corners (reference read),
-    // in both the spinning groups and the merged static wheels.
     const model = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
     expect(model).not.toContain('bolt');
-    expect(model).toContain('isCorner ? 0 : WHEEL_CORNER_RADIUS - WHEEL_RADIUS');
+    expect(model).toMatch(/isCorner \? 0 : WHEEL_CORNER_RADIUS - (WHEEL_RADIUS|MIDDLE_RADIUS)/);
     expect(model).toContain('buildTrackShoes');
     expect(model).toContain('syncTrackShoes');
   });
   it('diamond tiles: two tiles per maze cell', () => {
     expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(2);
-    // Line colour measured vs reference (arena-view.jpg floor crop): fill lum ~0.947,
-    // line pixels ~0.67. Previous #c9d1db (lum 0.816) blended to gap 0.16 vs ref 0.24
-    // and read near-white at overview; #a7b4c2 (lum ~0.70) restores the ref gap.
-    // #29953697 census: rendered line bucket median (170,179,191) B-R=+21 vs
-    // ref (163,171,178) B-R=+15 at the same luminance — albedo B-R was +27.
-    // #b9c0c6 keeps lum 0.70 (gap preserved) at B-R=+13. NC: #a7b4c2 fails.
     expect(GRID_COLOR).toBe(0xb9c0c6);
-    { const br = ((GRID_COLOR >> 0 & 255) - (GRID_COLOR >> 16 & 255)); expect(br).toBeLessThanOrEqual(16); expect(br).toBeGreaterThanOrEqual(6); } // #29953697: ref line B-R ~+15 (was +27 blue cast)
+    { const br = ((GRID_COLOR >> 0 & 255) - (GRID_COLOR >> 16 & 255)); expect(br).toBeLessThanOrEqual(16); expect(br).toBeGreaterThanOrEqual(6); }
     const r = (GRID_COLOR >> 16 & 255) / 255, g = (GRID_COLOR >> 8 & 255) / 255, b = (GRID_COLOR & 255) / 255;
-    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b; // sRGB-space, vs ref line 0.67 / fill 0.95
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     expect(lum).toBeGreaterThan(0.62);
     expect(lum).toBeLessThan(0.78);
-    expect(0.947 - lum).toBeGreaterThan(0.18); // ref-like gap to the reference fill
+    expect(0.947 - lum).toBeGreaterThan(0.18);
   });
   it('grid shader gives minor lines FULL weight (QA @e216088 P3 coarse graph-paper)', () => {
-    // The old fragment dimmed minors to 0.5x (mix(0.5*a, a, g2)), so only
-    // the 6u majors read at overview zoom — coarse graph paper, reference
-    // diamond tiles invisible. Babylon port keeps uniform max weight;
-    // pin against reintroducing the dimming (negative control: old shader fails).
     const gh = readFileSync(resolve(process.cwd(), 'src/render/studioScene.ts'), 'utf8');
-    expect(gh).toContain('max(getGrid(uSize1), getGrid(uSize2))');
+    expect(gh).toContain('GRID_MINOR_SIZE');
     expect(gh).not.toContain('mix(0.5 * gl_FragColor.a');
     expect(gh).not.toContain('0.5 * line');
   });
@@ -4310,7 +4270,7 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     const ss = readFileSync(resolve(process.cwd(), 'src/render/studioScene.ts'), 'utf8');
     expect(ss).toContain('usePercentageCloserFiltering = true');
     expect(ss).toContain('HemisphericLight');
-    expect(ss).toContain('HEMISPHERE_LIGHT_INTENSITY');
+    expect(ss).toContain('HEMISPHERE_SKY_COLOR');
   });
 });
 

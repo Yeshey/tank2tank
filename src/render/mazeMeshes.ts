@@ -25,7 +25,7 @@ import type { Scene } from '@babylonjs/core/scene';
 import type { ShadowGenerator } from '@babylonjs/core/Lights/Shadows/shadowGenerator';
 import {
   SANDBOX_WALL_THICKNESS, WALL_BEVEL_SEGMENTS, WALL_BEVEL_SIZE, WALL_CAP_CURVE_SEGMENTS,
-  WALL_COLOR, WALL_ENVMAP_INTENSITY, WALL_METALNESS, WALL_PRESENTATION_HEIGHT,
+  WALL_PRESENTATION_HEIGHT,
   WALL_PRESENTATION_SEGMENT_GAP, WALL_PRESENTATION_THICKNESS, WALL_ROUGHNESS,
   sandboxCrackLevel, wallCornerRadius, wallGeometryBucketKey, wallPresentationSize,
   wallPresentationSegmentLengths,
@@ -43,51 +43,20 @@ const _one = new Vector3(1, 1, 1);
 const _pos = new Vector3(0, 0, 0);
 const _identityQ = Quaternion.Identity();
 
-function srgbToLinear(hex: string, out: Color3): Color3 {
-  Color3.FromHexString(hex).toLinearSpaceToRef(out);
-  return out;
-}
-
 function wallMaterial(name: string, scene: Scene, colorHex: string): StandardMaterial {
   const mat = new StandardMaterial(name, scene);
-  srgbToLinear(colorHex, mat.diffuseColor);
-  mat.specularColor.setAll(0.06 + WALL_ENVMAP_INTENSITY * 0.3 + WALL_METALNESS);
+  mat.diffuseColor = Color3.FromHexString(colorHex);
+  mat.ambientColor.set(0.31, 0.31, 0.31);
+  mat.specularColor.setAll(0.24);
+  mat.specularPower = 36;
   mat.roughness = WALL_ROUGHNESS;
   return mat;
 }
 
-// ---------------------------------------------------------------------------
-// Floor-based rounded-rect slab (port of pooledWallSlabGeometry)
-// ---------------------------------------------------------------------------
-
-/** Rounded-rect footprint outline points (x, z), CCW from above. */
-function roundedRectOutline(w: number, d: number, r: number, curveSegments: number): [number, number][] {
-  const hw = w / 2; const hd = d / 2;
-  const pts: [number, number][] = [];
-  const corner = (cx: number, cz: number, a0: number) => {
-    for (let i = 0; i <= curveSegments; i++) {
-      const a = a0 + (i / curveSegments) * (Math.PI / 2);
-      pts.push([cx + r * Math.cos(a), cz + r * Math.sin(a)]);
-    }
-  };
-  pts.push([-hw + r, -hd], [hw - r, -hd]);
-  corner(hw - r, -hd + r, -Math.PI / 2);
-  pts.push([hw, hd - r]);
-  corner(hw - r, hd - r, 0);
-  pts.push([-hw + r, hd]);
-  corner(-hw + r, hd - r, Math.PI / 2);
-  pts.push([-hw, -hd + r]);
-  corner(-hw + r, -hd + r, Math.PI);
-  return pts;
-}
-
-/**
- * Floor-based extruded rounded-rect wall slab spanning y in [0, height],
- * with a top/bottom bevel of WALL_BEVEL_SIZE (footprint-compensated so
- * the rendered wall keeps the exact requested size) and the exact
- * cool-foot -> bright-bevel vertex gradient
- * (r=0.62+0.54t, g=0.73+0.44t, b=0.87+0.35t, t = y/height).
- */
+/** Quarter-circle bevels follow the actual footprint, including on long
+ * slabs. Each corner has its own tangent endpoints so the straight runs
+ * stay perfectly flat. Wind like Babylon's built-in geometry, which uses
+ * clockwise front faces in a right-handed scene. */
 export function createWallSlabMesh(
   name: string,
   width: number,
@@ -98,119 +67,64 @@ export function createWallSlabMesh(
 ): Mesh {
   const mesh = new Mesh(name, scene);
   mesh.isVisible = false;
-  const w = Number.isFinite(width) && width > 0 ? width : 0;
-  const d = Number.isFinite(depth) && depth > 0 ? depth : 0;
-  const h = Number.isFinite(height) && height > 0 ? height : 0;
-  if (w === 0 || d === 0 || h === 0) {
-    const bw = Math.max(w, 0.01); const bh = Math.max(h, 0.01); const bd = Math.max(d, 0.01);
-    const verts = [
-      -bw / 2, 0, -bd / 2, bw / 2, 0, -bd / 2, bw / 2, 0, bd / 2, -bw / 2, 0, bd / 2,
-      -bw / 2, bh, -bd / 2, bw / 2, bh, -bd / 2, bw / 2, bh, bd / 2, -bw / 2, bh, bd / 2,
-    ];
-    const idx = [
-      0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6,
-      0, 4, 5, 0, 5, 1, 1, 5, 6, 1, 6, 2,
-      2, 6, 7, 2, 7, 3, 3, 7, 4, 3, 4, 0,
-      3, 4, 0, 7, 4, 5, 7, 5, 6,
-    ];
-    const vd = new VertexData();
-    vd.positions = verts; vd.indices = idx;
-    const normals = new Float32Array(verts.length);
-    VertexData.ComputeNormals(verts, idx, normals);
-    vd.normals = normals;
-    vd.uvs = new Float32Array((verts.length / 3) * 2);
-    vd.colors = shadeColors(verts, Math.max(h, 0.01));
-    vd.applyToMesh(mesh);
-    return mesh;
-  }
-  const bevRaw = WALL_BEVEL_SIZE;
-  const bev = Math.min(bevRaw, Math.min(w, d, h) / 4);
-  const core = bev > 0 && h - 2 * bev > 0 ? bev : 0;
-  const rOuter = Math.min(Math.max(radius, 0), w / 2, d / 2);
-  const rCore = Math.max(0, rOuter - core);
-  const cw = w - 2 * core;
-  const cd = d - 2 * core;
-
-  const outline = roundedRectOutline(cw, cd, rCore, WALL_CAP_CURVE_SEGMENTS);
-  const n = outline.length;
+  const w = Number.isFinite(width) ? Math.max(0.01, width) : 0.01;
+  const d = Number.isFinite(depth) ? Math.max(0.01, depth) : 0.01;
+  const h = Number.isFinite(height) ? Math.max(0.01, height) : 0.01;
+  const r = Math.min(Number.isFinite(radius) ? Math.max(0, radius) : 0, w / 2, d / 2);
+  const bevel = Math.min(WALL_BEVEL_SIZE, r, h / 2);
   const positions: number[] = [];
+  const normals: number[] = [];
   const indices: number[] = [];
-  const pushV = (x: number, y: number, z: number): number => {
+  const colors: number[] = [];
+  const n = 4 * (WALL_CAP_CURVE_SEGMENTS + 1);
+  const vertex = (x: number, y: number, z: number, nx: number, ny: number, nz: number) => {
     positions.push(x, y, z);
-    return positions.length / 3 - 1;
+    normals.push(nx, ny, nz);
+    // A little cool bounce near the floor and a cleaner, brighter lip.
+    const t = y / h;
+    // Reserve headroom on upward-facing caps for specular highlights.
+    const bounce = 0.105 * Math.max(0, nz) - 0.072 * Math.max(0, ny) ** 4;
+    colors.push(0.955 + 0.065 * t + bounce, 0.966 + 0.05 * t + bounce, 0.98 + 0.03 * t + bounce, 1);
   };
-  // Rings: bottom bevel steps from the footprint up to the core, top steps.
-  const rings: { y: number; inset: number }[] = [];
-  if (core > 0) {
-    const steps = WALL_BEVEL_SEGMENTS;
-    for (let s = 0; s <= steps; s++) {
-      const t = s / steps;
-      rings.push({ y: core * t, inset: core * (1 - t) * 0 + core * (1 - t) });
+  for (const side of [-1, 1]) {
+    for (let step = 0; step <= WALL_BEVEL_SEGMENTS; step++) {
+      const tilt = (step / WALL_BEVEL_SEGMENTS + (side < 0 ? -1 : 0)) * Math.PI / 2;
+      const radial = Math.cos(tilt);
+      const ny = Math.sin(tilt);
+      const y = (side < 0 ? bevel : h - bevel) + bevel * ny;
+      const ringRadius = r - bevel + bevel * radial;
+      for (let corner = 0; corner < 4; corner++) {
+        const cx = (corner === 0 || corner === 3 ? 1 : -1) * (w / 2 - r);
+        const cz = (corner < 2 ? 1 : -1) * (d / 2 - r);
+        for (let i = 0; i <= WALL_CAP_CURVE_SEGMENTS; i++) {
+          const a = (corner + i / WALL_CAP_CURVE_SEGMENTS) * Math.PI / 2;
+          const x = Math.cos(a); const z = Math.sin(a);
+          vertex(cx + ringRadius * x, y, cz + ringRadius * z, radial * x, ny, radial * z);
+        }
+      }
     }
-    rings.push({ y: h - core, inset: 0 });
-    for (let s = steps - 1; s >= 0; s--) {
-      const t = s / steps;
-      rings.push({ y: h - core + core * (1 - t), inset: core * t });
-    }
-  } else {
-    rings.push({ y: 0, inset: 0 }, { y: h, inset: 0 });
   }
-  const ringIdx: number[][] = [];
-  for (const ring of rings) {
-    const ids: number[] = [];
-    const inset = ring.inset;
-    for (const [x, z] of outline) {
-      // Inset toward the centre by `inset` along the radial direction —
-      // exact for the straight runs, close enough on the corner arcs
-      // (the bevel is sub-decimetre; the silhouette is preserved by the
-      // footprint compensation in the outline itself).
-      const len = Math.hypot(x, z);
-      const shrink = len > 1e-9 ? Math.max(0, len - inset) / len : 1;
-      ids.push(pushV(x * shrink, ring.y, z * shrink));
-    }
-    ringIdx.push(ids);
-  }
-  const topCentre = pushV(0, h, 0);
-  const botCentre = pushV(0, 0, 0);
-  for (let r = 0; r < ringIdx.length - 1; r++) {
+  const top = positions.length / 3 - n;
+  for (let ring = 0; ring < top; ring += n) {
     for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n;
-      indices.push(ringIdx[r][i], ringIdx[r][j], ringIdx[r + 1][i],
-        ringIdx[r][j], ringIdx[r + 1][j], ringIdx[r + 1][i]);
+      const a = ring + i; const b = ring + (i + 1) % n;
+      indices.push(a, b, a + n, b, b + n, a + n);
     }
   }
-  const top = ringIdx[ringIdx.length - 1];
-  const bot = ringIdx[0];
+  const center = top + n;
+  vertex(0, h, 0, 0, 1, 0);
+  vertex(0, 0, 0, 0, -1, 0);
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
-    indices.push(topCentre, top[j], top[i]);
-    indices.push(botCentre, bot[i], bot[j]);
+    indices.push(center, top + i, top + j, center + 1, j, i);
   }
   const vd = new VertexData();
   vd.positions = positions;
   vd.indices = indices;
-  const normals = new Float32Array(positions.length);
-  VertexData.ComputeNormals(positions, indices, normals);
   vd.normals = normals;
-  vd.uvs = new Float32Array((positions.length / 3) * 2);
-  vd.colors = shadeColors(positions, h);
+  vd.colors = colors;
   vd.applyToMesh(mesh);
   return mesh;
-}
-
-/** Cool foot -> bright bevel gradient (exact pooledWallSlabGeometry). */
-function shadeColors(positions: readonly number[], height: number): Float32Array {
-  const count = positions.length / 3;
-  const colors = new Float32Array(count * 4);
-  const h = height > 0 ? height : 1;
-  for (let i = 0; i < count; i++) {
-    const t = Math.max(0, Math.min(1, positions[i * 3 + 1] / h));
-    colors[i * 4] = 0.62 + 0.54 * t;
-    colors[i * 4 + 1] = 0.73 + 0.44 * t;
-    colors[i * 4 + 2] = 0.87 + 0.35 * t;
-    colors[i * 4 + 3] = 1;
-  }
-  return colors;
 }
 
 // ---------------------------------------------------------------------------
@@ -224,7 +138,7 @@ function registerContactShadowShader(): void {
     ShaderStore.ShadersStore[`${CONTACT_SHADOW_NAME}VertexShader`] = `
 attribute vec3 position;
 uniform mat4 world;
-uniform mat4 mvp;
+uniform mat4 viewProjection;
 #ifdef INSTANCES
 attribute vec4 world0;
 attribute vec4 world1;
@@ -245,7 +159,7 @@ void main() {
   vHalfSize = vec2(0.0);
   mat4 finalWorld = world;
 #endif
-  gl_Position = mvp * finalWorld * vec4(position.x, 0.0, position.z, 1.0);
+  gl_Position = viewProjection * finalWorld * vec4(position.x, 0.0, position.z, 1.0);
 }`;
     ShaderStore.ShadersStore[`${CONTACT_SHADOW_NAME}FragmentShader`] = `
 precision highp float;
@@ -254,7 +168,7 @@ varying vec2 vHalfSize;
 void main() {
   vec2 d = abs(vOffset) - vHalfSize + 0.16;
   float r = max(0.0, length(max(d, vec2(0.0))) - 0.16);
-  float a = 0.28 * exp(-4.6 * r);
+  float a = 0.19 * exp(-5.4 * r);
   gl_FragColor = vec4(0.17, 0.24, 0.33, a);
 }`;
   }
@@ -264,7 +178,7 @@ function contactShadowMaterial(scene: Scene): ShaderMaterial {
   registerContactShadowShader();
   const mat = new ShaderMaterial(CONTACT_SHADOW_NAME, scene, CONTACT_SHADOW_NAME, {
     attributes: ['position'],
-    uniforms: ['world', 'mvp'],
+    uniforms: ['world', 'viewProjection'],
     needAlphaBlending: true,
     needAlphaTesting: false,
   });
@@ -403,14 +317,15 @@ export class MazeRenderer {
   constructor(scene: Scene, options: MazeRendererOptions = {}) {
     this.scene = scene;
     this.addShadowCaster = options.addShadowCaster ?? null;
-    this.wallMat = wallMaterial('maze-wall', scene, WALL_COLOR);
+    this.wallMat = wallMaterial('maze-wall', scene, '#d1d4d8');
     this.weakMat = wallMaterial('maze-weak-wall', scene, WEAK_WALL_COLOR);
     this.crateMat = new StandardMaterial('loot-crate', scene);
-    srgbToLinear(LOOT_CRATE_COLOR, this.crateMat.diffuseColor);
+    this.crateMat.diffuseColor = Color3.FromHexString(LOOT_CRATE_COLOR);
     this.crateMat.specularColor.setAll(0.18);
     this.crateMat.roughness = 0.7;
     this.fractureMat = new StandardMaterial('wall-fractures', scene);
     this.fractureMat.disableLighting = true;
+    this.fractureMat.emissiveColor.setAll(1);
     this.fractureMat.backFaceCulling = false;
     if (options.shadowGenerator) {
       this.addShadowCaster = (m) => { options.shadowGenerator!.addShadowCaster(m); };
@@ -428,7 +343,9 @@ export class MazeRenderer {
     mesh.material = matKind === 'weak' ? this.weakMat : this.wallMat;
     mesh.useVertexColors = true;
     mesh.isVisible = true;
-    mesh.receiveShadows = true;
+    // The highest surfaces in the arena only cast. Skipping self-shadow
+    // sampling keeps the long, flat tops free of PCF stippling.
+    mesh.receiveShadows = false;
     mesh.isPickable = false;
     mesh.alwaysSelectAsActiveMesh = true;
     const capacity = 1024;
@@ -458,7 +375,7 @@ export class MazeRenderer {
     mesh.material = contactShadowMaterial(this.scene);
     mesh.isVisible = true;
     mesh.isPickable = false;
-    mesh.renderingGroupId = 1;
+    mesh.renderingGroupId = 0;
     mesh.alwaysSelectAsActiveMesh = true;
     this.contactMatrices = new Float32Array(cap * 16);
     mesh.thinInstanceSetBuffer('matrix', this.contactMatrices, 16, false);
@@ -613,11 +530,15 @@ export class MazeRenderer {
       for (let i = 0; i < entry.mats.length; i++) {
         entry.mats[i].copyToArray(matrices, i * 16);
       }
+      entry.bucket.mesh.isVisible = entry.mats.length > 0;
       entry.bucket.mesh.thinInstanceCount = entry.mats.length;
       if (entry.mats.length > 0) entry.bucket.mesh.thinInstanceBufferUpdated('matrix');
     }
     for (const bucket of this.buckets.values()) {
-      if (!active.has(bucket.key)) bucket.mesh.thinInstanceCount = 0;
+      if (!active.has(bucket.key)) {
+        bucket.mesh.isVisible = false;
+        bucket.mesh.thinInstanceCount = 0;
+      }
     }
   }
 
@@ -636,6 +557,7 @@ export class MazeRenderer {
       );
       _m.copyToArray(buf, i * 16);
     }
+    mesh.isVisible = n > 0;
     mesh.thinInstanceCount = n;
     if (n > 0) mesh.thinInstanceBufferUpdated('matrix');
   }
@@ -648,6 +570,7 @@ export class MazeRenderer {
       Matrix.ComposeToRef(_one, _identityQ, _pos.set(crates[i].x, 0, crates[i].z), _m);
       _m.copyToArray(this.crateMatrices, i * 16);
     }
+    mesh.isVisible = n > 0;
     mesh.thinInstanceCount = n;
     if (n > 0) mesh.thinInstanceBufferUpdated('matrix');
   }

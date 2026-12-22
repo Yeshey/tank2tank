@@ -1,7 +1,5 @@
 import { useEffect, useRef } from 'react';
-import * as THREE from 'three';
 import type { WallBox } from '../../lib/maze';
-import type { TankRef } from '../game/Tank';
 import { MINIMAP_BACKGROUND_COLOR, MINIMAP_BLIP_STROKE_COLOR, MINIMAP_BORDER_COLOR, MINIMAP_BOX_SHADOW, MINIMAP_CANVAS_SCALE, MINIMAP_DEAD_BLIP_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_PLAYER_DOT_COLOR, MINIMAP_PLAYER_DOT_SIZE_PX, MINIMAP_RING_COLOR, MINIMAP_SIZE_PX, MINIMAP_VIEW_RANGE_RADIUS, MINIMAP_WALL_DOT_COLOR, MINIMAP_WALL_DOT_MIN_SIZE_PX, minimapBackingSizePx, minimapPoint } from '../../constants';
 
 export interface RadarBlip {
@@ -12,8 +10,14 @@ export interface RadarBlip {
   dead?: boolean;
 }
 
+export interface MiniMapPose {
+  x: number;
+  z: number;
+  hullYaw: number;
+}
+
 interface MiniMapProps {
-  tankRef: React.RefObject<TankRef | null>;
+  getLocalPose: () => MiniMapPose | null;
   walls: WallBox[];
   blipsRef: React.RefObject<RadarBlip[]>;
   /** touch layout: smaller radar lifted above the aim stick + FIRE
@@ -27,15 +31,15 @@ interface MiniMapProps {
   radarRightPx?: number;
 }
 
-const _p = new THREE.Vector3();
-
 /** Circular radar: light walls, player heading wedge at centre, coloured
  *  remote/dummy blips within MINIMAP_VIEW_RANGE_RADIUS. North-up. */
-export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx, radarBottomPx, radarRightPx }: MiniMapProps) {
+export function MiniMap({ getLocalPose, walls, blipsRef, compact = false, radarSizePx, radarBottomPx, radarRightPx }: MiniMapProps) {
   const cssSize = radarSizePx ?? (compact ? 104 : MINIMAP_SIZE_PX);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wallsRef = useRef(walls);
   wallsRef.current = walls;
+  const poseGetterRef = useRef(getLocalPose);
+  poseGetterRef.current = getLocalPose;
 
   useEffect(() => {
     let raf = 0;
@@ -49,19 +53,14 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
       if (typeof document !== 'undefined' && document.hidden) return;
       if (now - last < 100) return;
       last = now;
-      const g = tankRef.current?.group;
-      if (!ctx || !g) return;
-      // Backing store is MINIMAP_CANVAS_SCALE x the CSS size: draw in CSS
-      // coordinates via setTransform so content fills the whole circle.
-      // (Previously no transform: everything landed in the top-left
-      // quadrant at half scale — player dot at (40,40) not (80,80).)
+      const pose = poseGetterRef.current?.() ?? null;
+      if (!ctx || !pose) return;
       ctx.setTransform(MINIMAP_CANVAS_SCALE, 0, 0, MINIMAP_CANVAS_SCALE, 0, 0);
       const S = cssSize;
       const c = S / 2;
       const R = MINIMAP_VIEW_RANGE_RADIUS;
-      g.getWorldPosition(_p);
-      const px = _p.x;
-      const pz = _p.z;
+      const px = pose.x;
+      const pz = pose.z;
       ctx.clearRect(0, 0, S, S);
       ctx.fillStyle = MINIMAP_BACKGROUND_COLOR;
       ctx.beginPath();
@@ -91,11 +90,7 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
         const mh = (w.size[2] / R) * c;
         ctx.fillRect(mx - mw / 2, mz - mh / 2, Math.max(MINIMAP_WALL_DOT_MIN_SIZE_PX, mw), Math.max(MINIMAP_WALL_DOT_MIN_SIZE_PX, mh));
       }
-      // remote blips: placed via the tested minimapPoint helper — in-range
-      // blips map linearly; beyond-range blips clamp onto the rim keeping
-      // their direction instead of vanishing ("that way, far"). The old
-      // hand-rolled `> R*R continue` culled them silently, so a distant
-      // opponent gave no bearing at all. Dead blips stay grey.
+      // remote blips
       for (const b of blipsRef.current ?? []) {
         const rx = b.x - px;
         const rz = b.z - pz;
@@ -109,7 +104,7 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
         ctx.stroke();
       }
       // player heading wedge + centre dot
-      const yaw = tankRef.current?.getHullYaw() ?? 0;
+      const yaw = pose.hullYaw;
       const hx = Math.sin(yaw);
       const hz = Math.cos(yaw);
       ctx.fillStyle = MINIMAP_HEADING_COLOR;
@@ -131,7 +126,7 @@ export function MiniMap({ tankRef, walls, blipsRef, compact = false, radarSizePx
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [tankRef, blipsRef, cssSize]);
+  }, [blipsRef, cssSize]);
 
   return (
     <canvas

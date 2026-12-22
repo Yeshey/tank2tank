@@ -1,7 +1,82 @@
 // src/constants.ts
-import * as THREE from 'three';
 import { getChunkWalls, getChunksAround, type WallBox } from './lib/maze';
 import { formatJoinDiagLines, type JoinDiag } from './lib/joinDiag';
+
+/** Lightweight 3D vector (replaces THREE.Vector3 so constants.ts stays
+ *  100% engine-agnostic and zero-Three.js). */
+export class Vec3 {
+  x: number;
+  y: number;
+  z: number;
+  constructor(x = 0, y = 0, z = 0) {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+  }
+  set(x: number, y: number, z: number): this {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+    return this;
+  }
+  length(): number {
+    return Math.hypot(this.x, this.y, this.z);
+  }
+  dot(v: { x: number; y: number; z: number }): number {
+    return this.x * v.x + this.y * v.y + this.z * v.z;
+  }
+  toArray(): [number, number, number] {
+    return [this.x, this.y, this.z];
+  }
+  clone(): Vec3 {
+    return new Vec3(this.x, this.y, this.z);
+  }
+  applyQuaternion(q: { x: number; y: number; z: number; w: number }): this {
+    const ix = q.w * this.x + q.y * this.z - q.z * this.y;
+    const iy = q.w * this.y + q.z * this.x - q.x * this.z;
+    const iz = q.w * this.z + q.x * this.y - q.y * this.x;
+    const iw = -q.x * this.x - q.y * this.y - q.z * this.z;
+    this.x = ix * q.w + iw * -q.x + iy * -q.z - iz * -q.y;
+    this.y = iy * q.w + iw * -q.y + iz * -q.x - ix * -q.z;
+    this.z = iz * q.w + iw * -q.z + ix * -q.y - iy * -q.x;
+    return this;
+  }
+}
+
+/** Lightweight quaternion (replaces THREE.Quaternion in constants.ts). */
+export class Quat {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+  constructor(x = 0, y = 0, z = 0, w = 1) {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+    this.w = w;
+  }
+  set(x: number, y: number, z: number, w: number): this {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+    this.w = w;
+    return this;
+  }
+}
+
+export interface Vec3Like {
+  x: number;
+  y: number;
+  z: number;
+  set: (x: number, y: number, z: number) => unknown;
+}
+
+export interface QuatLike {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+}
 
 export const SHOW_FPS_STATS = false; // drei Stats overlay — OFF in production (QA BUG-5); set true locally to profile
 
@@ -1193,19 +1268,21 @@ export function shouldDropTread(
  *  single core below (the old body, verbatim) so they cannot drift.
  *  A non-finite yaw reads as lateral (1,0,0)/heading (0,0,1) exactly as
  *  the old NaN-propagating vectors did — the core applies no clamping. */
-const _treadStripM = /* @__pure__ */ new THREE.Matrix4();
-const _treadStripLat = /* @__pure__ */ new THREE.Vector3();
-const _treadStripNegFwd = /* @__pure__ */ new THREE.Vector3();
-const _treadStripUp = /* @__pure__ */ new THREE.Vector3();
-function treadStripQuaternionCore(yaw: number, out: THREE.Quaternion): THREE.Quaternion {
-  _treadStripLat.set(Math.cos(yaw), 0, -Math.sin(yaw));
-  _treadStripNegFwd.set(-Math.sin(yaw), 0, -Math.cos(yaw));
-  _treadStripUp.set(0, 1, 0);
-  _treadStripM.makeBasis(_treadStripLat, _treadStripNegFwd, _treadStripUp);
-  return out.setFromRotationMatrix(_treadStripM);
+function treadStripQuaternionCore<T extends QuatLike>(yaw: number, out: T): T {
+  const half = yaw * 0.5;
+  const cy = Math.cos(half);
+  const sy = Math.sin(half);
+  const s = Math.SQRT1_2;
+  out.x = -cy * s;
+  out.y = sy * s;
+  out.z = sy * s;
+  out.w = cy * s;
+  return out;
 }
-export function treadStripQuaternion(yaw: number, out?: THREE.Quaternion): THREE.Quaternion {
-  return treadStripQuaternionCore(yaw, out ?? new THREE.Quaternion());
+export function treadStripQuaternion(yaw: number): Quat;
+export function treadStripQuaternion<T extends QuatLike>(yaw: number, out: T): T;
+export function treadStripQuaternion<T extends QuatLike>(yaw: number, out?: T): T | Quat {
+  return treadStripQuaternionCore(yaw, out ?? new Quat());
 }
 
 /** Per-instance tread-strip opacity under the shared alpha curve (#29953678
@@ -1352,8 +1429,8 @@ export const CAMERA_Z_OFFSET = 44;
  *  silently drifted the shadow-box fallback away from the framing. */
 export const CAMERA_DESIGN_ASPECT = 16 / 9;
 export const CAMERA_FOV = 24;
-// Single source of truth for both the Canvas camera and CameraRig.
-export const BASE_CAMERA_OFFSET = new THREE.Vector3(CAMERA_X_OFFSET, CAMERA_Y_OFFSET, CAMERA_Z_OFFSET);
+// Single source of truth for both the arena camera and StudioSceneRig.
+export const BASE_CAMERA_OFFSET = new Vec3(CAMERA_X_OFFSET, CAMERA_Y_OFFSET, CAMERA_Z_OFFSET);
 
 /** Camera geometry derived from BASE_CAMERA_OFFSET + CAMERA_FOV: 45°
  *  azimuth, ~37° elevation (#29953721 tile-lattice measurement), and the ground-plane half-extents of the
@@ -1362,16 +1439,16 @@ export const BASE_CAMERA_OFFSET = new THREE.Vector3(CAMERA_X_OFFSET, CAMERA_Y_OF
  *  footprint is taller than the perpendicular frustum span — the sun
  *  shadow box (SUN_SHADOW_HALF_EXTENT) must cover the larger of the
  *  horizontal / ground-vertical half-extents plus pan margin. */
-export function cameraViewMetrics(offset: THREE.Vector3 = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV) {
+export function cameraViewMetrics(offset: { x: number; y: number; z: number } = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV) {
   const groundDistance = Math.hypot(offset.x, offset.z);
-  const distance = offset.length();
+  const distance = Math.hypot(offset.x, offset.y, offset.z);
   const azimuthDegrees = (Math.atan2(offset.x, offset.z) * 180) / Math.PI;
   const elevationDegrees = (Math.atan2(offset.y, groundDistance) * 180) / Math.PI;
   const verticalSpanAtTank = 2 * distance * Math.tan((fovDegrees * Math.PI) / 360);
   return { distance, groundDistance, azimuthDegrees, elevationDegrees, verticalSpanAtTank };
 }
 
-export function cameraViewHalfExtents(aspectRatio = CAMERA_DESIGN_ASPECT, offset: THREE.Vector3 = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV): { horizontal: number; groundVertical: number } {
+export function cameraViewHalfExtents(aspectRatio = CAMERA_DESIGN_ASPECT, offset: { x: number; y: number; z: number } = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV): { horizontal: number; groundVertical: number } {
   const { verticalSpanAtTank, elevationDegrees } = cameraViewMetrics(offset, fovDegrees);
   const sinElevation = Math.sin((elevationDegrees * Math.PI) / 180);
   return {
@@ -1387,11 +1464,11 @@ export function cameraViewHalfExtents(aspectRatio = CAMERA_DESIGN_ASPECT, offset
  *  top-down offset (no ground component) falls back to that legacy
  *  basis instead of a zero vector. */
 export type CameraPanBasis = { right: [number, number]; screenUp: [number, number] };
-/** Allocation-free path (#29953669 Lane 1): CameraRig's 60Hz useFrame
+/** Allocation-free path (#29953669 Lane 1): 60Hz camera update
  *  passes a reused `out` so the pan basis costs zero objects/frame. The
  *  default (no `out`) still allocates a fresh result per call — every
  *  existing caller/test is unchanged. Mutates and returns `out`. */
-export function cameraPanBasis(offset: THREE.Vector3 = BASE_CAMERA_OFFSET, out?: CameraPanBasis): CameraPanBasis {
+export function cameraPanBasis(offset: { x: number; y: number; z: number } = BASE_CAMERA_OFFSET, out?: CameraPanBasis): CameraPanBasis {
   const target: CameraPanBasis = out ?? { right: [0, 0], screenUp: [0, 0] };
   const groundDistance = Math.hypot(offset.x, offset.z);
   if (!(groundDistance > 0)) {
@@ -1405,7 +1482,7 @@ export function cameraPanBasis(offset: THREE.Vector3 = BASE_CAMERA_OFFSET, out?:
   target.screenUp[1] = -offset.z / groundDistance;
   return target;
 }
-export const LOOK_AT_OFFSET = new THREE.Vector3(0, 0.2, 0); // Vertical offset for look-at target from tank base
+export const LOOK_AT_OFFSET = new Vec3(0, 0.2, 0); // Vertical offset for look-at target from tank base
 
 // Fix the orthographic projection in world units. The canvas fits this
 // rectangle with letterboxing, regardless of CSS viewport or DPR.
@@ -1413,13 +1490,14 @@ export const ARENA_VIEW_HEIGHT = cameraViewMetrics().verticalSpanAtTank;
 export const ARENA_VIEW_WIDTH = ARENA_VIEW_HEIGHT * CAMERA_DESIGN_ASPECT;
 export const MAX_WORLD_PAN_DISTANCE = 3;
 
-export function aimPan(x: number, y: number, out: THREE.Vector3): THREE.Vector3 {
+export function aimPan<T extends Vec3Like>(x: number, y: number, out: T): T {
   const basis = viewBasis;
   const dx = x * CAMERA_DESIGN_ASPECT;
   const up = -y / viewElevationSin;
   const scale = MAX_WORLD_PAN_DISTANCE * Math.min(1, Math.hypot(x, y)) / (Math.hypot(dx, up) || 1);
-  return out.set((dx * basis.right[0] + up * basis.screenUp[0]) * scale, 0,
+  out.set((dx * basis.right[0] + up * basis.screenUp[0]) * scale, 0,
     (dx * basis.right[1] + up * basis.screenUp[1]) * scale);
+  return out;
 }
 const viewBasis = cameraPanBasis();
 export const viewElevationSin = BASE_CAMERA_OFFSET.y / BASE_CAMERA_OFFSET.length();
@@ -1474,7 +1552,7 @@ export function steppedAdaptiveDpr(current: number, direction: 'incline' | 'decl
 /** Tank height as a fraction of the visible vertical span at the tank
  *  for a camera `offset` at `fovDegrees` — the reference's ~8-10%
  *  readability band, calibrated at the fixed arena aspect. */
-export function tankFrameFraction(offset: THREE.Vector3 = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV): number {
+export function tankFrameFraction(offset: { x: number; y: number; z: number } = BASE_CAMERA_OFFSET, fovDegrees: number = CAMERA_FOV): number {
   const { verticalSpanAtTank } = cameraViewMetrics(offset, fovDegrees);
   return verticalSpanAtTank > 0 ? TANK_FRAMING_HEIGHT / verticalSpanAtTank : 0;
 }
@@ -1562,7 +1640,7 @@ export const SUN_SHADOW_RADIUS = 4;
  *  cameraPanBasis fallback direction. Steps: shadowDir =
  *  right*R - screenUp*D (down-screen = -screenUp); sunHoriz =
  *  -shadowDir.normalised * SUN_HORIZONTAL_MAGNITUDE. */
-export function sunHorizontalForCamera(cameraOffset: THREE.Vector3 = BASE_CAMERA_OFFSET): [number, number] {
+export function sunHorizontalForCamera(cameraOffset: { x: number; y: number; z: number } = BASE_CAMERA_OFFSET): [number, number] {
   const basis = cameraPanBasis(cameraOffset);
   const sx = basis.right[0] * SUN_SHADOW_SCREEN_RIGHT - basis.screenUp[0] * SUN_SHADOW_SCREEN_DOWN;
   const sz = basis.right[1] * SUN_SHADOW_SCREEN_RIGHT - basis.screenUp[1] * SUN_SHADOW_SCREEN_DOWN;
@@ -1699,7 +1777,7 @@ export const SUN_SHADOW_MAX_ASPECT = 32 / 9;
  *  static ±30u box). Capped at SUN_SHADOW_MAX_ASPECT;
  *  an invalid aspect (≤0 / NaN / ±∞) falls back to the 16:9 design
  *  aspect. Always ≥ SUN_SHADOW_HALF_EXTENT. */
-export function sunShadowHalfExtentForAspect(aspectRatio: number, offset: THREE.Vector3 = BASE_CAMERA_OFFSET): number {
+export function sunShadowHalfExtentForAspect(aspectRatio: number, offset: { x: number; y: number; z: number } = BASE_CAMERA_OFFSET): number {
   const safeAspect = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : CAMERA_DESIGN_ASPECT;
   const capped = Math.min(safeAspect, SUN_SHADOW_MAX_ASPECT);
   const { horizontal, groundVertical } = cameraViewHalfExtents(capped, offset);

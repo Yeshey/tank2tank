@@ -72,6 +72,7 @@ import {
   NAME_TAG_MOVING_SPEED_UPS,
   noticeLifeSeconds as noticeLifeFor,
   nowMs,
+  nowSeconds,
   pruneBursts,
   pruneKillFeed,
   pruneTreads,
@@ -828,9 +829,14 @@ export class GameEngine {
     }
   }
 
+  getLocalPose(): { x: number; z: number; hullYaw: number } {
+    return { x: this.pose.x, z: this.pose.z, hullYaw: this.pose.hullYaw };
+  }
+
   getHudSnapshot(): HudSnapshot {
     const me = this.localFighter();
     const stats = this.stats();
+    const wallDelta = nowSeconds() - this.elapsed;
     const scores: ScoreEntry[] = [];
     for (const f of Object.values(this.fighters)) {
       if (!this.sandboxActive && SANDBOX_TARGET_KEYS.has(f.key)) continue;
@@ -843,7 +849,8 @@ export class GameEngine {
         alive: f.alive,
       });
     }
-    for (const t of this.remoteWorld.list()) {
+    const remoteList = this.remoteWorld.list();
+    for (const t of remoteList) {
       scores.push({
         id: t.peerId,
         name: t.name,
@@ -859,6 +866,15 @@ export class GameEngine {
       survivalBankS: this.eco.survivalBankS,
       levels: { ...this.eco.levels },
     };
+    let standingSandboxWallCount = 0;
+    for (const hp of Object.values(this.sandboxWallHp)) {
+      if (hp > 0) standingSandboxWallCount += 1;
+    }
+    const feedWall: KillFeedEntry[] = this.feed.map((e) => ({
+      id: e.id,
+      text: e.text,
+      bornAt: e.bornAt + wallDelta,
+    }));
     return {
       playerName: this.playerName,
       hp: me?.hp ?? stats.maxHp,
@@ -867,12 +883,12 @@ export class GameEngine {
       shield: Math.round(this.shield),
       level: stats.level,
       speedMultiplier: stats.speedMultiplier,
-      cooldownEndsAtSeconds: this.cooldownEndsAt,
+      cooldownEndsAtSeconds: this.cooldownEndsAt > 0 ? this.cooldownEndsAt + wallDelta : 0,
       cooldownDurationSeconds: this.cooldownDuration,
       scores,
-      feed: this.feed.slice(),
+      feed: feedWall,
       notice: this.notice,
-      noticeRaisedAtSeconds: this.noticeRaisedAt,
+      noticeRaisedAtSeconds: this.noticeRaisedAt !== null ? this.noticeRaisedAt + wallDelta : null,
       noticeLifeSeconds: noticeLifeFor(this.noticeDestroyed),
       spawnProtectedSeconds: Math.ceil(
         spawnProtectionRemaining(this.spawnProtectedUntil || null, this.elapsed),
@@ -892,6 +908,9 @@ export class GameEngine {
       walls: this.walls,
       blips: this.blips.slice(),
       shellCount: this.shells.length,
+      remoteCount: remoteList.length,
+      standingSandboxWallCount,
+      joinStartedAtMs: this.joinStartedAtMs,
     };
   }
 

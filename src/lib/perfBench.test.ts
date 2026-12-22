@@ -20,9 +20,9 @@ import { RemoteWorld } from './remoteWorld';
 import { entityAnchors } from './entities';
 import { MAX_DIRECT_WEBRTC_PEERS, VicinityMesh } from './vicinityMesh';
 import { canonicalPeerId } from './peerId';
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { pooledCylinderGeometry, pooledMergedGeometry, pooledSphereGeometry, pooledTrackLoopGeometry } from '../helpers/pooledGeometry';
+import { NullEngine } from '@babylonjs/core/Engines/nullEngine';
+import { Scene } from '@babylonjs/core/scene';
+import { createTankGeometryKit } from '../render/tankMeshes';
 import { sha256 } from 'multiformats/hashes/sha2';
 import { base58btc } from 'multiformats/bases/base58';
 
@@ -378,62 +378,28 @@ describe('perf bench: AiConsensusTracker + deterministic entity stepping', () =>
   });
 });
 
-describe('perf bench: pooledMergedGeometry (TankModel draw-call merge)', () => {
-  // Triangle count of a geometry in expanded (non-indexed) terms — the
-  // merged output is always non-indexed, and toNonIndexed() preserves
-  // each part's triangle count exactly, so the merge must sum exactly.
-  const trisOf = (g: THREE.BufferGeometry): number => {
-    const pos = g.getAttribute('position');
-    return (g.index ? g.index.count : pos.count) / 3;
-  };
-
-  it('merges mixed indexed/non-indexed parts once, caches by key, preserves transforms + counts', () => {
-    // RoundedBox (non-indexed) + Cylinder/Sphere (indexed) + TrackLoop
-    // (ExtrudeGeometry, non-indexed) — the TankModel part mix. uv is
-    // present on the first three but absent on the track loop, which
-    // exercises the shared-attribute strip (merge must still succeed).
-    const parts = () => [
-      { geo: pooledCylinderGeometry(0.3, 0.3, 0.5, 12), position: [2, 0, 0] as [number, number, number] },
-      { geo: pooledSphereGeometry(0.4, 12, 8, Math.PI * 0.6), position: [0, 2, 0] as [number, number, number], scale: [1, 0.5, 1] as [number, number, number] },
-      { geo: pooledTrackLoopGeometry(0.5, 0.4, 0.15, 0.2, 6), position: [0, 0, 3] as [number, number, number] },
-      { geo: new RoundedBoxGeometry(1, 1, 1, 2, 0.1), rotation: [0, 0, 0.3] as [number, number, number] },
-    ];
-    const merged = pooledMergedGeometry('perf-bench-mixed', parts);
-    expect(merged).toBeInstanceOf(THREE.BufferGeometry);
-    expect(merged.getAttribute('position').count).toBeGreaterThan(0);
-    expect(merged.getAttribute('normal')).toBeTruthy();
-    expect(merged.index).toBeNull(); // non-indexed expanded form
-    // Exact total: sum of the parts' triangle counts (no dup/drop).
-    const sumTris = parts().reduce((acc, p) => acc + trisOf(p.geo), 0);
-    expect(trisOf(merged)).toBe(sumTris);
-    expect(merged.getAttribute('position').count).toBe(sumTris * 3);
-    // Transforms baked: cylinder at x=2 (r 0.3) -> maxX 2.3; sphere at
-    // y=2 squashed 0.5 (r 0.4) -> maxY 2.2; track loop at z=3 -> maxZ > 3.
-    merged.computeBoundingBox();
-    const bb = merged.boundingBox;
-    expect(bb).not.toBeNull();
-    if (bb) {
-      expect(bb.max.x).toBeCloseTo(2.3, 5);
-      expect(bb.max.y).toBeCloseTo(2.2, 5);
-      expect(bb.max.z).toBeGreaterThan(3);
-      expect(bb.min.z).toBeCloseTo(-0.5, 5); // centred RoundedBox back face (loop itself sits at z=3±0.4)
-    }
-    // Source parts untouched by the bake (clones were transformed).
-    const cyl = pooledCylinderGeometry(0.3, 0.3, 0.5, 12);
-    cyl.computeBoundingBox();
-    expect(cyl.boundingBox?.max.x).toBeCloseTo(0.3, 5);
-    // Cache: second call returns the identical instance, factory not
-    // re-run, in <0.1ms (the per-tank mount cost after first build).
+describe('perf bench: Babylon createTankGeometryKit (merged tank assembly)', () => {
+  it('builds merged Babylon tank kit once under NullEngine with valid vertices and bounds', () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    scene.useRightHandedSystem = true;
     const start = nowMs();
-    const again = pooledMergedGeometry('perf-bench-mixed', parts);
+    const kit = createTankGeometryKit(scene);
     const elapsed = nowMs() - start;
-    logBench('pooledMergedGeometry cache hit', elapsed, `tris=${trisOf(merged)}`);
-    expect(again).toBe(merged);
-    expect(elapsed).toBeLessThan(0.1);
-    // Different key -> different merged instance.
-    expect(pooledMergedGeometry('perf-bench-mixed-other', parts)).not.toBe(merged);
-    // Empty assembly fails loudly instead of minting an empty mesh.
-    expect(() => pooledMergedGeometry('perf-bench-empty', () => [])).toThrow(/no parts/);
+    const hullVerts = kit.hullAssembly.getTotalVertices();
+    const turretVerts = kit.turretAssembly.getTotalVertices();
+    const barrelVerts = kit.barrelAssembly.getTotalVertices();
+    logBench('createTankGeometryKit (Babylon NullEngine)', elapsed, `hullVerts=${hullVerts} turretVerts=${turretVerts} barrelVerts=${barrelVerts}`);
+    expect(hullVerts).toBeGreaterThan(0);
+    expect(turretVerts).toBeGreaterThan(0);
+    expect(barrelVerts).toBeGreaterThan(0);
+    expect(kit.trackAssembly.getTotalVertices()).toBeGreaterThan(0);
+    expect(kit.staticWheels.getTotalVertices()).toBeGreaterThan(0);
+    expect(kit.staticHubs.getTotalVertices()).toBeGreaterThan(0);
+    expect(elapsed).toBeLessThan(1500);
+    kit.dispose();
+    scene.dispose();
+    engine.dispose();
   });
 });
 

@@ -286,6 +286,9 @@ export interface HudSnapshot {
   walls: WallBox[];
   blips: RadarBlip[];
   shellCount: number;
+  remoteCount: number;
+  standingSandboxWallCount: number;
+  joinStartedAtMs: number;
 }
 
 /** Read-only frame state read by Babylon ArenaRenderer on every scene.onBeforeRenderObservable. */

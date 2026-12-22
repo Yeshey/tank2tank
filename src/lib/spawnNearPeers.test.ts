@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { getChunkWalls, getChunksAround } from './maze';
+import { getChunkWalls, getChunksAround, type WallBox } from './maze';
 import {
-  DEFAULT_SPAWN, SPAWN_RING_MAX_LIVE, SPAWN_RING_RADII, clampToRingEnvelope, pickSpawnAnchor, pointInsideWall, shouldPlaceNearAnchor, spawnNearClosestPeer, spawnRingCandidates,
+  DEFAULT_SPAWN, SAFE_SPAWN_MIN_PEER_DISTANCE, SAFE_SPAWN_RADII, SAFE_SPAWN_STEPS, SPAWN_RING_MAX_LIVE, SPAWN_RING_RADII, clampToRingEnvelope, pickSafeVicinitySpawn, pickSpawnAnchor, pointInsideWall, shouldMoveOnInitialJoin, shouldPlaceNearAnchor, spawnNearClosestPeer, spawnRingCandidates,
   type SpawnAnchorCandidate,
 } from './spawnNearPeers';
 
@@ -221,6 +221,234 @@ describe('ring candidates deterministic', () => {
     expect(r1.length).toBe(SPAWN_RING_RADII.length * 16);
     const r3 = spawnRingCandidates({ x: 0, z: 0 }, `${A}->${B}`);
     expect(r3[0]).not.toEqual(r1[0]);
+  });
+});
+
+describe('pickSafeVicinitySpawn: safe vicinity spawning (32-92u rings)', () => {
+  const arenaWalls = (x: number, z: number): WallBox[] =>
+    getChunksAround(x, z, 2).flatMap(([cx, cz]) => getChunkWalls(cx, cz));
+  const minDistTo = (x: number, z: number, ps: readonly { x: number; z: number }[]): number =>
+    Math.min(...ps.map((p) => Math.hypot(x - p.x, z - p.z)));
+
+  it('exported constants pin the spec values', () => {
+    expect(SAFE_SPAWN_MIN_PEER_DISTANCE).toBe(28);
+    expect([...SAFE_SPAWN_RADII]).toEqual([32, 44, 58, 74, 92]);
+    expect(SAFE_SPAWN_STEPS).toBe(24);
+  });
+
+  it('solo (no other players) => centre (0,0) with fallback:true', () => {
+    const solo = { x: DEFAULT_SPAWN.x, z: DEFAULT_SPAWN.z, anchorPeerId: null, anchorPose: null, radius: null, minOtherDist: null, fallback: true };
+    expect(pickSafeVicinitySpawn({ players: [], selfPeerId: SELF })).toEqual(solo);
+    // self-only roster is solo too (self filtered via canonical id).
+    expect(pickSafeVicinitySpawn({ players: [{ peerId: SELF, x: 50, z: 50 }], selfPeerId: SELF })).toEqual(solo);
+    // garbage / non-finite poses are not valid players.
+    expect(pickSafeVicinitySpawn({ players: [{ peerId: A, x: Number.NaN, z: 0 }], selfPeerId: SELF })).toEqual(solo);
+    expect(pickSafeVicinitySpawn({ players: [null as unknown as { x: number; z: number }], selfPeerId: SELF })).toEqual(solo);
+  });
+
+  it('single player far from origin => vicinity (32..92u), >=28u away, wall-free against the live maze', () => {
+    const anchor = { peerId: A, x: 320, z: -240 };
+    const r = pickSafeVicinitySpawn({ players: [anchor], selfPeerId: SELF }); // walls fetched internally (radius 2)
+    expect(r.fallback).toBe(false);
+    expect(r.anchorPeerId).toBe(A);
+    expect(r.anchorPose).toEqual({ x: 320, z: -240 });
+    const d = Math.hypot(r.x - 320, r.z + 240);
+    expect(d).toBeGreaterThanOrEqual(SAFE_SPAWN_RADII[0]);
+    expect(d).toBeLessThanOrEqual(SAFE_SPAWN_RADII[SAFE_SPAWN_RADII.length - 1]);
+    expect(r.radius).toBeCloseTo(d, 9);
+    expect(r.minOtherDist).toBeGreaterThanOrEqual(SAFE_SPAWN_MIN_PEER_DISTANCE);
+    expect(r.minOtherDist).toBeCloseTo(d, 9);
+    expect(pointInsideWall(r.x, r.z, arenaWalls(320, -240))).toBe(false);
+    // deterministic: identical inputs => identical spot
+    expect(pickSafeVicinitySpawn({ players: [anchor], selfPeerId: SELF })).toEqual(r);
+  });
+
+  it('cluster of players => >=28u from EVERY player, wall-free, in the pocket maximising minOtherDist', () => {
+    const players = [A, B, C, '12D3KooWDdddddddddddddddddddddddddddddddddddddddddddddd'].map((peerId, i) => ({
+      peerId, x: 200 + (i % 2) * 12 - 6, z: 150 + Math.floor(i / 2) * 12 - 6,
+    }));
+    const r = pickSafeVicinitySpawn({ players, selfPeerId: SELF });
+    expect(r.fallback).toBe(false);
+    expect(players.map((p) => p.peerId)).toContain(r.anchorPeerId);
+    expect(r.minOtherDist).not.toBeNull();
+    expect(r.minOtherDist!).toBeGreaterThanOrEqual(SAFE_SPAWN_MIN_PEER_DISTANCE);
+    for (const p of players) expect(Math.hypot(r.x - p.x, r.z - p.z)).toBeGreaterThanOrEqual(SAFE_SPAWN_MIN_PEER_DISTANCE);
+    expect(r.minOtherDist).toBeCloseTo(minDistTo(r.x, r.z, players), 9);
+    expect(pointInsideWall(r.x, r.z, arenaWalls(r.anchorPose!.x, r.anchorPose!.z))).toBe(false);
+    // Maximal-minOtherDist on the winning ring: no other legal candidate
+    // on that ring (same seeded scan) may beat the returned pocket.
+    // (Recomputed independently with an empty wall set would only be
+    // weaker; instead verify against the live walls + full 28u rule:
+    // every strictly-better-on-this-ring candidate must be illegal.)
+    const anchor = players.find((p) => p.peerId === r.anchorPeerId)!;
+    for (let k = 0; k < SAFE_SPAWN_STEPS; k++) {
+      // The returned angle is unknown externally, so cover the whole
+      // ring analytically: if some candidate were both legal and
+      // strictly quieter, the scan-maximality is violated — probe a
+      // dense sweep instead of the exact lattice (conservative check).
+      const angle = (k * 2 * Math.PI) / SAFE_SPAWN_STEPS;
+      const cx = anchor.x + Math.cos(angle) * r.radius!;
+      const cz = anchor.z + Math.sin(angle) * r.radius!;
+      const legal = !pointInsideWall(cx, cz, arenaWalls(anchor.x, anchor.z))
+        && minDistTo(cx, cz, players) >= SAFE_SPAWN_MIN_PEER_DISTANCE;
+      // Any ring point lies within r*7.5deg of a lattice candidate, and
+      // minOtherDist is 1-Lipschitz in position, so no legal point on
+      // this ring can beat the lattice winner by more than that arc.
+      if (legal) expect(minDistTo(cx, cz, players)).toBeLessThanOrEqual(r.minOtherDist! + r.radius! * (Math.PI / 24) + 1e-9);
+    }
+  });
+
+  it('anchor choice prefers the lowest-RTT / direct player when RTTs exist', () => {
+    const r = pickSafeVicinitySpawn({
+      players: [
+        { peerId: A, x: 100, z: 100, rttMs: 120 },
+        { peerId: B, x: 400, z: -300, rttMs: 30, direct: true },
+      ],
+      selfPeerId: SELF, walls: [],
+    });
+    expect(r.anchorPeerId).toBe(B);
+    expect(Math.hypot(r.x - 400, r.z + 300)).toBeLessThanOrEqual(SAFE_SPAWN_RADII[SAFE_SPAWN_RADII.length - 1]);
+  });
+
+  it('works even when rttMs is omitted/null (respawn / relayed join without ping)', () => {
+    for (const rttMs of [undefined, null] as const) {
+      const r = pickSafeVicinitySpawn({
+        players: [
+          { peerId: A, x: -140, z: 90, rttMs },
+          { peerId: B, x: 260, z: 60, rttMs },
+        ],
+        selfPeerId: SELF,
+      });
+      expect(r.fallback).toBe(false);
+      expect([A, B]).toContain(r.anchorPeerId); // a REAL existing player is always the anchor
+      expect(r.anchorPose).not.toBeNull();
+      expect(r.minOtherDist).toBeGreaterThanOrEqual(SAFE_SPAWN_MIN_PEER_DISTANCE);
+      expect(pointInsideWall(r.x, r.z, arenaWalls(r.anchorPose!.x, r.anchorPose!.z))).toBe(false);
+    }
+  });
+
+  it('consecutive respawns (salt 0,1,2) produce varied legal spots, deterministically', () => {
+    const players = [{ peerId: A, x: 180, z: -120 }, { peerId: B, x: 210, z: -90 }];
+    const spots = [0, 1, 2].map((salt) => pickSafeVicinitySpawn({ players, selfPeerId: SELF, salt }));
+    const keys = spots.map((s) => `${s.x.toFixed(3)},${s.z.toFixed(3)}`);
+    expect(new Set(keys).size).toBe(spots.length); // no exact-repeat coordinate
+    for (const s of spots) {
+      expect(s.fallback).toBe(false);
+      expect(s.minOtherDist!).toBeGreaterThanOrEqual(SAFE_SPAWN_MIN_PEER_DISTANCE);
+      expect(pointInsideWall(s.x, s.z, arenaWalls(s.anchorPose!.x, s.anchorPose!.z))).toBe(false);
+    }
+    // string salt works and is deterministic too
+    const again = pickSafeVicinitySpawn({ players, selfPeerId: SELF, salt: 'respawn-7' });
+    expect(pickSafeVicinitySpawn({ players, selfPeerId: SELF, salt: 'respawn-7' })).toEqual(again);
+  });
+
+  it('real maze across world coordinates: always a wall-free, peer-safe vicinity spot', () => {
+    for (const [ax, az] of [[-90, 140], [300, -200], [0, 0], [320, -240], [200, 150], [-500, -500]] as const) {
+      const players = [{ peerId: A, x: ax, z: az }];
+      const r = pickSafeVicinitySpawn({ players, selfPeerId: SELF });
+      expect(r.fallback, `anchor ${ax},${az}`).toBe(false);
+      expect(r.minOtherDist!).toBeGreaterThanOrEqual(SAFE_SPAWN_MIN_PEER_DISTANCE);
+      const d = Math.hypot(r.x - ax, r.z - az);
+      expect(d).toBeGreaterThanOrEqual(SAFE_SPAWN_MIN_PEER_DISTANCE); // >= first ring => >= 28 from the anchor
+      expect(d).toBeLessThanOrEqual(SAFE_SPAWN_RADII[SAFE_SPAWN_RADII.length - 1]);
+      expect(pointInsideWall(r.x, r.z, arenaWalls(ax, az))).toBe(false);
+    }
+  });
+
+  it('on open ground the quietest pocket wins: distance to the nearest player is maximised on the ring', () => {
+    // Anchor at origin + second player 40u east: on the 32u ring the
+    // west point is ~40u+ from the second player while the east point
+    // is 8u away (illegal) — the winner must be the far side.
+    const players = [{ peerId: A, x: 0, z: 0 }, { peerId: B, x: 40, z: 0 }];
+    const r = pickSafeVicinitySpawn({ players, selfPeerId: SELF, walls: [] });
+    expect(r.fallback).toBe(false);
+    const anchor = players.find((p) => p.peerId === r.anchorPeerId)!;
+    const dAnchor = Math.hypot(r.x - anchor.x, r.z - anchor.z);
+    expect(dAnchor).toBeCloseTo(r.radius!, 9);
+    expect(r.minOtherDist!).toBeGreaterThanOrEqual(SAFE_SPAWN_MIN_PEER_DISTANCE);
+    // Brute-force the same seeded lattice is internal; instead check the
+    // winner beats every coarse ring probe that is legal: sample the
+    // ring finely and require no legal probe is >2u quieter (the lattice
+    // winners must sit near the true optimum on open ground).
+    let bestProbe = 0;
+    for (let k = 0; k < 720; k++) {
+      const angle = (k * 2 * Math.PI) / 720;
+      const cx = anchor.x + Math.cos(angle) * r.radius!;
+      const cz = anchor.z + Math.sin(angle) * r.radius!;
+      const md = minDistTo(cx, cz, players);
+      if (md >= SAFE_SPAWN_MIN_PEER_DISTANCE) bestProbe = Math.max(bestProbe, md);
+    }
+    expect(r.minOtherDist!).toBeGreaterThanOrEqual(bestProbe - 2);
+  });
+
+  it('destroyed walls are filtered out; a fully walled anchor falls back but still reports the anchor', () => {
+    const blocker: WallBox = { id: 'w:arena', position: [100, 1, 100], size: [400, 2, 400] };
+    const blocked = pickSafeVicinitySpawn({ players: [{ peerId: A, x: 100, z: 100 }], selfPeerId: SELF, walls: [blocker] });
+    expect(blocked.fallback).toBe(true);
+    expect(blocked.anchorPeerId).toBe(A);
+    expect(blocked.radius).toBeNull();
+    expect(blocked.minOtherDist).toBeNull();
+    const freed = pickSafeVicinitySpawn({
+      players: [{ peerId: A, x: 100, z: 100 }], selfPeerId: SELF,
+      walls: [blocker], destroyedWallIds: new Set(['w:arena']),
+    });
+    expect(freed.fallback).toBe(false);
+    expect(freed.minOtherDist!).toBeGreaterThanOrEqual(SAFE_SPAWN_MIN_PEER_DISTANCE);
+  });
+
+  it('crowded map: relaxed pass (0.65x on outer rings) rescues a spawn instead of dumping at (0,0)', () => {
+    // Concentric crowd rings (every 8deg on radii 30..90) around the
+    // anchor at (0,0): every candidate on the primary rings 32..92 is
+    // within ~10u of some crowd hull, so the 28u rule vetoes them all.
+    // On the relaxed 112u ring the nearest crowd hull is ~22u away
+    // (>= 28*0.65 = 18.2), so the relaxed pass still finds a spot.
+    const players: { peerId: string; x: number; z: number; rttMs?: number }[] = [{ peerId: A, x: 0, z: 0, rttMs: 1 }];
+    for (const ringR of [30, 45, 60, 75, 90]) {
+      for (let k = 0; k < 45; k++) {
+        const angle = (k * 2 * Math.PI) / 45;
+        players.push({ peerId: `crowd-${ringR}-${k}`, x: Math.cos(angle) * ringR, z: Math.sin(angle) * ringR, rttMs: 50 });
+      }
+    }
+    const r = pickSafeVicinitySpawn({ players, selfPeerId: SELF, walls: [] });
+    expect(r.fallback).toBe(false);
+    expect(r.anchorPeerId).toBe(A); // lowest RTT anchors the ring, per pickSpawnAnchor
+    expect(r.radius).toBe(112);
+    expect(r.minOtherDist!).toBeGreaterThanOrEqual(SAFE_SPAWN_MIN_PEER_DISTANCE * 0.65 - 1e-9);
+    expect(r.minOtherDist!).toBeLessThan(SAFE_SPAWN_MIN_PEER_DISTANCE); // proof the relaxed rule (not the primary) admitted it
+  });
+});
+
+describe('shouldMoveOnInitialJoin', () => {
+  const origin = { x: 0, z: 0 };
+  it('veteran already moved (>=12 from origin) => false, never yanked', () => {
+    expect(shouldMoveOnInitialJoin({ selfPeerId: SELF, anchorPeerId: A, selfPos: { x: 40, z: 0 }, anchorPos: origin })).toBe(false);
+    expect(shouldMoveOnInitialJoin({ selfPeerId: SELF, anchorPeerId: A, selfPos: { x: 12, z: 0 }, anchorPos: origin })).toBe(false); // boundary: >=12 counts as moved
+    expect(shouldMoveOnInitialJoin({ selfPeerId: SELF, anchorPeerId: A, selfPos: { x: 0, z: -13 }, anchorPos: { x: 200, z: 200 } })).toBe(false);
+  });
+  it('newcomer at origin + veteran moved away => true regardless of peerId order', () => {
+    for (const [selfId, anchorId] of [[SELF, A], [A, SELF], [B, C], [C, B]] as const) {
+      expect(shouldMoveOnInitialJoin({ selfPeerId: selfId, anchorPeerId: anchorId, selfPos: origin, anchorPos: { x: 320, z: -240 } })).toBe(true);
+      expect(shouldMoveOnInitialJoin({ selfPeerId: selfId, anchorPeerId: anchorId, selfPos: origin, anchorPos: { x: 9, z: 9 } })).toBe(true); // hypot ~12.7 >= 12
+    }
+  });
+  it('simultaneous join at origin => exactly one of the pair moves', () => {
+    const ab = shouldMoveOnInitialJoin({ selfPeerId: A, anchorPeerId: B, selfPos: origin, anchorPos: origin });
+    const ba = shouldMoveOnInitialJoin({ selfPeerId: B, anchorPeerId: A, selfPos: origin, anchorPos: origin });
+    expect(ab).not.toBe(ba);
+    expect(ab).toBe(shouldPlaceNearAnchor(A, B));
+    expect(ba).toBe(shouldPlaceNearAnchor(B, A));
+    const ac = shouldMoveOnInitialJoin({ selfPeerId: A, anchorPeerId: C, selfPos: origin, anchorPos: origin });
+    const ca = shouldMoveOnInitialJoin({ selfPeerId: C, anchorPeerId: A, selfPos: origin, anchorPos: origin });
+    expect(ac).not.toBe(ca);
+  });
+  it('both near origin but anchor just under the radius => pair tie-break, not auto-move', () => {
+    // anchor at hypot 11 (< 12): falls through to shouldPlaceNearAnchor
+    expect(shouldMoveOnInitialJoin({ selfPeerId: A, anchorPeerId: B, selfPos: origin, anchorPos: { x: 11, z: 0 } })).toBe(shouldPlaceNearAnchor(A, B));
+  });
+  it('custom originRadius is honoured; junk ids stay put on an origin tie', () => {
+    expect(shouldMoveOnInitialJoin({ selfPeerId: SELF, anchorPeerId: A, selfPos: { x: 30, z: 0 }, anchorPos: origin, originRadius: 50 })).toBe(shouldPlaceNearAnchor(SELF, A));
+    expect(shouldMoveOnInitialJoin({ selfPeerId: SELF, anchorPeerId: A, selfPos: origin, anchorPos: { x: 60, z: 0 }, originRadius: 50 })).toBe(true);
+    expect(shouldMoveOnInitialJoin({ selfPeerId: '', anchorPeerId: A, selfPos: origin, anchorPos: origin })).toBe(false);
   });
 });
 

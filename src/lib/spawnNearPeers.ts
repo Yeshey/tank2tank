@@ -343,3 +343,241 @@ export function spawnNearClosestPeer(opts: {
   }
   return fallbackTo(anchor);
 }
+
+/** Safe-vicinity rings around an existing player (human steering):
+ *  the joiner/respawner lands 32–92u from an active player — outside
+ *  point-blank range, close enough to reach the action quickly — in
+ *  the pocket that maximises distance to the nearest other player,
+ *  never inside a wall. Unlike the close ring above ([8, 9.5, 11]),
+ *  these radii keep a freshly spawned tank out of immediate screen /
+ *  muzzle range of every other hull.
+ *  `pickSafeVicinitySpawn` falls back to (0,0) ONLY when solo (or
+ *  when every ring spot is walled/blocked even after the relaxed
+ *  crowded-map pass) — joining an occupied world always places the
+ *  newcomer in someone's vicinity, anchored on a real player even
+ *  before any RTT measurement exists. */
+export const SAFE_SPAWN_MIN_PEER_DISTANCE = 28;
+/** Vicinity ring radii probed around the anchor, nearest first. */
+export const SAFE_SPAWN_RADII = [32, 44, 58, 74, 92] as const;
+/** Angular candidates per ring (24 = a candidate every 15°). */
+export const SAFE_SPAWN_STEPS = 24;
+/** Outer rings for the relaxed crowded-map pass ([74, 92, 112] at
+ *  0.65× the minimum peer distance), tried only when a crowd blocks
+ *  every primary-ring spot around the anchor, so crowded maps still
+ *  spawn safely in the vicinity instead of dumping everyone at (0,0). */
+const SAFE_SPAWN_RELAXED_RADII = [74, 92, 112] as const;
+const SAFE_SPAWN_RELAXED_FACTOR = 0.65;
+
+export interface SafeVicinitySpawnOptions {
+  /** Other active players on the map (self is filtered out when
+   *  `selfPeerId` matches, via canonicalPeerId). Entries without a
+   *  finite x/z are ignored. */
+  players: readonly { peerId?: string; x: number; z: number; rttMs?: number | null; direct?: boolean }[];
+  selfPeerId?: string | null;
+  /** Deterministic variation seed (e.g. a respawn counter) so
+   *  consecutive respawns vary their anchor/angle choices. */
+  salt?: number | string;
+  /** Pre-fetched walls; when omitted, walls are fetched around the
+   *  anchor via `getChunksAround(anchor.x, anchor.z, 2)` (radius 2
+   *  covers ±96u+ around the anchor, beyond the outermost ring). */
+  walls?: readonly WallBox[];
+  /** Ids of destroyed arena walls to exclude from legality checks. */
+  destroyedWallIds?: ReadonlySet<string>;
+  /** Ring radii probed around the anchor, nearest first
+   *  (default `SAFE_SPAWN_RADII`). */
+  radii?: readonly number[];
+  /** Angular candidates per ring (default `SAFE_SPAWN_STEPS`). */
+  steps?: number;
+  /** Centre-to-wall-face clearance (default `SPAWN_RING_CLEARANCE`). */
+  clearance?: number;
+  /** Minimum centre distance to any other player
+   *  (default `SAFE_SPAWN_MIN_PEER_DISTANCE`). */
+  minPeerDistance?: number;
+}
+
+export interface SafeVicinitySpawnResult {
+  x: number;
+  z: number;
+  /** The anchor player the spot is centred on; null when solo. */
+  anchorPeerId: string | null;
+  /** Placement-time anchor pose; null on the solo fallback and on
+   *  the all-rings-blocked fallback (mirrors `SpawnNearResult`). */
+  anchorPose: { x: number; z: number } | null;
+  /** Ring radius actually used; null on fallback. */
+  radius: number | null;
+  /** Actual distance from the chosen spot to the nearest other
+   *  player; null when solo / on fallback (no spot was chosen). */
+  minOtherDist: number | null;
+  /** True ONLY when no other valid players exist (first player /
+   *  solo) or every ring spot was walled/blocked even after the
+   *  relaxed crowded-map pass. */
+  fallback: boolean;
+}
+
+interface SafeVicinityPlayer {
+  /** Canonical peer id ('' when the entry carried none). */
+  peerId: string;
+  x: number;
+  z: number;
+  rttMs?: number | null;
+  direct?: boolean;
+}
+
+/**
+ * Pick a safe spawn spot in the vicinity (32–92u) of an existing
+ * player: wall-free, at least `minPeerDistance` (default 28u) from
+ * EVERY other player, and — on the first ring that has any legal
+ * spot — the candidate maximising the distance to the nearest other
+ * player (ties broken by deterministic scan order), i.e. the
+ * quietest pocket near the action. Anchor choice: the
+ * lowest-RTT / direct-first player via `pickSpawnAnchor` when any
+ * valid player carries a finite RTT; otherwise a deterministic
+ * hash pick over the valid players sorted by canonical peer
+ * id/coords, so a real existing player is ALWAYS the anchor even
+ * before ping measurements complete (relay join / respawn without
+ * RTT). Solo (no valid other players) ⇒ centre (0,0), fallback.
+ * If a crowd blocks every primary ring spot, a relaxed pass
+ * (0.65× min distance on [74, 92, 112]) maximising `minOtherDist`
+ * runs before the (0,0) fallback is ever returned. Pure +
+ * deterministic (no Math.random/Date): identical inputs ⇒ identical
+ * spot on every peer. Unit-tested against the live maze generator.
+ */
+export function pickSafeVicinitySpawn(opts: SafeVicinitySpawnOptions): SafeVicinitySpawnResult {
+  const selfRaw = typeof opts?.selfPeerId === 'string' ? opts.selfPeerId : '';
+  const self = selfRaw ? canonicalPeerId(selfRaw) : '';
+  const salt = opts?.salt ?? 0;
+  const valid: SafeVicinityPlayer[] = [];
+  for (const p of opts?.players ?? []) {
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) continue;
+    const rawId = typeof p.peerId === 'string' ? p.peerId : '';
+    const peerId = rawId ? canonicalPeerId(rawId) : '';
+    if (self && peerId && peerId === self) continue;
+    valid.push({ peerId, x: p.x, z: p.z, rttMs: p.rttMs, direct: p.direct });
+  }
+  const soloFallback: SafeVicinitySpawnResult = {
+    x: DEFAULT_SPAWN.x,
+    z: DEFAULT_SPAWN.z,
+    anchorPeerId: null,
+    anchorPose: null,
+    radius: null,
+    minOtherDist: null,
+    fallback: true,
+  };
+  if (valid.length === 0) return soloFallback;
+
+  // Anchor: lowest-RTT (direct-first) via pickSpawnAnchor when any
+  // valid player was measured; otherwise a deterministic hash pick
+  // over the id/coords-sorted valid players so an unmeasured join
+  // (or an RTT-less respawn) still anchors on a real player.
+  let anchor: SafeVicinityPlayer | null = null;
+  const hasRtt = valid.some((p) => typeof p.rttMs === 'number' && Number.isFinite(p.rttMs) && p.rttMs >= 0);
+  if (hasRtt) {
+    const picked = pickSpawnAnchor(
+      valid.filter((p) => p.peerId).map((p) => ({ peerId: p.peerId, rttMs: p.rttMs, direct: p.direct, x: p.x, z: p.z })),
+      selfRaw || null,
+    );
+    if (picked) anchor = { peerId: picked.peerId, x: picked.x, z: picked.z, rttMs: picked.rttMs, direct: picked.direct };
+  }
+  if (!anchor) {
+    const sorted = [...valid].sort((a, b) =>
+      a.peerId < b.peerId ? -1 : a.peerId > b.peerId ? 1 : a.x - b.x || a.z - b.z);
+    const idx = Math.min(sorted.length - 1, Math.floor(hashSeed(`${self}:${salt}`) * sorted.length));
+    anchor = sorted[idx];
+  }
+
+  const clearanceRaw = finiteOr(opts.clearance, SPAWN_RING_CLEARANCE);
+  const clearance = clearanceRaw >= 0 ? clearanceRaw : SPAWN_RING_CLEARANCE;
+  const minRaw = finiteOr(opts.minPeerDistance, SAFE_SPAWN_MIN_PEER_DISTANCE);
+  const minPeerDistance = minRaw >= 0 ? minRaw : SAFE_SPAWN_MIN_PEER_DISTANCE;
+  const steps = Math.max(1, opts.steps !== undefined && Number.isFinite(opts.steps) ? Math.floor(opts.steps) : SAFE_SPAWN_STEPS);
+  const radii = (opts.radii ?? SAFE_SPAWN_RADII).filter((r) => Number.isFinite(r) && r > 0);
+
+  let walls: readonly WallBox[] = opts.walls ?? getChunksAround(anchor.x, anchor.z, 2).flatMap(([cx, cz]) => getChunkWalls(cx, cz));
+  if (opts.destroyedWallIds && opts.destroyedWallIds.size > 0) {
+    const destroyed = opts.destroyedWallIds;
+    walls = walls.filter((w) => !destroyed.has(w.id));
+  }
+
+  const phase = hashSeed(`${anchor.peerId}:${self}:${salt}`) * Math.PI * 2;
+  const scan = (ringRadii: readonly number[], effectiveMin: number): { x: number; z: number; radius: number; minOtherDist: number } | null => {
+    for (const radius of ringRadii) {
+      let best: { x: number; z: number; radius: number; minOtherDist: number } | null = null;
+      for (let k = 0; k < steps; k++) {
+        const angle = phase + (k * 2 * Math.PI) / steps;
+        const cx = anchor.x + Math.cos(angle) * radius;
+        const cz = anchor.z + Math.sin(angle) * radius;
+        if (pointInsideWall(cx, cz, walls, clearance)) continue;
+        let minOtherDist = Infinity;
+        let clear = true;
+        for (const p of valid) {
+          const d = Math.hypot(cx - p.x, cz - p.z);
+          if (d < minOtherDist) minOtherDist = d;
+          if (d < effectiveMin) clear = false;
+        }
+        if (!clear) continue;
+        // Quietest pocket on this ring: strictly greater wins, so
+        // ties keep the earliest candidate in deterministic scan order.
+        if (!best || minOtherDist > best.minOtherDist) best = { x: cx, z: cz, radius, minOtherDist };
+      }
+      if (best) return best;
+    }
+    return null;
+  };
+
+  const hit = scan(radii, minPeerDistance)
+    ?? (minPeerDistance > 0 ? scan(SAFE_SPAWN_RELAXED_RADII, minPeerDistance * SAFE_SPAWN_RELAXED_FACTOR) : null);
+  if (!hit) {
+    // Every ring spot walled/blocked (even relaxed): centre fallback,
+    // but the anchor id is still reported so probes can distinguish
+    // "solo" from "nowhere legal near a real peer" (mirrors
+    // spawnNearClosestPeer).
+    return {
+      x: DEFAULT_SPAWN.x,
+      z: DEFAULT_SPAWN.z,
+      anchorPeerId: anchor.peerId || null,
+      anchorPose: null,
+      radius: null,
+      minOtherDist: null,
+      fallback: true,
+    };
+  }
+  return {
+    x: hit.x,
+    z: hit.z,
+    anchorPeerId: anchor.peerId || null,
+    anchorPose: { x: anchor.x, z: anchor.z },
+    radius: hit.radius,
+    minOtherDist: hit.minOtherDist,
+    fallback: false,
+  };
+}
+
+/**
+ * Should a freshly joining player relocate to the safe vicinity
+ * spot next to `anchorPeerId`? Pure helper, safe to call on both
+ * peers: the veteran never moves, the newcomer always does, and a
+ * simultaneous fresh join breaks the tie deterministically.
+ *  - Self already drove away from (0,0) (`|selfPos| >= originRadius`,
+ *    default 12) ⇒ false — never yank an already-playing veteran.
+ *  - Anchor already away from (0,0) ⇒ true — a newcomer joining an
+ *    existing player ALWAYS relocates into their vicinity (never
+ *    the 50/50 peerId luck of the close-ring pair rule).
+ *  - Both still near (0,0) (simultaneous fresh join) ⇒
+ *    `shouldPlaceNearAnchor(selfPeerId, anchorPeerId)`, so exactly
+ *    one of the pair steps out while the other stays at (0,0).
+ */
+export function shouldMoveOnInitialJoin(args: {
+  selfPeerId: string;
+  anchorPeerId: string;
+  selfPos: { x: number; z: number };
+  anchorPos: { x: number; z: number };
+  originRadius?: number;
+}): boolean {
+  const radiusRaw = finiteOr(args?.originRadius, 12);
+  const originRadius = radiusRaw >= 0 ? radiusRaw : 12;
+  const selfDist = Math.hypot(args?.selfPos?.x ?? Number.NaN, args?.selfPos?.z ?? Number.NaN);
+  if (Number.isFinite(selfDist) && selfDist >= originRadius) return false;
+  const anchorDist = Math.hypot(args?.anchorPos?.x ?? Number.NaN, args?.anchorPos?.z ?? Number.NaN);
+  if (Number.isFinite(anchorDist) && anchorDist >= originRadius) return true;
+  return shouldPlaceNearAnchor(args?.selfPeerId, args?.anchorPeerId);
+}

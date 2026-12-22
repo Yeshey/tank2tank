@@ -13,8 +13,7 @@ import {
   TANK_HULL_COLOR,
   TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_PANEL_RADIUS, TRACK_PANEL_THICKNESS, TRACK_CURVE_SEGMENTS, TREAD_Y_DROP,
   TREAD_COLOR, WHEEL_COLOR, WHEEL_HUB_COLOR, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS,
-  WHEEL_BOLT_COLOR, WHEEL_BOLT_RADIUS, WHEEL_BOLT_THICKNESS, WHEEL_BOLT_SEGMENTS, WHEEL_BOLT_OFFSET,
-  WHEEL_CORNER_HUB_RADIUS, WHEEL_CORNER_BOLT_OFFSET,
+  WHEEL_CORNER_HUB_RADIUS,
   HULL_METALNESS, HULL_ROUGHNESS, HULL_ENVMAP_INTENSITY, TREAD_METALNESS, TREAD_ROUGHNESS,
   WHEEL_SEGMENTS, WHEEL_METALNESS, WHEEL_ROUGHNESS, WHEEL_HUB_SEGMENTS, WHEEL_HUB_METALNESS, WHEEL_HUB_ROUGHNESS,
   TURRET_EDGE_RADIUS, TURRET_SMOOTHNESS, TURRET_METALNESS, TURRET_ROUGHNESS, TURRET_ENVMAP_INTENSITY,
@@ -71,27 +70,20 @@ const muzzleTip = BARREL_Z_OFFSET - BARREL_LENGTH / 2 - barrelExtension;
  *  (scale [1, 0.63, 0.76], position [0, -0.12, 0]) composed with the
  *  inner rotZ(90deg) wheel frame. One compose matrix stays exact
  *  because S*Rz = Rz*diag(0.63, 1, 0.76) for S = diag(1, 0.63, 0.76)
- *  (rotZ90 conjugates the squash onto x), and the bolt offset maps as
- *  S*Rz*(mx, my, 0) = (-my, 0.63*mx, 0) — pixel-identical transforms. */
-function mergedWheelParts(middle: THREE.BufferGeometry, corner: THREE.BufferGeometry, bolt: boolean): MergePart[] {
+ *  (rotZ90 conjugates the squash onto x). Middle wheels sit lower
+ *  than the tall corner wheels by (cornerR - R) so the five discs per
+ *  side are not height-aligned (reference read). */
+function mergedWheelParts(middle: THREE.BufferGeometry, corner: THREE.BufferGeometry): MergePart[] {
   const parts: MergePart[] = [];
   for (const side of [-1, 1]) {
     WHEEL_ZS.forEach((z, wheelIndex) => {
       const isCorner = wheelIndex === 0 || wheelIndex === WHEEL_ZS.length - 1;
       const pos: [number, number, number] = [
         side * (WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET),
-        WHEEL_Y_OFFSET * 0.63 - 0.12,
+        (WHEEL_Y_OFFSET - (isCorner ? 0 : WHEEL_CORNER_RADIUS - WHEEL_RADIUS)) * 0.63 - 0.12,
         z * 0.76,
       ];
-      if (bolt) {
-        const mx = isCorner ? WHEEL_CORNER_BOLT_OFFSET : WHEEL_BOLT_OFFSET;
-        const my = -side * (WHEEL_THICKNESS / 2 + WHEEL_BOLT_THICKNESS / 2 - 0.005);
-        pos[0] += -my;
-        pos[1] += 0.63 * mx;
-        parts.push({ geo: corner, position: pos, rotation: [0, 0, Math.PI / 2], scale: [0.63, 1, 0.76] });
-      } else {
-        parts.push({ geo: isCorner ? corner : middle, position: pos, rotation: [0, 0, Math.PI / 2], scale: [0.63, 1, 0.76] });
-      }
+      parts.push({ geo: isCorner ? corner : middle, position: pos, rotation: [0, 0, Math.PI / 2], scale: [0.63, 1, 0.76] });
     });
   }
   return parts;
@@ -121,7 +113,6 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       cornerWheel: pooledCylinderGeometry(WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS, WHEEL_THICKNESS, WHEEL_SEGMENTS),
       hub: pooledCylinderGeometry(WHEEL_HUB_RADIUS, WHEEL_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS),
       cornerHub: pooledCylinderGeometry(WHEEL_CORNER_HUB_RADIUS, WHEEL_CORNER_HUB_RADIUS, WHEEL_HUB_THICKNESS, WHEEL_HUB_SEGMENTS),
-      bolt: pooledCylinderGeometry(WHEEL_BOLT_RADIUS, WHEEL_BOLT_RADIUS, WHEEL_BOLT_THICKNESS, WHEEL_BOLT_SEGMENTS),
       barrel: pooledCylinderGeometry(BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH + barrelExtension, BARREL_SEGMENTS),
       bore: pooledCylinderGeometry(BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS),
       // Pale muzzle rim lip (#29953686): short wider ring at the tip so
@@ -176,10 +167,9 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
         { geo: geos.rim, position: [0, gunHeight, muzzleTip + MUZZLE_RIM_THICKNESS / 2], rotation: [Math.PI / 2, 0, 0], scale: barrelScale },
         { geo: geos.hatch, position: [TURRET_HATCH_X_OFFSET, TURRET_HATCH_Y_OFFSET, TURRET_HATCH_Z_OFFSET], scale: [1.6, 2, 1.6] },
       ]);
-      const staticWheels = pooledMergedGeometry('tank-static-wheels', () => mergedWheelParts(geos.wheel, geos.cornerWheel, false));
-      const staticHubs = pooledMergedGeometry('tank-static-hubs', () => mergedWheelParts(geos.hub, geos.cornerHub, false));
-      const staticBolts = pooledMergedGeometry('tank-static-bolts', () => mergedWheelParts(geos.bolt, geos.bolt, true));
-      return { ...geos, hullAssembly, trackBandAssembly, turret, barrel, staticWheels, staticHubs, staticBolts };
+      const staticWheels = pooledMergedGeometry('tank-static-wheels', () => mergedWheelParts(geos.wheel, geos.cornerWheel));
+      const staticHubs = pooledMergedGeometry('tank-static-hubs', () => mergedWheelParts(geos.hub, geos.cornerHub));
+      return { ...geos, hullAssembly, trackBandAssembly, turret, barrel, staticWheels, staticHubs };
     }, []);
     const mats = useMemo(() => ({
       hull: pooledStandardMaterial({ color, metalness: HULL_METALNESS, roughness: HULL_ROUGHNESS, envMapIntensity: HULL_ENVMAP_INTENSITY }),
@@ -187,7 +177,6 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
       turret: pooledStandardMaterial({ color, metalness: TURRET_METALNESS, roughness: TURRET_ROUGHNESS, envMapIntensity: TURRET_ENVMAP_INTENSITY }),
       wheel: pooledStandardMaterial({ color: WHEEL_COLOR, metalness: WHEEL_METALNESS, roughness: WHEEL_ROUGHNESS }),
       hub: pooledStandardMaterial({ color: WHEEL_HUB_COLOR, metalness: WHEEL_HUB_METALNESS, roughness: WHEEL_HUB_ROUGHNESS }),
-      bolt: pooledBasicMaterial({ color: WHEEL_BOLT_COLOR }),
       // Barrel painted hull-blue like the reference cannon shaft
       // (median (46,98,166), #29953701) — charcoal barrel paint retired.
       barrel: pooledStandardMaterial({ color, metalness: BARREL_METALNESS, roughness: BARREL_ROUGHNESS }),
@@ -249,7 +238,7 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
             // cylinder-axis alignment (rotation.z = 90deg).
             const isCorner = wheelIndex === 0 || wheelIndex === WHEEL_ZS.length - 1;
             return (
-            <group key={`${side}-${z}`} ref={wheelRefs?.[((side + 1) / 2) * WHEEL_ZS.length + wheelIndex]} position={[side * (WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET), WHEEL_Y_OFFSET, z]}>
+            <group key={`${side}-${z}`} ref={wheelRefs?.[((side + 1) / 2) * WHEEL_ZS.length + wheelIndex]} position={[side * (WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET), WHEEL_Y_OFFSET - (isCorner ? 0 : WHEEL_CORNER_RADIUS - WHEEL_RADIUS), z]}>
              <group rotation={[0, 0, Math.PI / 2]}>
               {/* Wheels/hubs never cast (WHEEL_OR_HUB_CASTS_SHADOW=false):
                   they sit inside the track loop, so the band shadow already
@@ -257,15 +246,6 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
                   into the sun shadow map every frame. */}
               <mesh geometry={isCorner ? geos.cornerWheel : geos.wheel} material={mats.wheel} castShadow={WHEEL_OR_HUB_CASTS_SHADOW} />
               <mesh geometry={isCorner ? geos.cornerHub : geos.hub} material={mats.hub} castShadow={WHEEL_OR_HUB_CASTS_SHADOW} />
-              {/* Bolt dot (#29953689): off-centre dark dot on the disc face,
-                  inside the outer spin group so ground-speed rotation orbits
-                  it — disc+hub alone are rotationally symmetric (spin was
-                  invisible). This mesh sits in the inner rotation.z=90deg
-                  frame: local (x,y) -> outer (-y,x), cylinder axis -> X
-                  (the axle). So local x = radial offset (orbits under the
-                  outer rotation.x spin) and local y = -side*faceX puts the
-                  dot on the outward disc face, embedded 0.005u. */}
-              <mesh geometry={geos.bolt} material={mats.bolt} position={[isCorner ? WHEEL_CORNER_BOLT_OFFSET : WHEEL_BOLT_OFFSET, -side * (WHEEL_THICKNESS / 2 + WHEEL_BOLT_THICKNESS / 2 - 0.005), 0]} />
              </group>
             </group>
             );
@@ -275,7 +255,6 @@ export const TankModel = forwardRef<THREE.Group, TankModelProps>(
         <>
           <mesh geometry={geos.staticWheels} material={mats.wheel} />
           <mesh geometry={geos.staticHubs} material={mats.hub} />
-          <mesh geometry={geos.staticBolts} material={mats.bolt} />
         </>
       )}
 

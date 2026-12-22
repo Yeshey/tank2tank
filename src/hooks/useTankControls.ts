@@ -9,13 +9,10 @@ import {
 import { touchInput, touchInputEpoch, resetTouchInput } from '../helpers/touchInput';
 
 const _worldQuat = new THREE.Quaternion();
-const _forwardDir = new THREE.Vector3(0, 0, -1);
-// World-space hull forward, for the screen-relative touch-stick
-// projection ONLY (QA BUG-29): 221511b mutated the shared _forwardDir
-// into world space, then the W/S/touch impulses below rotated it by the
-// hull quaternion a SECOND time — the tank drove along 2×yaw instead of
-// its nose (invisible at spawn yaw 0, deterministic in combat-loop).
-// _forwardDir must stay LOCAL (0,0,-1); world forward lives here.
+// World-space hull forward: the body quaternion applied ONCE here,
+// then read (never re-rotated) by the touch-stick projection, drive
+// demand, traction and braking below (QA BUG-29: a second rotation
+// drove the tank along 2x yaw instead of its nose).
 const _worldForwardDir = new THREE.Vector3(0, 0, -1);
 const _velocity = new THREE.Vector3();
 const _angVel = new THREE.Vector3();
@@ -31,6 +28,7 @@ export function useTankControls(
   const keysPressed = useRef<Record<string, boolean>>({});
   const [isMoving, setIsMoving] = useState(false);
   const movingRef = useRef(false);
+  const throttle = useRef(0);
   // Last touch epoch this tank was driven under (BUG-QAE230-1): when
   // the epoch advances (death/respawn invalidation in GameScene), a
   // deflection written by a finger that stayed down across the gate
@@ -63,7 +61,7 @@ export function useTankControls(
     // drive key would pin the tank at full throttle forever. Clear
     // every latched key on blur / tab-hidden — it is a no-op in normal
     // focused play and the correct fail-safe: no input seen, no drive.
-    const clearAll = () => { keysPressed.current = {}; syncKeysSurface(); };
+    const clearAll = () => { throttle.current = 0; keysPressed.current = {}; syncKeysSurface(); };
     const onVisibility = () => { if (document.visibilityState === 'hidden') clearAll(); };
     // pagehide is the LAST event a bfcache-frozen/discarded page gets:
     // blur + visibility-hidden do NOT reliably precede it (the page is
@@ -104,7 +102,7 @@ export function useTankControls(
   // latched across the gate) — the correct fail-safe: no input seen,
   // no drive. Re-pressing after respawn re-latches via keydown.
   useEffect(() => {
-    if (!enabled) { keysPressed.current = {}; syncKeysSurface(); }
+    if (!enabled) { throttle.current = 0; keysPressed.current = {}; syncKeysSurface(); }
   }, [enabled, syncKeysSurface]);
 
   // Unmount: never leave latched keys behind for a remount to
@@ -121,6 +119,7 @@ export function useTankControls(
     // centre the sticks; the writer's next move still writes, but the
     // epoch check in touchInput has already dropped it until lift.
     if (lastEpochRef.current !== touchInputEpoch) {
+      throttle.current = 0;
       lastEpochRef.current = touchInputEpoch;
       resetTouchInput();
     }
@@ -139,8 +138,7 @@ export function useTankControls(
     // Desired ground direction comes from the stick through the camera
     // pan basis; throttle/turn are its projection onto the live hull
     // forward (see screenRelativeDriveAxes). Hull forward from the body
-    // quaternion — kept in _worldForwardDir so _forwardDir stays local
-    // for the impulse applications below (BUG-29 double-rotation).
+    // quaternion, transformed once for all input sources (BUG-29).
     _worldForwardDir.set(0, 0, -1).applyQuaternion(_worldQuat);
     // Tracks resist crosswise sliding while still letting the hull pivot.
     // Exponential grip is stable across variable render rates.
@@ -154,10 +152,19 @@ export function useTankControls(
       touchInput.drive,
       { x: _worldForwardDir.x, z: _worldForwardDir.z },
     );
-    if (touchInput.drive.active && Math.abs(stick.throttle) > 0.001) {
-      _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(MOVE_FORCE * speedMultiplier * delta * stick.throttle);
+    // Build torque progressively from rest. Counter-throttle brakes
+    // immediately and only loads the opposite track direction after stopping.
+    const keysAxis = Number(!!(keys.w || keys.arrowup)) - Number(!!(keys.s || keys.arrowdown));
+    const demand = keysAxis || (touchInput.drive.active ? stick.throttle : 0);
+    const longitudinal = _velocity.dot(_worldForwardDir);
+    const dt = Math.min(delta, 0.1);
+    if (Math.abs(demand) > 0.001 && demand * longitudinal >= -0.05) {
+      throttle.current += (demand - throttle.current) * (1 - Math.exp(-10 * dt));
+      _impulse.copy(_worldForwardDir).multiplyScalar(MOVE_FORCE * speedMultiplier * throttle.current * dt);
       rb.applyImpulse(_impulse, true);
       applyingForce = true;
+    } else {
+      throttle.current = 0;
     }
     const effectiveTurn = Number.isFinite(turnMultiplier) && turnMultiplier > 0 ? turnMultiplier : 1;
     const turnTorque = TURN_TORQUE * effectiveTurn;
@@ -175,16 +182,6 @@ export function useTankControls(
       applyingTorque = true;
     }
 
-    if (keys['w'] || keys['arrowup']) {
-      _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(MOVE_FORCE * speedMultiplier * delta);
-      rb.applyImpulse(_impulse, true);
-      applyingForce = true;
-    }
-    if (keys['s'] || keys['arrowdown']) {
-      _impulse.copy(_forwardDir).applyQuaternion(_worldQuat).multiplyScalar(-MOVE_FORCE * speedMultiplier * delta);
-      rb.applyImpulse(_impulse, true);
-      applyingForce = true;
-    }
     if (keys['a'] || keys['q'] || keys['arrowleft']) {
       _torque.set(0, turnTorque * delta, 0);
       rb.applyTorqueImpulse(_torque, true);
@@ -195,8 +192,10 @@ export function useTankControls(
       rb.applyTorqueImpulse(_torque, true);
       applyingTorque = true;
     }
-    if (!applyingForce && _velocity.lengthSq() > 0.01) {
-      _impulse.copy(_velocity).multiplyScalar(-BRAKE_FORCE_MULTIPLIER * Math.min(1, delta * 10));
+    if (!applyingForce && Math.abs(longitudinal) > 0.001) {
+      const rate = Math.abs(demand) > 0.001 ? 15 : BRAKE_FORCE_MULTIPLIER * 14;
+      const brake = Math.min(Math.abs(longitudinal), (Math.abs(longitudinal) * rate + 2) * dt);
+      _impulse.copy(_worldForwardDir).multiplyScalar(-Math.sign(longitudinal) * brake * rb.mass());
       rb.applyImpulse(_impulse, true);
     }
     if (!applyingTorque && Math.abs(_angVel.y) > 0.01) {

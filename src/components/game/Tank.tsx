@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import type { RapierRigidBody, CollisionEnterPayload } from '@react-three/rapier';
 import { Shield } from './Shield';
+import { TrackShoes } from './TrackShoes';
 import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
 import { isAliveBodyOutOfPlane } from '../../lib/physicsGuards';
@@ -475,6 +476,7 @@ export const Tank = forwardRef<TankRef, TankProps>(
         {shield && !dead && <Shield body={rigidBodyRef} pool={shield} />}
         <group ref={juiceGroupRef}>
           <TankModel ref={visualGroupRef} turretRef={turretRef} muzzleRef={muzzleRef} barrelRef={barrelRef} wheelRefs={wheelRefCbs} hpBarRef={hpBarGroupRef} hpBarFillRef={hpBarFillRef} color={color}>
+            {!dummy && <TrackShoes motion={juiceRef} />}
             <PlayerNameTag name={name} visible={!isMoving && !dead} />
           </TankModel>
         </group>

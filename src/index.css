@@ -109,5 +109,8 @@ canvas {
   .landscape-prompt { display: none; }
 }
 @media (orientation: portrait) and (min-height: 760px) {
-  .touch-arena { transform: translateY(-10dvh); }
+  .touch-arena { transform: translateY(-10vh); transform: translateY(-10dvh); }
 }
+
+/* App viewport root: vh fallback for iOS Safari < 15.4 (no dvh), dvh on modern browsers. */
+.app-viewport-root { width: 100vw; height: 100vh; height: 100dvh; margin: 0; padding: 0; overflow: hidden; }

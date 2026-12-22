@@ -74,7 +74,8 @@ export function UpgradeMenu(props: {
   const tankInvested = investedIn(TANK_UPGRADE_TRACKS);
   const bulletInvested = investedIn(BULLET_UPGRADE_TRACKS);
   const visibleTracks = activeSection === 'tank' ? TANK_UPGRADE_TRACKS : BULLET_UPGRADE_TRACKS;
-  const panelMaxHeight = touchLayout ? 'calc(100dvh - 32px)' : 'calc(100dvh - 150px)';
+  const vhUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('height', '100dvh') ? '100dvh' : '100vh';
+  const panelMaxHeight = touchLayout ? `calc(${vhUnit} - 32px)` : `calc(${vhUnit} - 150px)`;
 
   const panel = (
     <div

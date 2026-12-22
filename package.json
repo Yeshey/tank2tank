@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@babylonjs/core": "^8.56.2",
-    "@dimforge/rapier2d-compat": "^0.21.0",
+    "@dimforge/rapier2d-compat": "^0.19.3",
     "@helia/bitswap": "4.0.22",
     "@helia/http": "4.1.1",
     "@helia/libp2p": "2.2.0",

@@ -813,8 +813,9 @@ export class VfxManager {
       this._treadMesh.thinInstanceBufferUpdated(VertexBuffer.ColorInstanceKind);
     }
     if (typeof window !== 'undefined') {
-      const w = window as unknown as { __tank2tankTreadInstances?: number };
-      w.__tank2tankTreadInstances = pairCount * 2;
+      const countNow = pairCount * 2;
+      const w = window as unknown as { __tank2tankTreadInstances?: () => number };
+      w.__tank2tankTreadInstances = () => countNow;
     }
 
     // --- Shield bubble -------------------------------------------------------

@@ -1206,11 +1206,26 @@ export class GameEngine {
     key += `d${this.destroyedWalls.size}`;
     if (key === this.lastStreamKey) return;
     this.lastStreamKey = key;
-    const out: WallBox[] = [];
+    const raw: WallBox[] = [];
+    const destroyedGeo = new Set<string>();
+    const geoKey = (w: WallBox): string =>
+      `${w.position[0]},${w.position[2]},${w.size[0]},${w.size[2]}`;
     for (const [cx, cz] of chunks) {
       for (const w of getChunkWalls(cx, cz)) {
-        if (!this.destroyedWalls.has(w.id)) out.push(w);
+        if (this.destroyedWalls.has(w.id)) {
+          destroyedGeo.add(geoKey(w));
+        } else {
+          raw.push(w);
+        }
       }
+    }
+    const seenGeo = new Set<string>();
+    const out: WallBox[] = [];
+    for (const w of raw) {
+      const gk = geoKey(w);
+      if (destroyedGeo.has(gk) || seenGeo.has(gk)) continue;
+      seenGeo.add(gk);
+      out.push(w);
     }
     this.walls = out;
     this.wallsVersion++;

@@ -640,6 +640,8 @@ export class PhysicsWorld2D {
     this.throttle = 0;
     this.localBody.setLinvel({ x: 0, y: 0 }, true);
     this.localBody.setAngvel(0, true);
+    this.localCollider.setCollisionGroups(0);
+    this.localCollider.setEnabled(false);
     this.localBody.setEnabled(false);
     this.parked = true;
     this.lastPose = this.getLocalPose();
@@ -651,6 +653,8 @@ export class PhysicsWorld2D {
       ? (hullYaw as number)
       : -this.localBody.rotation();
     this.localBody.setEnabled(true);
+    this.localCollider.setEnabled(true);
+    this.localCollider.setCollisionGroups(LOCAL_TANK_GROUPS);
     this.parked = false;
     this.localBody.setTranslation(
       { x: finiteOr(x, 0), y: finiteOr(z, 0) },

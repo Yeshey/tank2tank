@@ -37,12 +37,18 @@ export function useTouchLayout(): { touchLayout: boolean; touchCss: ReturnType<t
     // orientation, not the frozen one (a no-op when unchanged).
     window.addEventListener('pageshow', update);
     const mql = typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
-    mql?.addEventListener('change', update);
+    // iOS Safari < 14 has no MediaQueryList.addEventListener (only the
+    // legacy addListener/removeListener) — calling it threw and broke
+    // the hook. Feature-detect and fall back; remove symmetrically.
+    const useModernMql = typeof mql?.addEventListener === 'function';
+    if (useModernMql) mql.addEventListener('change', update);
+    else mql?.addListener(update);
     return () => {
       window.removeEventListener('resize', update);
       window.removeEventListener('orientationchange', update);
       window.removeEventListener('pageshow', update);
-      mql?.removeEventListener('change', update);
+      if (useModernMql) mql.removeEventListener('change', update);
+      else mql?.removeListener(update);
     };
   }, []);
 

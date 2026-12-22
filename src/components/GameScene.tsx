@@ -576,6 +576,7 @@ export function GameScene({ playerName }: GameSceneProps) {
   const seqRef = useRef(1);
   const localPeerIdRef = useRef('');
   const rosterKeyRef = useRef('');
+  const syncedWallPeersRef = useRef(new Set<string>());
 
   const refreshRoster = useCallback(() => {
     const list = remoteWorld.list().map((t) => ({ peerId: t.peerId, name: t.name, color: t.color }));
@@ -587,6 +588,32 @@ export function GameScene({ playerName }: GameSceneProps) {
       // peers meshed via Kubo gossipsub may have no direct connection
       // and may not appear in gossipsub mesh/subscriber sets either.
       netRef.current?.reportPlayers(list.map((t) => t.peerId));
+      // Late-joiner wall sync: if any new peer just appeared and walls
+      // were already destroyed in this arena, rebroadcast `wallDown` so
+      // both peers agree on gaps instead of one appearing to drive
+      // through intact walls.
+      let hasNewPeer = false;
+      for (const p of list) {
+        if (!syncedWallPeersRef.current.has(p.peerId)) {
+          syncedWallPeersRef.current.add(p.peerId);
+          hasNewPeer = true;
+        }
+      }
+      const net = netRef.current;
+      const selfId = localPeerIdRef.current;
+      if (hasNewPeer && net && selfId) {
+        const now = nowMs();
+        let sent = 0;
+        for (const wallId of destroyedWallsRef.current) {
+          if (sent++ >= 64) break;
+          net.publish({ kind: 'wallDown', peerId: selfId, wallId, seq: seqRef.current++, t: now });
+        }
+        for (const [wallId, hpLeft] of Object.entries(stashWallHpRef.current)) {
+          if (hpLeft <= 0 && sent++ < 64) {
+            net.publish({ kind: 'wallDown', peerId: selfId, wallId, seq: seqRef.current++, t: now });
+          }
+        }
+      }
     }
   }, [remoteWorld]);
 
@@ -2202,9 +2229,11 @@ export function GameScene({ playerName }: GameSceneProps) {
     [],
   );
 
+  const vhUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('height', '100dvh') ? 'dvh' : 'vh';
+
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', display: 'grid', gridTemplate: 'minmax(0, 1fr) / minmax(0, 1fr)', placeItems: 'center', background: '#e5ebf1' }} data-testid="game-root">
-      <div className={touchLayout ? 'touch-arena' : undefined} data-testid="arena-frame" style={{ width: `min(100%, ${CAMERA_DESIGN_ASPECT * 100}dvh)`, aspectRatio: CAMERA_DESIGN_ASPECT, minWidth: 0, minHeight: 0, boxShadow: '0 0 25px #344c651a' }}>
+      <div className={touchLayout ? 'touch-arena' : undefined} data-testid="arena-frame" style={{ width: `min(100%, ${CAMERA_DESIGN_ASPECT * 100}${vhUnit})`, aspectRatio: CAMERA_DESIGN_ASPECT, minWidth: 0, minHeight: 0, boxShadow: '0 0 25px #344c651a' }}>
       <Canvas
         // On-demand shadow map (#29953683): three would otherwise
         // re-render the 2048px sun map every frame; SceneSetup flags
@@ -2305,7 +2334,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         </Physics>
       </Canvas>
       </div>
-      {touchLayout && !touchCss.landscape && !joinHold && !feed.length && <LandscapePrompt />}
+      {touchLayout && !touchCss.landscape && !joinHold && <LandscapePrompt />}
       <Hud level={stats.level} shield={shieldView} speedMultiplier={stats.speedMultiplier} playerName={playerName} hp={hp} maxHp={stats.maxHp} cooldownEndsAtSeconds={cooldownEndsAt} cooldownDurationSeconds={cooldownDurationSeconds} scores={scores} feed={feed} notice={alive ? notice : (notice ?? '💀 Destroyed — respawning…')} noticeAgeSeconds={noticeRaisedAt.current !== null ? noticeAgeSeconds(noticeRaisedAt.current, nowSeconds()) : 0} noticeRaisedAtSeconds={noticeRaisedAt.current} noticeLifeSeconds={noticeLife} spawnProtectedSeconds={spawnProtectedLeft} netStatus={netStatus} touchLayout={touchLayout} touchCss={touchCss} />
       <UpgradeMenu shortLandscape={touchCss.landscape} touchLayout={touchLayout} eco={eco} open={upgradeOpen} onToggle={() => setUpgradeOpen((o) => !o)} onBuy={buyArenaUpgrade} />
       <span data-testid="shield-value" style={{ display: 'none' }}>{Math.round(shieldView)}</span>

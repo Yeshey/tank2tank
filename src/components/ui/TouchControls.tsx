@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { touchInput, resetTouchInput } from '../../helpers/touchInput';
+import { shouldReclaimStickOwner, shouldReleaseAllSticksOnTouchEnd } from '../../lib/touchStickGuards';
 import { touchStickVector, touchFiring, clampFloatingStickOrigin, floatingStickMinOriginY, floatingStickDeflectionPx, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_BASE_PX, TOUCH_STICK_TRAVEL_PX, TOUCH_KNOB_PX, TOUCH_FIRE_BUTTON_PX, TOUCH_STICK_LABEL_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
 
 /**
@@ -40,6 +41,13 @@ import { touchStickVector, touchFiring, clampFloatingStickOrigin, floatingStickM
 // Stick geometry lives in constants.ts (TOUCH_STICK_BASE_PX portrait
 // defaults; GameScene feeds touchLayoutCss values per orientation):
 // a thumb retune must move layout + defaults together, not one surface.
+// Module-level live-pointer registry (old-iPhone stuck-stick fix):
+// every pointerdown adds, pointerup/cancel removes. A stick owner
+// missing from this set is provably dead (its pointerup was swallowed
+// by an iOS system gesture) and may be reclaimed by a new finger —
+// see shouldReclaimStickOwner. Both sticks share one registry.
+const livePointerIds = new Set<number>();
+
 const STICK_RADIUS_PX = TOUCH_STICK_TRAVEL_PX; // knob travel radius (centre -> rim, inset by knob r)
 const KNOB_PX = TOUCH_KNOB_PX; // thumb knob diameter at the portrait base
 const BASE_PX = TOUCH_STICK_BASE_PX; // stick base diameter (portrait default)
@@ -80,6 +88,9 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const thumbOriginRef = useRef<{ x: number; y: number } | null>(null);
   const pointerIdRef = useRef<number | null>(null);
+  // Last owned pointerdown/move timestamp: a live owner idle past
+  // STALE_STICK_OWNER_MS is reclaimable (its moves stopped arriving).
+  const lastEventAtRef = useRef(0);
 
   const apply = useCallback(
     (clientX: number, clientY: number) => {
@@ -115,7 +126,22 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   }, [onVector]);
 
   const handleDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (pointerIdRef.current !== null) return; // already owned by another finger
+    // Already owned by another finger — UNLESS that owner is provably
+    // gone: dead pointer (swallowed pointerup on old iOS), idle past
+    // the stale window, or this same pointer re-reporting. The old
+    // unconditional return locked pointerIdRef to a dead pointer
+    // forever, leaving the tank driving one way with no steering.
+    if (pointerIdRef.current !== null) {
+      const reclaim = shouldReclaimStickOwner({
+        currentOwnerId: pointerIdRef.current,
+        newPointerId: e.pointerId,
+        ownerStillLive: livePointerIds.has(pointerIdRef.current),
+        lastEventAtMs: lastEventAtRef.current,
+        nowMs: Date.now(),
+      });
+      if (!reclaim) return; // genuinely held by a live, recent finger
+      release();
+    }
     // Sandbox upgrade reachability on touch (#29956563 L13): a thumb
     // landing on a joining-overlay buy button must tap THAT button —
     // never spawn a floating stick through the card over it. The
@@ -146,13 +172,21 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
     originRef.current = o;
     thumbOriginRef.current = { x: e.clientX, y: e.clientY };
     setOrigin(o);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    livePointerIds.add(e.pointerId);
+    lastEventAtRef.current = Date.now();
+    // Older iOS Safari lacks/throws on setPointerCapture — never let
+    // it abort the claim above (the window pointermove/up fallbacks
+    // below steer and release without capture).
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch { /* older iOS Safari: window-level listeners take over */ }
     setActive(true);
     e.preventDefault();
     apply(e.clientX, e.clientY);
   };
   const handleMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerId !== pointerIdRef.current) return;
+    lastEventAtRef.current = Date.now();
     e.preventDefault();
     apply(e.clientX, e.clientY);
   };
@@ -175,6 +209,45 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
   // Release unconditionally (release() with no owner is a no-op
   // vector-wise: it just recentres + reports inactive, which is
   // already the idle state).
+  // Window-level fallbacks (old-iPhone stuck-stick fix): when
+  // setPointerCapture fails the zone div stops receiving moves once
+  // the thumb slides out of its half, and an iOS system gesture can
+  // swallow pointerup — so steering/release are ALSO tracked at
+  // window level, and a touchend with zero fingers left force-
+  // releases (zero fingers on screen = zero stuck stick). The live
+  // registry is maintained here too, not only on owned downs.
+  useEffect(() => {
+    const onWindowPointerDown = (e: PointerEvent) => { livePointerIds.add(e.pointerId); };
+    const onWindowPointerMove = (e: PointerEvent) => {
+      if (e.pointerId !== pointerIdRef.current) return;
+      lastEventAtRef.current = Date.now();
+      apply(e.clientX, e.clientY);
+    };
+    const onWindowPointerUp = (e: PointerEvent) => {
+      livePointerIds.delete(e.pointerId);
+      if (e.pointerId === pointerIdRef.current) release();
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!shouldReleaseAllSticksOnTouchEnd(e.touches.length)) return;
+      livePointerIds.clear();
+      if (pointerIdRef.current !== null) release();
+    };
+    window.addEventListener('pointerdown', onWindowPointerDown);
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('pointercancel', onWindowPointerUp);
+    window.addEventListener('touchend', onTouchEnd);
+    window.addEventListener('touchcancel', onTouchEnd);
+    return () => {
+      window.removeEventListener('pointerdown', onWindowPointerDown);
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [apply, release]);
+
   useEffect(() => {
     const onVisibility = () => { if (document.visibilityState === 'hidden') release(); };
     window.addEventListener('blur', release);

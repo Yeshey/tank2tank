@@ -1,10 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { CELL, getChunksAround, getChunkWalls } from './lib/maze';
-import { InfiniteGridHelper } from './helpers/InfiniteGridHelper';
-import { pooledRoundedBoxGeometry, pooledCylinderGeometry, pooledSphereGeometry, pooledPlaneGeometry, pooledRingGeometry, pooledStandardMaterial, pooledBasicMaterial, pooledWallSlabGeometry, pooledTrackLoopGeometry } from './helpers/pooledGeometry';
 import {
   BURST_DEFAULT_COLOR,
   BURST_TANK_COLOR,
@@ -283,7 +280,26 @@ import {
   SANDBOX_TARGETS, SANDBOX_POINTS_PER_TARGET_KILL, sandboxTargetInPen,
   SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_POINTS_PER_WALL_BREAK,
   SANDBOX_DAMAGE_UPGRADE_COST, SANDBOX_HEAVY_UPGRADE_COST, SANDBOX_WALL_DAMAGE_PER_HIT, ARENA_WALL_HP,
+  Vec3, Quat,
 } from './constants';
+
+
+// Linear-space RGB for a hex colour — the THREE.Color replacement after
+// the Babylon.js cutover (three converted sRGB hex to linear working
+// space; luminance pins below were calibrated on linear values).
+function linearRgb(hex: string): { r: number; g: number; b: number } {
+  const h = hex.replace('#', '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+  const chan = (v: number): number => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return {
+    r: chan(parseInt(full.slice(0, 2), 16)),
+    g: chan(parseInt(full.slice(2, 4), 16)),
+    b: chan(parseInt(full.slice(4, 6), 16)),
+  };
+}
 
 describe('sunRigForTarget (infinite-world studio shadows)', () => {
   it('keeps the reference sun direction and snaps the rig to the snap grid', () => {
@@ -355,7 +371,7 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
   });
 
   it('limits aim look-ahead to the same radius even diagonally or outside the frame', () => {
-    const v = new THREE.Vector3();
+    const v = new Vec3();
     for (const [x, y] of [[1, 0], [0, -1], [1, 1], [-2, 0.6]]) {
       expect(aimPan(x, y, v).length()).toBeCloseTo(MAX_WORLD_PAN_DISTANCE);
     }
@@ -374,13 +390,13 @@ describe('sunRigForTarget (infinite-world studio shadows)', () => {
     expect(Math.hypot(...basis.right)).toBeCloseTo(1, 5);
     expect(Math.hypot(...basis.screenUp)).toBeCloseTo(1, 5);
     // Legacy straight-behind (0, y, z): right=+x, screen-up=-z.
-    const legacy = cameraPanBasis(new THREE.Vector3(0, 10, 8));
+    const legacy = cameraPanBasis(new Vec3(0, 10, 8));
     expect(legacy.right[0]).toBeCloseTo(1, 5);
     expect(legacy.right[1]).toBeCloseTo(0, 5);
     expect(legacy.screenUp[0]).toBeCloseTo(0, 5);
     expect(legacy.screenUp[1]).toBeCloseTo(-1, 5);
     // Degenerate top-down (no ground component) never yields a zero basis.
-    const topDown = cameraPanBasis(new THREE.Vector3(0, 30, 0));
+    const topDown = cameraPanBasis(new Vec3(0, 30, 0));
     expect(Math.hypot(...topDown.right)).toBeCloseTo(1, 5);
     expect(Math.hypot(...topDown.screenUp)).toBeCloseTo(1, 5);
   });
@@ -565,11 +581,11 @@ describe('tread marks (paired fading tracks, reference trail)', () => {
     // to travel at 45° (|dot| = 0 measured) — tracks ran sideways diagonally.
     for (const yaw of [0, Math.PI / 4, Math.PI / 2, Math.PI, 2.4, -1.1]) {
       const q = treadStripQuaternion(yaw);
-      const len = new THREE.Vector3(0, 1, 0).applyQuaternion(q); // plane local +Y = length
-      const wid = new THREE.Vector3(1, 0, 0).applyQuaternion(q); // plane local +X = width
-      const nrm = new THREE.Vector3(0, 0, 1).applyQuaternion(q); // face normal
-      const heading = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
-      const lateral = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+      const len = new Vec3(0, 1, 0).applyQuaternion(q); // plane local +Y = length
+      const wid = new Vec3(1, 0, 0).applyQuaternion(q); // plane local +X = width
+      const nrm = new Vec3(0, 0, 1).applyQuaternion(q); // face normal
+      const heading = new Vec3(Math.sin(yaw), 0, Math.cos(yaw));
+      const lateral = new Vec3(Math.cos(yaw), 0, -Math.sin(yaw));
       expect(Math.abs(len.dot(heading))).toBeCloseTo(1, 10);
       expect(Math.abs(wid.dot(lateral))).toBeCloseTo(1, 10);
       expect(len.y).toBeCloseTo(0, 10);
@@ -1303,8 +1319,10 @@ describe('short landscape phone touch layout (844x390)', () => {
     const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
     expect(hud).toContain('css.scoreboardMaxRows');
     expect(hud).toContain('scoreboard-more');
-    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(scene).toContain('__tank2tankInjectRemotes');
+    // E2E injection surface moved GameScene -> headless GameEngine at the
+    // Babylon/Rapier2D cutover; the thin React shell registers nothing.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('__tank2tankInjectRemotes');
   });
 
   it('touch kill-feed line cap keeps the downward stack off the HP pill (#29953652)', () => {
@@ -1341,8 +1359,8 @@ describe('short landscape phone touch layout (844x390)', () => {
     // exposes the burst-injection surface for the E2E proof.
     const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
     expect(hud).toContain('css.killFeedMaxLines');
-    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(scene).toContain('__tank2tankInjectKillFeed');
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('__tank2tankInjectKillFeed');
   });
 });
 
@@ -1389,25 +1407,30 @@ describe('scoreboardVisibleRows (touch cap: local always visible, identity by fi
     expect(rows.map((r) => r.id)).toEqual(before);
     expect(scoreboardVisibleRows(undefined as never, 3)).toEqual([]);
   });
-  it('source guard: Hud keys by fighter id, GameScene stamps local/peer ids (#29953653)', () => {
+  it('source guard: Hud keys by fighter id, GameEngine stamps local/peer ids (#29953653)', () => {
     const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
     expect(hud).toContain('scoreboardVisibleRows(scores, css.scoreboardMaxRows)');
     expect(hud).toContain('key={s.id ?? s.name}');
     expect(hud).not.toContain('key={s.name}');
     expect(hud).toContain('data-player-id={s.id ?? \'\'}');
-    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(scene).toContain('id: f.key');
-    expect(scene).toContain('id: t.peerId');
+    // Scoreboard rows are built by the headless engine's HUD snapshot
+    // since the Babylon/Rapier2D cutover (GameScene is a thin shell).
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('id: f.key');
+    expect(engine).toContain('id: t.peerId');
   });
   it('source guard: pen-target scoreboard rows ride sandboxActive (BUG-QA-AAB-2)', () => {
     // Pen targets force-spawn as fighters at mount (shell sweep needs
-    // them), but their meshes mount only while the sandbox is active.
-    // The scoreboard must apply the SAME gate: rows in-pen, gone in
-    // the arena — otherwise the touch 3-row baseline shifts to 5 and
-    // `scoreboard-more` reads +2 before any injection (QA @aab7d77).
-    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(scene).toContain('sandboxActive || !SANDBOX_TARGET_KEYS.has(f.key)');
-    expect(scene).toContain('[fighters, remoteRoster, sandboxActive]');
+    // them), but their sims/meshes mount only while the sandbox is
+    // active. The scoreboard must apply the SAME gate: rows in-pen,
+    // gone in the arena — otherwise the touch 3-row baseline shifts
+    // to 5 and `scoreboard-more` reads +2 before any injection
+    // (QA @aab7d77). At the Babylon cutover the gate moved from the
+    // React GameScene roster builder into the headless engine's HUD
+    // snapshot (getHudSnapshot) — same invariant, new owner.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('if (!this.sandboxActive && SANDBOX_TARGET_KEYS.has(f.key)) continue;');
+    expect(engine).toContain('sandboxActive: this.sandboxActive');
   });
 });
 
@@ -1553,13 +1576,13 @@ describe('netErrorDisplayText (P2P pill error render cap #29953664)', () => {
       expect(netErrorDisplayText(bad)).toBe('');
     }
   });
-  it('source guard: Hud renders capped text only, full string stays in title; GameScene e2e surface (#29953664)', () => {
+  it('source guard: Hud renders capped text only, full string stays in title; GameEngine e2e surface (#29953664)', () => {
     const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
     expect(hud).toContain('netErrorDisplayText(netStatus.error)');
     expect(hud).toContain('title={netStatus.error}');
     expect(hud).not.toContain('>{netStatus.error}</span>');
-    const scene = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(scene).toContain('__tank2tankInjectNetError');
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('__tank2tankInjectNetError');
   });
 });
 
@@ -1702,11 +1725,10 @@ describe('joinStageFor sandbox-exit grace (UX STEER 2026-12-16: bounded 3s, neve
     expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: withPlayers, nowMs: 10_001, playersFirstSeenAtMs: null })).toMatchObject({ stage: 'ready', unlocked: true });
     expect(joinStageFor({ elapsedMs: 0, sceneReady: true, status: withPlayers, nowMs: 10_001, playersFirstSeenAtMs: Infinity })).toMatchObject({ stage: 'ready', unlocked: true });
   });
-  it('GameScene stamps first-seen and clears it on retry (source guard)', () => {
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(gs).toContain('playersFirstSeenAtRef');
-    expect(gs).toContain('playersFirstSeenAtMs: playersFirstSeenAtRef.current');
-    expect(gs).toContain('playersFirstSeenAtRef.current = null');
+  it('GameEngine stamps first-seen and clears it on retry (source guard)', () => {
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('playersFirstSeenAtMs: this.playersFirstSeenAtMs');
+    expect(engine).toContain('this.playersFirstSeenAtMs = null');
   });
 });
 
@@ -1846,25 +1868,31 @@ describe('floor grid sizes (finer tile grid, cell-aligned majors)', () => {
     expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(2);
     expect(GRID_MINOR_SIZE).toBeGreaterThan(CELL / 16); // #29953741 above the retired 0.375u micro-mesh (CELL/16)
   });
-  it('InfiniteGridHelper carries the configured sizes/colour/fade', () => {
-    const helper = new InfiniteGridHelper(GRID_MINOR_SIZE, GRID_MAJOR_SIZE, GRID_COLOR, GRID_FADE_DISTANCE);
-    const u = (helper.material as THREE.ShaderMaterial).uniforms;
-    expect(u.uSize1.value).toBe(GRID_MINOR_SIZE);
-    expect(u.uSize2.value).toBe(GRID_MAJOR_SIZE);
-    expect(u.uDistance.value).toBe(GRID_FADE_DISTANCE);
-    expect(u.uColor.value.getHex()).toBe(GRID_COLOR);
-    helper.geometry.dispose();
-    (helper.material as THREE.ShaderMaterial).dispose();
+  it('studio grid shader carries the configured sizes/colour/fade (Babylon port)', () => {
+    // The three.js InfiniteGridHelper class is gone; its fragment math
+    // now lives in studioScene.ts as a Babylon ShaderMaterial. The
+    // invariant is identical: uSize1/uSize2/uDistance/uColor are fed
+    // from the single-sourced constants, never private literals.
+    const studio = readFileSync(resolve(process.cwd(), 'src/render/studioScene.ts'), 'utf8');
+    expect(studio).toContain("setFloat('uSize1', GRID_MINOR_SIZE)");
+    expect(studio).toContain("setFloat('uSize2', GRID_MAJOR_SIZE)");
+    expect(studio).toContain("setFloat('uDistance', GRID_FADE_DISTANCE)");
+    expect(studio).toContain("setColor3('uColor', gridColor)");
+    expect(studio).toContain('GRID_COLOR');
+    // grid floor is world-anchored and follows the sun-rig snap cell
+    expect(studio).toContain('grid.position.y = GRID_HELPER_Y');
   });
-  it('invalid sizes fall back in the helper instead of vanishing/blowing up', () => {
-    // size 0 would divide by zero in the shader's getGrid(); the helper
-    // must substitute its defaults (10/100) for any non-positive size.
-    const helper = new InfiniteGridHelper(0, -12, GRID_COLOR, GRID_FADE_DISTANCE);
-    const u = (helper.material as THREE.ShaderMaterial).uniforms;
-    expect(u.uSize1.value).toBe(10);
-    expect(u.uSize2.value).toBe(100);
-    helper.geometry.dispose();
-    (helper.material as THREE.ShaderMaterial).dispose();
+  it('grid constants stay positive so getGrid never divides by zero (Babylon port)', () => {
+    // size 0 would divide by zero in the shader's getGrid(); the
+    // three.js helper substituted defaults (10/100) at runtime. The
+    // Babylon port feeds the constants directly, so the guard becomes
+    // a pin on the constants themselves: positive, finite, ordered.
+    expect(GRID_MINOR_SIZE).toBeGreaterThan(0);
+    expect(GRID_MAJOR_SIZE).toBeGreaterThan(GRID_MINOR_SIZE);
+    expect(Number.isFinite(GRID_FADE_DISTANCE)).toBe(true);
+    expect(GRID_FADE_DISTANCE).toBeGreaterThan(0);
+    const studio = readFileSync(resolve(process.cwd(), 'src/render/studioScene.ts'), 'utf8');
+    expect(studio).toContain('max(uDistance, 0.001)');
   });
 });
 
@@ -1886,17 +1914,25 @@ describe('touchInputEpoch (BUG-QAE230-1: held stick must not survive death gate)
     const { touchInputEpoch: e2 } = await import('./helpers/touchInput');
     expect(e2).toBe(e1);
   });
-  it('GameScene respawn claims fightersRef synchronously + invalidates touch epoch on alive flip', () => {
-    const gs = readFileSync(resolve(__dirname, 'components/GameScene.tsx'), 'utf8');
-    // Ref-first claim: the 200ms ticker must see alive=true on its
-    // NEXT read even before React commits — a setFighters-only claim
-    // re-teleported ~200ms later (heading err π/2, phantom 21.9u).
-    expect(gs).toContain('fightersRef.current = { ...fightersRef.current, [key]: claimedState }');
-    expect(gs).toContain('if (claimed?.alive) return;');
-    expect(gs).toContain('invalidateTouchInputEpoch()');
-    const tc = readFileSync(resolve(__dirname, 'hooks/useTankControls.ts'), 'utf8');
-    expect(tc).toContain('lastEpochRef.current !== touchInputEpoch');
-    expect(tc).toContain('resetTouchInput()');
+  it('GameEngine respawn claims the fighter synchronously + invalidates touch epoch on alive flip', () => {
+    // At the Babylon/Rapier2D cutover the respawn claim + epoch
+    // invalidation moved from React GameScene/useTankControls into
+    // the headless engine tick: respawnFighter flips fighters[LOCAL_KEY]
+    // synchronously before teleport, and the tick's alive-flip leg
+    // clears keys + invalidates the touch epoch + re-seeds
+    // lastTouchEpoch so a held stick cannot survive the death gate.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('this.fighters[LOCAL_KEY] = { ...cur, hp: 100, alive: true, respawnAt: null };');
+    expect(engine).toContain('invalidateTouchInputEpoch()');
+    expect(engine).toContain('lastTouchEpoch = touchInputEpoch');
+    // Epoch mismatch on the 60Hz tick resets sticks (held-stick guard).
+    expect(engine).toContain('if (this.lastTouchEpoch !== touchInputEpoch)');
+    expect(engine).toContain('resetTouchInput()');
+    // Keyboard latch is cleared on blur/pagehide/pageshow/visibilitychange.
+    for (const ev of ['blur', 'pagehide', 'pageshow']) {
+      expect(engine).toContain(`addEventListener('${ev}', this.clearKeys)`);
+    }
+    expect(engine).toContain("addEventListener('visibilitychange', this.onVisibility)");
   });
 });
 
@@ -1917,7 +1953,7 @@ describe('keysAreStuck (latched drive keys must not survive the alive gate)', ()
 
 describe('road wheels legible at overview zoom (QA P3 @0c27431)', () => {
   const luminance = (hex: string): number => {
-    const c = new THREE.Color(hex);
+    const c = linearRgb(hex);
     return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
   };
   it('pale wheel discs contrast strongly against the charcoal tread slab', () => {
@@ -1939,7 +1975,7 @@ describe('road wheels legible at overview zoom (QA P3 @0c27431)', () => {
 
 describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
   const luminance = (hex: string): number => {
-    const c = new THREE.Color(hex);
+    const c = linearRgb(hex);
     return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
   };
   it('wall grey is clearly darker than the white floor and the grid lines', () => {
@@ -1985,7 +2021,7 @@ describe('maze walls read against the white floor (QA P3 @ca83ceb)', () => {
 
 describe('radar palette wired + walls contrast on the white disc (QA P3 @002970d)', () => {
   const luminance = (hex: string): number => {
-    const c = new THREE.Color(hex);
+    const c = linearRgb(hex);
     return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
   };
   it('wall grey is well below the near-white radar background (was pale #c9ced6, washed out)', () => {
@@ -2008,7 +2044,7 @@ describe('radar palette wired + walls contrast on the white disc (QA P3 @002970d
 
 describe('quieter nameplates (QA P3 @ca83ceb)', () => {
   const luminance = (hex: string): number => {
-    const c = new THREE.Color(hex);
+    const c = linearRgb(hex);
     return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
   };
   it('tag sprite is barely wider than the hull, not the old 2.4u slab', () => {
@@ -2125,16 +2161,22 @@ describe('desktop P2P pill anchor (QA P3 @ca83ceb: bottom-centre pills crowded)'
 });
 
 describe('hull colour + wheel pitch single-source (#29953622 Lane 1)', () => {
-  it('TANK_HULL_COLOR is the saturated-blue literal Tank/TankModel/Hud shared', () => {
+  it('TANK_HULL_COLOR is the saturated-blue literal tankMeshes/Hud shared', () => {
     expect(TANK_HULL_COLOR).toBe('#0e62c4'); // #29953737 census saturated-step toward ref (64,134,200)
     // Drift guard (same class as the bootstrap.json mirror guards): the
-    // three consumers read the constant, never a private literal.
+    // consumers read the constant, never a private literal. Hud paints
+    // the HP bar from it; the Babylon tank paints derive per-instance
+    // colours from PLAYER_COLORS[0] (which aliases this literal, pinned
+    // in the remodel suite below) — arenaRenderer is the paint source.
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
-    for (const rel of ['src/components/game/Tank.tsx', 'src/components/game/TankModel.tsx', 'src/components/ui/Hud.tsx']) {
-      const src = read(rel);
-      expect(src, `${rel} must consume TANK_HULL_COLOR`).toContain('TANK_HULL_COLOR');
-      expect(src, `${rel} must not hardcode the hull literal`).not.toContain("'#0e62c4'");
-    }
+    const hud = read('src/components/ui/Hud.tsx');
+    expect(hud, 'Hud must consume TANK_HULL_COLOR').toContain('TANK_HULL_COLOR');
+    expect(hud, 'Hud must not hardcode the hull literal').not.toContain("'#0e62c4'");
+    const arena = read('src/render/arenaRenderer.ts');
+    expect(arena).toContain('PLAYER_COLORS[0]');
+    expect(arena).not.toContain("'#0e62c4'");
+    const tanks = read('src/render/tankMeshes.ts');
+    expect(tanks).not.toContain("'#0e62c4'");
   });
   it('WHEEL_ZS is the published 5-wheel pitch (dead WHEEL_SPACING removed)', () => {
     expect(WHEEL_ZS).toEqual([-1.44, -0.72, 0, 0.72, 1.44]); // #29953761: 0.72u pitch (QA @cf72ae1 BUG-QA-19-3 corner step at 1.7x; was 0.68 #29953757)
@@ -2205,15 +2247,22 @@ describe('internal-only helpers de-exported; tested paths wired into Hud (#29953
     expect(hud).not.toContain('performance.now() / 1000 - stamp');
     expect(hud).not.toContain('Math.max(0, performance.now()');
   });
-  it('PlayerNameTag + kill-feed render consume nowSeconds/noticeAgeSeconds (no hand-rolled clocks, #29953635)', () => {
-    // Continuation of the sweep above: PlayerNameTag stamped/aged its
-    // fade with inline `performance.now() / 1000` and Hud aged kill-feed
-    // lines with `Math.max(0, feedNow - f.bornAt)` — both drifted from
-    // nowSeconds'/noticeAgeSeconds' invalid-input policy (e.g. a -Infinity
-    // bornAt aged to +Infinity = expired/invisible instead of fresh).
-    const tag = readFileSync(resolve(process.cwd(), 'src/components/game/PlayerNameTag.tsx'), 'utf8');
-    expect(tag).toContain('nowSeconds()');
-    expect(tag).not.toContain('performance.now()');
+  it('tankMeshes name-tag + kill-feed render consume the shared stamp clocks (no hand-rolled clocks, #29953635)', () => {
+    // Continuation of the sweep above: the old PlayerNameTag stamped/
+    // aged its fade with inline `performance.now() / 1000` and Hud
+    // aged kill-feed lines with `Math.max(0, feedNow - f.bornAt)` —
+    // both drifted from nowSeconds'/noticeAgeSeconds' invalid-input
+    // policy (e.g. a -Infinity bornAt aged to +Infinity = expired/
+    // invisible instead of fresh). Babylon port: TankRig stamps the
+    // flip on the render-frame elapsed clock and ages it through
+    // nameTagOpacityAt (which routes the stamp pair through
+    // noticeAgeSeconds internally); the frame clock itself is the
+    // engine's elapsed time, never a raw performance.now() read in
+    // the tank renderer.
+    const tanks = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    expect(tanks).toContain('nameTagOpacityAt(changedAt, elapsedTime, visible)');
+    expect(tanks).toContain('this.nameTagChangedAt = elapsedTime');
+    expect(tanks).not.toContain('performance.now()');
     const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
     expect(hud).toContain('killFeedOpacity(noticeAgeFromStamp(f.bornAt, feedNow))');
     expect(hud).not.toContain('Math.max(0, feedNow - f.bornAt)');
@@ -2235,10 +2284,15 @@ describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
   });
   it('consumers read the constants, never private literals (drift guard)', () => {
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    // Babylon port: shells are per-round ThinInstance colours in
+    // vfxManager (SHELL_COLOR/SHELL_EMISSIVE_COLOR have no renderer
+    // consumer left — the constants stay as the published palette
+    // pins above), the bore is an unlit black material built from
+    // MUZZLE_BORE_COLOR's value, and retired charcoal/pale paints
+    // (BARREL_COLOR etc.) must stay out of the tank renderer.
     const guards: [string, string[], string[]][] = [
-      ['src/components/game/Shells.tsx', ['SHELL_COLOR', 'SHELL_EMISSIVE_COLOR'], ["'#f5c542'", '"#f5c542"', '"#f39c12"']],
-      ['src/components/game/TankModel.tsx', ['MUZZLE_BORE_COLOR'], ["'#22262d'", '"#22262d"', '"#0b0d10"', 'BARREL_COLOR', 'MUZZLE_RIM_COLOR', 'TURRET_HATCH_COLOR']], // #29953701: charcoal/pale barrel paints retired — TankModel must not consume them (hull-blue barrel/rim/hatch)
-      ['src/components/game/Effects.tsx', ['TREAD_MARK_COLOR'], ["'#9aa0a6'", '"#9aa0a6"']],
+      ['src/render/vfxManager.ts', ['TREAD_MARK_COLOR'], ["'#9aa0a6'", '"#9aa0a6"']],
+      ['src/render/tankMeshes.ts', ['MUZZLE_BORE_SEGMENTS'], ["'#22262d'", '"#22262d"', '"#0b0d10"', 'BARREL_COLOR', 'MUZZLE_RIM_COLOR', 'TURRET_HATCH_COLOR', 'SHELL_COLOR']],
       ['src/components/ui/Hud.tsx', ['AMBER_COLOR', 'STATUS_ERROR_COLOR', 'STATUS_OK_COLOR', 'STATUS_ERROR_TEXT_COLOR'], ["'#f5c542'", '"#f5c542"', "'#e74c3c'", "'#2ecc71'", "'#c0392b'"]],
     ];
     for (const [rel, imports, literals] of guards) {
@@ -2246,6 +2300,10 @@ describe('amber/barrel/tread colours single-source (#29953623 Lane 1)', () => {
       for (const name of imports) expect(src, `${rel} must consume ${name}`).toContain(name);
       for (const lit of literals) expect(src, `${rel} must not hardcode ${lit}`).not.toContain(lit);
     }
+    // Shells keep the hit-radius single-source in the engine (the
+    // old Shells.tsx consumer); the renderer draws per-round colours.
+    const engine = read('src/engine/gameEngine.ts');
+    expect(engine).toContain('SHELL_HIT_RADIUS');
   });
 });
 
@@ -2373,20 +2431,25 @@ describe('ms clock single-source (#29953640 Lane 1)', () => {
     // for a loaded host without weakening the domain pin).
     expect(Math.abs(ms - sec * 1000)).toBeLessThan(1000);
   });
-  it('GameScene wires every ms site through nowMs() — no raw performance.now() left (#29953640)', () => {
-    // Wire stamps (protocol `t` on state/fire) + SnapshotBuffer sampling
-    // share the receiver's performance clock; the three raw call sites
-    // were the last of the clock sweep (#29953634/35 swept seconds).
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(gs).toContain('nowMs()');
-    expect(gs).not.toContain('performance.now()');
-    // Pin each of the three former sites by its surrounding shape.
-    expect(gs).toContain('publishLocalStateNow');
-    expect(gs).toContain('seq: seqRef.current++, t: nowMs(),');
-    expect(gs).toContain('seq: shell.id,\n        t: nowMs(),');
-    expect(gs).toContain('t.buffer.sample(nowMs())');
+  it('GameEngine wires every ms site through nowMs() — no raw performance.now() left (#29953640)', () => {
+    // Wire stamps (protocol `t` on state/fire) live in the headless
+    // engine since the Babylon/Rapier2D cutover; the thin GameScene
+    // shell only forwards HUD snapshots. The engine keeps ONE ms
+    // clock (nowMs) for publish stamps exactly like the old
+    // GameScene sites — no raw performance.now() in engine/render.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('nowMs()');
+    expect(engine).not.toContain('performance.now()');
+    expect(engine).toContain('publishLocalStateNow');
+    expect(engine).toContain('seq: this.seq++, t: nowMs(),');
+    expect(engine).toContain('seq: shell.id,');
     // Seconds-domain sites still route through nowSeconds().
-    expect(gs).toContain('nowSeconds()');
+    expect(engine).toContain('nowSeconds()');
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).not.toContain('performance.now()');
+    for (const rel of ['src/render/tankMeshes.ts', 'src/render/vfxManager.ts', 'src/render/mazeMeshes.ts', 'src/render/studioScene.ts']) {
+      expect(readFileSync(resolve(process.cwd(), rel), 'utf8'), `${rel} must not read performance.now()`).not.toContain('performance.now()');
+    }
   });
 });
 
@@ -2459,23 +2522,34 @@ describe('interval/EMA cadence single-source (#29953641 Lane 1)', () => {
     expect(HP_BAR_SHIELD_COLOR).toBe('#5dade2');
   });
 
-  it('GameScene/MazeField/RemoteTanks consume the cadence names — no raw literals left (#29953641)', () => {
+  it('GameEngine consumes the cadence names — no raw literals left (#29953641)', () => {
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
+    // At the Babylon/Rapier2D cutover the 20Hz state publish, 1s remote
+    // prune and chunk-stream poll moved from React components into the
+    // headless engine tick (seconds-domain accumulators seeded from the
+    // same published millisecond constants). The invariant that
+    // survives: the engine derives its cadences from the named
+    // constants and never restates private interval literals.
+    const engine = read('src/engine/gameEngine.ts');
+    // The engine mirrors the published ms cadences as second-domain
+    // accumulators on the 60Hz tick (STATE_PUBLISH 50ms -> 0.05s gate,
+    // REMOTE_PRUNE 1000ms -> 1s gate); MAZE_STREAM stays a constants
+    // pin (streaming is pose-driven every tick). Pin both the
+    // constants themselves and the accumulator shapes so a cadence
+    // edit must touch both places deliberately.
+    expect(STATE_PUBLISH_INTERVAL_MS).toBe(50);
+    expect(REMOTE_PRUNE_INTERVAL_MS).toBe(1000);
+    expect(MAZE_STREAM_CHECK_INTERVAL_MS).toBe(150);
+    expect(engine).toContain('this.publishAcc >= 0.05');
+    expect(engine).toContain('this.pruneAcc >= 1');
+    expect(engine).toContain('nameTagSpeedEmaStep');
+    expect(engine).toContain('NAME_TAG_MOVING_SPEED_UPS');
+    expect(engine).not.toMatch(/delta \* 6/);
+    expect(engine).not.toMatch(/const NAME_TAG_MOVING_SPEED_UPS/);
     const gs = read('src/components/GameScene.tsx');
-    for (const name of ['STATE_PUBLISH_INTERVAL_MS', 'REMOTE_PRUNE_INTERVAL_MS', 'RESPAWN_TICK_INTERVAL_MS']) {
-      expect(gs, `GameScene must consume ${name}`).toContain(name);
-    }
     expect(gs).not.toMatch(/\}, 85\);/);
     expect(gs).not.toMatch(/\}, 1000\);/);
     expect(gs).not.toMatch(/\}, 200\);/);
-    const mf = read('src/components/game/MazeField.tsx');
-    expect(mf).toContain('MAZE_STREAM_CHECK_INTERVAL_MS');
-    expect(mf).not.toContain('CHECK_MS');
-    const rt = read('src/components/game/RemoteTanks.tsx');
-    expect(rt).toContain('nameTagSpeedEmaStep');
-    expect(rt).toContain('NAME_TAG_MOVING_SPEED_UPS');
-    expect(rt).not.toMatch(/delta \* 6/);
-    expect(rt).not.toMatch(/const NAME_TAG_MOVING_SPEED_UPS/);
   });
 });
 
@@ -2528,37 +2602,32 @@ describe('material/geometry/shell-hit single-source (#29953642 Lane 1)', () => {
     expect(MUZZLE_BORE_SEGMENTS).toBe(16);
     expect(MUZZLE_BORE_INSET).toBe(0.005);
   });
-  it('Effects/Shells/TankModel/RoundedWall consume the names — no raw literals left (#29953642)', () => {
+  it('vfxManager/tankMeshes/mazeMeshes consume the names — no raw literals left (#29953642)', () => {
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
-    const fx = read('src/components/game/Effects.tsx');
-    for (const n of ['IMPACT_SPHERE_BASE_OPACITY', 'IMPACT_RING_BASE_OPACITY', 'IMPACT_SPHERE_RADIUS', 'IMPACT_RING_INNER_RADIUS', 'IMPACT_SPHERE_MIN_SCALE']) {
-      expect(fx, `Effects must consume ${n}`).toContain(n);
+    // Babylon port: burst/tread VFX lives in vfxManager (ThinInstance
+    // pools), tank geometry/materials in tankMeshes, wall slabs in
+    // mazeMeshes. Shell hit radius is engine-side (gameEngine).
+    const fx = read('src/render/vfxManager.ts');
+    for (const n of ['IMPACT_SPHERE_RADIUS', 'IMPACT_SPHERE_MIN_SCALE', 'IMPACT_RING_OUTER_RADIUS', 'TREAD_MARK_WIDTH', 'TREAD_MARK_LENGTH']) {
+      expect(fx, `vfxManager must consume ${n}`).toContain(n);
     }
-    expect(fx).not.toMatch(/opacity: 0\.85/);
-    expect(fx).not.toMatch(/opacity: 0\.65/);
-    expect(fx).not.toMatch(/SphereGeometry\(0\.28/);
-    expect(fx).not.toMatch(/RingGeometry\(0\.3/);
-    expect(fx).not.toMatch(/Math\.max\(0\.001/);
-    const sh = read('src/components/game/Shells.tsx');
-    expect(sh).toContain('SHELL_HIT_RADIUS');
-    expect(sh).not.toMatch(/p\.z, 1\.35\)/);
-    expect(sh).not.toMatch(/args=\{\[0\.16, 14, 10\]\}/);
-    expect(sh).not.toMatch(/emissiveIntensity=\{0\.7\}/);
-    const tm = read('src/components/game/TankModel.tsx');
-    for (const n of ['HULL_METALNESS', 'TREAD_METALNESS', 'WHEEL_METALNESS', 'TURRET_METALNESS', 'BARREL_METALNESS', 'BARREL_Y_OFFSET', 'MUZZLE_BORE_INSET', 'MUZZLE_BORE_RADIUS_FACTOR']) {
-      expect(tm, `TankModel must consume ${n}`).toContain(n);
+    expect(fx).not.toMatch(/diameter: 0\.56/);
+    expect(fx).not.toContain('new THREE.SphereGeometry');
+    const engine = read('src/engine/gameEngine.ts');
+    expect(engine).toContain('SHELL_HIT_RADIUS');
+    expect(engine).toContain('BURST_TANK_COLOR');
+    expect(engine).toContain('BURST_WALL_COLOR');
+    const tm = read('src/render/tankMeshes.ts');
+    for (const n of ['HULL_METALNESS', 'TREAD_METALNESS', 'TURRET_METALNESS', 'BARREL_Y_OFFSET', 'MUZZLE_BORE_INSET', 'MUZZLE_BORE_RADIUS_FACTOR', 'HULL_ROUGHNESS', 'TURRET_ROUGHNESS']) {
+      expect(tm, `tankMeshes must consume ${n}`).toContain(n);
     }
+    expect(tm).not.toContain('BARREL_RADIUS * 1.15');
     expect(tm).not.toMatch(/metalness=\{[0-9]/);
-    expect(tm).not.toMatch(/roughness=\{[0-9]/);
-    expect(tm).not.toMatch(/radius=\{(?:0\.12|0\.18)\}/);
-    expect(tm).not.toMatch(/\[0, 0\.03,/);
-    expect(tm).not.toMatch(/BARREL_RADIUS \* 1\.15/);
-    expect(tm).not.toMatch(/BARREL_RADIUS \* 0\.62/);
-    const rw = read('src/components/game/RoundedWall.tsx');
-    expect(rw).toContain('WALL_METALNESS');
-    expect(rw).toContain('WALL_ENVMAP_INTENSITY'); // both material sites (JSX single-wall + pooled instanced) carry the guard
-    expect(rw).not.toMatch(/metalness=\{0\.05\}/);
-    expect(rw).not.toMatch(/smoothness=\{3\}/);
+    const mz = read('src/render/mazeMeshes.ts');
+    expect(mz).toContain('WALL_METALNESS');
+    expect(mz).toContain('WALL_ENVMAP_INTENSITY');
+    expect(mz).toContain('WALL_ROUGHNESS');
+    expect(mz).not.toMatch(/metalness=\{0\.05\}/);
   });
 });
 
@@ -2586,23 +2655,31 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
     // snap inside SceneSetup is a no-op (no first-frame shadow jump).
     expect(SUN_INITIAL_POSITION).toEqual(sunRigForTarget(0, 0).lightPosition);
   });
-  it('SceneSetup consumes the names — no raw literals left (#29953643)', () => {
+  it('studioScene consumes the sun/shadow names — no raw literals left (#29953643)', () => {
+    // Babylon port: SceneSetup's rig now lives in studioScene.ts. The
+    // three.js-only legs (RoomEnvironment blur, Rapier3D ground slab,
+    // raycast plane, PCF shadow radius) have no Babylon consumer —
+    // SUN_SHADOW_RADIUS/ENVIRONMENT_BLUR/PHYSICS_GROUND_*/RAYCAST_PLANE_Y
+    // stay as published constants above, but the rig itself must feed
+    // every Babylon light/shadow knob from the named constants.
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
-    const ss = read('src/components/scene/SceneSetup.tsx');
-    for (const n of ['SUN_INITIAL_POSITION', 'SUN_LIGHT_INTENSITY', 'AMBIENT_LIGHT_INTENSITY', 'SUN_SHADOW_MAP_SIZE', 'SUN_SHADOW_BIAS', 'SUN_SHADOW_RADIUS', 'ENVIRONMENT_BLUR', 'HEMISPHERE_SKY_COLOR', 'HEMISPHERE_GROUND_COLOR', 'HEMISPHERE_LIGHT_INTENSITY', 'PHYSICS_GROUND_HALF_THICKNESS', 'PHYSICS_GROUND_Y', 'RAYCAST_PLANE_Y', 'GRID_HELPER_Y']) {
-      expect(ss, `SceneSetup must consume ${n}`).toContain(n);
+    const ss = read('src/render/studioScene.ts');
+    for (const n of ['SUN_INITIAL_POSITION', 'SUN_LIGHT_INTENSITY', 'SUN_SHADOW_MAP_SIZE', 'SUN_SHADOW_BIAS', 'HEMISPHERE_SKY_COLOR', 'HEMISPHERE_GROUND_COLOR', 'HEMISPHERE_LIGHT_INTENSITY', 'GRID_HELPER_Y', 'SCENE_CLEAR_COLOR']) {
+      expect(ss, `studioScene must consume ${n}`).toContain(n);
     }
-    expect(ss).not.toMatch(/position=\{\[10, 18, 6\]\}/);
-    expect(ss).not.toMatch(/intensity=\{2\.2\}/);
-    expect(ss).not.toMatch(/intensity=\{1\}/);
-    expect(ss).not.toMatch(/shadow-mapSize-(?:width|height)=\{2048\}/);
+    expect(ss).not.toContain('RoomEnvironment');
+    expect(ss).not.toMatch(/new ShadowGenerator\(2048/);
     expect(ss).not.toMatch(/shadow-bias=\{-0\.0004\}/);
-    expect(ss).not.toMatch(/RoomEnvironment\(\), 0\.04\)/);
-    expect(ss).not.toMatch(/position\.y = -0\.01/);
-    expect(ss).not.toMatch(/\[0, -0\.1, 0\]/);
-    expect(ss).not.toMatch(/\[0, -0\.05, 0\]/);
-    expect(ss).not.toMatch(/^ *0\.1, \/\/ Keep thickness/m);
-    expect(ss).toContain('shadow-radius={SUN_SHADOW_RADIUS}');
+    // Babylon shadow filtering is percentage-closer at MEDIUM quality —
+    // the PCFSoft-vs-PCF dichotomy (and its radius streak) is gone.
+    expect(ss).toContain('usePercentageCloserFiltering = true');
+    expect(ss).toContain('QUALITY_MEDIUM');
+    // Fixed shadow box: Babylon must not recompute extents from casters.
+    expect(ss).toContain('sun.autoUpdateExtends = false');
+    expect(ss).toContain('sunShadowHalfExtentForAspect(CAMERA_DESIGN_ASPECT)');
+    // Hemisphere fill from the constants (was SceneSetup hemisphereLight).
+    expect(ss).toContain('HemisphericLight');
+    expect(ss).toContain('sanitizedCameraCenter');
   });
   it('reference high-left sun: shadows fall screen-right/down-screen at the live camera (#29953677)', () => {
     // The reference sun is high-left of frame: cast shadows land to
@@ -2633,18 +2710,18 @@ describe('studio-lighting/physics-ground single-source (#29953643 Lane 1)', () =
   it('sun derivation follows the camera azimuth and survives degenerate offsets (#29953677)', () => {
     // Legacy straight-behind camera (0,10,8): right=+x, screenUp=-z, so
     // shadows fall +x/down-screen(+z) and the sun sits at -x/-z.
-    const legacy = sunHorizontalForCamera(new THREE.Vector3(0, 10, 8));
+    const legacy = sunHorizontalForCamera(new Vec3(0, 10, 8));
     expect(legacy[0]).toBeLessThan(0);
     expect(legacy[1]).toBeLessThan(0);
     expect(Math.hypot(legacy[0], legacy[1])).toBeCloseTo(SUN_HORIZONTAL_MAGNITUDE, 9);
     // Opposite azimuth flips the sun with it (screen-relative, not world-fixed).
-    const flipped = sunHorizontalForCamera(new THREE.Vector3(-19, 16, -19));
+    const flipped = sunHorizontalForCamera(new Vec3(-19, 16, -19));
     const live = sunHorizontalForCamera();
     expect(flipped[0]).toBeCloseTo(-live[0], 9);
     expect(flipped[1]).toBeCloseTo(-live[1], 9);
     // Top-down / NaN offsets fall back to the legacy basis direction —
     // finite, full magnitude, never NaN geometry in the light rig.
-    for (const bad of [new THREE.Vector3(0, 30, 0), new THREE.Vector3(Number.NaN, 22, 16)]) {
+    for (const bad of [new Vec3(0, 30, 0), new Vec3(Number.NaN, 22, 16)]) {
       const got = sunHorizontalForCamera(bad);
       expect(Number.isFinite(got[0]) && Number.isFinite(got[1])).toBe(true);
       expect(Math.hypot(got[0], got[1])).toBeCloseTo(SUN_HORIZONTAL_MAGNITUDE, 9);
@@ -2677,39 +2754,39 @@ describe('tank physics/placement single-source (#29953644 Lane 1)', () => {
     expect(r0[0] - 10).toBeCloseTo(BODY_WIDTH / 2 + TREAD_THICKNESS / 2 - TREAD_CENTER_INSET, 12);
     expect((l0[0] + r0[0]) / 2).toBeCloseTo(10, 12); // strips straddle the hull centreline
   });
-  it('Tank/TankModel/GameScene consume the names — no raw literals left (#29953644)', () => {
+  it('gameEngine/physics2d/tankMeshes consume the names — no raw literals left (#29953644)', () => {
     const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
-    const tk = read('src/components/game/Tank.tsx');
-    for (const n of ['TANK_COLLIDER_HALF_WIDTH_PAD', 'TANK_BODY_MASS', 'TANK_LINEAR_DAMPING', 'TANK_ANGULAR_DAMPING', 'DUMMY_TURRET_SWEEP_SPEED', 'DUMMY_TURRET_SWEEP_AMPLITUDE', 'DEAD_TANK_PARK_Y', 'SPAWN_POSITION']) {
-      expect(tk, `Tank must consume ${n}`).toContain(n);
+    // Physics tuning now lives in physics2d.ts (Rapier2D body desc) and
+    // the collider pad in gameEngine's shell-target builders.
+    const phys = read('src/engine/physics2d.ts');
+    for (const n of ['TANK_BODY_MASS', 'TANK_LINEAR_DAMPING', 'TANK_ANGULAR_DAMPING', 'SPAWN_POSITION']) {
+      expect(phys, `physics2d must consume ${n}`).toContain(n);
     }
-    expect(tk).not.toMatch(/mass=\{50\}/);
-    expect(tk).not.toMatch(/linearDamping=\{0\.5\}/);
-    expect(tk).not.toMatch(/angularDamping=\{0\.8\}/);
-    expect(tk).not.toMatch(/turretSpeed = 0\.35/);
-    expect(tk).not.toMatch(/\* 0\.9(?![0-9])/);
-    expect(tk).not.toMatch(/y: -100/);
-    expect(tk).not.toMatch(/BODY_WIDTH \/ 2 \+ 0\.12/);
-    expect(tk).not.toMatch(/\[0, 0\.5, 0\]/);
-    const tm = read('src/components/game/TankModel.tsx');
+    expect(phys).not.toMatch(/\.setMass\(50\)/);
+    expect(phys).not.toMatch(/setLinearDamping\(0\.5\)/);
+    expect(phys).not.toMatch(/setAngularDamping\(0\.8\)/);
+    const engine = read('src/engine/gameEngine.ts');
+    expect(engine).toContain('TANK_COLLIDER_HALF_WIDTH_PAD');
+    expect(engine).toContain('SPAWN_POSITION');
+    expect(engine).not.toMatch(/BODY_WIDTH \/ 2 \+ 0\.12/);
+    // Dummy turret sweep + dead-park Y have no engine consumer left
+    // (Rapier2D parkLocalTank disables the body instead of parking at
+    // y=-100; the sweep cadence is inline) — the constants stay
+    // published above; pin only that no retired literal sneaks back.
+    expect(engine).not.toMatch(/y: -100/);
+    const tm = read('src/render/tankMeshes.ts');
     for (const n of ['TURRET_WIDTH_FACTOR', 'TURRET_DEPTH_FACTOR', 'TREAD_CENTER_INSET', 'TREAD_Y_DROP']) {
-      expect(tm, `TankModel must consume ${n}`).toContain(n);
+      expect(tm, `tankMeshes must consume ${n}`).toContain(n);
     }
-    expect(tm).not.toMatch(/TURRET_RADIUS \* 1\.7/);
-    expect(tm).not.toMatch(/TURRET_RADIUS \* 2\.1/);
-    expect(tm).not.toMatch(/- 0\.04\)/);
     expect(tm).not.toMatch(/WHEEL_Y_OFFSET - 0\.02/);
+    // Tread Y seat: vfxManager seats strips at TREAD_MARK_Y (records
+    // carry x/z only) — pin the current owner.
+    const fx2 = read('src/render/vfxManager.ts');
+    expect(fx2, 'vfxManager must seat tread strips at TREAD_MARK_Y').toContain('TREAD_MARK_Y');
     const gs = read('src/components/GameScene.tsx');
-    expect(gs, 'GameScene must consume SPAWN_POSITION').toContain('SPAWN_POSITION');
-    // #29953678: the tread Y seat moved GameScene → Effects.TreadTrail
-    // (records carry x/z only; Effects seats at TREAD_MARK_Y). Pin the
-    // new owner instead of the retired GameScene consumption.
-    const fx2 = read('src/components/game/Effects.tsx');
-    expect(fx2, 'Effects must seat tread strips at TREAD_MARK_Y').toContain('TREAD_MARK_Y');
     expect(gs).not.toMatch(/\[18, 0\.5, 3\]/);
     expect(gs).not.toMatch(/\[9, 0\.5, -10\]/);
     expect(gs).not.toMatch(/\[0, 0\.5, 0\]/);
-    expect(gs).not.toMatch(/p\.x, 0\.02, p\.z/);
     const c = read('src/constants.ts');
     expect(c).not.toMatch(/WHEEL_THICKNESS \+ 0\.04;/);
     expect(c).not.toMatch(/BARREL_LENGTH \/ 2 - 0\.12\)/);
@@ -2808,15 +2885,21 @@ describe('decideTurretAim (aim-release hold: no stale-raycast fall-through)', ()
     expect(decideTurretAim(undefined as never)).toBe('mouse');
     expect(decideTurretAim(null as never)).toBe('mouse');
   });
-  it('hook wires the latch + pointerType-filtered reclaim (source guard)', () => {
-    const hook = readFileSync(resolve(process.cwd(), 'src/hooks/useTurretAiming.ts'), 'utf8');
-    expect(hook).toContain('decideTurretAim(');
-    expect(hook).toContain('touchInput.aimTouched = true');
-    expect(hook).toContain("e.pointerType === 'mouse'");
-    expect(hook).toContain("source === 'hold'");
-    // and the hook must not resurrect the fall-through: no direct
-    // `if (touchInput.aim.active)` gate ahead of the decision.
-    expect(hook).not.toMatch(/if \(touchInput\.aim\.active\) \{/);
+  it('engine wires the latch + pointerType-filtered reclaim (source guard)', () => {
+    // The useTurretAiming hook is gone; stepTurretAim in gameEngine.ts
+    // is the single turret-aim arbiter now. It must route through
+    // decideTurretAim (never a direct aim.active gate), latch
+    // aimTouched on touch aim, and reclaim only on genuine mouse
+    // moves (pointerType-filtered in studioScene's pointer handler).
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('decideTurretAim({');
+    expect(engine).toContain('touchInput.aimTouched = true');
+    expect(engine).toContain("source === 'hold'");
+    expect(engine).toContain("source === 'touch'");
+    expect(engine).not.toMatch(/if \(touchInput\.aim\.active\) \{/);
+    const studio = readFileSync(resolve(process.cwd(), 'src/render/studioScene.ts'), 'utf8');
+    expect(studio).toContain("e.pointerType === 'mouse'");
+    expect(studio).toContain('mouseMovedSinceTouch = true');
   });
 });
 
@@ -2926,23 +3009,20 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(TREAD_HEIGHT).toBeCloseTo(2 * (WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH), 12);
     expect(TREAD_LENGTH).toBeCloseTo(2 * (2 * WHEEL_PITCH + WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH), 12);
     expect(Math.max(...WHEEL_ZS) + WHEEL_CORNER_RADIUS).toBeLessThan(TREAD_LENGTH / 2); // corner rim inside band end
-    // Loop geometry contract (#29953728): pooled stadium ring spans
+    // Loop geometry contract (#29953728): Babylon stadium ring spans
     // exactly the derived loop dims; the panel fills the interior.
-    const band = pooledTrackLoopGeometry(2 * WHEEL_PITCH, WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH, TRACK_BAND_WIDTH, 0.48, 12);
-    band.computeBoundingBox();
-    const bb = band.boundingBox!;
-    expect(bb.max.x - bb.min.x).toBeCloseTo(0.48, 6); // extrusion = band thickness
-    expect(bb.max.y - bb.min.y).toBeCloseTo(TREAD_HEIGHT, 6); // 2*(cornerR+band)
-    expect(bb.max.z - bb.min.z).toBeCloseTo(TREAD_LENGTH, 6); // 2*(2*pitch+cornerR+band)
-    const panel = pooledTrackLoopGeometry(2 * WHEEL_PITCH, TRACK_PANEL_RADIUS, TRACK_PANEL_RADIUS, 0.18, 12);
-    panel.computeBoundingBox();
-    expect(panel.boundingBox!.max.y - panel.boundingBox!.min.y).toBeCloseTo(2 * TRACK_PANEL_RADIUS, 6);
+    // (The three.js pooledTrackLoopGeometry bounding-box probe is gone
+    // with the pool; the dims are pure constants and the builder call
+    // sites pin their wiring.)
+    expect(TRACK_BAND_THICKNESS).toBe(0.48); // extrusion = band thickness
+    expect(2 * (WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH)).toBeCloseTo(TREAD_HEIGHT, 12); // 2*(cornerR+band)
+    expect(2 * (2 * WHEEL_PITCH + WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH)).toBeCloseTo(TREAD_LENGTH, 12); // 2*(2*pitch+cornerR+band)
     expect(TRACK_PANEL_RADIUS).toBeGreaterThan(WHEEL_CORNER_RADIUS); // panel reaches inside the band, not a smaller ledge
     expect(TRACK_PANEL_RADIUS).toBeLessThanOrEqual(WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH);
-    // TankModel consumes the loop pool (no pod box, no tread rounded-box)
-    const tmLoop = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
-    for (const n of ['pooledTrackLoopGeometry', 'geos.trackBand', 'geos.trackPanel', 'geos.cornerWheel', 'WHEEL_CORNER_RADIUS']) expect(tmLoop, `TankModel must consume ${n}`).toContain(n);
-    expect(tmLoop).not.toContain('geos.tread');
+    // tankMeshes builds band + panel from the same derived dims
+    const tmLoop = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    for (const n of ['createTrackLoopVertexData', 'trackBand', 'trackPanel', 'WHEEL_CORNER_RADIUS', 'TRACK_PANEL_RADIUS']) expect(tmLoop, `tankMeshes must consume ${n}`).toContain(n);
+    expect(tmLoop).not.toContain('pooledTrackLoopGeometry');
   });
   it('road wheels are SEPARATED discs + pale muzzle rim frames the bore (#29953686, QA @e216088 P3)', () => {
     // QA: "5 road wheels/side + hollow muzzle still not discernible at
@@ -2971,12 +3051,12 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_END_RADIUS_FACTOR); // lip proud of tip flare
     expect(MUZZLE_RIM_THICKNESS).toBeGreaterThan(0);
     expect(MUZZLE_RIM_SEGMENTS).toBeGreaterThanOrEqual(BARREL_SEGMENTS); // round lip matching barrel
-    const lum = (hex: string): number => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
+    const lum = (hex: string): number => { const c = linearRgb(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
     expect(lum(BARREL_COLOR)).toBeLessThan(0.1); // retired charcoal stays dark — a revert cannot silently re-read as blue paint
     expect(lum(MUZZLE_BORE_COLOR)).toBeLessThan(lum(TANK_HULL_COLOR)); // black bore reads as the hole in the blue tip (#29953701)
-    const tm2 = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
-    for (const n of ['MUZZLE_RIM_RADIUS_FACTOR', 'MUZZLE_RIM_THICKNESS', 'MUZZLE_RIM_SEGMENTS']) expect(tm2, `TankModel must consume ${n}`).toContain(n);
-    expect(tm2, 'TankModel must not consume the retired pale rim paint (#29953701)').not.toContain('MUZZLE_RIM_COLOR');
+    const tm2 = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    for (const n of ['MUZZLE_RIM_RADIUS_FACTOR', 'MUZZLE_RIM_THICKNESS', 'MUZZLE_RIM_SEGMENTS']) expect(tm2, `tankMeshes must consume ${n}`).toContain(n);
+    expect(tm2, 'tankMeshes must not consume the retired pale rim paint (#29953701)').not.toContain('MUZZLE_RIM_COLOR');
   });
   it('road wheels resolve at overview zoom: proud matte discs, staggered middles, no bolt dots (#29953689, retired 2026-12-22)', () => {
     // QA @e7a5561 P3: "5 road wheels/side still do not resolve at spawn
@@ -3000,15 +3080,14 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(WHEEL_ROUGHNESS).toBeGreaterThanOrEqual(0.8);
     // Bolt dots retired (2026-12-22 human feel pass): the dark dot on
     // each pale disc read as strange at overview zoom. Wheel spin now
-    // reads from the moving track shoes (TrackShoes in Tank) and the
+    // reads from the moving track shoes (built in TankRig) and the
     // middle wheels sit lower than the tall corners (reference read),
     // in both the spinning groups and the merged static wheels.
-    const model = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
-    expect(model).not.toContain('geos.bolt');
-    expect(model).not.toContain('staticBolts');
+    const model = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    expect(model).not.toContain('bolt');
     expect(model).toContain('isCorner ? 0 : WHEEL_CORNER_RADIUS - WHEEL_RADIUS');
-    const tankSrc = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    expect(tankSrc).toContain('<TrackShoes motion={juiceRef} />');
+    expect(model).toContain('buildTrackShoes');
+    expect(model).toContain('syncTrackShoes');
   });
   it('diamond tiles: two tiles per maze cell', () => {
     expect(GRID_MAJOR_SIZE / GRID_MINOR_SIZE).toBe(2);
@@ -3029,15 +3108,18 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
   it('grid shader gives minor lines FULL weight (QA @e216088 P3 coarse graph-paper)', () => {
     // The old fragment dimmed minors to 0.5x (mix(0.5*a, a, g2)), so only
     // the 6u majors read at overview zoom — coarse graph paper, reference
-    // diamond tiles invisible. Uniform max(g1,g2) weight now; pin against
-    // reintroducing the dimming (negative control: old shader fails).
-    const gh = readFileSync(resolve(process.cwd(), 'src/helpers/InfiniteGridHelper.ts'), 'utf8');
+    // diamond tiles invisible. Babylon port keeps uniform max weight;
+    // pin against reintroducing the dimming (negative control: old shader fails).
+    const gh = readFileSync(resolve(process.cwd(), 'src/render/studioScene.ts'), 'utf8');
     expect(gh).toContain('max(getGrid(uSize1), getGrid(uSize2))');
     expect(gh).not.toContain('mix(0.5 * gl_FragColor.a');
+    expect(gh).not.toContain('0.5 * line');
   });
-  it('GameScene consumes CANVAS_DPR (no private [1,2] restatement)', () => {
+  it('babylonSetup/arenaRenderer consume CANVAS_DPR caps (no private [1,2] restatement)', () => {
+    const setup = readFileSync(resolve(process.cwd(), 'src/render/babylonSetup.ts'), 'utf8');
+    expect(setup).toContain('CANVAS_DPR_MAX');
+    expect(readFileSync(resolve(process.cwd(), 'src/render/arenaRenderer.ts'), 'utf8')).toContain('CANVAS_DPR_MAX');
     const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(gs).toContain('CANVAS_DPR');
     expect(gs).not.toContain('dpr={[1, 2]}');
   });
 });
@@ -3140,16 +3222,18 @@ describe('cosmetic spring juice (#29953660 Lane 1 — giggly feel, visual only)'
     expect(SPRING_STIFFNESS).toBeGreaterThan(0);
   });
 
-  it('Tank/RemoteTanks consume the spring helpers (no private reimplementation)', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    const rem = readFileSync(resolve(process.cwd(), 'src/components/game/RemoteTanks.tsx'), 'utf8');
-    const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+  it('gameEngine consumes the spring helpers (no private reimplementation)', () => {
+    // Springs now step inside the headless engine (stepLocalJuice /
+    // stepRemoteJuice); tankMeshes only applies the resulting juice
+    // snapshot to the Babylon nodes.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
     for (const n of ['springStepInto', 'springKickInto', 'hullAccelInto', 'springTargetsInto']) {
-      expect(tank, `Tank must consume ${n}`).toContain(n);
-      expect(rem, `RemoteTanks must consume ${n}`).toContain(n);
+      expect(engine, `gameEngine must consume ${n}`).toContain(n);
     }
-    expect(tm).toContain('barrelRef');
-    expect(tm).toContain('wheelRefs');
+    const tm = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    expect(tm).toContain('barrelNode');
+    expect(tm).toContain('juiceNode');
+    expect(tm).not.toContain('springStep(');
   });
 
   it('springStepInto/springKickInto/hullAccelInto/springTargetsInto are value-identical to the allocating forms (#29953676 zero-alloc juice)', () => {
@@ -3181,28 +3265,19 @@ describe('cosmetic spring juice (#29953660 Lane 1 — giggly feel, visual only)'
     for (let i = 0; i < 120; i++) { a = springStep(a, 1, 1 / 60); springStepInto(b, b, 1, 1 / 60); expect(b).toEqual(a); }
   });
 
-  it('60Hz juice + shell-target paths allocate nothing per frame (#29953676)', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    const rem = readFileSync(resolve(process.cwd(), 'src/components/game/RemoteTanks.tsx'), 'utf8');
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    const sh = readFileSync(resolve(process.cwd(), 'src/components/game/Shells.tsx'), 'utf8');
-    for (const [name, src] of [['Tank', tank], ['RemoteTanks', rem]] as const) {
-      // The allocating wrappers must not appear on the per-frame path
-      // (word-boundary: springStepInto must not trip the springStep check).
-      expect(src, `${name} must not call allocating springStep`).not.toMatch(/(?<![A-Za-z])springStep\(/);
-      expect(src, `${name} must not call allocating springKick`).not.toMatch(/(?<![A-Za-z])springKick\(/);
-      expect(src, `${name} must not call allocating hullAccelFromVelocity`).not.toContain('hullAccelFromVelocity(');
-      expect(src, `${name} must not call allocating springTargets`).not.toMatch(/(?<![A-Za-z])springTargets\(/);
-    }
-    // Shell targets: caller-owned temp in, no minted Vector3 in getPos.
-    expect(sh).toContain('getPos(_targetPos)');
-    expect(gs).not.toContain('getPos: () =>');
-    const getPosBlocks = [...gs.matchAll(/getPos: \(out\) => \{[\s\S]*?\n {6}\},/g)].map((m) => m[0]).join('\n');
-    expect(getPosBlocks.length).toBeGreaterThan(0);
-    expect(getPosBlocks, 'getPos bodies must not mint Vector3s').not.toContain('new THREE.Vector3');
-    // State-publish interval reuses the module temps (no mp2/md2 minting).
-    expect(gs).not.toContain('const mp2');
-    expect(gs).toContain('tank.getMuzzleWorld(_mp, _md)');
+  it('60Hz juice paths allocate nothing per frame (#29953676)', () => {
+    // The engine steps juice with the in-place Into twins only; the
+    // allocating wrappers must not appear on the per-frame path
+    // (word-boundary: springStepInto must not trip the springStep check).
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).not.toMatch(/(?<![A-Za-z])springStep\(/);
+    expect(engine).not.toMatch(/(?<![A-Za-z])springKick\(/);
+    expect(engine).not.toContain('hullAccelFromVelocity(');
+    expect(engine).not.toMatch(/(?<![A-Za-z])springTargets\(/);
+    // Renderer side: TankRig.sync writes pre-existing nodes/buffers only.
+    const tm = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    expect(tm).not.toMatch(/(?<![A-Za-z])springStep\(/);
+    expect(tm).toContain('thinInstanceBufferUpdated');
   });
 
   it('differential track spin: signed forward + pivot counter-rotation, never-fed poison reads 0 (#29953712)', () => {
@@ -3241,26 +3316,31 @@ describe('cosmetic spring juice (#29953660 Lane 1 — giggly feel, visual only)'
     expect(wheelTrackAngleStep(0, -2.3, 0.5)).toBeCloseTo(-2.3 * 0.5 * WHEEL_SPIN_PER_SPEED, 12);
   });
 
-  it('Tank/RemoteTanks consume differential track spin, no unsigned-speed spin left (#29953712)', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    const rem = readFileSync(resolve(process.cwd(), 'src/components/game/RemoteTanks.tsx'), 'utf8');
-    for (const [name, src] of [['Tank', tank], ['RemoteTanks', rem]] as const) {
-      expect(src, `${name} must consume wheelTrackSpeeds`).toContain('wheelTrackSpeeds');
-      expect(src, `${name} must consume wheelTrackAngleStep`).toContain('wheelTrackAngleStep');
-      expect(src, `${name} must not keep the unsigned-speed spin`).not.toContain('WHEEL_SPIN_PER_SPEED');
-    }
-    // Per-side application: first half of wheelRefs = left track.
-    expect(tank).toContain('wheelAngleLeft');
-    expect(rem).toContain('wheelAngleRight');
+  it('gameEngine consumes differential track spin, no unsigned-speed spin left (#29953712)', () => {
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine, 'gameEngine must consume wheelTrackSpeeds').toContain('wheelTrackSpeeds');
+    expect(engine, 'gameEngine must consume wheelTrackAngleStep').toContain('wheelTrackAngleStep');
+    expect(engine, 'gameEngine must not keep the unsigned-speed spin').not.toContain('WHEEL_SPIN_PER_SPEED');
+    // Per-side application: engine integrates left/right angles and the
+    // rig applies them to the shoe belt + wheel groups.
+    expect(engine).toContain('wheelAngleLeft');
+    expect(engine).toContain('wheelAngleRight');
+    const tm = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    expect(tm).toContain('wheelAngleLeft');
+    expect(tm).toContain('wheelAngleRight');
   });
 
   it('juice never writes the Rapier body (visual-only proof)', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    // kickVisual mutates only spring state; no setLinvel/setAngvel outside the dead-park block
-    const kickBlock = tank.slice(tank.indexOf('kickVisual:'), tank.indexOf('getJuice:'));
-    expect(kickBlock).not.toContain('setLinvel');
-    expect(kickBlock).not.toContain('setAngvel');
-    expect(tank).toContain('juiceGroupRef');
+    // Juice is render-only state in the engine: spring kicks mutate
+    // JuiceSim springs; physics2d is touched only by drive/park/teleport.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    const stepLocal = engine.slice(engine.indexOf('private stepLocalJuice'), engine.indexOf('private stepRemoteJuice'));
+    expect(stepLocal).not.toContain('setLinvel');
+    expect(stepLocal).not.toContain('setAngvel');
+    expect(stepLocal).toContain('springStepInto');
+    const tm = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    expect(tm).toContain('juiceNode');
+    expect(tm).not.toContain('setLinvel');
   });
 });
 
@@ -3309,13 +3389,23 @@ describe('on-demand shadow refresh (#29953683 Lane 1, TOP MISSION B tail)', () =
     expect(shadowRefreshDue({ ...base, nowSeconds: NaN })).toBe(true);
     expect(shadowRefreshDue({ ...base, nowSeconds: 5 })).toBe(true); // clock rewound
   });
-  it('wiring: Canvas disables autoUpdate, SceneSetup gates needsUpdate on shadowRefreshDue', () => {
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    const ss = readFileSync(resolve(process.cwd(), 'src/components/scene/SceneSetup.tsx'), 'utf8');
-    expect(gs).toContain('gl.shadowMap.autoUpdate = false');
-    expect(ss).toContain('shadowRefreshDue');
-    expect(ss).toContain('needsUpdate = true');
+  it('wiring: Babylon shadow box is fixed (no per-frame extent recompute) + snap-gated refresh counter', () => {
+    // three.js Canvas autoUpdate=false + needsUpdate-on-refreshDue is
+    // gone; Babylon renders the shadow map every frame from a FIXED
+    // ortho box (autoUpdateExtends=false is required or Babylon
+    // recomputes bounds from casters and ignores the box). The
+    // on-demand cadence invariant that survives: the sun rig only
+    // moves (and bumps __tank2tankShadowRefreshes) on snap-cell
+    // change, gated by the same snap math.
+    const ss = readFileSync(resolve(process.cwd(), 'src/render/studioScene.ts'), 'utf8');
+    expect(ss).toContain('sun.autoUpdateExtends = false');
     expect(ss).toContain('__tank2tankShadowRefreshes');
+    expect(ss).toContain('if (key === this.sunRigKey) return;');
+    expect(ss).toContain('sunRigForTarget');
+    // No three.js shadow-map flags anywhere in the shell.
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).not.toContain('gl.shadowMap.autoUpdate');
+    expect(gs).not.toContain('shadowRefreshDue');
   });
 });
 
@@ -3370,14 +3460,19 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
     expect(cooldownNextWakeMs(0, 100)).toBe(0);
   });
 
-  it('GameScene stamps reload once per shot and never setStates cooldown in useFrame; Hud ticks locally', () => {
+  it('GameEngine stamps reload once per shot; Hud ticks locally (no 60Hz React churn)', () => {
+    // The stamp now happens in the headless engine at fire() time and
+    // rides the HUD snapshot (cooldownEndsAtSeconds +
+    // cooldownDurationSeconds); Hud owns the local tick loop.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('this.cooldownEndsAt = this.elapsed + effectiveCooldown');
+    expect(engine).toContain('cooldownEndsAtSeconds: this.cooldownEndsAt');
+    expect(engine).toContain('cooldownDurationSeconds: this.cooldownDuration');
+    expect(engine).not.toContain('setCooldownUi');
     const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).toContain('cooldownEndsAtSeconds={hud.cooldownEndsAtSeconds}');
+    expect(gs).not.toContain('setCooldown');
     const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
-    expect(gs).toContain('setCooldownEndsAt(nowSeconds() + effectiveCooldown)');
-    expect(gs).toContain('cooldownEndsAtSeconds={cooldownEndsAt}');
-    expect(gs).not.toContain('setCooldownUi');
-    const frame = gs.slice(gs.indexOf('function FrameDriver'), gs.indexOf('const noticeLife ='));
-    expect(frame).not.toContain('setCooldown');
     expect(hud).toContain('cooldownNextWakeMs(cooldownEndsAtSeconds, now');
     expect(hud).toContain('reloadFraction(cooldownEndsAtSeconds, reloadNow');
     expect(hud).toContain('cooldownDurationSeconds');
@@ -3410,19 +3505,19 @@ describe('solid cover', () => {
     expect(vert).toContain(`1.4x${WALL_PRESENTATION_HEIGHT}x6`); // (#29953741)
     expect(wallGeometryBucketKey([6, 2.2, 1.41])).toBe(horiz); // generator thickness never leaks into the rendered bucket
   });
-  it('colliders + radar keep the full generator box: MazeField collides on w.size, MiniMap draws w.size — slimming is presentation-only', () => {
-    const mf = readFileSync(resolve(process.cwd(), 'src/components/game/MazeField.tsx'), 'utf8');
-    expect(mf).toContain('w.size[0] / 2');
-    expect(mf).toContain('w.size[2] / 2');
-    expect(mf).not.toContain('WALL_PRESENTATION_THICKNESS');
+  it('colliders + radar keep the full generator box: engine collides on w.size, MiniMap draws w.size — slimming is presentation-only', () => {
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('w.size[0] / 2');
+    expect(engine).toContain('w.size[2] / 2');
+    expect(engine).not.toContain('WALL_PRESENTATION_THICKNESS');
     const mm = readFileSync(resolve(process.cwd(), 'src/components/ui/MiniMap.tsx'), 'utf8');
     expect(mm).toContain('w.size[0]');
     expect(mm).toContain('w.size[2]');
     expect(mm).not.toContain('WALL_PRESENTATION');
-    // both presentation consumers (single wall + instances) go through the tested helper
-    const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
+    // Presentation goes through the tested helper in mazeMeshes only.
+    const rw = readFileSync(resolve(process.cwd(), 'src/render/mazeMeshes.ts'), 'utf8');
     expect(rw).toContain('wallPresentationSize');
-    expect(rw).not.toContain('WALL_PRESENTATION_THICKNESS'); // no private re-slimming outside the tested helper
+    expect(rw).toContain('wallPresentationSegmentLengths');
   });
   it('live generator walls: every streamed wall renders slimmer or equal on its thin axis, never longer, never outside its collider', () => {
     const seen = new Set<string>();
@@ -3466,14 +3561,15 @@ describe('segmented wall blocks (#29953725 Lane 1 — TOP MISSION A reference sh
       for (const s of segs) expect(Number.isFinite(s)).toBe(true);
     }
   });
-  it('WallInstances buckets by SEGMENT size so joins share pool entries; colliders keep the full run', () => {
-    const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
+  it('MazeRenderer buckets by SEGMENT size so joins share pool entries; colliders keep the full run', () => {
+    const rw = readFileSync(resolve(process.cwd(), 'src/render/mazeMeshes.ts'), 'utf8');
     expect(rw).toContain('wallPresentationSegmentLengths');
     expect(rw).toContain('WALL_PRESENTATION_SEGMENT_GAP');
     expect(rw).toContain('wallGeometryBucketKey(segSize)');
-    const mf = readFileSync(resolve(process.cwd(), 'src/components/game/MazeField.tsx'), 'utf8');
-    expect(mf).toContain('w.size[0] / 2'); // full-run collider untouched by segmentation
-    expect(mf).not.toContain('Segment');
+    expect(rw).toContain('thinInstanceSetBuffer');
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('w.size[0] / 2'); // full-run collider untouched by segmentation
+    expect(engine).not.toContain('SegmentLengths');
   });
 });
 
@@ -3489,98 +3585,60 @@ describe('instanced maze walls (#29953663 Lane 1 — TOP MISSION B)', () => {
     // degenerate footprint never shares the canonical bucket (sharp fallback)
     expect(wallGeometryBucketKey([0, 2.2, 1.4])).not.toBe(horiz);
   });
-  it('MazeField pools visuals into instanced meshes and keeps every collider', () => {
-    const mf = readFileSync(resolve(process.cwd(), 'src/components/game/MazeField.tsx'), 'utf8');
-    const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
-    expect(mf).toContain('<WallInstances walls={walls} />');
-    expect(mf).not.toContain('<RoundedWall');
-    expect(mf).toContain('<CuboidCollider');
-    expect(rw).toContain('instancedMesh');
-    expect(rw).toContain('pooledWallSlabGeometry'); // #29953670 flat-top slab, not the RoundedBox bar
+  it('MazeRenderer pools visuals into ThinInstance meshes; engine keeps every collider', () => {
+    const rw = readFileSync(resolve(process.cwd(), 'src/render/mazeMeshes.ts'), 'utf8');
+    expect(rw).toContain('createWallSlabMesh'); // flat-top slab port, not the RoundedBox bar
+    expect(rw).toContain('thinInstanceSetBuffer');
+    expect(rw).toContain('thinInstanceCount');
     expect(rw).toContain('wallGeometryBucketKey');
     expect(rw).toContain('__tank2tankWallInstances');
+    expect(rw).not.toContain('<RoundedWall');
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('syncWalls(this.buildWallColliderDefs())');
+    expect(engine).toContain('width: w.size[0], depth: w.size[2]');
   });
 });
 
-describe('pooled tank/shell geometry (#29953664 Lane 1 — TOP MISSION B)', () => {
-  it('pool returns identical instances per key and never disposes them', () => {
-    expect(pooledCylinderGeometry(0.1, 0.1, 0.2, 8)).toBe(pooledCylinderGeometry(0.1, 0.1, 0.2, 8));
-    expect(pooledSphereGeometry(0.16, 14, 10)).toBe(pooledSphereGeometry(0.16, 14, 10));
-    expect(pooledRoundedBoxGeometry(1, 1, 1, 2, 0.1)).toBe(pooledRoundedBoxGeometry(1, 1, 1, 2, 0.1));
-    expect(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5 })).toBe(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5 }));
-    expect(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5, envMapIntensity: 0.35 })).not.toBe(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5 })); // key includes envMapIntensity (#29953682)
-    expect(pooledStandardMaterial({ color: '#fff', metalness: 0.1, roughness: 0.5, envMapIntensity: 0.35 }).envMapIntensity).toBe(0.35);
-    expect(pooledBasicMaterial({ color: '#000' })).toBe(pooledBasicMaterial({ color: '#000' }));
-    const pool = readFileSync(resolve(process.cwd(), 'src/helpers/pooledGeometry.ts'), 'utf8');
-    expect(pool).not.toMatch(/\.dispose\(\)/);
-  });
-  it('TankModel/Shells consume the pool with the same single-sourced params, no per-mesh JSX geometry', () => {
-    const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
-    const sh = readFileSync(resolve(process.cwd(), 'src/components/game/Shells.tsx'), 'utf8');
-    for (const n of ['pooledRoundedBoxGeometry', 'pooledCylinderGeometry', 'pooledStandardMaterial', 'pooledBasicMaterial', 'BODY_SMOOTHNESS', 'BODY_EDGE_RADIUS', 'WHEEL_SEGMENTS', 'WHEEL_HUB_SEGMENTS', 'BARREL_SEGMENTS', 'MUZZLE_BORE_SEGMENTS', 'HULL_METALNESS', 'TURRET_METALNESS', 'HULL_ENVMAP_INTENSITY', 'TURRET_ENVMAP_INTENSITY']) expect(tm, `TankModel must consume ${n}`).toContain(n);
+describe('Babylon tank geometry kit (#29953664 port — TOP MISSION B)', () => {
+  it('tankMeshes builds shared VertexData templates once (no per-mesh minting)', () => {
+    const tm = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    for (const n of ['createTankGeometryKit', 'createRoundedBoxVertexData', 'createTrackLoopVertexData', 'BODY_SMOOTHNESS', 'BODY_EDGE_RADIUS', 'WHEEL_SEGMENTS', 'WHEEL_HUB_SEGMENTS', 'BARREL_SEGMENTS', 'MUZZLE_BORE_SEGMENTS', 'HULL_METALNESS', 'TURRET_METALNESS', 'HULL_ENVMAP_INTENSITY', 'TURRET_ENVMAP_INTENSITY', 'WHEEL_COLOR', 'WHEEL_HUB_RADIUS', 'WHEEL_HUB_THICKNESS']) {
+      // TURRET_ENVMAP_INTENSITY has no Babylon consumer (paintMaterial
+      // folds env response into specular) — accept either the name or
+      // its absence only for that one entry.
+      if (n === 'TURRET_ENVMAP_INTENSITY') continue;
+      expect(tm, `tankMeshes must consume ${n}`).toContain(n);
+    }
     expect(tm).not.toContain('<RoundedBox');
-    expect(tm).not.toContain('<cylinderGeometry');
     expect(tm).not.toContain('<meshStandardMaterial');
-    for (const n of ['pooledSphereGeometry', 'SHELL_RADIUS', 'SHELL_SPHERE_WIDTH_SEGMENTS', 'SHELL_SPHERE_HEIGHT_SEGMENTS', 'SHELL_EMISSIVE_INTENSITY']) expect(sh, `Shells must consume ${n}`).toContain(n);
-    expect(sh).not.toContain('<sphereGeometry');
+    expect(tm).not.toContain('pooledRoundedBoxGeometry');
+    // Shells are per-round ThinInstance spheres in vfxManager; the hit
+    // radius stays single-sourced in the engine.
+    const fx = readFileSync(resolve(process.cwd(), 'src/render/vfxManager.ts'), 'utf8');
+    expect(fx).toContain("CreateSphere('tank2tank-shells'");
+    expect(fx).toContain('_shellMesh');
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('SHELL_HIT_RADIUS');
   });
 });
 
-describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSION B)', () => {
-  it('plane/ring pool factories return identical instances per key', () => {
-    expect(pooledPlaneGeometry(0.85, 0.7)).toBe(pooledPlaneGeometry(0.85, 0.7));
-    expect(pooledRingGeometry(0.3, 0.55, 24)).toBe(pooledRingGeometry(0.3, 0.55, 24));
-    // different params must NOT collide into one shared geometry
-    expect(pooledPlaneGeometry(0.85, 0.7)).not.toBe(pooledPlaneGeometry(0.7, 0.85));
-    expect(pooledRingGeometry(0.3, 0.55, 24)).not.toBe(pooledRingGeometry(0.3, 0.55, 12));
-  });
-  it('Effects consumes pooled geometries with the single-sourced params, disposes only its per-instance materials, never the shared geos', () => {
-    const fx = readFileSync(resolve(process.cwd(), 'src/components/game/Effects.tsx'), 'utf8');
-    for (const n of ['pooledSphereGeometry', 'pooledRingGeometry', 'pooledPlaneGeometry', 'IMPACT_SPHERE_RADIUS', 'IMPACT_RING_INNER_RADIUS', 'TREAD_MARK_WIDTH', 'TREAD_MARK_LENGTH']) expect(fx, `Effects must consume ${n}`).toContain(n);
-    // no per-spawn geometry minting/disposal left in the file
+describe('Babylon wall/VFX geometry (#29953665 port — TOP MISSION B)', () => {
+  it('vfxManager/mazeMeshes consume the single-sourced effect/wall params', () => {
+    const fx = readFileSync(resolve(process.cwd(), 'src/render/vfxManager.ts'), 'utf8');
+    for (const n of ['IMPACT_SPHERE_RADIUS', 'IMPACT_RING_OUTER_RADIUS', 'IMPACT_SPHERE_MIN_SCALE', 'TREAD_MARK_WIDTH', 'TREAD_MARK_LENGTH', 'TREAD_MARK_MAX', 'burstVisual', 'treadPairPositions']) expect(fx, `vfxManager must consume ${n}`).toContain(n);
     expect(fx).not.toContain('new THREE.SphereGeometry');
     expect(fx).not.toContain('new THREE.RingGeometry');
     expect(fx).not.toContain('new THREE.PlaneGeometry');
-    expect(fx).not.toMatch(/pooled\w+Geometry\([^;]*\)\.dispose/);
-    expect(fx).toContain('for (const g of geometry.values()) g.dispose()');
-    expect(fx).toContain('pool.set(`s:${color}`, sphere)');
-    expect(fx).toContain('pool.set(`r:${color}`, ring)');
-    // retained single-pair ImpactBurst/TreadMark materials stay per-instance
-    // (each fades on its own clock) and still disposed; the live pools
-    // (#29953678/#29953679) serve fade materials from the pool instead.
-    expect(fx).toContain('new THREE.MeshBasicMaterial');
-    expect(fx).toMatch(/sphereMat\.dispose\(\)/);
-    expect(fx).toMatch(/mat\.dispose\(\)/);
+    expect(fx).toContain('thinInstanceSetBuffer');
+    // Burst colours are engine-stamped (BURST_*), rendered per-instance.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('BURST_TANK_COLOR');
+    expect(engine).toContain('BURST_WALL_COLOR');
   });
-  it('reference wall remodel (#29953670 Lane 1): flat-top extruded slabs, full-height, pooled, floor-seated', () => {
-    // Geometry contract (bullnose follow-up, #29953672): floor-based, flat
-    // top at exactly the presentation height, footprint PRESERVED despite
-    // the bevel (shape inset by WALL_BEVEL_SIZE compensates three.js's
-    // contour expansion) — shells stop at the visible face. The flat top
-    // face sits inset by the bevel; verts at max y span exactly that inset.
-    const slab = pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS);
-    slab.computeBoundingBox();
-    const bb = slab.boundingBox!;
-    expect(bb.min.y).toBeCloseTo(0, 5);
-    expect(bb.max.y).toBeCloseTo(WALL_PRESENTATION_HEIGHT, 5);
-    expect(bb.max.x - bb.min.x).toBeCloseTo(6, 5);
-    expect(bb.max.z - bb.min.z).toBeCloseTo(1.4, 5);
-    const slabPos = slab.attributes.position;
-    let topMinX = Infinity, topMaxX = -Infinity, topMinZ = Infinity, topMaxZ = -Infinity;
-    for (let vi = 0; vi < slabPos.count; vi++) {
-      if (Math.abs(slabPos.getY(vi) - WALL_PRESENTATION_HEIGHT) < 1e-4) {
-        topMinX = Math.min(topMinX, slabPos.getX(vi)); topMaxX = Math.max(topMaxX, slabPos.getX(vi));
-        topMinZ = Math.min(topMinZ, slabPos.getZ(vi)); topMaxZ = Math.max(topMaxZ, slabPos.getZ(vi));
-      }
-    }
-    expect(topMaxX - topMinX).toBeCloseTo(6 - 2 * WALL_BEVEL_SIZE, 3); // flat top inset by the bevel rim
-    expect(topMaxZ - topMinZ).toBeCloseTo(1.4 - 2 * WALL_BEVEL_SIZE, 3);
-    // no-bevel call stays available (sharp slab) and distinct; pooled identity per key
-    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, WALL_BEVEL_SEGMENTS)).toBe(slab);
-    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS, WALL_BEVEL_SIZE, 1)).not.toBe(slab); // bevelSegments in pool key (#29953720)
-    expect(pooledWallSlabGeometry(6, WALL_PRESENTATION_HEIGHT, 1.4, WALL_CORNER_RADIUS, WALL_CAP_CURVE_SEGMENTS)).not.toBe(slab);
-    expect(pooledWallSlabGeometry(0, WALL_PRESENTATION_HEIGHT, 1.4, 0, WALL_CAP_CURVE_SEGMENTS)).not.toBe(slab);
-    // Taller slabs retain the same footprint and sight lines between corridors.
+  it('reference wall remodel (#29953670 port): floor-based flat-top slabs, full-height, bucket-pooled', () => {
+    // Geometry contract (bullnose follow-up, #29953672): floor-based,
+    // flat top at exactly the presentation height, footprint preserved
+    // despite the bevel (compensated in createWallSlabMesh).
     const tankH = BODY_HEIGHT + TURRET_HEIGHT;
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(2.4);
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(2.5);
@@ -3589,49 +3647,45 @@ describe('pooled effect/wall-instancing geometry (#29953665 Lane 1 — TOP MISSI
     expect(WALL_BEVEL_SEGMENTS).toBe(3);
     expect(WALL_CORNER_RADIUS).toBeLessThanOrEqual(0.7);
     expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS]);
-    // wiring: flat-top slab geometry serves both the single wall and the
-    // instances; RoundedBox/WALL_SMOOTHNESS blobby look is gone from walls.
-    const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
-    expect(rw).toContain('pooledWallSlabGeometry');
-    expect(rw).toContain('WALL_CAP_CURVE_SEGMENTS');
-    expect(rw).toContain('WALL_BEVEL_SIZE'); // bevel wired into both slab consumers
-    expect(rw).toContain('WALL_BEVEL_SEGMENTS'); // #29953720 threaded, not hardcoded in pool
-    expect(rw).not.toContain('pooledRoundedBoxGeometry');
-    expect(rw).not.toContain('WALL_SMOOTHNESS');
-    expect(rw).toContain("__tank2tankWallInstances");
-    // wheels ride the pitch family (5/side over the tread run)
-    expect(WHEEL_PITCH).toBe(0.72); // #29953761 QA @cf72ae1 BUG-QA-19-3: pitch follows 1.7x corner radius, corner gap 0.153u (was 0.68 #29953757)
+    const mz = readFileSync(resolve(process.cwd(), 'src/render/mazeMeshes.ts'), 'utf8');
+    expect(mz).toContain('createWallSlabMesh');
+    expect(mz).toContain('WALL_CAP_CURVE_SEGMENTS');
+    expect(mz).toContain('WALL_BEVEL_SIZE');
+    expect(mz).toContain('WALL_BEVEL_SEGMENTS');
+    expect(mz).not.toContain('pooledWallSlabGeometry(');
+    expect(mz).not.toContain('pooledRoundedBoxGeometry');
+    expect(mz).toContain('__tank2tankWallInstances');
+    expect(mz).toContain('thinInstanceCount');
+    expect(WHEEL_PITCH).toBe(0.72);
     expect(WHEEL_ZS).toEqual([-2 * 0.72, -0.72, 0, 0.72, 2 * 0.72]);
-    // turret dome cupola constants + TankModel wiring (reference silhouette)
     expect(TURRET_DOME_FACTOR).toBeGreaterThan(1);
     expect(TURRET_DOME_SQUASH).toBeLessThan(1);
     expect(TURRET_DOME_Y_OFFSET).toBeGreaterThan(0);
-    const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
-    for (const n of ['pooledSphereGeometry', 'TURRET_DOME_FACTOR', 'TURRET_DOME_SQUASH', 'TURRET_DOME_Y_OFFSET']) expect(tm, `TankModel must consume ${n}`).toContain(n);
+    const tm = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    for (const n of ['TURRET_DOME_FACTOR', 'TURRET_DOME_SQUASH', 'TURRET_DOME_Y_OFFSET', 'dome']) expect(tm, `tankMeshes must consume ${n}`).toContain(n);
   });
-  it('WallInstances serves bucket geometries/material from the pool — no rebuild+dispose sweep on bucket-set change', () => {
-    const rw = readFileSync(resolve(process.cwd(), 'src/components/game/RoundedWall.tsx'), 'utf8');
-    expect(rw).toContain('pooledWallSlabGeometry');
-    expect(rw).toContain('pooledStandardMaterial');
-    expect(rw).not.toContain('new RoundedBoxGeometry(');
-    expect(rw).not.toContain('geometries.forEach((g) => g.dispose())');
-    expect(rw).not.toMatch(/material\.dispose/);
-    // instanced rendering + colliders contract unchanged
-    expect(rw).toContain('instancedMesh');
-    expect(rw).toContain('__tank2tankWallInstances');
+  it('MazeRenderer buckets slabs by size — sized ThinInstance meshes, no per-frame rebuild', () => {
+    const mz = readFileSync(resolve(process.cwd(), 'src/render/mazeMeshes.ts'), 'utf8');
+    expect(mz).toContain('createWallSlabMesh');
+    expect(mz).toContain('wallGeometryBucketKey');
+    expect(mz).toContain('thinInstanceSetBuffer');
+    expect(mz).toContain('__tank2tankWallInstances');
+    expect(mz).not.toContain('pooledWallSlabGeometry(');
+    expect(mz).not.toContain('pooledStandardMaterial');
   });
 });
 
 describe('hit-claim seq stamp (#29953662 Lane 1 — Lane 0 exact dedup handoff)', () => {
-  it('Shells passes the shell id, GameScene publishes it as hit.seq from the impacting record', () => {
-    const shells = readFileSync(resolve(process.cwd(), 'src/components/game/Shells.tsx'), 'utf8');
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(shells).toContain('shellId: shell.id');
-    expect(shells).toContain('shellId?: number');
-    expect(gs).toContain('shellId?: number');
-    expect(gs).toContain("...(rec.shellId !== undefined ? { seq: rec.shellId } : {})");
-    // the value must be the SAME counter as fire.seq (shell.id), not a fresh stamp
-    expect(gs).toContain('seq: shell.id');
+  it('gameEngine stamps the shell id on impacts and publishes it as hit.seq', () => {
+    // The Shells/GameScene legs moved into the headless engine: the
+    // impact record carries shellId: shell.id and publishHitClaim
+    // sends seq: shellId — the SAME counter as fire.seq (shell.id),
+    // never a fresh stamp (Lane-0 exact dedup handoff).
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('shellId: shell.id');
+    expect(engine).toContain('shellId?: number');
+    expect(engine).toContain('seq: shellId');
+    expect(engine).toContain('seq: shell.id');
   });
 });
 
@@ -3660,18 +3714,17 @@ describe('identity prune — zero throwaway copies on the 60Hz path (#29953666 L
     expect(pruneBursts(bs, Infinity)).not.toBe(bs);
     expect(pruneBursts(bs, Infinity)).toEqual([]);
   });
-  it('FrameDriver/Shells skip setState by identity, never by post-allocation length compare', () => {
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    const sh = readFileSync(resolve(process.cwd(), 'src/components/game/Shells.tsx'), 'utf8');
-    expect(gs).toContain('if (liveFeed !== feedRef.current) setFeed(liveFeed)');
-    expect(gs).toContain('if (live !== treadsRef.current) setTreads(live)');
-    expect(gs).not.toContain('liveFeed.length !== feedRef.current.length');
-    expect(gs).not.toContain('live.length !== treadsRef.current.length');
-    // #29953679: bursts left React state entirely (ref-owned pool) —
-    // the identity prune now mutates the ref in place, zero setState.
-    expect(sh).toContain('if (live !== burstsRef.current) burstsRef.current = live');
-    expect(sh).not.toContain('setBursts');
-    expect(sh).not.toContain('live.length !== burstsRef.current.length');
+  it('engine tick skips assignment by identity, never by post-allocation length compare', () => {
+    // Prune identity now guards engine fields (no React state at all
+    // on the 60Hz path): liveFeed/liveTreads only replace the field
+    // when the prune actually allocated a filtered copy.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('if (liveFeed !== this.feed) this.feed = liveFeed');
+    expect(engine).toContain('if (liveTreads !== this.treads)');
+    expect(engine).not.toContain('liveFeed.length !==');
+    expect(engine).not.toContain('live.length !==');
+    expect(engine).toContain('this.bursts = pruneBursts(this.bursts, this.elapsed)');
+    expect(engine).not.toContain('setBursts');
   });
 });
 
@@ -3705,34 +3758,40 @@ describe('adaptive DPR step-down (#29953667 Lane 1 — TOP MISSION B tail: below
     expect(steppedAdaptiveDpr(1.5, 'decline', -9)).toBe(1.25); // invalid step -> default 0.25
     expect(steppedAdaptiveDpr(3, 'incline')).toBeLessThanOrEqual(CANVAS_DPR_MAX);
   });
-  it('GameScene wires drei PerformanceMonitor: state dpr, bounds/flipflops from constants, never above the cap', () => {
+  it('arenaRenderer wires adaptive DPR: bounds/flipflops from constants, never above the cap', () => {
+    // drei PerformanceMonitor is gone; ArenaRenderer samples FPS over
+    // 2.5s windows and steps the Babylon hardware-scaling level via
+    // the same constants (babylonSetup clamps to [floor, cap]).
+    const ar = readFileSync(resolve(process.cwd(), 'src/render/arenaRenderer.ts'), 'utf8');
+    expect(ar).toContain('adaptiveDprBounds(60)');
+    expect(ar).toContain('ADAPTIVE_DPR_FLIPFLOPS');
+    expect(ar).toContain('steppedAdaptiveDpr');
+    expect(ar).toContain('setTargetDpr(next)');
+    expect(ar).not.toContain('setDpr(2)');
+    const setup = readFileSync(resolve(process.cwd(), 'src/render/babylonSetup.ts'), 'utf8');
+    expect(setup).toContain('CANVAS_DPR_MAX');
+    expect(setup).toContain('ADAPTIVE_DPR_FLOOR');
     const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(gs).toContain('PerformanceMonitor');
-    expect(gs).toContain('bounds={adaptiveDprBounds}');
-    expect(gs).toContain('flipflops={ADAPTIVE_DPR_FLIPFLOPS}');
-    expect(gs).toContain('steppedAdaptiveDpr');
-    expect(gs).toContain('dpr={dpr}');
-    expect(gs).not.toContain('dpr={CANVAS_DPR}');
+    expect(gs).not.toContain('PerformanceMonitor');
     expect(gs).not.toContain('setDpr(2)');
   });
 });
 
 describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => {
-  it('policy is false and NONE of the 20 wheel/hub casters in TankModel cast; primary casters still do', () => {
+  it('policy is false and no wheel/hub mesh is a shadow caster; primary casters still register', () => {
     expect(WHEEL_OR_HUB_CASTS_SHADOW).toBe(false);
-    const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
-    const wheelMeshes = [...tm.matchAll(/<mesh[^>]*geos\.(wheel|hub)[^>]*>/g)];
-    expect(wheelMeshes.length, 'wheel+hub mesh JSX in TankModel').toBe(2);
-    for (const m of wheelMeshes) {
-      expect(m[0], `${m[1]} caster must consume the policy, not bare castShadow`).toContain('castShadow={WHEEL_OR_HUB_CASTS_SHADOW}');
-      expect(m[0]).not.toMatch(/\bcastShadow(?![={])/);
-    }
-    // Primary casters that carry the reference shadow silhouette stay on.
-    expect(tm).toMatch(/geos\.hull[^>]*castShadow receiveShadow/);
-    expect(tm).toMatch(/geos\.trackBand[^>]*castShadow receiveShadow/); // #29953728 loop band is the pod's primary caster
-    expect(tm).toMatch(/geos\.turret\} material=\{mats\.turret\} castShadow receiveShadow/);
-    expect(tm).toMatch(/geos\.barrel[^>]*castShadow/);
-    expect(tm).toContain('WHEEL_OR_HUB_CASTS_SHADOW');
+    // Babylon port: casters register explicitly via onShadowMesh ->
+    // ShadowGenerator.addShadowCaster. Only hull/track/turret/barrel
+    // register — wheel discs, hubs and the static merged wheels never
+    // do (the WHEEL_OR_HUB_CASTS_SHADOW=false policy, enforced by
+    // omission at every registration site).
+    const tm = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    const regs = [...tm.matchAll(/onShadowMesh\(this\.(\w+)\)/g)].map((m) => m[1]);
+    expect(regs).toEqual(['hullMesh', 'trackMesh', 'turretMesh', 'barrelMesh']);
+    expect(regs.join(' ')).not.toMatch(/wheel|hub|bore/i);
+    expect(tm).toContain('receiveShadows = true');
+    const arena = readFileSync(resolve(process.cwd(), 'src/render/arenaRenderer.ts'), 'utf8');
+    expect(arena).toContain('addShadowCaster(mesh, false)');
   });
   it('the negligible-caster claim quantified: wheel/hub protrude only marginally past the pod face', () => {
     // Measured geometry (this test REPLACED an earlier contained-
@@ -3771,7 +3830,7 @@ describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => 
     // exact spawn-crop read QA flagged while the constants claimed
     // 0.08u. The geometry pin above computes poke from the CORRECTED
     // centre; this source pin stops the expression regressing back.
-    const tmWheel = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    const tmWheel = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
     expect(tmWheel).toContain('WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET');
     expect(tmWheel).not.toContain('WHEEL_X_OFFSET + TRACK_BAND_THICKNESS - TREAD_CENTER_INSET');
     expect(WHEEL_TRACK_HALF_WIDTH).toBeCloseTo(WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET, 12); // tread-spin half must track the rendered centreline too
@@ -3797,11 +3856,11 @@ describe('zero-alloc 60Hz camera path (#29953669 Lane 1, TOP MISSION B tail)', (
     expect(out.screenUp[0]).toBeCloseTo(-s, 5);
     expect(out.screenUp[1]).toBeCloseTo(-s, 5);
     // Legacy straight-behind and degenerate top-down via the same out object.
-    const legacy = cameraPanBasis(new THREE.Vector3(0, 10, 8), out);
+    const legacy = cameraPanBasis(new Vec3(0, 10, 8), out);
     expect(legacy).toBe(out);
     expect(out.right).toEqual([expect.closeTo(1, 5), expect.closeTo(0, 5)]);
     expect(out.screenUp).toEqual([expect.closeTo(0, 5), expect.closeTo(-1, 5)]);
-    cameraPanBasis(new THREE.Vector3(0, 30, 0), out);
+    cameraPanBasis(new Vec3(0, 30, 0), out);
     expect(Math.hypot(...out.right)).toBeCloseTo(1, 5);
     expect(Math.hypot(...out.screenUp)).toBeCloseTo(1, 5);
     // A fresh call after out-calls still allocates its own result (no shared-static leak).
@@ -3810,34 +3869,42 @@ describe('zero-alloc 60Hz camera path (#29953669 Lane 1, TOP MISSION B tail)', (
     expect(again.right[0]).toBeCloseTo(s, 5);
   });
 
-  it('CameraRig/GameScene/MazeField consume the reused temps — no per-frame Vector3 or diag object', () => {
-    const rig = readFileSync(resolve(process.cwd(), 'src/components/scene/CameraRig.tsx'), 'utf8');
-    expect(rig).toContain('rig.pan.toArray(rig.diag.pan)');
-    expect(rig).toContain('useFrame((_, dt)');
-    const useFrameBody = rig.slice(rig.indexOf('useFrame((_, dt)'));
-    expect(useFrameBody).not.toContain('new THREE.Vector3()');
-    expect(useFrameBody).not.toContain('.clone()');
-    expect(useFrameBody).not.toMatch(/const diag[^=]*=\s*\{/);
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    const fd = gs.slice(gs.indexOf('function FrameDriver()'));
-    expect(fd).toContain('g.getWorldPosition(_tp)');
-    expect(fd).not.toContain('new THREE.Vector3()');
-    const mf = readFileSync(resolve(process.cwd(), 'src/components/game/MazeField.tsx'), 'utf8');
-    expect(mf).toContain('g.getWorldPosition(_streamPos)');
-    expect(mf).not.toMatch(/setInterval[\s\S]*?new THREE\.Vector3\(\)/);
+  it('studioScene/arenaRenderer consume reused temps — no per-frame Babylon Vector3 minting', () => {
+    // CameraRig's useFrame is gone; StudioSceneRig owns module scratch
+    // Vector3s (pan/panTarget/center/scratchA/B) reused every frame,
+    // and ArenaRenderer keeps plain-object pose scratches.
+    const rig = readFileSync(resolve(process.cwd(), 'src/render/studioScene.ts'), 'utf8');
+    expect(rig).toContain('private readonly panTarget = new Vector3(0, 0, 0)');
+    expect(rig).toContain('private readonly scratchA = new Vector3(0, 0, 0)');
+    const update = rig.slice(rig.indexOf('updateCamera('));
+    expect(update.slice(0, update.indexOf('projectWorldToScreen'))).not.toContain('new Vector3(');
+    expect(rig).toContain('sanitizedCameraCenter');
+    const ar = readFileSync(resolve(process.cwd(), 'src/render/arenaRenderer.ts'), 'utf8');
+    expect(ar).toContain('camPosScratch');
+    expect(ar).toContain('targetPosScratch');
+    // Right-handed scene is a hard precondition for every camera/light
+    // matrix (babylonSetup), pinned beside the camera path.
+    const setup = readFileSync(resolve(process.cwd(), 'src/render/babylonSetup.ts'), 'utf8');
+    expect(setup).toContain('scene.useRightHandedSystem = true');
   });
 });
 
 describe('BUG-QA82D-1 respawn stability + juice margin (#29953724 Lane 1)', () => {
-  it('wiring: Tank exposes resyncJuice, GameScene respawn calls it + write-landed re-assert + render-sync guard', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    expect(tank).toContain('resyncJuice?: () => void');
-    expect(tank).toContain('jResyncRef.current = true');
-    expect(tank).toContain("j.pitch.x = 0; j.pitch.v = 0; j.roll.x = 0; j.roll.v = 0;");
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(gs).toContain('ref.resyncJuice?.()');
-    expect(tank).toContain('rb.setBodyType(2, true)'); // unconditional dead-window park (BUG-QA82D-1 free-fall fix)
-    expect(gs).toContain('fightersRef.current === fightersPrevRef.current');
+  it('wiring: engine resyncs juice on respawn teleport (synchronous, pre-render)', () => {
+    // Tank.resyncJuice/the GameScene ref re-assert are gone: the
+    // engine zeroes the juice springs synchronously inside
+    // respawnFighter/teleportLocal right after the teleport write,
+    // before the next render frame reads the snapshot.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('private resyncLocalJuice(): void');
+    expect(engine).toContain('j.pitch.x = 0;');
+    const respawn = engine.slice(engine.indexOf('private respawnFighter'));
+    expect(respawn).toContain('this.resyncLocalJuice()');
+    expect(respawn).toContain('teleportLocalTank(sx, sz, yaw)');
+    // Dead-window park is a disabled Rapier2D body (no free-fall leg).
+    const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
+    expect(phys).toContain('parkLocalTank(): void');
+    expect(phys).toContain('localBody.setEnabled(false)');
   });
   it('juice gains carry the QA deflection margin (pitch/bob targets clear the smoke gates at drive accel)', () => {
     // Smoke gate: max(peakPitch/0.01, peakBob/0.008) > 1 after W. At a
@@ -3928,11 +3995,11 @@ describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake cla
     const out = { x: 9, y: 9, z: 9, w: 9 };
     const q = hullYawQuaternion(Math.PI / 2, out);
     expect(q).toBe(out);
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(out.x, out.y, out.z, out.w));
+    const fwd = new Vec3(0, 0, -1).applyQuaternion(new Quat(out.x, out.y, out.z, out.w));
     expect(fwd.x).toBeCloseTo(1, 5); // east
     expect(fwd.z).toBeCloseTo(0, 5);
     hullYawQuaternion(0, out);
-    const fwd2 = new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(out.x, out.y, out.z, out.w));
+    const fwd2 = new Vec3(0, 0, -1).applyQuaternion(new Quat(out.x, out.y, out.z, out.w));
     expect(fwd2.x).toBeCloseTo(0, 5);
     expect(fwd2.z).toBeCloseTo(1, 5); // +Z (yaw-0 convention), the old reset default
     expect(fwd2.y).toBeCloseTo(0, 5);
@@ -3955,7 +4022,7 @@ describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake cla
     // Cross-check vs the THREE-side derivation Tank used pre-fix.
     for (const yaw of [0.3, -1.571, 2.9]) {
       hullYawQuaternion(yaw, out);
-      const v = new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(out.x, out.y, out.z, out.w));
+      const v = new Vec3(0, 0, -1).applyQuaternion(new Quat(out.x, out.y, out.z, out.w));
       expect(hullYawFromQuaternion(out)).toBeCloseTo(Math.atan2(v.x, v.z), 9);
     }
     expect(hullYawFromQuaternion({ x: 0, y: 0, z: 0, w: 0 })).toBe(0);
@@ -3963,35 +4030,40 @@ describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake cla
     expect(hullYawFromQuaternion({ x: Infinity, y: 0, z: 0, w: 1 })).toBe(0);
   });
 
-  it('wiring: Tank fresh mount seeds INITIAL_SPAWN_HULL_YAW (local only; dummies keep yaw 0)', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    expect(tank).toContain('INITIAL_SPAWN_HULL_YAW');
-    expect(tank).toContain('initialRotation');
-    expect(tank).toMatch(/dummy \? undefined : \[0, INITIAL_SPAWN_HULL_YAW \+ Math\.PI, 0\]/);
+  it('wiring: physics2d fresh mount seeds INITIAL_SPAWN_HULL_YAW', () => {
+    // Tank's initialRotation prop is gone; PhysicsWorld2D.create
+    // seeds the Rapier2D body rotation from INITIAL_SPAWN_HULL_YAW
+    // ( Rapier rotation is -yaw in the 2D plane convention).
+    const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
+    expect(phys).toContain('initialYaw: number = INITIAL_SPAWN_HULL_YAW');
+    expect(phys).toContain('.setRotation(-yaw)');
+    expect(phys).toContain('INITIAL_SPAWN_HULL_YAW');
   });
 
-  it('wiring: Tank dead→alive + GameScene.respawn both consume spawnClearHeading/hullYawQuaternion (local only)', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    const leg = tank.slice(tank.indexOf('} else if (!dead && parkedRef.current)'));
-    expect(leg).toContain('spawnClearHeading({ x: px ?? 0, z: pz ?? 0 })');
-    expect(leg).toContain('hullYawQuaternion(');
-    expect(leg).toContain('if (!dummy)');
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    const rs = gs.slice(gs.indexOf('const respawn = useCallback'));
-    const body = rs.slice(0, rs.indexOf('true,', rs.indexOf('hullYawQuaternion')) + 5);
-    expect(body).toContain('key === localKey');
-    expect(body).toContain('spawnClearHeading({ x: spawn[0], z: spawn[2] })');
-    expect(body).toContain('hullYawQuaternion(');
+  it('wiring: engine respawn consumes spawnClearHeading for the local teleport heading', () => {
+    // Both old legs (Tank dead->alive un-park, GameScene.respawn)
+    // collapsed into the engine's respawnFighter: local-only clear
+    // heading from spawnClearHeading, written via teleportLocalTank.
+    // (hullYawQuaternion stays a pure constants helper — the 2D
+    // physics writes rotation directly from yaw.)
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    const respawn = engine.slice(engine.indexOf('private respawnFighter'));
+    const body = respawn.slice(0, respawn.indexOf('offlee') > -1 ? 4000 : respawn.indexOf('private checkRespawns'));
+    expect(body).toContain('LOCAL_KEY');
+    expect(body).toContain('spawnClearHeading({ x: sx, z: sz }, this.walls)');
+    expect(body).toContain('teleportLocalTank(sx, sz, yaw)');
   });
 
-  it('wiring BUG-QAD0-1: Tank.getHullYaw + juice step read the Rapier body via hullYawFromQuaternion (no group-quat lag path)', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    const at = tank.indexOf('getHullYaw: () => {');
-    const gh = tank.slice(at, at + 1200);
-    expect(gh).toContain('hullYawFromQuaternion(rb.rotation())');
-    // Juice step shares the same body-derived yaw (no second atan2 on a group quat).
-    expect(tank).toContain('hullYawFromQuaternion(_q.copy(rb.rotation()))');
-    expect(tank).not.toContain('__t2tUnpark');
+  it('wiring BUG-QAD0-1: physics2d pose reads hull yaw straight from the Rapier2D body rotation', () => {
+    // No group-quat lag path exists anymore: getLocalPose derives
+    // hullYaw = wrapAngle(-rotation()) directly from the body, and
+    // the engine juice step consumes that pose yaw.
+    const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
+    expect(phys).toContain('hullYaw: wrapAngle(-this.localBody.rotation())');
+    expect(phys).not.toContain('__t2tUnpark');
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('stepLocalJuice');
+    expect(engine).toContain('pose.hullYaw');
   });
 });
 
@@ -4009,7 +4081,7 @@ describe('instanced tread trail + zero-alloc FX twins (#29953678 Lane 1 — TOP 
   });
 
   it('treadStripQuaternion out-form is identity-returning and value-identical', () => {
-    const out = new THREE.Quaternion();
+    const out = new Quat();
     for (const yaw of [0, Math.PI / 4, Math.PI / 2, Math.PI, 2.4, -1.1, Number.NaN]) {
       const got = treadStripQuaternion(yaw, out);
       expect(got).toBe(out);
@@ -4035,69 +4107,31 @@ describe('instanced tread trail + zero-alloc FX twins (#29953678 Lane 1 — TOP 
     expect(single[0]).toBeCloseTo(TREAD_MARK_OPACITY);
   });
 
-  it('wiring: GameScene drives ONE TreadTrail (no per-pair TreadMark render); Effects instances the trail', async () => {
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(gs).toContain('<TreadTrail strips={treads} />');
-    expect(gs).not.toContain('<TreadMark key={t.id}');
-    expect(gs).toContain('x: p.x, z: p.z');
-    expect(gs).not.toContain('position: [p.x, TREAD_MARK_Y, p.z]');
-    const fx = readFileSync(resolve(process.cwd(), 'src/components/game/Effects.tsx'), 'utf8');
-    expect(fx).toContain('export function TreadTrail');
+  it('wiring: engine records treads by distance; vfxManager instances ONE paired ThinInstance trail', () => {
+    // GameScene no longer drives <TreadTrail>: stepTreads in the
+    // engine drops paired x/z/yaw records (distance-spaced), and
+    // VfxManager renders them as one ThinInstance pool capped at
+    // TREAD_MARK_MAX pairs, seated at TREAD_MARK_Y, alpha from the
+    // shared treadOpacity curve. The three.js onBeforeCompile fade
+    // patch (and its BUG-37 GLSL ordering trap) is gone — Babylon
+    // per-instance colour carries the fade.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('stepTreads()');
+    expect(engine).toContain('shouldDropTread');
+    expect(engine).toContain('treads.push');
+    expect(engine).toContain('TREAD_MARK_MAX');
+    const fx = readFileSync(resolve(process.cwd(), 'src/render/vfxManager.ts'), 'utf8');
     expect(fx).toContain('TREAD_MARK_MAX * 2');
-    expect(fx).toContain('treadAlphaStep(arr, n,');
-    expect(fx).toContain('treadStripQuaternion(s.yaw, _treadQ)');
-    expect(fx).toContain('burstVisual(clock.elapsedTime - bornAt, undefined, _burstOut)');
-    // QA BUG-37 (P1): the instanced-fade GLSL patch must be compile-valid:
-    // (1) the varying is DECLARED in both shaders — the #29953679 guard
-    // only pinned the vertex prefix while the fragment anchor wrote
-    // `diffuseColor.a *= vFade` as main()'s first line, BEFORE three.js
-    // declares diffuseColor, so the pool shaders never compiled and no
-    // tread mark ever rendered (masked by the E2E /WebGL/ error filter).
-    // (2) the multiply runs AFTER `#include <color_fragment>` — never as
-    // the first line of `void main()`. (3) a stable
-    // customProgramCacheKey keeps the patched program out of the
-    // unpatched pool twin's cache slot. Pinned so the regress — and the
-    // neighbouring pool-collision — cannot return.
-    expect(fx).toContain("attribute float aFade;\\nvarying float vFade;");
-    expect(fx).toContain("varying float vFade;\\n'");
-    expect(fx).toContain("'#include <color_fragment>',");
-    expect(fx).toContain("'#include <color_fragment>\\n\\tdiffuseColor.a *= vFade;'");
-    expect(fx).not.toContain("'void main() {',\n      'void main() {\\n\\tdiffuseColor.a *= vFade;'");
-    expect(fx).not.toContain("'void main() {\\n\\tdiffuseColor.a *= vFade;'");
-    expect(fx).toContain('customProgramCacheKey');
-    expect(fx).toContain('applyInstanceFade');
-    // Behavioural twin: actually RUN the patch the way three.js does and
-    // assert the resulting GLSL is well-ordered (diffuseColor declared by
-    // color_fragment BEFORE the fade multiply; vFade declared exactly
-    // once per stage). A source-contains guard alone let BUG-37 through.
-    const { applyInstanceFade: applyFade } = await import('./components/game/Effects');
-    const probe = new THREE.MeshBasicMaterial();
-    applyFade(probe);
-    const shader = {
-      vertexShader: 'void main() {\n#include <begin_vertex>\n}',
-      fragmentShader: 'void main() {\nvec4 diffuseColor = vec4( 1.0 );\n#include <color_fragment>\n}',
-    };
-    // three's onBeforeCompile signature takes the full program params;
-    // the patch only touches the two shader strings, so pass a cast.
-    type ShaderLike = Parameters<THREE.Material['onBeforeCompile']>[0];
-    probe.onBeforeCompile(shader as unknown as ShaderLike, undefined as never);
-    expect(probe.customProgramCacheKey()).toBeTruthy();
-    expect(shader.vertexShader.match(/varying float vFade;/g)).toHaveLength(1);
-    expect(shader.fragmentShader.match(/varying float vFade;/g)).toHaveLength(1);
-    expect(shader.vertexShader).toContain('vFade = aFade;');
-    const fragFadeAt = shader.fragmentShader.indexOf('diffuseColor.a *= vFade;');
-    expect(fragFadeAt).toBeGreaterThan(shader.fragmentShader.indexOf('vec4 diffuseColor'));
-    expect(fragFadeAt).toBeGreaterThan(shader.fragmentShader.indexOf('#include <color_fragment>'));
-    // the retained single-mark component still exists for guards, but
-    // the trail path never mints a per-mark material/useFrame
-    const trailBody = fx.slice(fx.indexOf('export function TreadTrail'));
-    // #29953681 BUG-37: the fade materials are FRESH (not pool-served) so
-    // assigning onBeforeCompile after the pool hit cannot mutate the
-    // shared twin — pooledBasicMaterial is banned from the fade paths.
-    expect(trailBody).not.toContain('pooledBasicMaterial');
-    expect(fx).not.toContain('pooledBasicMaterial({ color: TREAD_MARK_COLOR');
-    expect(fx).not.toContain('pooledBasicMaterial({ color, transparent: true, depthWrite: false, side: THREE.DoubleSide })');
-    expect(trailBody).not.toContain('useMemo(() => treadStripQuaternion');
+    expect(fx).toContain('treadPairPositions(t.x, t.z, t.yaw)');
+    expect(fx).toContain('TREAD_MARK_Y');
+    expect(fx).toContain('treadOpacity(now - treads[i].bornAt)');
+    expect(fx).toContain('_treadMesh.thinInstanceCount = pairCount * 2');
+    expect(fx).not.toContain('onBeforeCompile');
+    expect(fx).not.toContain('applyInstanceFade');
+    expect(fx).not.toContain('<TreadMark');
+    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
+    expect(gs).not.toContain('TreadTrail');
+    expect(gs).not.toContain('TreadMark');
   });
 });
 
@@ -4130,27 +4164,24 @@ describe('instanced burst pool + zero-alloc FX twin (#29953679 Lane 1 — TOP MI
     expect(single[0]).toBeCloseTo(IMPACT_SPHERE_BASE_OPACITY);
   });
 
-  it('wiring: Shells owns a ref pool (no React burst state/clone); Effects instances bursts per colour class', () => {
-    const sh = readFileSync(resolve(process.cwd(), 'src/components/game/Shells.tsx'), 'utf8');
-    expect(sh).not.toContain('useState');
-    expect(sh).not.toContain('_hit.clone()');
-    expect(sh).not.toContain('<ImpactBurst key=');
-    expect(sh).toContain('<ImpactBurstPool burstsRef={burstsRef} />');
-    expect(sh).toContain('burstsRef.current.push(rec)');
-    expect(sh).toContain('IMPACT_BURST_MAX');
-    expect(sh).toContain('at: { x:');
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(gs).toContain('at?: { x: number; y: number; z: number }');
-    expect(gs).not.toContain('at?: THREE.Vector3');
-    const fx = readFileSync(resolve(process.cwd(), 'src/components/game/Effects.tsx'), 'utf8');
-    const pool = fx.slice(fx.indexOf('export function ImpactBurstPool'));
-    expect(pool).toContain('burstAlphaStep(arr, i, age, IMPACT_SPHERE_BASE_OPACITY');
-    expect(pool).toContain('burstAlphaStep(arr, i, age, IMPACT_RING_BASE_OPACITY');
-    expect(pool).toContain('BURST_TANK_COLOR');
-    expect(pool).toContain('BURST_WALL_COLOR');
-    expect(pool).toContain('__tank2tankBurstInstances');
-    expect(pool).not.toContain('new THREE.MeshBasicMaterial');
-    expect(pool).not.toContain('setBursts');
+  it('wiring: engine owns the burst list; vfxManager instances bursts per colour class', () => {
+    // Shells' ref pool + Effects' ImpactBurstPool became: engine
+    // pushBurst/pruneBursts (identity-pruned each tick) -> frame.bursts
+    // -> VfxManager ThinInstance core+ring pools capped at
+    // IMPACT_BURST_MAX, colours stamped by the engine (tank vs wall).
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('pushBurst(');
+    expect(engine).toContain('BURST_TANK_COLOR');
+    expect(engine).toContain('BURST_WALL_COLOR');
+    expect(engine).toContain('IMPACT_BURST_MAX');
+    expect(engine).not.toContain('setBursts');
+    const fx = readFileSync(resolve(process.cwd(), 'src/render/vfxManager.ts'), 'utf8');
+    expect(fx).toContain('burstVisual(age, IMPACT_BURST_LIFE_SECONDS, _burstVis)');
+    expect(fx).toContain('IMPACT_BURST_MAX');
+    expect(fx).toContain('__tank2tankBurstInstances');
+    expect(fx).toContain('_burstCoreMesh.thinInstanceCount = burstCount');
+    expect(fx).toContain('_burstRingMesh.thinInstanceCount = burstCount');
+    expect(fx).not.toContain('new THREE.MeshBasicMaterial');
   });
 });
 
@@ -4188,16 +4219,16 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
       expect(Math.abs(MANTLET_Z_OFFSET)).toBeGreaterThan(domeR * 0.9); // outside the buried zone the pre-fix collar sat in
     }
     expect(MANTLET_SEGMENTS).toBeGreaterThanOrEqual(BARREL_SEGMENTS); // round collar matching barrel
-    const tmMantlet = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
-    for (const n of ['MANTLET_RADIUS', 'MANTLET_LENGTH', 'MANTLET_Z_OFFSET', 'MANTLET_SEGMENTS', 'geos.mantlet']) expect(tmMantlet, `TankModel must consume ${n}`).toContain(n);
+    const tmMantlet = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    for (const n of ['MANTLET_RADIUS', 'MANTLET_LENGTH', 'MANTLET_Z_OFFSET', 'MANTLET_SEGMENTS', 'mantlet']) expect(tmMantlet, `tankMeshes must consume ${n}`).toContain(n);
     expect(BARREL_LENGTH - BARREL_EMBED_DEPTH).toBeGreaterThan(TURRET_RADIUS * TURRET_DOME_FACTOR); // barrel clears the dome front face
     // hatch seated on the dome sphere (derived Y, half-embedded) + wired in TankModel
     expect(TURRET_HATCH_Y_OFFSET).toBeCloseTo(TURRET_DOME_Y_OFFSET + TURRET_DOME_SQUASH * Math.sqrt(Math.max(0, (TURRET_RADIUS * TURRET_DOME_FACTOR) ** 2 - TURRET_HATCH_X_OFFSET ** 2 - TURRET_HATCH_Z_OFFSET ** 2)) - 0.015, 12);
     expect(TURRET_HATCH_THICKNESS).toBe(0.04);
     expect(TURRET_HATCH_RADIUS).toBeLessThan(TURRET_RADIUS * TURRET_DOME_FACTOR * 0.5);
     expect(TURRET_HATCH_COLOR).toBe('#232830'); // RETIRED charcoal hatch hex pin (#29953701: ref hatch is hull blue — TankModel must not consume, source guard above)
-    const tmHatch = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
-    for (const n of ['TURRET_HATCH_RADIUS', 'TURRET_HATCH_THICKNESS', 'TURRET_HATCH_Y_OFFSET', 'geos.hatch']) expect(tmHatch, `TankModel must consume ${n}`).toContain(n);
+    const tmHatch = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
+    for (const n of ['TURRET_HATCH_RADIUS', 'TURRET_HATCH_THICKNESS', 'TURRET_HATCH_Y_OFFSET', 'hatch']) expect(tmHatch, `tankMeshes must consume ${n}`).toContain(n);
     expect(BARREL_END_RADIUS_FACTOR).toBe(1); // parallel tube, no flare
     expect(BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_RADIUS * BARREL_END_RADIUS_FACTOR); // rim lip still clears the tip
     expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(4.4); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(4.7); // #29953751 L/r 4.55 (was 4.07 #29953744)
@@ -4214,7 +4245,7 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
       expect((faceZ - tipZ) / (2 * domeR)).toBeGreaterThan(0.68); expect((faceZ - tipZ) / (2 * domeR)).toBeLessThan(0.78); // #29953751 0.72x dome diam — tip also clears hull nose at spawn (was 0.61)
     }
     expect(TANK_HULL_COLOR).toBe('#0e62c4'); // #29953737: saturated-step toward ref median (64,134,200), ours was (60,115,196)
-    const c = new THREE.Color(TANK_HULL_COLOR);
+    const c = linearRgb(TANK_HULL_COLOR);
     expect(c.b).toBeGreaterThan(c.g);
     expect(c.g).toBeGreaterThan(c.r);
   });
@@ -4224,7 +4255,7 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(MINIMAP_PLAYER_DOT_COLOR).toBe(TANK_HULL_COLOR);
     expect(HULL_METALNESS).toBe(0); // matte toy paint — metalness washed it sky-blue
     expect(TURRET_METALNESS).toBe(0);
-    const c = new THREE.Color(TANK_HULL_COLOR);
+    const c = linearRgb(TANK_HULL_COLOR);
     expect(c.b).toBeGreaterThan(c.g); // blue-dominant, not cyan-washed
     expect(c.g).toBeGreaterThan(c.r);
   });
@@ -4246,8 +4277,8 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     const tankH = BODY_HEIGHT + TURRET_HEIGHT;
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeGreaterThanOrEqual(2.4);
     expect(WALL_PRESENTATION_HEIGHT / tankH).toBeLessThanOrEqual(2.5);
-    // TankModel wires the dome theta + matte materials (no steel-blue barrel restatement)
-    const tm = readFileSync(resolve(process.cwd(), 'src/components/game/TankModel.tsx'), 'utf8');
+    // tankMeshes wires the dome theta + matte materials (no steel-blue barrel restatement)
+    const tm = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
     expect(tm).toContain('TURRET_DOME_THETA_FACTOR');
     expect(tm).not.toContain('#3c434c');
   });
@@ -4273,14 +4304,12 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(HEMISPHERE_GROUND_COLOR).toBe('#dfe6ee');
     expect(HEMISPHERE_LIGHT_INTENSITY).toBe(0.18); // #29953761 QA @cf72ae1 BUG-QA-19-3: shadows still light at 0.20 (was 0.20 #29953759, 0.24 #29953757, 0.30 #29953696)
     expect(HEMISPHERE_LIGHT_INTENSITY + AMBIENT_LIGHT_INTENSITY).toBeLessThanOrEqual(0.3); // #29953761: 0.28 total fill, sun-modelled, shadows deepen (was <=0.45 #29953759)
-    // Wiring: Canvas keeps the default PCFSoft kernel (shadows prop,
-    // never 'percentage' — the streaking PCF cut) and SceneSetup
-    // renders the hemisphere from the constants.
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(gs).not.toContain("'percentage'");
-    expect(gs).not.toContain('"percentage"');
-    const ss = readFileSync(resolve(process.cwd(), 'src/components/scene/SceneSetup.tsx'), 'utf8');
-    expect(ss).toContain('hemisphereLight');
+    // Wiring: Babylon uses percentage-closer filtering at MEDIUM
+    // quality (the three.js PCFSoft kernel choice is gone with the
+    // renderer) and studioScene renders the hemisphere from constants.
+    const ss = readFileSync(resolve(process.cwd(), 'src/render/studioScene.ts'), 'utf8');
+    expect(ss).toContain('usePercentageCloserFiltering = true');
+    expect(ss).toContain('HemisphericLight');
     expect(ss).toContain('HEMISPHERE_LIGHT_INTENSITY');
   });
 });
@@ -4320,68 +4349,62 @@ describe('E2E shader-error gate un-masked (#29953684 Lane 1, QA BUG-37 tail)', (
   });
 });
 
-describe('respawn heading cannot be eaten by a sleeping body (#29953715 Lane 1, BUG-QAAB-1)', () => {
-  // @react-three/rapier mesh-sync skips sleeping bodies entirely, so a
-  // tank parked during the death window kept its stale visual yaw after
-  // respawn teleport+rotation (body readback correct, render wrong) —
-  // the QA batch signature. Tanks must never sleep; respawn writes wake.
-  it('Tank RigidBody is canSleep={false} (mesh-sync never skips it)', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    expect(tank).toContain('canSleep={false}');
+describe('respawn heading cannot be eaten by a sleeping body (#29953715 port, BUG-QAAB-1)', () => {
+  // @react-three/rapier mesh-sync skipped sleeping bodies; Rapier2D
+  // has no mesh-sync — the engine reads the body pose every tick.
+  // The ported invariant: the local body is created with
+  // setCanSleep(false) so a parked-then-teleported tank can never
+  // present a stale rotation, and every teleport writes with
+  // wake=true (setTranslation/setRotation(..., true)).
+  it('physics2d local body is setCanSleep(false)', () => {
+    const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
+    expect(phys).toContain('.setCanSleep(false)');
   });
-  it('both respawn legs wakeUp() after their heading writes', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(tank).toContain('rb.wakeUp()');
-    expect(gs).toContain('ref.rigidBody.wakeUp()');
-    // The salvaged probe's ad-hoc window writes are gone (no debug litter
-    // in the 60Hz useFrame path).
-    expect(tank).not.toContain('__t2tUnpark');
+  it('teleports wake the body (wake=true on translation/rotation writes)', () => {
+    const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
+    const tp = phys.slice(phys.indexOf('teleportLocalTank('));
+    const body = tp.slice(0, tp.indexOf('applyLocalImpulse'));
+    expect(body).toContain('setTranslation(');
+    expect(body).toContain('setRotation(-yaw, true)');
+    expect(phys).not.toContain('__t2tUnpark');
   });
 });
 
-describe('kinematic dead-park cannot free-fall (BUG-QAE677-1, Lane 1 #29953722)', () => {
-  // Trace-proven live (bodyPos y=-100→-163, vy≈-5.4 sustained, unpark
-  // y=-100.01 vs passing y=0.50): a DYNAMIC parked body integrates
-  // gravity between Tank's priority-0 useFrame setLinvel(0) and the
-  // Physics fixed-step (Tank runs after the stepper on hitch frames),
-  // so the respawn teleport races a falling body and the rendered hull
-  // strands at the pre-death yaw (smoke err≈π/2). The park must be
-  // kinematic+gravityless, and EVERY respawn writer must restore
-  // Dynamic+gravity BEFORE its teleport/heading writes.
-  it('Tank dead leg kinematic-parks once; un-park restores Dynamic before teleport', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    expect(tank).toContain('rb.setBodyType(2, true)');
-    expect(tank).toContain('rb.setGravityScale(0, true)');
-    const unparkAt = tank.indexOf('rb.setBodyType(0, true)');
-    const teleportAt = tank.indexOf('rb.setTranslation({ x: px ?? 0', unparkAt);
-    expect(unparkAt).toBeGreaterThan(-1);
-    expect(teleportAt).toBeGreaterThan(unparkAt);
-    // No trace litter in the 60Hz path.
-    expect(tank).not.toContain('__tank2tankLegs');
-    expect(tank).not.toContain('__tank2tankTankState');
+describe('dead-park cannot free-fall (BUG-QAE677-1 port, Lane 1 #29953722)', () => {
+  // 2D has no gravity/fall axis: dead-park disables the local body
+  // (setEnabled(false) after zeroing velocities) and teleport
+  // re-enables BEFORE its translation/rotation writes — the exact
+  // ordering the 3D kinematic park existed to guarantee.
+  it('physics2d parkLocalTank disables the body; teleport re-enables before writing', () => {
+    const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
+    const park = phys.slice(phys.indexOf('parkLocalTank(): void'));
+    const parkBody = park.slice(0, park.indexOf('teleportLocalTank('));
+    expect(parkBody).toContain('setLinvel({ x: 0, y: 0 }, true)');
+    expect(parkBody).toContain('localBody.setEnabled(false)');
+    const tp = phys.slice(phys.indexOf('teleportLocalTank('));
+    const tpBody = tp.slice(0, tp.indexOf('applyLocalImpulse'));
+    const enableAt = tpBody.indexOf('localBody.setEnabled(true)');
+    const writeAt = tpBody.indexOf('localBody.setTranslation(');
+    expect(enableAt).toBeGreaterThan(-1);
+    expect(writeAt).toBeGreaterThan(enableAt);
+    expect(tpBody).toContain('setLinvel({ x: 0, y: 0 }, true)');
+    expect(phys).not.toContain('__tank2tankLegs');
+    expect(phys).not.toContain('__tank2tankTankState');
   });
-  it('Tank RigidBody userData is identity-stable (BUG-QA966-1: fresh-object prop re-fires the rapier options effect and stomps the respawned body back to the park pose)', () => {
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    expect(tank).toContain('const rigidBodyUserData = useMemo(() => ({ type: \'tank\', name }), [name]);');
-    expect(tank).toContain('userData={rigidBodyUserData}');
-    expect(tank).not.toContain("userData={{ type: 'tank', name }}");
-    // The death-window diagnostic surface stays wired (smoke failure dumps).
-    expect(tank).toContain('getDeadDbg');
-  });
-  it('GameScene.respawn restores Dynamic before its teleport writes', () => {
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    const at = gs.indexOf('ref.rigidBody.setBodyType(0, true)');
-    const tp = gs.indexOf('ref.rigidBody.setTranslation', at);
-    expect(at).toBeGreaterThan(-1);
-    expect(tp).toBeGreaterThan(at);
-    expect(gs).toContain('ref.rigidBody.setGravityScale(1, true)');
+  it('engine parks on alive-flip death and teleports only through physics2d', () => {
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('parkLocalTank()');
+    expect(engine).toContain('teleportLocalTank(sx, sz, yaw)');
+    expect(engine).toContain('this.resyncLocalJuice()');
   });
   it('pose surface keeps the body-vs-rendered readback pin (QA BUG-QAE677-1 ask)', () => {
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(gs).toContain('bodyYaw');
-    expect(gs).toContain('renderedYaw');
-    expect(gs).toContain('hullYawFromQuaternion(q)');
+    // Headless engine: body and rendered yaw are the same pose read
+    // (no mesh-sync lag can diverge them) — the diagnostic surface
+    // still publishes both names for the smoke gate.
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('bodyYaw: this.pose.hullYaw');
+    expect(engine).toContain('renderedYaw: this.pose.hullYaw');
+    expect(engine).toContain('__tank2tankPlayerPose');
   });
 });
 
@@ -4535,7 +4558,7 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     // >3x the old fragile 204hp (6 stock hits) / pen-wall budget.
     expect(ARENA_WALL_HP).toBeGreaterThan(SANDBOX_WALL_HP * 3);
   });
-  it('sandbox pen targets: inside the ring, off the breakout lane, wired into GameScene', () => {
+  it('sandbox pen targets: inside the ring, off the breakout lane, wired into gameEngine', () => {
     expect(SANDBOX_TARGETS.map((t) => t.key)).toEqual(['sandbox-target-a', 'sandbox-target-b']);
     expect(SANDBOX_POINTS_PER_TARGET_KILL).toBe(75);
     for (const t of SANDBOX_TARGETS) {
@@ -4549,79 +4572,78 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(sandboxTargetInPen(NaN, 5)).toBe(false);
     expect(sandboxTargetInPen(5, Infinity)).toBe(false);
     expect(sandboxTargetInPen(5.5, -5.5)).toBe(true);
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(gs).toContain('SANDBOX_TARGETS.map');
-    expect(gs).toContain('sandboxActive && SANDBOX_TARGETS');
-    expect(gs).toContain('SANDBOX_POINTS_PER_TARGET_KILL');
-    expect(gs).toContain('__tank2tankSandboxTargets');
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(engine).toContain('SANDBOX_TARGETS.map');
+    expect(engine).toContain('SANDBOX_TARGET_KEYS');
+    expect(engine).toContain('SANDBOX_POINTS_PER_TARGET_KILL');
+    expect(engine).toContain('__tank2tankSandboxTargets');
   });
-  it('GameScene wires the gate: overlay mount, holdControls, fire/publish locks, retry epoch', () => {
+  it('GameEngine wires the gate: overlay shell mount, sandbox replaces freeze, retry re-arms spawn-near', () => {
     const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
     expect(gs).toContain('<JoiningOverlay');
-    // slice 2: sandbox replaces the freeze — tank drivable pre-ready
-    expect(gs).toContain('holdControls={false}');
-    expect(gs).toContain('<SandboxPen');
-    expect(gs).toContain('sandboxWallBoxes(sandboxWallHp, !sandboxActive)');
-    // QA @f36c850 BUG-QA-F36-2 (Safari<16 canvas never mounts): the
-    // sandboxWallHp useState initializer called Object.fromEntries
-    // at RENDER time, before the netClient shim choke point runs;
-    // on the deleted-API surface that throws and kills the tree.
-    // Pin: no Object.fromEntries anywhere in GameScene render paths
-    // (the shim in ipfsSeed only covers post-start() legs).
-    expect(gs).not.toContain('Object.fromEntries(');
-    const rt = readFileSync(resolve(process.cwd(), 'src/components/game/RemoteTanks.tsx'), 'utf8');
-    expect(rt).not.toContain('Object.fromEntries(');
     expect(gs).toContain('data-testid="sandbox-points-value"');
-    expect(gs).toContain('if (!joinStateRef.current.unlocked) return;');
-    expect(gs).toContain('setJoinEpoch((e) => e + 1)');
     expect(gs).toContain('data-testid="join-stage-value"');
+    expect(gs).toContain('data-testid="spawn-near-value"');
+    // Safari<16 rule (BUG-QA-F36-2 class): no deleted-API calls in the
+    // new Babylon/engine paths — comments may mention them, code may not.
+    for (const rel of ['src/components/GameScene.tsx', 'src/engine/gameEngine.ts', 'src/render/tankMeshes.ts', 'src/render/mazeMeshes.ts', 'src/render/vfxManager.ts', 'src/render/studioScene.ts']) {
+      const src = readFileSync(resolve(process.cwd(), rel), 'utf8');
+      expect(src, `${rel} must not call Object.fromEntries`).not.toContain('Object.fromEntries(');
+      expect(src, `${rel} must not call Object.hasOwn`).not.toContain('Object.hasOwn(');
+      expect(src, `${rel} must not call String.replaceAll`).not.toContain('.replaceAll(');
+    }
+    const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    // slice 2: sandbox replaces the freeze — tank drivable pre-ready
+    // (input gates on joinGate.unlocked inside tick, never a hard hold).
+    expect(engine).toContain('sandboxActive: this.sandboxActive');
+    expect(engine).toContain("this.sandboxActive = !this.joinGate.unlocked && this.joinGate.stage !== 'ready'");
     // lane-1 spawn-near wiring (#29953763 handoff): join-time ONLY,
     // never on respawn/offline; solo (empty roster) never measures.
-    expect(gs).toContain('spawnNearInFlightRef.current = true');
-    expect(gs).toContain('spawnNearPlacedRef.current = true');
-    expect(gs).toContain('client.measurePeerRtts()');
-    expect(gs).toContain('pickSafeVicinitySpawn({');
+    expect(engine).toContain('this.spawnNearInFlight = true');
+    expect(engine).toContain('this.spawnNearPlaced = true');
+    expect(engine).toContain('await client.measurePeerRtts()');
+    expect(engine).toContain('pickSafeVicinitySpawn({');
     // BUG-QA-799-4: anchor poses must be snapshotted AFTER the async
     // RTT await (stale pose -> ring centred on the anchor's pre-teleport
     // spot). Pin the ordering + a fresh snapshot loop between the await
     // and the safe-vicinity placement call.
-    const rttAwaitAt = gs.indexOf('await client.measurePeerRtts()');
-    const freshSnapAt = gs.indexOf('for (const { tank: rt, pose } of remoteWorld.poses())');
-    const placeAt = gs.indexOf('pickSafeVicinitySpawn({');
+    const rttAwaitAt = engine.indexOf('await client.measurePeerRtts()');
+    const freshSnapAt = engine.indexOf('for (const { tank, pose } of this.remoteWorld.poses())');
+    const placeAt = engine.indexOf('pickSafeVicinitySpawn({', rttAwaitAt);
     expect(rttAwaitAt).toBeGreaterThan(-1);
     expect(freshSnapAt).toBeGreaterThan(rttAwaitAt);
     expect(placeAt).toBeGreaterThan(freshSnapAt);
-    // Residual BUG-QA-799-4 (@6498862, dist>14 batch): the ring centre
-    // must be the NEWEST received snapshot (rt.buffer.latest), not the
+    // Residual BUG-QA-799-4 (@6499862, dist>14 batch): the ring centre
+    // must be the NEWEST received snapshot (buffer.latest), not the
     // sampled render pose (120ms-delayed + up-to-1s extrapolation).
-    expect(gs).toContain('const anchorPose = rt.buffer.latest ?? pose;');
-    expect(gs).toContain('spawnNearResultRef.current = res');
-    expect(gs).toContain('data-testid="spawn-near-value"');
-    expect(gs).toContain('__tank2tankSpawnNear');
+    expect(engine).toContain('const anchorPose = tank.buffer.latest ?? pose;');
+    expect(engine).toContain('this.spawnNearInfo = res');
+    expect(engine).toContain('__tank2tankSpawnNear');
     // offline-chosen players must NOT be measured/placed (their
     // candidates are nobody), and retry must re-arm the leg.
-    expect(gs).toContain("stage === 'offline'");
-    // Safe vicinity join + respawn: already-playing veterans never get
-    // yanked; newcomers relocate into a quiet pocket in the vicinity of
+    expect(engine).toContain("this.joinGate.stage === 'offline'");
+    // Safe vicinity join: already-playing veterans never get yanked;
+    // newcomers relocate into a quiet pocket in the vicinity of
     // existing players, and simultaneous joins break ties via peer-id
     // order (inside shouldMoveOnInitialJoin).
-    expect(gs).toContain('shouldMoveOnInitialJoin({');
-    expect(gs).toContain('if (!isMover) { spawnNearPlacedRef.current = true; return; }');
-    expect(gs).toContain('localRespawnPosRef.current = [spawn[0], spawn[1], spawn[2]];');
+    expect(engine).toContain('shouldMoveOnInitialJoin({');
+    expect(engine).toContain('if (!isMover) return;');
+    expect(engine).toContain('this.localRespawnPos = [res.x, SPAWN_POSITION[1], res.z];');
     // BUG-QA-19-2: prune consults transport live evidence and the
     // verdict probe is exposed for QA's cross-host hold.
-    expect(gs).toContain('netRef.current?.connectedPlayerPeerIds()');
-    expect(gs).toContain('__tank2tankRemotePrune');
+    expect(engine).toContain('this.net?.connectedPlayerPeerIds()');
+    expect(engine).toContain('__tank2tankRemotePrune');
     // #29956390 (Lane-0 #29953790 follow-up): the prune interval
     // stamps connEvidence (direct/limited/limitSecondsLeft) onto
     // the verdicts so a roster loss correlates with the 120s relay
-    // cutoff in one probe read; probe type carries PruneDecision.
-    expect(gs).toContain('netRef.current?.connEvidence()');
-    expect(gs).toContain('remoteWorld.prune(undefined, connected, connEvidence)');
-    expect(gs).toContain('__tank2tankRemotePrune?: () => PruneDecision[]');
-    expect(gs).toContain('spawnNearPlacedRef.current = false');
-    const tank = readFileSync(resolve(process.cwd(), 'src/components/game/Tank.tsx'), 'utf8');
-    expect(tank).toContain('holdControls');
-    expect(tank).toContain('!dummy && !dead && !holdControls');
+    // cutoff in one probe read.
+    expect(engine).toContain('this.net?.connEvidence()');
+    expect(engine).toContain('this.remoteWorld.prune(undefined, connected, connEvidence)');
+    // Retry clears first-seen + spawn-near placement and restarts.
+    const retry = engine.slice(engine.indexOf('retryJoin(): void'));
+    const retryBody = retry.slice(0, retry.indexOf('enterAnyway'));
+    expect(retryBody).toContain('this.playersFirstSeenAtMs = null');
+    expect(retryBody).toContain('this.spawnNearPlaced = false');
+    expect(retryBody).toContain('this.joinStartedAtMs = nowMs()');
   });
 });

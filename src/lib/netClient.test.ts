@@ -3525,13 +3525,13 @@ describe('S2 gossipsub commute (#29953770): GOSSIPSUB_OPTS + spatial sharding', 
     expect(spatialShardingEnabled()).toBe(true); // default env (test/import.meta) unset ⇒ on
   });
 
-  it('wiring: GameScene passes an oracle ONLY behind the two-factor gate', () => {
-    const gs = readFileSync(resolve(process.cwd(), 'src/components/GameScene.tsx'), 'utf8');
-    expect(gs).toContain('spatialShardingEnabled()');
-    expect(gs).toContain('spatialPosition: spatialPositionRef.current');
-    const arm = gs.indexOf('spatialPositionRef.current = spatialShardingEnabled()');
+  it('wiring: GameEngine passes an oracle ONLY behind the two-factor gate', () => {
+    const ge = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
+    expect(ge).toContain('spatialShardingEnabled()');
+    expect(ge).toContain('{ spatialPosition }');
+    const arm = ge.indexOf('const spatialPosition = spatialShardingEnabled()');
     expect(arm).toBeGreaterThan(-1);
-    expect(gs.slice(arm, arm + 600)).toContain(': undefined');
+    expect(ge.slice(arm, arm + 600)).toContain(': undefined');
   });
 });
 

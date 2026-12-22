@@ -54,9 +54,10 @@ export const BASE_TURN_MULTIPLIER = 0.68;
 /** Tanks grow with total points banked/spent, capped at this scale. */
 export const MAX_TANK_SCALE = 1.38;
 
-/** Hard build cap: at most 10 total ranks across every track, so a
- *  build is a choice rather than maxing everything. */
-export const MAX_TOTAL_UPGRADES = 10;
+/** Hard build cap: at most 30 total ranks across every track (wired
+ *  tracks total 37 ranks, so 30 gives generous room while still
+ *  requiring build choices rather than maxing everything). */
+export const MAX_TOTAL_UPGRADES = 30;
 /** Very slow passive HP regeneration even at regen rank 0. */
 export const BASE_HP_REGEN_PER_S = 1.0;
 export const HP_REGEN_PER_RANK = 1.5;

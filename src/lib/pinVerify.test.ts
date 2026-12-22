@@ -19,8 +19,9 @@ import {
 // scripts/verify-pin.mjs that pin.sh runs).
 
 const GOOD_CHUNK = [
-  'const k = "tank2tank-instanced-fade-v1";',
-  's.replace("#include <color_fragment>", "#include <color_fragment>\\n\\tdiffuseColor.a *= vFade;");',
+  'scene.useRightHandedSystem = true;',
+  'const light = new DirectionalLight("studio-sun", dir, scene);',
+  'w.__tank2tankPlayerPose = () => pose;',
 ].join('\n');
 
 // The exact pre-fix shape QA harvested from the stale pinned chunk.
@@ -29,10 +30,10 @@ const STALE_CHUNK = [
 ].join('\n');
 
 describe('pinVerify marker contract (BUG-38 publish gate)', () => {
-  it('required markers name the current-fix fade shape', () => {
-    expect(PIN_REQUIRED_MARKERS).toContain('tank2tank-instanced-fade-v1');
-    expect(PIN_REQUIRED_MARKERS).toContain('#include <color_fragment>');
-    expect(PIN_REQUIRED_MARKERS).toContain('diffuseColor.a *=');
+  it('required markers name the current Babylon + Rapier2D bundle shape', () => {
+    expect(PIN_REQUIRED_MARKERS).toContain('useRightHandedSystem');
+    expect(PIN_REQUIRED_MARKERS).toContain('studio-sun');
+    expect(PIN_REQUIRED_MARKERS).toContain('__tank2tankPlayerPose');
   });
 
   it('accepts a chunk carrying the fix (no failures)', () => {
@@ -41,8 +42,8 @@ describe('pinVerify marker contract (BUG-38 publish gate)', () => {
 
   it('refuses the stale pre-fix chunk: banned anchor + every missing marker named', () => {
     const failures = verifyPinChunks([{ name: 'index-x.js', text: STALE_CHUNK }]);
-    expect(failures.length).toBe(PIN_REQUIRED_MARKERS.length + 1);
-    expect(failures.some((f) => f.includes('tank2tank-instanced-fade-v1'))).toBe(true);
+    expect(failures.length).toBe(PIN_REQUIRED_MARKERS.length + PIN_BANNED_PATTERNS.length);
+    expect(failures.some((f) => f.includes('useRightHandedSystem'))).toBe(true);
     expect(failures.some((f) => f.includes('index-x.js'))).toBe(true);
   });
 
@@ -86,7 +87,7 @@ describe('pinVerify marker contract (BUG-38 publish gate)', () => {
     const mjs = readFileSync(resolve(process.cwd(), 'scripts/verify-pin.mjs'), 'utf8');
     for (const marker of PIN_REQUIRED_MARKERS) expect(mjs).toContain(marker);
     for (const pattern of PIN_BANNED_PATTERNS) expect(mjs).toContain(pattern.source);
-    expect(mjs).toContain('#include <color_fragment>');
+    expect(mjs).toContain('useRightHandedSystem');
   });
 
   it('pin.sh wires the gate: pre-pin local verify + post-pin gateway verify', () => {

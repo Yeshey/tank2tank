@@ -34,9 +34,9 @@ export interface PinChunk {
 }
 
 export const PIN_REQUIRED_MARKERS: readonly string[] = [
-  'tank2tank-instanced-fade-v1',
-  '#include <color_fragment>',
-  'diffuseColor.a *=',
+  'useRightHandedSystem',
+  'studio-sun',
+  '__tank2tankPlayerPose',
 ];
 
 /**

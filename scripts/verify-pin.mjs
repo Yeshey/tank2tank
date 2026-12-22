@@ -18,9 +18,9 @@ import { join } from 'node:path';
 
 // Keep in LOCKSTEP with src/lib/pinVerify.ts (unit-pinned there).
 const PIN_REQUIRED_MARKERS = [
-  'tank2tank-instanced-fade-v1',
-  '#include <color_fragment>',
-  'diffuseColor.a *=',
+  'useRightHandedSystem',
+  'studio-sun',
+  '__tank2tankPlayerPose',
 ];
 const PIN_BANNED_PATTERNS = [
   /replace\(\s*["'`]void main\(\)/,

@@ -1,0 +1,770 @@
+// Headless Rapier2D physics core tests (Phase 1 — BABYLON_RAPIER2D_PLAN.md).
+//
+// These tests pin the exact tuned drive feel of useTankControls.ts and the
+// hullYaw convention of constants.hullYawFromQuaternion:
+//   forward = (sin(hullYaw), cos(hullYaw)) in XZ, LEFT (A/+keyTurn)
+//   INCREASES hullYaw, rapierAngle = -hullYaw internally.
+//
+// Broad-phase note: Rapier 0.21 only refreshes query proxies inside a
+// world step. PhysicsWorld2D therefore publishes a sync* on the NEXT
+// step() (zero-input warm-up substep) and gates removed colliders in its
+// filter predicates immediately. Tests step once after syncing before
+// querying, mirroring the real GameEngine loop (sync → step → fire).
+import { describe, it, expect, afterEach } from 'vitest';
+import {
+  PhysicsWorld2D,
+  PHYSICS_FIXED_DT,
+  LOCAL_TANK_ID,
+  GROUP_LOCAL_TANK,
+  GROUP_STATIC_WALL,
+  GROUP_KINEMATIC_ACTOR,
+} from './physics2d';
+import type {
+  TankDriveInput,
+  WallColliderDef,
+  KinematicBodyDef,
+  ShellRayHit,
+} from './types';
+import {
+  BODY_WIDTH,
+  BODY_DEPTH,
+  TANK_COLLIDER_HALF_WIDTH_PAD,
+  TANK_BODY_MASS,
+  MAX_LINEAR_VELOCITY,
+  MAX_ANGULAR_VELOCITY,
+  hullYawFromQuaternion,
+  hullYawQuaternion,
+} from '../constants';
+
+const DT = PHYSICS_FIXED_DT;
+const LOCAL_HALF_W = BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD; // 0.93
+const LOCAL_HALF_D = BODY_DEPTH / 2; // 1.025
+
+const IDLE: TankDriveInput = {
+  demand: 0,
+  keyTurn: 0,
+  touchActive: false,
+  touchTurn: 0,
+  speedMultiplier: 1,
+  turnMultiplier: 1,
+};
+function drive(over: Partial<TankDriveInput> = {}): TankDriveInput {
+  return { ...IDLE, ...over };
+}
+
+/** Step `seconds` of simulated time at the fixed rate; collect ram hits. */
+function runFor(
+  w: PhysicsWorld2D,
+  input: TankDriveInput,
+  seconds: number,
+): { last: ReturnType<PhysicsWorld2D['step']>; maxSpeed: number; ramHits: ReturnType<PhysicsWorld2D['step']>['ramContacts'] } {
+  let last = w.step(input, 0);
+  let maxSpeed = 0;
+  const ramHits: ReturnType<PhysicsWorld2D['step']>['ramContacts'] = [];
+  const steps = Math.round(seconds / DT);
+  for (let i = 0; i < steps; i++) {
+    last = w.step(input, DT);
+    if (last.speed > maxSpeed) maxSpeed = last.speed;
+    for (const c of last.ramContacts) ramHits.push(c);
+  }
+  return { last, maxSpeed, ramHits };
+}
+
+function wall(
+  id: string,
+  x: number,
+  z: number,
+  width: number,
+  depth: number,
+  kind: WallColliderDef['kind'] = 'maze',
+): WallColliderDef {
+  return { id, x, z, width, depth, kind };
+}
+function kin(over: Partial<KinematicBodyDef> & { id: string }): KinematicBodyDef {
+  return {
+    kind: 'remote',
+    x: 0,
+    z: 0,
+    yaw: 0,
+    halfWidth: LOCAL_HALF_W,
+    halfDepth: LOCAL_HALF_D,
+    ...over,
+  };
+}
+/** One real substep: publishes sync* proxies (Rapier broad-phase refresh). */
+function publish(w: PhysicsWorld2D): void {
+  w.step(IDLE, DT);
+}
+function mustHit(hit: ShellRayHit | null): ShellRayHit {
+  expect(hit).not.toBeNull();
+  return hit as ShellRayHit;
+}
+
+const live: PhysicsWorld2D[] = [];
+async function make(x = 0, z = 0, yaw = 0): Promise<PhysicsWorld2D> {
+  const w = await PhysicsWorld2D.create(x, z, yaw);
+  live.push(w);
+  return w;
+}
+afterEach(() => {
+  while (live.length) live.pop()?.dispose();
+});
+
+describe('PhysicsWorld2D creation & pose', () => {
+  it('creates at the requested pose with convention-exact yaw', async () => {
+    const w = await make(3, -4, Math.PI / 3);
+    const pose = w.getLocalPose();
+    expect(pose.x).toBeCloseTo(3, 6);
+    expect(pose.z).toBeCloseTo(-4, 6);
+    expect(pose.hullYaw).toBeCloseTo(Math.PI / 3, 6);
+    expect(pose.speed).toBe(0);
+    expect(pose.parked).toBe(false);
+  });
+
+  it('round-trips hullYaw through the THREE-quaternion convention', async () => {
+    // constants.hullYawFromQuaternion(hullYawQuaternion(yaw)) === yaw;
+    // the 2D world must agree with that same convention.
+    const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+    for (const yaw of [0, Math.PI / 2, -Math.PI / 2, Math.PI, -2.4, 1.1]) {
+      expect(hullYawFromQuaternion(hullYawQuaternion(yaw))).toBeCloseTo(wrap(yaw), 9);
+      const w = await make(0, 0, yaw);
+      // ±PI is the same heading; compare wrapped (Rapier may return -PI).
+      expect(wrap(w.getLocalPose().hullYaw - yaw)).toBeCloseTo(0, 6);
+    }
+  });
+
+  it('forward at yaw 0 is +Z; forward at yaw +90deg is +X', async () => {
+    const w0 = await make(0, 0, 0);
+    const r0 = runFor(w0, drive({ demand: 1 }), 1.5).last;
+    expect(r0.x).toBeCloseTo(0, 5);
+    expect(r0.z).toBeGreaterThan(1);
+    expect(r0.vz).toBeGreaterThan(0);
+
+    const w90 = await make(0, 0, Math.PI / 2);
+    const r90 = runFor(w90, drive({ demand: 1 }), 1.5).last;
+    expect(r90.x).toBeGreaterThan(1);
+    expect(Math.abs(r90.z)).toBeLessThan(0.05);
+    expect(r90.vx).toBeGreaterThan(0);
+  });
+
+  it('interaction groups are the spec bits', () => {
+    expect(GROUP_LOCAL_TANK).toBe(0x0001);
+    expect(GROUP_STATIC_WALL).toBe(0x0002);
+    expect(GROUP_KINEMATIC_ACTOR).toBe(0x0004);
+  });
+
+  it('dispose is idempotent and post-dispose calls fail closed', async () => {
+    const w = await PhysicsWorld2D.create(1, 2, 0.5);
+    const before = w.getLocalPose(); // seed the cached pose dispose serves
+    w.dispose();
+    expect(() => w.dispose()).not.toThrow();
+    expect(w.getLocalPose()).toMatchObject({ x: before.x, z: before.z });
+    expect(w.getLocalPose().hullYaw).toBeCloseTo(before.hullYaw, 6);
+    expect(w.step(drive({ demand: 1 }), DT).speed).toBe(0);
+    expect(w.castShellRay(0, 0, 0, 1, 10)).toBeNull();
+    expect(w.verifyPeerHit(0, 0, 0, 10)).toEqual({ clear: true });
+  });
+});
+
+describe('tank driving physics (tuned parity with useTankControls)', () => {
+  it('progressive throttle ramp: gentle launch, then cruise', async () => {
+    const w = await make(0, 0, 0);
+    const soft = runFor(w, drive({ demand: 1 }), 0.15).last;
+    // First ~0.15s: throttle is still ramping (1-exp(-10t) ≈ 0.78 at
+    // 0.15s but the impulse builds from 0) — speed must be modest.
+    expect(soft.speed).toBeLessThan(2);
+    expect(soft.vz).toBeGreaterThan(0);
+    const cruise = runFor(w, drive({ demand: 1 }), 2).last;
+    expect(cruise.speed).toBeGreaterThan(4);
+    expect(cruise.speed).toBeLessThanOrEqual(MAX_LINEAR_VELOCITY + 1e-6);
+    expect(cruise.z).toBeGreaterThan(5);
+  });
+
+  it('partial demand caps below full-demand cruise', async () => {
+    const half = await make(0, 0, 0);
+    const full = await make(0, 0, 0);
+    const hs = runFor(half, drive({ demand: 0.5 }), 3).last.speed;
+    const fs = runFor(full, drive({ demand: 1 }), 3).last.speed;
+    expect(hs).toBeGreaterThan(1);
+    expect(hs).toBeLessThan(fs * 0.8);
+  });
+
+  it('brake-before-reverse: counter-throttle brakes first, never jumps straight to reverse', async () => {
+    const w = await make(0, 0, 0);
+    runFor(w, drive({ demand: 1 }), 2);
+    const before = w.getLocalPose();
+    expect(before.vz).toBeGreaterThan(3);
+    // 0.1s of full reverse demand: hull must still be moving FORWARD
+    // (braking), just slower — no instantaneous sign flip.
+    const braking = runFor(w, drive({ demand: -1 }), 0.1).last;
+    expect(braking.vz).toBeGreaterThan(0);
+    expect(braking.vz).toBeLessThan(before.vz);
+    // Sustained reverse demand eventually drives backwards.
+    const reversed = runFor(w, drive({ demand: -1 }), 2).last;
+    expect(reversed.vz).toBeLessThan(-2);
+    expect(reversed.z).toBeLessThan(before.z);
+  });
+
+  it('releasing input brakes to a stop', async () => {
+    const w = await make(0, 0, 0);
+    runFor(w, drive({ demand: 1 }), 1.5);
+    const stopped = runFor(w, drive(), 2.5).last;
+    expect(stopped.speed).toBeLessThan(0.05);
+    expect(stopped.moving).toBe(false);
+  });
+
+  it('lateral track grip cancels crosswise slip fast, keeps forward travel', async () => {
+    const yaw = Math.PI / 4;
+    const w = await make(0, 0, yaw);
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    // Pure sideways shove: side dir = (fz, -fx); 3 u/s.
+    w.applyLocalImpulse(fz * TANK_BODY_MASS * 3, -fx * TANK_BODY_MASS * 3);
+    const immediate = w.step(IDLE, 0);
+    expect(Math.hypot(immediate.vx, immediate.vz)).toBeCloseTo(3, 4);
+    const settled = runFor(w, drive(), 0.5).last;
+    // Grip (1-exp(-5t)) kills >90% of the slip within 0.5s.
+    expect(settled.speed).toBeLessThan(0.55);
+    // Sideways shove at +45deg hull: drifted +x / -z, not along forward.
+    expect(settled.x).toBeGreaterThan(0.1);
+    expect(settled.z).toBeLessThan(-0.1);
+  });
+
+  it('A (keyTurn +1) increases hullYaw and arcs forward toward +X; D mirrors', async () => {
+    const left = await make(0, 0, 0);
+    const l = runFor(left, drive({ demand: 1, keyTurn: 1 }), 0.6).last;
+    expect(l.hullYaw).toBeGreaterThan(0.5);
+    expect(l.hullYaw).toBeLessThan(Math.PI / 2 + 0.2);
+    // Started facing +Z, turning left bends the path toward +X.
+    expect(l.x).toBeGreaterThan(0);
+    expect(l.vx).toBeGreaterThan(0);
+    expect(l.angVel).toBeGreaterThan(0);
+
+    const right = await make(0, 0, 0);
+    const r = runFor(right, drive({ demand: 1, keyTurn: -1 }), 0.6).last;
+    expect(r.hullYaw).toBeCloseTo(-l.hullYaw, 6);
+    expect(r.x).toBeCloseTo(-l.x, 6);
+    expect(r.z).toBeCloseTo(l.z, 6);
+    expect(r.angVel).toBeLessThan(0);
+  });
+
+  it('yaw sign matches hullYawFromQuaternion forward vector at several headings', async () => {
+    // After turning left from yaw0, the hull forward (sin,cos) must be
+    // the quaternion convention's forward of the new yaw.
+    for (const yaw0 of [0, -Math.PI / 2, Math.PI]) {
+      const w = await make(0, 0, yaw0);
+      runFor(w, drive({ demand: 1, keyTurn: 1 }), 0.5);
+      const pose = w.getLocalPose();
+      const q = hullYawQuaternion(pose.hullYaw);
+      // THREE forward = q*(0,0,-1) = (-2(xz+wy), ., 2(x^2+y^2)-1)
+      const fx = -2 * (q.x * q.z + q.w * q.y);
+      const fz = 2 * (q.x * q.x + q.y * q.y) - 1;
+      expect(fx).toBeCloseTo(Math.sin(pose.hullYaw), 6);
+      expect(fz).toBeCloseTo(Math.cos(pose.hullYaw), 6);
+      // Mid-turn the velocity lags the hull (grip is exponential, not
+      // instant): it must still ALIGN with forward within the lag the
+      // tuned grip allows, and point generally along it (>45deg cone).
+      const sp = Math.hypot(pose.vx, pose.vz);
+      if (sp > 0.5) {
+        const along = (pose.vx * Math.sin(pose.hullYaw) + pose.vz * Math.cos(pose.hullYaw)) / sp;
+        expect(along).toBeGreaterThan(Math.SQRT1_2);
+      }
+    }
+  });
+
+  it('touch steering turns left with positive touchTurn and clamps angular velocity', async () => {
+    const w = await make(0, 0, 0);
+    const { last, maxSpeed: maxAng } = (() => {
+      let last = w.step(IDLE, 0);
+      let maxAng = 0;
+      for (let i = 0; i < 120; i++) {
+        last = w.step(drive({ touchActive: true, touchTurn: 1 }), DT);
+        maxAng = Math.max(maxAng, Math.abs(last.angVel));
+      }
+      return { last, maxSpeed: maxAng };
+    })();
+    // 2s at ~2.47 rad/s ≈ 4.9 rad total — wrapped into [-PI, PI].
+    expect(Math.abs(last.hullYaw)).toBeGreaterThan(1);
+    expect(last.angVel).toBeGreaterThan(0);
+    expect(maxAng).toBeLessThanOrEqual(MAX_ANGULAR_VELOCITY + 1e-6);
+  });
+
+  it('speedMultiplier scales cruise speed; turnMultiplier scales turn rate', async () => {
+    const s1 = await make(0, 0, 0);
+    const s2 = await make(0, 0, 0);
+    const v1 = runFor(s1, drive({ demand: 1 }), 3).last.speed;
+    const v2 = runFor(s2, drive({ demand: 1, speedMultiplier: 2 }), 3).last.speed;
+    expect(v2).toBeGreaterThan(v1 * 1.5);
+    expect(v2).toBeLessThanOrEqual(MAX_LINEAR_VELOCITY * 2 + 1e-6);
+
+    const t1w = await make(0, 0, 0);
+    const t2w = await make(0, 0, 0);
+    const a1 = runFor(t1w, drive({ keyTurn: 1 }), 0.5).last.angVel;
+    const a2 = runFor(t2w, drive({ keyTurn: 1, turnMultiplier: 2 }), 0.5).last.angVel;
+    expect(a1).toBeGreaterThan(0);
+    expect(a2).toBeCloseTo(a1 * 2, 3);
+    expect(a2).toBeLessThanOrEqual(MAX_ANGULAR_VELOCITY * 2 + 1e-6);
+  });
+
+  it('fixed-step accumulator: sub-step dt does not move, dt clamps at 0.1s', async () => {
+    const w = await make(0, 0, 0);
+    const r0 = w.step(drive({ demand: 1 }), DT * 0.4);
+    expect(r0.z).toBe(0);
+    const r1 = w.step(drive({ demand: 1 }), DT * 0.6); // crosses one fixed step
+    expect(r1.z).toBeGreaterThan(0);
+    // Huge dt clamps to 0.1s = 6 substeps, not 600.
+    const clamped = await make(0, 0, 0);
+    const a = clamped.step(drive({ demand: 1 }), 10);
+    const b = await make(0, 0, 0);
+    let rb = b.step(drive({ demand: 1 }), 0);
+    for (let i = 0; i < 6; i++) rb = b.step(drive({ demand: 1 }), DT);
+    expect(a.z).toBeCloseTo(rb.z, 9);
+    expect(a.speed).toBeCloseTo(rb.speed, 9);
+  });
+
+  it('approach velocity is the PRE-step velocity (ram closing speed source)', async () => {
+    const w = await make(0, 0, 0);
+    runFor(w, drive({ demand: 1 }), 1.5);
+    const before = w.getLocalPose();
+    const r = w.step(drive(), DT);
+    expect(r.approachVx).toBeCloseTo(before.vx, 9);
+    expect(r.approachVz).toBeCloseTo(before.vz, 9);
+  });
+});
+
+describe('wall collision: sliding, CCD, sync semantics', () => {
+  it('slides smoothly along an angled wall without snagging or tunnelling', async () => {
+    // Wall face at z = 7.5 (centre 8, depth 1). Hull half-depth 1.025,
+    // so centre contact z ≈ 6.475. Heading mostly +X, slightly into wall.
+    const w = await make(0, 5, Math.PI / 2 - 0.3);
+    w.syncWalls([wall('w1', 0, 8, 60, 1)]);
+    let maxZ = -Infinity;
+    let last = w.step(IDLE, 0);
+    for (let i = 0; i < 180; i++) {
+      last = w.step(drive({ demand: 1 }), DT);
+      maxZ = Math.max(maxZ, last.z);
+    }
+    expect(maxZ).toBeLessThan(6.75); // never punches through the face
+    expect(last.x).toBeGreaterThan(6); // slid a long way along it
+    expect(last.speed).toBeGreaterThan(3); // kept driving, no snag-stop
+    expect(last.z).toBeGreaterThan(5.5); // still riding the wall
+  });
+
+  it('zero tunnelling at max speed into a thin wall (CCD)', async () => {
+    const w = await make(0, 0, 0);
+    w.syncWalls([wall('thin', 0, 8, 40, 0.2)]);
+    publish(w);
+    // Slam at beyond-max velocity straight at the 0.2-thick wall.
+    w.applyLocalImpulse(0, TANK_BODY_MASS * (MAX_LINEAR_VELOCITY + 2));
+    let maxZ = -Infinity;
+    for (let i = 0; i < 180; i++) {
+      const r = w.step(drive({ demand: 1 }), DT);
+      maxZ = Math.max(maxZ, r.z);
+    }
+    // Wall near face z=7.9; contact centre ≈ 6.875. Must stay behind it.
+    expect(maxZ).toBeLessThan(7.2);
+    expect(w.getLocalPose().speed).toBeLessThan(1);
+  });
+
+  it('head-on wall stop: hull halts at contact distance, no creep-through', async () => {
+    const w = await make(0, 0, 0);
+    w.syncWalls([wall('w1', 0, 6, 20, 1)]);
+    const { last } = runFor(w, drive({ demand: 1 }), 4);
+    expect(last.z).toBeGreaterThan(4.2);
+    expect(last.z).toBeLessThan(4.85); // contact ≈ 4.475 + solver slop
+    expect(last.speed).toBeLessThan(0.6);
+  });
+
+  it('syncWalls removal is effective immediately for queries and next-frame driving', async () => {
+    const w = await make(0, 0, 0);
+    w.syncWalls([wall('w1', 0, 10, 10, 1)]);
+    publish(w);
+    expect(mustHit(w.castShellRay(0, 0, 0, 1, 30)).id).toBe('w1');
+    w.syncWalls([]);
+    // Same-frame (pre-step) raycast must already miss the dead wall.
+    expect(w.castShellRay(0, 0, 0, 1, 30)).toBeNull();
+    expect(w.verifyPeerHit(0, 0, 0, 20)).toEqual({ clear: true });
+    // And the tank drives straight through the former wall line
+    // (needs >2s from rest to cover 9.5u at the tuned ramp/damping).
+    const { last } = runFor(w, drive({ demand: 1 }), 3.5);
+    expect(last.z).toBeGreaterThan(11);
+    expect(last.speed).toBeGreaterThan(2);
+  });
+
+  it('syncWalls incremental diff: kept walls stay, moved walls move, kinds preserved', async () => {
+    const w = await make(0, 0, 0);
+    w.syncWalls([wall('a', 0, 10, 10, 1), wall('b', 20, 10, 10, 1, 'stash')]);
+    publish(w);
+    expect(mustHit(w.castShellRay(0, 0, 0, 1, 30)).id).toBe('a');
+    expect(mustHit(w.castShellRay(20, 0, 0, 1, 30))).toMatchObject({ id: 'b', kind: 'stash' });
+    // Move 'a' closer, drop 'b'.
+    w.syncWalls([wall('a', 0, 6, 10, 1)]);
+    publish(w);
+    const moved = mustHit(w.castShellRay(0, 0, 0, 1, 30));
+    expect(moved.id).toBe('a');
+    expect(moved.z).toBeCloseTo(5.5, 4);
+    expect(w.castShellRay(20, 0, 0, 1, 30)).toBeNull();
+  });
+
+  it('kinematics pass through walls (zero solver pairs) but still raycast', async () => {
+    const w = await make(60, 60, 0);
+    w.syncWalls([wall('mid', 0, 6, 20, 1)]);
+    publish(w);
+    for (let i = 0; i <= 10; i++) {
+      w.syncKinematics([kin({ id: 'ghost', x: 0, z: i * 1.2 })]);
+      w.step(IDLE, DT);
+    }
+    const hit = mustHit(w.castShellRay(0, 20, 0, -1, 30));
+    expect(hit).toMatchObject({ id: 'ghost', kind: 'remote' });
+    expect(hit.z).toBeCloseTo(13.025, 4);
+  });
+});
+
+describe('castShellRay', () => {
+  it('hits a maze wall at the exact face point with opposing normal + toi/t', async () => {
+    const w = await make(0, 0, 0);
+    w.syncWalls([wall('w1', 0, 10, 10, 1)]);
+    publish(w);
+    const hit = mustHit(w.castShellRay(0, 0, 0, 1, 30));
+    expect(hit.id).toBe('w1');
+    expect(hit.kind).toBe('wall');
+    expect(hit.x).toBeCloseTo(0, 6);
+    expect(hit.z).toBeCloseTo(9.5, 4);
+    expect(hit.nx).toBeCloseTo(0, 6);
+    expect(hit.nz).toBeCloseTo(-1, 6);
+    expect(hit.toi).toBeCloseTo(9.5, 4);
+    expect(hit.t).toBeCloseTo(9.5 / 30, 6);
+    // Ricochet reflection: d' = d - 2(d.n)n flips z, keeps x.
+    const d = { x: 0, z: 1 };
+    const dot = d.x * hit.nx + d.z * hit.nz;
+    expect(d.x - 2 * dot * hit.nx).toBeCloseTo(0, 6);
+    expect(d.z - 2 * dot * hit.nz).toBeCloseTo(-1, 6);
+  });
+
+  it('diagonal ray ricochet normal is the wall face normal', async () => {
+    const w = await make(0, 0, 0);
+    w.syncWalls([wall('w1', 0, 10, 10, 1)]);
+    publish(w);
+    const s = Math.SQRT1_2;
+    const hit = mustHit(w.castShellRay(-5, 5, s, s, 30));
+    expect(hit.id).toBe('w1');
+    expect(hit.z).toBeCloseTo(9.5, 3);
+    expect(hit.x).toBeCloseTo(-0.5, 3);
+    expect(hit.nx).toBeCloseTo(0, 6);
+    expect(hit.nz).toBeCloseTo(-1, 6);
+    expect(hit.toi).toBeCloseTo(4.5 * Math.SQRT2, 3);
+  });
+
+  it('hits a kinematic remote, respects excludeIds, wallsOnly, and nearest-wins', async () => {
+    const w = await make(0, 0, 0);
+    w.syncWalls([wall('w1', 0, 10, 10, 1)]);
+    w.syncKinematics([kin({ id: 'peer-1', x: 0, z: 6 })]);
+    publish(w);
+    const remote = mustHit(w.castShellRay(0, 0, 0, 1, 30));
+    expect(remote).toMatchObject({ id: 'peer-1', kind: 'remote' });
+    expect(remote.z).toBeCloseTo(6 - LOCAL_HALF_D, 4);
+    expect(remote.toi).toBeCloseTo(6 - LOCAL_HALF_D, 4);
+
+    const through = mustHit(
+      w.castShellRay(0, 0, 0, 1, 30, { excludeIds: new Set(['peer-1']) }),
+    );
+    expect(through.id).toBe('w1');
+
+    const wallsOnly = mustHit(w.castShellRay(0, 0, 0, 1, 30, { wallsOnly: true }));
+    expect(wallsOnly.id).toBe('w1');
+
+    // Excluding everything on the line → null, not a phantom hit.
+    expect(
+      w.castShellRay(0, 0, 0, 1, 30, { excludeIds: new Set(['peer-1', 'w1']) }),
+    ).toBeNull();
+  });
+
+  it('local tank is excluded by default, hittable with includeLocal', async () => {
+    const w = await make(0, 0, 0);
+    publish(w); // publish local collider proxy
+    expect(w.castShellRay(-5, 0, 1, 0, 30)).toBeNull();
+    const hit = mustHit(w.castShellRay(-5, 0, 1, 0, 30, { includeLocal: true }));
+    expect(hit).toMatchObject({ id: LOCAL_TANK_ID, kind: 'local' });
+    expect(hit.x).toBeCloseTo(-LOCAL_HALF_W, 4);
+    expect(hit.nx).toBeCloseTo(-1, 6);
+    // Owner-exclusion pattern used by the shell system:
+    expect(
+      w.castShellRay(-5, 0, 1, 0, 30, {
+        includeLocal: true,
+        excludeIds: new Set([LOCAL_TANK_ID]),
+      }),
+    ).toBeNull();
+  });
+
+  it('respects maxDist, normalizes direction, and rejects degenerate rays', async () => {
+    const w = await make(0, 0, 0);
+    w.syncWalls([wall('w1', 0, 10, 10, 1)]);
+    publish(w);
+    expect(w.castShellRay(0, 0, 0, 1, 5)).toBeNull();
+    expect(w.castShellRay(0, 0, 0, 0, 30)).toBeNull();
+    expect(w.castShellRay(0, 0, 0, 1, 0)).toBeNull();
+    expect(w.castShellRay(0, 0, NaN, 1, 30)).toBeNull();
+    // Non-unit direction still reports toi in world units.
+    const hit = mustHit(w.castShellRay(0, 0, 0, 7, 30));
+    expect(hit.toi).toBeCloseTo(9.5, 4);
+    expect(hit.t).toBeCloseTo(9.5 / 30, 6);
+  });
+
+  it('reports wall kinds sandbox/stash distinctly', async () => {
+    const w = await make(0, 0, 0);
+    w.syncWalls([
+      wall('sb', 0, 10, 10, 1, 'sandbox'),
+      wall('st', 20, 10, 10, 1, 'stash'),
+    ]);
+    publish(w);
+    expect(mustHit(w.castShellRay(0, 0, 0, 1, 30))).toMatchObject({ id: 'sb', kind: 'sandbox' });
+    expect(mustHit(w.castShellRay(20, 0, 0, 1, 30))).toMatchObject({ id: 'st', kind: 'stash' });
+  });
+});
+
+describe('ram contacts', () => {
+  it('fires RamContactEvent with pre-impact approach velocity, exactly the struck peer', async () => {
+    const w = await make(0, 0, 0);
+    w.syncKinematics([kin({ id: 'peer-1', x: 0, z: 6 })]);
+    publish(w);
+    let ram: ReturnType<PhysicsWorld2D['step']> | null = null;
+    for (let i = 0; i < 300 && !ram; i++) {
+      const r = w.step(drive({ demand: 1 }), DT);
+      if (r.ramContacts.length) ram = r;
+    }
+    expect(ram).not.toBeNull();
+    const event = (ram as NonNullable<typeof ram>).ramContacts;
+    expect(event).toHaveLength(1);
+    expect(event[0]).toMatchObject({ otherId: 'peer-1', otherKind: 'remote' });
+    expect(event[0].otherZ).toBeCloseTo(6, 4);
+    // Closing speed: approach captured BEFORE the solver ate the hit.
+    const done = ram as NonNullable<typeof ram>;
+    expect(done.approachVz).toBeGreaterThan(3);
+    expect(done.speed).toBeLessThan(done.approachVz); // impact absorbed
+    expect(Math.hypot(done.approachVx, done.approachVz)).toBeGreaterThan(3);
+  });
+
+  it('ram against an entity reports entity kind; far peers never fire', async () => {
+    const w = await make(0, 0, 0);
+    w.syncKinematics([
+      kin({ id: 'far', kind: 'dummy', x: 40, z: 40 }),
+      kin({ id: 'poly-7', kind: 'entity', x: 0, z: 5 }),
+    ]);
+    publish(w);
+    const { ramHits } = runFor(w, drive({ demand: 1 }), 3);
+    expect(ramHits).toHaveLength(1);
+    expect(ramHits[0]).toMatchObject({ otherId: 'poly-7', otherKind: 'entity' });
+  });
+
+  it('slow contact still reports (event is penetration-based, not speed-gated)', async () => {
+    const w = await make(0, 0, 0);
+    // Peer nose 1.45u ahead of the hull nose; a 10%-demand creep covers
+    // that in ~3s at the tuned ramp (equilibrium ≈0.6 u/s), so give it 6s.
+    w.syncKinematics([kin({ id: 'peer-1', x: 0, z: 3.5 })]);
+    publish(w);
+    const { ramHits } = runFor(w, drive({ demand: 0.1 }), 6);
+    expect(ramHits.length).toBeGreaterThanOrEqual(1);
+    expect(ramHits[0].otherId).toBe('peer-1');
+  });
+});
+
+describe('park / teleport / impulse / scale', () => {
+  it('parked tank never moves, collides, or raycasts as local', async () => {
+    const w = await make(0, 0, 0);
+    runFor(w, drive({ demand: 1 }), 1);
+    publish(w);
+    w.parkLocalTank();
+    const parked = w.getLocalPose();
+    expect(parked.parked).toBe(true);
+    expect(parked.speed).toBe(0);
+    const { last } = runFor(w, drive({ demand: 1, keyTurn: 1 }), 1);
+    expect(last.x).toBeCloseTo(parked.x, 3);
+    expect(last.z).toBeCloseTo(parked.z, 3);
+    expect(last.speed).toBe(0);
+    expect(w.castShellRay(parked.x - 5, parked.z, 1, 0, 30, { includeLocal: true })).toBeNull();
+    // Impulse while parked is a no-op for pose.
+    w.applyLocalImpulse(0, TANK_BODY_MASS * 5);
+    w.step(drive({ demand: 1 }), DT);
+    expect(w.getLocalPose().speed).toBe(0);
+  });
+
+  it('parked tank does not collide: a kinematic can be teleported onto it silently', async () => {
+    const w = await make(0, 0, 0);
+    publish(w);
+    w.parkLocalTank();
+    w.syncKinematics([kin({ id: 'peer-1', x: 0, z: 0 })]); // dead-on overlap
+    const { ramHits, last } = runFor(w, drive({ demand: 1 }), 1);
+    expect(last.ramContacts).toHaveLength(0);
+    expect(ramHits).toHaveLength(0);
+    expect(last.x).toBe(0);
+    expect(last.z).toBe(0);
+  });
+
+  it('teleport repositions instantly with zero velocity and restores collision', async () => {
+    const w = await make(0, 0, 0);
+    runFor(w, drive({ demand: 1 }), 1);
+    w.parkLocalTank();
+    w.teleportLocalTank(10, -3, Math.PI / 2);
+    const pose = w.getLocalPose();
+    expect(pose).toMatchObject({ parked: false, speed: 0 });
+    expect(pose.x).toBeCloseTo(10, 6);
+    expect(pose.z).toBeCloseTo(-3, 6);
+    expect(pose.hullYaw).toBeCloseTo(Math.PI / 2, 6);
+    // Drives +X from the new heading, no residual +Z velocity.
+    const r = runFor(w, drive({ demand: 1 }), 1).last;
+    expect(r.x).toBeGreaterThan(10.5);
+    expect(Math.abs(r.vz)).toBeLessThan(0.5);
+    // Post-step local raycast finds the teleported hull.
+    const hit = mustHit(w.castShellRay(6, -3, 1, 0, 30, { includeLocal: true }));
+    expect(hit.id).toBe(LOCAL_TANK_ID);
+  });
+
+  it('teleport without yaw keeps current heading', async () => {
+    const w = await make(0, 0, 0.7);
+    w.teleportLocalTank(5, 5);
+    expect(w.getLocalPose().hullYaw).toBeCloseTo(0.7, 6);
+  });
+
+  it('applyLocalImpulse knocks the hull (ram knockback surface)', async () => {
+    const w = await make(0, 0, 0);
+    w.applyLocalImpulse(0, TANK_BODY_MASS * 4);
+    const r = w.step(IDLE, 0);
+    expect(r.vz).toBeCloseTo(4, 4);
+    const w2 = await make(0, 0, 0);
+    w2.applyLocalImpulse(NaN, 1);
+    expect(w2.getLocalPose().speed).toBe(0);
+  });
+
+  it('setLocalTankScale grows the collider (wall stop moves out)', async () => {
+    const base = await make(0, 0, 0);
+    base.syncWalls([wall('w1', 0, 6, 20, 1)]);
+    const baseZ = runFor(base, drive({ demand: 1 }), 4).last.z;
+
+    const big = await make(0, 0, 0);
+    big.syncWalls([wall('w1', 0, 6, 20, 1)]);
+    big.setLocalTankScale(2);
+    const bigZ = runFor(big, drive({ demand: 1 }), 4).last.z;
+    // Double half-depth: contact centre 2*1.025 closer to origin
+    // (base contact ≈ 4.45; scaled contact ≈ 4.45 - 1.025 = 3.43).
+    expect(baseZ - bigZ).toBeCloseTo(LOCAL_HALF_D, 0);
+    expect(bigZ).toBeLessThan(3.6);
+    // Invalid scales ignored.
+    big.setLocalTankScale(0);
+    big.setLocalTankScale(-2);
+    big.setLocalTankScale(NaN);
+    expect(big.getLocalPose().x).toBeCloseTo(0, 4);
+  });
+});
+
+describe('peer-witness verification', () => {
+  it('verifyPeerMove detects a wall clip with sane toi and passes a clear corridor', async () => {
+    const w = await make(50, 50, 0);
+    w.syncWalls([wall('w1', 0, 10, 10, 1)]);
+    publish(w);
+    // Hull (halfDepth 1.025) travelling z 8 -> 12 crosses face 9.5:
+    // shape cast toi ≈ (9.5 - 1.025 - 8) / 4 = 0.119.
+    const clip = w.verifyPeerMove(0, 8, 0, 12, LOCAL_HALF_W, LOCAL_HALF_D, 0);
+    expect(clip.clipped).toBe(true);
+    expect(clip.toi).toBeGreaterThan(0.05);
+    expect(clip.toi).toBeLessThan(0.25);
+    // Same travel beside the wall (x=8): clear.
+    expect(w.verifyPeerMove(8, 8, 8, 12, LOCAL_HALF_W, LOCAL_HALF_D, 0)).toEqual({
+      clipped: false,
+      toi: 1,
+    });
+    // Short hop that stops before the wall: clear.
+    expect(w.verifyPeerMove(0, 6, 0, 7, LOCAL_HALF_W, LOCAL_HALF_D, 0).clipped).toBe(false);
+    // Stationary inside the wall: clipped at toi 0.
+    expect(w.verifyPeerMove(0, 10, 0, 10, LOCAL_HALF_W, LOCAL_HALF_D, 0)).toEqual({
+      clipped: true,
+      toi: 0,
+    });
+    // Stationary in open floor: clear.
+    expect(w.verifyPeerMove(0, 0, 0, 0, LOCAL_HALF_W, LOCAL_HALF_D, 0).clipped).toBe(false);
+  });
+
+  it('verifyPeerMove ignores other tanks (walls only)', async () => {
+    const w = await make(50, 50, 0);
+    w.syncKinematics([kin({ id: 'peer-1', x: 0, z: 10 })]);
+    publish(w);
+    // Path straight through a peer: not a WALL clip.
+    expect(w.verifyPeerMove(0, 8, 0, 12, LOCAL_HALF_W, LOCAL_HALF_D, 0).clipped).toBe(false);
+  });
+
+  it('verifyPeerHit detects wall occlusion with wallId and passes clear LOS', async () => {
+    const w = await make(50, 50, 0);
+    w.syncWalls([wall('shield-wall', 0, 10, 10, 1, 'sandbox')]);
+    publish(w);
+    expect(w.verifyPeerHit(0, 0, 0, 20)).toEqual({ clear: false, wallId: 'shield-wall' });
+    expect(w.verifyPeerHit(20, 0, 20, 20)).toEqual({ clear: true });
+    // Target before the wall: clear. Wall beyond target does not count.
+    expect(w.verifyPeerHit(0, 0, 0, 5)).toEqual({ clear: true });
+    // Degenerate segment: clear.
+    expect(w.verifyPeerHit(0, 0, 0, 0)).toEqual({ clear: true });
+    // Removed wall immediately clears LOS.
+    w.syncWalls([]);
+    expect(w.verifyPeerHit(0, 0, 0, 20)).toEqual({ clear: true });
+  });
+});
+
+describe('kinematic sync behaviour', () => {
+  it('moving a kinematic peer moves its raycast/ram target', async () => {
+    const w = await make(0, 0, 0);
+    w.syncKinematics([kin({ id: 'peer-1', x: 0, z: 20 })]);
+    publish(w);
+    expect(mustHit(w.castShellRay(0, 0, 0, 1, 40)).z).toBeCloseTo(20 - LOCAL_HALF_D, 3);
+    w.syncKinematics([kin({ id: 'peer-1', x: 0, z: 8 })]);
+    publish(w);
+    expect(mustHit(w.castShellRay(0, 0, 0, 1, 40)).z).toBeCloseTo(8 - LOCAL_HALF_D, 3);
+    // Removal: ray no longer finds it.
+    w.syncKinematics([]);
+    publish(w);
+    expect(w.castShellRay(0, 0, 0, 1, 40)).toBeNull();
+  });
+
+  it('rotated kinematic peer raycasts with rotated extents', async () => {
+    const w = await make(40, 40, 0);
+    // Peer yawed 90deg: its half-depth now lies along X.
+    w.syncKinematics([kin({ id: 'peer-1', x: 0, z: 10, yaw: Math.PI / 2 })]);
+    publish(w);
+    const alongZ = mustHit(w.castShellRay(0, 0, 0, 1, 40));
+    expect(alongZ.z).toBeCloseTo(10 - LOCAL_HALF_W, 3);
+    const alongX = mustHit(w.castShellRay(-10, 10, 1, 0, 40));
+    expect(alongX.x).toBeCloseTo(-LOCAL_HALF_D, 3);
+  });
+
+  it('contact with the nearest peer fires once and holds (no event spam)', async () => {
+    const w = await make(0, 0, 0);
+    // 'a' directly ahead; 'b' behind it — the hull can only reach 'a'
+    // (kinematics never overlap each other for the solver).
+    w.syncKinematics([
+      kin({ id: 'a', x: 0, z: 5 }),
+      kin({ id: 'b', x: 0, z: 12 }),
+    ]);
+    publish(w);
+    let sawA = 0;
+    let sawB = 0;
+    for (let i = 0; i < 240; i++) {
+      const r = w.step(drive({ demand: 1 }), DT);
+      for (const c of r.ramContacts) {
+        if (c.otherId === 'a') sawA += 1;
+        if (c.otherId === 'b') sawB += 1;
+      }
+    }
+    expect(sawA).toBe(1); // deduped: one event per continuous contact
+    expect(sawB).toBe(0);
+  });
+
+  it('two peers side by side both report in one run', async () => {
+    const w = await make(0, 0, 0);
+    // Straddle the hull nose: each overlaps half the nose width.
+    w.syncKinematics([
+      kin({ id: 'left', x: -0.9, z: 3.2 }),
+      kin({ id: 'right', x: 0.9, z: 3.2 }),
+    ]);
+    publish(w);
+    const { ramHits } = runFor(w, drive({ demand: 1 }), 3);
+    const ids = ramHits.map((c) => c.otherId).sort();
+    expect(ids).toEqual(['left', 'right']);
+  });
+});

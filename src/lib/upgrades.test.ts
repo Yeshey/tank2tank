@@ -48,7 +48,7 @@ describe('upgrade economy', () => {
   });
 
   it('derived stats: caps dominate nothing (damage < 3x base at max)', () => {
-    // The 10-rank total build cap stops a naive max-everything loop long
+    // The 30-rank total build cap stops a naive max-everything loop long
     // before every track tops out; pin the per-track maxima directly
     // (levels can exceed buyable totals when supplied as raw state).
     const maxed = {
@@ -111,22 +111,26 @@ describe('upgrade economy', () => {
     expect(bankSurvival(initialUpgrades(), SURVIVAL_TICK_S).points).toBe(POINTS_PER_SURVIVAL_TICK);
   });
 
-  it('buying stops at MAX_TOTAL_UPGRADES even with abundant points', () => {
+  it('buying stops at MAX_TOTAL_UPGRADES (30) even with abundant points', () => {
+    expect(MAX_TOTAL_UPGRADES).toBe(30);
     let s = awardPoints(initialUpgrades(), 10_000_000);
-    // Spend the build on speed/shield/reload/maxHp ranks up to the cap.
-    for (const track of ['speed', 'shield', 'reload', 'maxHp'] as UpgradeTrack[]) {
+    // Spend the build across every wired track up to the 30-rank cap.
+    for (const track of [...TANK_UPGRADE_TRACKS, ...BULLET_UPGRADE_TRACKS]) {
       for (let i = 0; i < 10 && totalUpgradeCount(s) < MAX_TOTAL_UPGRADES; i++) {
         s = buyUpgrade(s, track);
       }
     }
-    expect(totalUpgradeCount(s)).toBe(MAX_TOTAL_UPGRADES);
-    expect(deriveUpgrades(s).upgradesUsed).toBe(MAX_TOTAL_UPGRADES);
+    expect(totalUpgradeCount(s)).toBe(30);
+    expect(deriveUpgrades(s).upgradesUsed).toBe(30);
     expect(deriveUpgrades(s).upgradesRemaining).toBe(0);
-    // Any further purchase — even an unmaxed, affordable track — is a no-op.
+    // The 31st rank is blocked — any further purchase, even on an
+    // unmaxed, affordable track, is a no-op.
     const before = s;
     s = buyUpgrade(s, 'damage');
     expect(s).toBe(before);
-    expect(totalUpgradeCount(s)).toBe(MAX_TOTAL_UPGRADES);
+    expect(totalUpgradeCount(s)).toBe(30);
+    expect(deriveUpgrades(s).upgradesUsed).toBe(30);
+    expect(deriveUpgrades(s).upgradesRemaining).toBe(0);
   });
 
   it('maxHp scales 100 -> 200 and regen scales HP + shield regen', () => {
@@ -194,6 +198,24 @@ describe('upgrade economy', () => {
     expect(deriveUpgrades(reset).upgradesRemaining).toBe(MAX_TOTAL_UPGRADES);
     // The rebuilt slot is spendable again under the cap.
     expect(buyUpgrade({ ...reset, points: reset.points + 500 }, 'speed').levels.speed).toBe(1);
+
+    // A full 30-rank build also resets to 0 ranks, refunding half of
+    // the total (unspent + spent) points banked this life.
+    let full = awardPoints(initialUpgrades(), 10_000_000);
+    for (const track of [...TANK_UPGRADE_TRACKS, ...BULLET_UPGRADE_TRACKS]) {
+      for (let i = 0; i < 10 && totalUpgradeCount(full) < MAX_TOTAL_UPGRADES; i++) full = buyUpgrade(full, track);
+    }
+    expect(totalUpgradeCount(full)).toBe(30);
+    const fullTotal = full.points + full.spentPoints;
+    const fullReset = resetUpgradesOnDeath(full);
+    expect(totalUpgradeCount(fullReset)).toBe(0);
+    expect(deriveUpgrades(fullReset).upgradesUsed).toBe(0);
+    expect(deriveUpgrades(fullReset).upgradesRemaining).toBe(30);
+    expect(fullReset.points).toBe(Math.floor(fullTotal / 2));
+    expect(fullReset.spentPoints).toBe(0);
+    for (const track of Object.keys(UPGRADE_TRACKS) as UpgradeTrack[]) {
+      expect(fullReset.levels[track]).toBe(0);
+    }
 
     // Odd totals floor; NaN / negative / zero inputs stay clean at 0.
     expect(resetUpgradesOnDeath({ ...initialUpgrades(), points: 101, spentPoints: 50 }).points).toBe(75);
@@ -364,15 +386,19 @@ describe('maneuverability, body damage & ricochet tracks', () => {
     expect(drained.ricochetBounces).toBe(0);
   });
 
-  it('the 10-rank build cap spans the new tracks too', () => {
+  it('the 30-rank build cap spans the new tracks too', () => {
+    expect(MAX_TOTAL_UPGRADES).toBe(30);
     let s = awardPoints(initialUpgrades(), 10_000_000);
-    for (const track of TANK_UPGRADE_TRACKS) {
+    for (const track of [...TANK_UPGRADE_TRACKS, ...BULLET_UPGRADE_TRACKS]) {
       for (let i = 0; i < 10 && totalUpgradeCount(s) < MAX_TOTAL_UPGRADES; i++) s = buyUpgrade(s, track);
     }
-    expect(totalUpgradeCount(s)).toBe(MAX_TOTAL_UPGRADES);
+    expect(totalUpgradeCount(s)).toBe(30);
+    expect(deriveUpgrades(s).upgradesUsed).toBe(30);
+    expect(deriveUpgrades(s).upgradesRemaining).toBe(0);
     const before = s;
     s = buyUpgrade(s, 'ricochet');
     expect(s).toBe(before);
+    expect(totalUpgradeCount(s)).toBe(30);
   });
 });
 

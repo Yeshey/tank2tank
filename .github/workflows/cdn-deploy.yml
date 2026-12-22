@@ -9,6 +9,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      deploy_to_main_link:
+        description: 'Publish this branch build to the main production URL (tank2tank-pc5.pages.dev)'
+        type: boolean
+        default: false
 
 jobs:
   deploy:
@@ -27,4 +32,6 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist --project-name=tank2tank
+          command: >-
+            pages deploy dist --project-name=tank2tank
+            ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_to_main_link && '--branch=main' || '' }}

@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import { getChunkWalls, getChunksAround, type WallBox } from '../../lib/maze';
+import { isValidStreamPos } from '../../lib/physicsGuards';
 import { MAZE_STREAM_CHECK_INTERVAL_MS } from '../../constants';
 import { WallInstances } from './RoundedWall';
 import type { TankRef } from './Tank';
@@ -61,10 +62,20 @@ export function MazeField({ tankRef, onWallsChange, destroyedIds }: MazeFieldPro
 
   useEffect(() => {
     const id = window.setInterval(() => {
+      // Prefer the authoritative Rapier body translation (the group
+      // matrixWorld can lag a respawn teleport); reject parked
+      // (y < -10) or non-finite poses so a parked dead tank NEVER
+      // unmounts the live arena walls by streaming bogus chunks.
       const g = tankRef.current?.group;
-      if (!g) return;
-      g.getWorldPosition(_streamPos);
-      const p = _streamPos;
+      const rbPos = tankRef.current?.rigidBody?.translation() ?? null;
+      let p: { x: number; y: number; z: number } | null = null;
+      if (rbPos && isValidStreamPos(rbPos.x, rbPos.y, rbPos.z)) {
+        p = rbPos;
+      } else if (g) {
+        g.getWorldPosition(_streamPos);
+        if (isValidStreamPos(_streamPos.x, _streamPos.y, _streamPos.z)) p = _streamPos;
+      }
+      if (!p) return;
       const next = getChunksAround(p.x, p.z, 1).map(([x, z]) => `${x},${z}`);
       setChunkKeys((prev) =>
         prev.length === next.length && prev.every((k, i) => k === next[i]) ? prev : next,

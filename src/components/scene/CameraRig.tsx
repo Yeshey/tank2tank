@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import type { TankRef } from '../game/Tank';
 import { aimPan, BASE_CAMERA_OFFSET, CAMERA_DESIGN_ASPECT, dampingFactor, LOOK_AT_SMOOTH_RATE } from '../../constants';
 import { touchInput } from '../../helpers/touchInput';
+import { isFiniteVec3, sanitizedCameraCenter } from '../../lib/physicsGuards';
 
 export interface Tank2TankCameraDiag {
   aspect: number; pullback: number; offset: [number, number, number]; pan: [number, number, number];
@@ -35,10 +36,22 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
   }, [camera, gl]);
 
   useFrame((_, dt) => {
+    // Prefer the authoritative Rapier body translation: the visual
+    // group's matrixWorld can lag behind the body (e.g. a respawn
+    // teleport between renders), and a parked (y < -10) or non-finite
+    // read must never be followed — sanitizedCameraCenter falls back
+    // to the group pose, else null (stay at the wreck while dead).
+    const rbPos = tankRef.current?.rigidBody?.translation() ?? null;
     const group = tankRef.current?.group;
-    if (!group) return;
-    group.getWorldPosition(rig.center);
-    if (rig.center.y < -10) return; // Stay at the wreck while the body is parked.
+    let groupPos: { x: number; y: number; z: number } | null = null;
+    if (group) {
+      group.getWorldPosition(rig.center);
+      groupPos = rig.center;
+    }
+    const center = sanitizedCameraCenter(rbPos, groupPos);
+    if (!center) return; // Stay at the wreck while the body is parked.
+    rig.center.set(center.x, center.y, center.z);
+    const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.25) : 0;
 
     // Translate both ends of the viewing ray together. Perspective, frame
     // rate, diagonal input and monitor width cannot increase peek range.
@@ -57,7 +70,14 @@ export function CameraRig({ tankRef }: { tankRef: React.RefObject<TankRef | null
     } else {
       rig.target.set(0, 0, 0);
     }
-    rig.pan.lerp(rig.target, dampingFactor(LOOK_AT_SMOOTH_RATE, dt));
+    // Lerp-ing a NaN vector stays NaN forever (permanent freeze): reset
+    // any poisoned pan/target before and after the lerp so the camera
+    // can ALWAYS recover next frame.
+    if (!isFiniteVec3(rig.target)) rig.target.set(0, 0, 0);
+    if (!isFiniteVec3(rig.pan)) rig.pan.set(0, 0, 0);
+    rig.pan.lerp(rig.target, dampingFactor(LOOK_AT_SMOOTH_RATE, safeDt));
+    if (!isFiniteVec3(rig.target)) rig.target.set(0, 0, 0);
+    if (!isFiniteVec3(rig.pan)) rig.pan.set(0, 0, 0);
     rig.center.add(rig.pan);
     rig.center.y = 0.55;
     camera.position.copy(rig.center).add(BASE_CAMERA_OFFSET);

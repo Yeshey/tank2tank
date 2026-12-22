@@ -6,6 +6,7 @@ import type { RapierRigidBody, CollisionEnterPayload } from '@react-three/rapier
 import { Shield } from './Shield';
 import { TankModel } from './TankModel';
 import { PlayerNameTag } from './PlayerNameTag';
+import { isAliveBodyOutOfPlane } from '../../lib/physicsGuards';
 import { useTankControls } from '../../hooks/useTankControls';
 import { useTurretAiming } from '../../hooks/useTurretAiming';
 import { BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH, COLLIDER_Y_OFFSET, TANK_HULL_COLOR, TANK_GROUND_Y, INITIAL_SPAWN_HULL_YAW, TANK_COLLIDER_HALF_WIDTH_PAD, TANK_BODY_MASS, TANK_LINEAR_DAMPING, TANK_ANGULAR_DAMPING, DUMMY_TURRET_SWEEP_SPEED, DUMMY_TURRET_SWEEP_AMPLITUDE, DEAD_TANK_PARK_Y, SPAWN_POSITION, destroyedScaleAt, nowSeconds, MAX_HP as MAX_HP_REF, springStepInto, springKickInto, hullAccelInto, springTargetsInto, WHEEL_ZS, wheelTrackSpeeds, wheelTrackAngleStep, WHEEL_TRACK_HALF_WIDTH, RECOIL_STIFFNESS, RECOIL_DAMPING_ZETA, RECOIL_KICK_VELOCITY, IMPACT_SQUASH_STIFFNESS, IMPACT_SQUASH_DAMPING_ZETA, IMPACT_SQUASH_KICK_VELOCITY, IMPACT_SQUASH_MAX, spawnClearHeading, hullYawQuaternion, hullYawFromQuaternion, hpBarView, HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, type SpringState } from '../../constants';
@@ -169,10 +170,12 @@ export const Tank = forwardRef<TankRef, TankProps>(
     const jResyncRef = useRef(true);
 
     useImperativeHandle(ref, () => ({
-      rigidBody: rigidBodyRef.current,
-      group: visualGroupRef.current,
-      turret: turretRef.current,
-      muzzle: muzzleRef.current,
+      // Live getters: callers (CameraRig/MazeField/GameScene) must never
+      // read a stale null captured between renders.
+      get rigidBody() { return rigidBodyRef.current; },
+      get group() { return visualGroupRef.current; },
+      get turret() { return turretRef.current; },
+      get muzzle() { return muzzleRef.current; },
       getMuzzleWorld: (outPos, outDir) => {
         if (!muzzleRef.current || !turretRef.current) return false;
         muzzleRef.current.getWorldPosition(outPos);
@@ -276,6 +279,25 @@ export const Tank = forwardRef<TankRef, TankProps>(
           rb.setRotation(hullYawQuaternion(_hy), true);
           // Belt-and-braces (#29953715): wake explicitly so even a body
           // that slept between the writes syncs next frame.
+          rb.wakeUp();
+        }
+      }
+      // Self-heal an alive body stranded out-of-plane (parked below the
+      // arena at DEAD_TANK_PARK_Y, popped above the walls, stuck
+      // Kinematic after a ram/respawn race, or NaN): at y < -10 the tank
+      // drives freely BELOW all wall colliders (y = 0..2.2) while still
+      // publishing (x, z) to peers. Restore Dynamic + ground Y in place.
+      if (!dead) {
+        const tr = rb.translation();
+        const bt = rb.bodyType();
+        if (isAliveBodyOutOfPlane(tr.y, bt, tr.x, tr.z)) {
+          rb.setBodyType(0, true); // RigidBodyType.Dynamic
+          rb.setGravityScale(1, true);
+          const sx = Number.isFinite(tr.x) ? tr.x : 0;
+          const sz = Number.isFinite(tr.z) ? tr.z : 0;
+          rb.setTranslation({ x: sx, y: TANK_GROUND_Y, z: sz }, true);
+          const lv = rb.linvel();
+          rb.setLinvel({ x: Number.isFinite(lv.x) ? lv.x : 0, y: 0, z: Number.isFinite(lv.z) ? lv.z : 0 }, true);
           rb.wakeUp();
         }
       }
@@ -430,6 +452,12 @@ export const Tank = forwardRef<TankRef, TankProps>(
         linearDamping={TANK_LINEAR_DAMPING}
         angularDamping={TANK_ANGULAR_DAMPING}
         enabledRotations={[false, true, false]}
+        // Lock Y translation: gravity/ram collisions can NEVER push an
+        // alive tank above the walls or below the arena floor (where it
+        // would drive straight through every wall collider). Rapier
+        // setTranslation still moves the body to DEAD_TANK_PARK_Y when
+        // dead and back to TANK_GROUND_Y on respawn.
+        enabledTranslations={[true, false, true]}
         // canSleep=false (#29953715 Lane 1, BUG-QAAB-1 REAL root cause —
         // trace-respawn probe, proven live twice): @react-three/rapier's
         // mesh-sync does `if (isSleeping) return` BEFORE copying the body

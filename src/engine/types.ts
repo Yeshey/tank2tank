@@ -1,0 +1,314 @@
+import type { WallBox } from '../lib/maze';
+import type { NetStatus } from '../lib/netClient';
+import type { UpgradeState, DerivedUpgrades } from '../lib/upgrades';
+import type { StashRoom } from '../lib/worldEvents';
+import type { KillFeedEntry, SandboxEconomy, JoinGateState } from '../constants';
+import type { ScoreEntry } from '../components/ui/Hud';
+import type { RadarBlip } from '../components/ui/MiniMap';
+import type { SpawnNearResult } from '../lib/spawnNearPeers';
+
+export interface Vec2XZ {
+  x: number;
+  z: number;
+}
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export type WallKind = 'maze' | 'sandbox' | 'stash';
+
+export interface WallColliderDef {
+  id: string;
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  kind: WallKind;
+}
+
+export type KinematicKind = 'remote' | 'entity' | 'dummy';
+
+export interface KinematicBodyDef {
+  id: string;
+  kind: KinematicKind;
+  x: number;
+  z: number;
+  yaw: number;
+  halfWidth: number;
+  halfDepth: number;
+}
+
+export interface TankDriveInput {
+  /** Signed forward/back demand in [-1, 1] (keyboard W/S or projected touch stick). */
+  demand: number;
+  /** Signed keyboard turn in [-1, 1] (+1 = left/CCW, -1 = right/CW). */
+  keyTurn: number;
+  /** True when the touch drive stick is actively steering. */
+  touchActive: boolean;
+  /** Touch stick proportional turn in [-1, 1] (screen-relative). */
+  touchTurn: number;
+  speedMultiplier: number;
+  turnMultiplier: number;
+}
+
+export type RayHitKind = 'wall' | 'sandbox' | 'stash' | 'remote' | 'entity' | 'dummy' | 'local';
+
+export interface ShellRayHit {
+  /** Parametric hit distance along ray in [0, maxDist]. */
+  toi: number;
+  /** Normalized fraction in [0, 1] along segment of length maxDist. */
+  t: number;
+  x: number;
+  z: number;
+  nx: number;
+  nz: number;
+  kind: RayHitKind;
+  id: string;
+}
+
+export interface RamContactEvent {
+  otherId: string;
+  otherKind: KinematicKind;
+  otherX: number;
+  otherZ: number;
+}
+
+export type ShellRound = 'standard' | 'piercing' | 'heavy' | 'hostile' | 'siege';
+
+export interface SimShell {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  originX?: number;
+  originZ?: number;
+  dirX: number;
+  dirZ: number;
+  speed: number;
+  life: number;
+  maxLife: number;
+  owner: string;
+  round: ShellRound;
+  replica?: boolean;
+  damage?: number;
+  bouncesLeft?: number;
+}
+
+export interface SimBurst {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  color: string;
+  bornAt: number;
+  dx?: number;
+  dz?: number;
+  energy?: number;
+  kind?: 'wall' | 'tank' | 'ricochet' | 'shield' | 'ram' | 'explosion';
+}
+
+export interface SimTread {
+  id: number;
+  x: number;
+  z: number;
+  yaw: number;
+  bornAt: number;
+}
+
+export interface SimWreck {
+  id: number;
+  start: number;
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  yaw: number;
+  color: string;
+  scale: number;
+  kind: 'tank' | 'polygon';
+  polygonLevel?: number;
+}
+
+export interface SimScar {
+  wallId: string;
+  x: number;
+  y: number;
+  z: number;
+  wallX: number;
+  wallZ: number;
+  width: number;
+  depth: number;
+  damage: number;
+  maxHp: number;
+}
+
+export interface TankJuiceState {
+  pitch: number;
+  roll: number;
+  bob: number;
+  recoil: number;
+  squash: number;
+  wheelAngle: number;
+  wheelAngleLeft: number;
+  wheelAngleRight: number;
+  wheelAngles: number[];
+}
+
+export interface LocalTankRenderState {
+  x: number;
+  y: number;
+  z: number;
+  hullYaw: number;
+  turretYaw: number;
+  vx: number;
+  vz: number;
+  speed: number;
+  alive: boolean;
+  aliveChangedAt: number | null;
+  hp: number;
+  maxHp: number;
+  scale: number;
+  color: string;
+  name: string;
+  shield: number;
+  shieldMax: number;
+  spawnProtected: boolean;
+  spawnProtectedUntil: number;
+  moving: boolean;
+  juice: TankJuiceState;
+}
+
+export interface DummyRenderState {
+  key: string;
+  name: string;
+  color: string;
+  x: number;
+  y: number;
+  z: number;
+  hullYaw: number;
+  turretYaw: number;
+  alive: boolean;
+  aliveChangedAt: number | null;
+  hp: number;
+  maxHp: number;
+  sandboxOnly: boolean;
+}
+
+export interface RemoteTankRenderState {
+  peerId: string;
+  name: string;
+  color: string;
+  x: number;
+  y: number;
+  z: number;
+  hullYaw: number;
+  turretYaw: number;
+  speed: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  aliveChangedAt: number | null;
+  moving: boolean;
+  juice: TankJuiceState;
+}
+
+export interface EntityRenderState {
+  entityId: string;
+  kind: 'ai' | 'boss' | 'polygon';
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  hullYaw: number;
+  turretYaw: number;
+  speed: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  level: number;
+  scale: number;
+}
+
+export interface SandboxWallRenderState {
+  id: string;
+  x: number;
+  z: number;
+  axis: 'x' | 'z';
+  len: number;
+  hpLeft: number;
+  hpMax: number;
+}
+
+export interface StashRenderState {
+  room: StashRoom;
+  wallHp: Readonly<Record<string, number>>;
+  looted: boolean;
+}
+
+export type VfxEvent =
+  | { type: 'muzzleFlash'; x: number; y: number; z: number; dirX: number; dirZ: number; round: ShellRound }
+  | { type: 'impact'; x: number; y: number; z: number; color: string; energy: number; dx?: number; dz?: number; isWall: boolean }
+  | { type: 'ricochet'; x: number; y: number; z: number; nx: number; nz: number; dirX: number; dirZ: number }
+  | { type: 'shieldHit'; x: number; y: number; z: number; intensity: number }
+  | { type: 'shieldRam'; x: number; y: number; z: number; targetX: number; targetZ: number; charged: boolean }
+  | { type: 'explosion'; x: number; y: number; z: number; color: string; scale: number }
+  | { type: 'wallBreak'; x: number; y: number; z: number; width: number; depth: number }
+  | { type: 'bossCharge'; x: number; y: number; z: number; turretYaw: number; entityId: string };
+
+/** Lightweight immutable snapshot consumed by React HUD components at <=10 Hz + discrete events. */
+export interface HudSnapshot {
+  playerName: string;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  shield: number;
+  level: number;
+  speedMultiplier: number;
+  cooldownEndsAtSeconds: number;
+  cooldownDurationSeconds: number;
+  scores: ScoreEntry[];
+  feed: KillFeedEntry[];
+  notice: string | null;
+  noticeRaisedAtSeconds: number | null;
+  noticeLifeSeconds: number;
+  spawnProtectedSeconds: number;
+  netStatus: NetStatus;
+  eco: UpgradeState;
+  stats: DerivedUpgrades;
+  sandboxEco: SandboxEconomy;
+  sandboxActive: boolean;
+  joinGate: JoinGateState;
+  joinHold: boolean;
+  spawnNearInfo: SpawnNearResult | null;
+  walls: WallBox[];
+  blips: RadarBlip[];
+  shellCount: number;
+}
+
+/** Read-only frame state read by Babylon ArenaRenderer on every scene.onBeforeRenderObservable. */
+export interface RenderFrameState {
+  elapsedTime: number;
+  localTank: LocalTankRenderState;
+  dummies: readonly DummyRenderState[];
+  remotes: readonly RemoteTankRenderState[];
+  entities: readonly EntityRenderState[];
+  walls: readonly WallBox[];
+  wallsVersion: number;
+  scars: readonly SimScar[];
+  scarsVersion: number;
+  sandboxActive: boolean;
+  sandboxWalls: readonly SandboxWallRenderState[];
+  sandboxVersion: number;
+  stashes: readonly StashRenderState[];
+  stashesVersion: number;
+  shells: readonly SimShell[];
+  bursts: readonly SimBurst[];
+  treads: readonly SimTread[];
+  treadsVersion: number;
+  wrecks: readonly SimWreck[];
+  /** Drain newly emitted VFX events since last render frame. */
+  drainVfxEvents: () => VfxEvent[];
+}

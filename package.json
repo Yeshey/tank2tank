@@ -12,6 +12,8 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@babylonjs/core": "^8.56.2",
+    "@dimforge/rapier2d-compat": "^0.21.0",
     "@dimforge/rapier3d-compat": "^0.16.2",
     "@helia/bitswap": "4.0.22",
     "@helia/http": "4.1.1",

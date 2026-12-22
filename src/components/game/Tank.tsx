@@ -77,6 +77,10 @@ interface TankProps {
   turretMultiplier?: number;
   shield?: React.RefObject<number>;
   approachVelocity?: React.RefObject<{ x: number; z: number }>;
+  /** Dynamic respawn target ref (safe vicinity spot near other players);
+   *  read ONLY in the dead->alive un-park leg so `<RigidBody position>`
+   *  stays identity-stable and never triggers Rapier prop resets. */
+  respawnPositionRef?: React.RefObject<[number, number, number]>;
 }
 
 const _v = new THREE.Vector3();
@@ -85,7 +89,7 @@ const _hq = new THREE.Quaternion();
 const _fwd = new THREE.Vector3();
 
 export const Tank = forwardRef<TankRef, TankProps>(
-  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, maxHp = MAX_HP_REF, hpBarAlways = false, onColliderCollisionEnter, shield, approachVelocity, turretMultiplier = 1, speedMultiplier = 1, turnMultiplier = 1, tankScale = 1 }, ref) => {
+  ({ name = 'Tank', color = TANK_HULL_COLOR, position = SPAWN_POSITION, groundPlaneRef, dummy = false, turretSpeed = DUMMY_TURRET_SWEEP_SPEED, dead = false, holdControls = false, fighterHp, maxHp = MAX_HP_REF, hpBarAlways = false, onColliderCollisionEnter, shield, approachVelocity, respawnPositionRef, turretMultiplier = 1, speedMultiplier = 1, turnMultiplier = 1, tankScale = 1 }, ref) => {
     const rigidBodyRef = useRef<RapierRigidBody>(null);
     const visualGroupRef = useRef<THREE.Group>(null);
     const turretRef = useRef<THREE.Group>(null);
@@ -262,9 +266,11 @@ export const Tank = forwardRef<TankRef, TankProps>(
         // kinematic ghost are discarded by the stepper).
         rb.setBodyType(0, true); // RigidBodyType.Dynamic
         rb.setGravityScale(1, true);
-        // Restore to the spawn `position` prop — the same point
+        // Restore to the live respawn target (safe vicinity spot when
+        // other players exist, or `position` solo) — the same point
         // GameScene.respawn teleports the body to, so the two writes agree.
-        const [px, py, pz] = Array.isArray(position) ? position : [position.x, position.y, position.z];
+        const targetPos = respawnPositionRef?.current ?? position;
+        const [px, py, pz] = Array.isArray(targetPos) ? targetPos : [targetPos.x, targetPos.y, targetPos.z];
         // Teleport-resync (BUG-QA82D-1): snap the juice velocity
         // memory/yaw cache and zero the springs so the teleport never
         // reads as a drive spike (QA batch deflection 0.947).

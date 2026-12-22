@@ -4580,14 +4580,14 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(gs).toContain('spawnNearInFlightRef.current = true');
     expect(gs).toContain('spawnNearPlacedRef.current = true');
     expect(gs).toContain('client.measurePeerRtts()');
-    expect(gs).toContain('spawnNearClosestPeer({ candidates, selfPeerId: localPeerIdRef.current, others })');
+    expect(gs).toContain('pickSafeVicinitySpawn({');
     // BUG-QA-799-4: anchor poses must be snapshotted AFTER the async
     // RTT await (stale pose -> ring centred on the anchor's pre-teleport
-    // spot -> live dist outside [5,14]). Pin the ordering + a fresh
-    // snapshot loop between the await and the placement call.
+    // spot). Pin the ordering + a fresh snapshot loop between the await
+    // and the safe-vicinity placement call.
     const rttAwaitAt = gs.indexOf('await client.measurePeerRtts()');
     const freshSnapAt = gs.indexOf('for (const { tank: rt, pose } of remoteWorld.poses())');
-    const placeAt = gs.indexOf('spawnNearClosestPeer({ candidates');
+    const placeAt = gs.indexOf('pickSafeVicinitySpawn({');
     expect(rttAwaitAt).toBeGreaterThan(-1);
     expect(freshSnapAt).toBeGreaterThan(rttAwaitAt);
     expect(placeAt).toBeGreaterThan(freshSnapAt);
@@ -4601,15 +4601,13 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     // offline-chosen players must NOT be measured/placed (their
     // candidates are nobody), and retry must re-arm the leg.
     expect(gs).toContain("stage === 'offline'");
-    // BUG-QA-963-1 (QA @9638425): exactly ONE peer moves; the veteran
-    // stands. BUG-QA-19-1 (QA @19ce341) refinement: the designation
-    // must be consensus-safe — the old seq comparison let the
-    // veteran (racing ahead at 12 Hz against a stale-belief
-    // newcomer seq) conclude IT was the newcomer, so BOTH moved.
-    // Pin the peer-id gate + its stander terminal + prune evidence.
-    expect(gs).toContain('shouldPlaceNearAnchor(localPeerIdRef.current, res.anchorPeerId)');
+    // Safe vicinity join + respawn: already-playing veterans never get
+    // yanked; newcomers relocate into a quiet pocket in the vicinity of
+    // existing players, and simultaneous joins break ties via peer-id
+    // order (inside shouldMoveOnInitialJoin).
+    expect(gs).toContain('shouldMoveOnInitialJoin({');
     expect(gs).toContain('if (!isMover) { spawnNearPlacedRef.current = true; return; }');
-    expect(gs).toContain('const anchorSeq = rt.buffer.latest?.seq ?? Number.NaN;');
+    expect(gs).toContain('localRespawnPosRef.current = [spawn[0], spawn[1], spawn[2]];');
     // BUG-QA-19-2: prune consults transport live evidence and the
     // verdict probe is exposed for QA's cross-host hold.
     expect(gs).toContain('netRef.current?.connectedPlayerPeerIds()');

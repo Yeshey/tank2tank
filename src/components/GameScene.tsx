@@ -34,7 +34,7 @@ import { touchInput, invalidateTouchInputEpoch } from '../helpers/touchInput';
 import { useTouchLayout } from '../hooks/useTouchLayout';
 import { createNetClient, spatialShardingEnabled, type NetStatus, type PeerConnEvidence } from '../lib/netClient';
 import { RemoteWorld, type PruneDecision } from '../lib/remoteWorld';
-import { spawnNearClosestPeer, shouldPlaceNearAnchor, type SpawnNearResult } from '../lib/spawnNearPeers';
+import { pickSafeVicinitySpawn, shouldMoveOnInitialJoin, type SpawnNearResult } from '../lib/spawnNearPeers';
 import { canonicalPeerId } from '../lib/peerId';
 import type { NetMessage } from '../lib/protocol';
 import { SpatialBoxGrid } from '../lib/spatialGrid';
@@ -483,6 +483,8 @@ export function GameScene({ playerName }: GameSceneProps) {
   const spawnNearInFlightRef = useRef(false);
   const spawnNearCancelledRef = useRef(false);
   const spawnNearResultRef = useRef<SpawnNearResult | null>(null);
+  const localRespawnPosRef = useRef<[number, number, number]>([SPAWN_POSITION[0], SPAWN_POSITION[1], SPAWN_POSITION[2]]);
+  const respawnSaltRef = useRef(0);
   const [spawnNearInfo, setSpawnNearInfo] = useState<SpawnNearResult | null>(null);
   const [spawnNearRetry, setSpawnNearRetry] = useState(0);
   const [joinEpoch, setJoinEpoch] = useState(0);
@@ -1040,74 +1042,61 @@ export function GameScene({ playerName }: GameSceneProps) {
         const rtts = await client.measurePeerRtts().catch(() => []);
         if (spawnNearCancelledRef.current) return;
         const rttById = new Map(rtts.map((r) => [canonicalPeerId(r.peerId), r]));
-        const candidates: { peerId: string; rttMs: number; direct: boolean; x: number; z: number }[] = [];
-        const others: { x: number; z: number }[] = [];
-        // BUG-QA-963-1 (QA @9638425, dist 4.79<5 AND 15.83>11 across
-        // runs): exactly ONE peer moves. Both clients fire this effect
-        // at join — the veteran also sees a fresh roster pose and would
-        // teleport onto a ring around the newcomer, recentring the
-        // newcomer's own ring (and vice versa), so the final distance
-        // escaped the band on either side. The NEWCOMER places (higher
-        // state seq — its stream started later); the veteran stands.
-        // Eligibility needs both seqs: our own publish seq (seqRef) and
-        // the anchor's newest received seq (rt.buffer.latest.seq).
-        // BUG-QA-19-1 refinement: the mover designation itself must be
-        // consensus-safe (peer-id order, see shouldPlaceNearAnchor) —
-        // seqs are recorded on the verdict for diagnostics only.
-        const moverEligible = Number.isFinite(seqRef.current) && seqRef.current >= 0;
-        void moverEligible;
-        let bestSelfSeq = -1;
-        // BUG-QA-799-4 (escalated @7998275, dist 4.66<5 batch / 14.43>14
-        // solo): snapshot poses AFTER the RTT await, never before it —
-        // the anchor's own spawn-near teleport (or any drive) during the
-        // measurement window left the ring centred on a stale pose, so
-        // the live dist(A,B) fell outside [5,14] on either side.
+        const candidates: { peerId: string; rttMs?: number | null; direct?: boolean; x: number; z: number }[] = [];
         for (const { tank: rt, pose } of remoteWorld.poses()) {
-          // Anchor on the NEWEST received snapshot, not the sampled
-          // render pose: SnapshotBuffer.sample() renders ~120ms in the
-          // past and extrapolates up to 1s along heading past the newest
-          // snapshot, so a just-teleported/still-settling anchor reads
-          // up to ~1u away from its live position and the placed ring
-          // centre drifts outside the [5,14] band vs the anchor's live
-          // pose (residual BUG-QA-799-4 @6498862: dist>14 in batch).
-          // The spawn verdict must describe where the anchor IS now.
           const anchorPose = rt.buffer.latest ?? pose;
-          others.push({ x: anchorPose.x, z: anchorPose.z });
-          const anchorSeq = rt.buffer.latest?.seq ?? Number.NaN;
-          if (anchorSeq > bestSelfSeq) bestSelfSeq = anchorSeq;
           const r = rttById.get(canonicalPeerId(rt.peerId));
-          if (r) candidates.push({ peerId: rt.peerId, rttMs: r.rttMs, direct: r.direct, x: anchorPose.x, z: anchorPose.z });
-          else if (rtts.length === 0) {
-            // Relayed-only join: no direct ping landed yet (peers are
-            // connected via Kubo relay before WebRTC completes), so a
-            // measured-RTT-only candidate list would be empty and the
-            // spawn would fall back to (0,0) — potentially >150u from
-            // the veteran. Real measured RTTs (handled above) always
-            // win when present; only the fully-unmeasured case uses
-            // this conservative fallback.
-            candidates.push({ peerId: rt.peerId, rttMs: 250, direct: false, x: anchorPose.x, z: anchorPose.z });
-          }
+          candidates.push({
+            peerId: rt.peerId,
+            rttMs: r ? r.rttMs : undefined,
+            direct: r ? r.direct : false,
+            x: anchorPose.x,
+            z: anchorPose.z,
+          });
         }
-        // One-mover gate (BUG-QA-963-1 / BUG-QA-19-1): with no
-        // measurable anchor, stay put. The verdict probe still records
-        // the would-be placement (recorded below) so QA can observe
-        // both sides, but only the designated mover teleports —
-        // designated by canonical peer-id order so both sides agree
-        // even when mesh lag made a received seq stale (the old
-        // seq comparison let the veteran conclude IT was the
-        // newcomer against a stale belief, so both moved).
-        const res = spawnNearClosestPeer({ candidates, selfPeerId: localPeerIdRef.current, others });
-        const isMover = !res.fallback && shouldPlaceNearAnchor(localPeerIdRef.current, res.anchorPeerId);
+        // Safe vicinity spawn: place the joining player in a wall-free
+        // pocket in the vicinity of existing players (32..92u) with no
+        // other player immediately around (>=28u). Solo players stay at
+        // the map center (0,0); already-playing veterans never get yanked.
+        const safe = pickSafeVicinitySpawn({
+          players: candidates,
+          selfPeerId: localPeerIdRef.current,
+          destroyedWallIds: destroyedWallsRef.current,
+        });
+        const liveNow = tankRef.current;
+        const rbNow = liveNow?.rigidBody;
+        const myPos = rbNow ? rbNow.translation() : { x: SPAWN_POSITION[0], z: SPAWN_POSITION[2] };
+        const isMover = !safe.fallback
+          && safe.anchorPeerId !== null
+          && safe.anchorPose !== null
+          && shouldMoveOnInitialJoin({
+            selfPeerId: localPeerIdRef.current,
+            anchorPeerId: safe.anchorPeerId,
+            selfPos: { x: myPos.x, z: myPos.z },
+            anchorPos: safe.anchorPose,
+          });
+        const matchedRtt = safe.anchorPeerId ? rttById.get(canonicalPeerId(safe.anchorPeerId))?.rttMs ?? null : null;
+        const res: SpawnNearResult = {
+          x: safe.x,
+          z: safe.z,
+          anchorPeerId: safe.anchorPeerId,
+          anchorRttMs: matchedRtt,
+          radius: safe.radius,
+          fallback: safe.fallback,
+          placed: isMover,
+          anchorPose: safe.anchorPose,
+        };
         spawnNearResultRef.current = res;
         setSpawnNearInfo(res);
         if (spawnNearCancelledRef.current) return;
-        if (res.fallback) return; // unmeasurable/ring-exhausted: stay, retry on next roster change
-        if (!isMover) { spawnNearPlacedRef.current = true; return; } // designated stander: verdict recorded, never teleports (BUG-QA-19-1)
+        if (res.fallback) return; // solo or all-walled: stay at center, retry on next roster change
+        if (!isMover) { spawnNearPlacedRef.current = true; return; }
         spawnNearPlacedRef.current = true;
         if (!fightersRef.current[localKey]?.alive) return;
         const live = tankRef.current;
         const rb = live?.rigidBody;
         if (!live || !rb) return;
+        localRespawnPosRef.current = [res.x, SPAWN_POSITION[1], res.z];
         // Same teleport discipline as respawn(): restore Dynamic+
         // gravity first (a kinematic body would swallow the writes),
         // then translation + zeroed velocities + clearest-run heading.
@@ -1120,6 +1109,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         rb.wakeUp();
         live.resyncJuice?.();
         treadAnchor.current = null;
+        publishLocalStateNowRef.current();
       } finally {
         spawnNearInFlightRef.current = false;
         // If we fell back (no anchor measurable yet) and poses exist,
@@ -1258,8 +1248,25 @@ export function GameScene({ playerName }: GameSceneProps) {
       // land on the kinematic ghost and the stepper discards them.
       ref.rigidBody.setBodyType(0, true);
       ref.rigidBody.setGravityScale(1, true);
-      const spawn: [number, number, number] =
+      let spawn: [number, number, number] =
         key === localKey ? SPAWN_POSITION : (DUMMIES.find((d) => d.key === key)?.position ?? SANDBOX_TARGET_DEFS.find((d) => d.key === key)?.position ?? SPAWN_POSITION);
+      if (key === localKey) {
+        const otherPlayers = remoteWorld.poses().map(({ tank: rt, pose }) => {
+          const p = rt.buffer.latest ?? pose;
+          return { peerId: rt.peerId, x: p.x, z: p.z };
+        });
+        if (otherPlayers.length > 0) {
+          const spot = pickSafeVicinitySpawn({
+            players: otherPlayers,
+            selfPeerId: localPeerIdRef.current,
+            salt: ++respawnSaltRef.current,
+            destroyedWallIds: destroyedWallsRef.current,
+          });
+          spawn = [spot.x, SPAWN_POSITION[1], spot.z];
+        }
+        // Keep Tank's dead->alive un-park ref in sync with this exact spot.
+        localRespawnPosRef.current = [spawn[0], spawn[1], spawn[2]];
+      }
       ref.rigidBody.setTranslation({ x: spawn[0], y: spawn[1], z: spawn[2] }, true);
       ref.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
       ref.rigidBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -1297,7 +1304,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       activateSpawnProtection();
       publishLocalStateNowRef.current();
     }
-  }, [activateSpawnProtection]);
+  }, [activateSpawnProtection, remoteWorld]);
 
   // respawn ticker
   useEffect(() => {
@@ -2264,7 +2271,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           <Suspense fallback={null}>
             <SceneSetup ref={groundPlaneRef} tankRef={tankRef} />
             {alive && stats.shieldMax > 0 ? null : alive ? <group position={SPAWN_POSITION} name="spawn-shield-follower"><ShieldFollower bodyRef={localShieldBodyRef} poolRef={spawnShieldPoolRef} protectedUntilRef={spawnProtectedUntilRef} /></group> : null}
-            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} maxHp={stats.maxHp} hpBarAlways={false} onColliderCollisionEnter={handleRamCollision} turretMultiplier={stats.turretMultiplier} speedMultiplier={stats.speedMultiplier} turnMultiplier={stats.turnMultiplier} tankScale={stats.tankScale} shield={stats.shieldMax ? shieldRef : undefined} approachVelocity={approachVelocity} />
+            <Tank ref={tankRef} name={playerName} color={PLAYER_COLORS[0]} position={SPAWN_POSITION} respawnPositionRef={localRespawnPosRef} groundPlaneRef={groundPlaneRef} dead={!alive} holdControls={false} fighterHp={hp} maxHp={stats.maxHp} hpBarAlways={false} onColliderCollisionEnter={handleRamCollision} turretMultiplier={stats.turretMultiplier} speedMultiplier={stats.speedMultiplier} turnMultiplier={stats.turnMultiplier} tankScale={stats.tankScale} shield={stats.shieldMax ? shieldRef : undefined} approachVelocity={approachVelocity} />
             {DUMMIES.map((d) => (
               <Tank
                 key={d.key}

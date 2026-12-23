@@ -66,6 +66,10 @@ export interface TankDriveInput {
    *  tank (snappy launch right after input), 1 = heavily upgraded tank
    *  (weightier, slower spool-up from rest). Defaults to 0 when omitted. */
   heaviness?: number;
+  /** Normalized [0, 1] shield overdrive charge (straight-line high speed
+   *  with active shield): boosts maneuvering authority and makes the tank
+   *  harder to stop. Defaults to 0 when omitted. */
+  shieldCharge?: number;
 }
 
 export type RayHitKind = 'wall' | 'sandbox' | 'stash' | 'remote' | 'entity' | 'dummy' | 'local';
@@ -88,6 +92,16 @@ export interface RamContactEvent {
   otherKind: KinematicKind;
   otherX: number;
   otherZ: number;
+}
+
+export interface WallContactEvent {
+  wallId: string;
+  wallKind: WallKind;
+  /** Outward unit normal pointing from wall toward the local tank in XZ. */
+  nx: number;
+  nz: number;
+  /** Pre-impact closing speed into the wall along -normal (u/s). */
+  impactSpeed: number;
 }
 
 export type ShellRound = 'standard' | 'piercing' | 'heavy' | 'hostile' | 'siege';
@@ -186,6 +200,13 @@ export interface TankJuiceState {
   wheelAngleLeft: number;
   wheelAngleRight: number;
   wheelAngles: number[];
+  /** Per-wheel vertical spring travel (10 wheels: 0..4 left, 5..9 right)
+   *  relative to rest; drives flexible road wheels & dynamic track belt. */
+  wheelOffsets?: number[];
+  /** Ride-height squat (<= 0) when shield overdrive lowers the hull. */
+  squat?: number;
+  /** Vertical airborne hop (>= 0) during high-speed wall slams / launches. */
+  airY?: number;
 }
 
 export interface LocalTankRenderState {
@@ -206,6 +227,11 @@ export interface LocalTankRenderState {
   name: string;
   shield: number;
   shieldMax: number;
+  /** Shield upgrade rank (0..4); scales electric shatter & charge power. */
+  shieldLevel?: number;
+  /** Normalized [0, 1] straight-line shield overdrive charge state:
+   *  drives electric glow, squat stance, maneuvering boost & camera zoom-out. */
+  shieldCharge?: number;
   spawnProtected: boolean;
   spawnProtectedUntil: number;
   moving: boolean;
@@ -261,6 +287,11 @@ export interface EntityRenderState {
   alive: boolean;
   level: number;
   scale: number;
+  /** Airborne bounce offset (>= 0) when wedged or launched by a fast tank. */
+  airY?: number;
+  /** Tumble pitch/roll angles while airborne or sliding from an impact. */
+  tiltX?: number;
+  tiltZ?: number;
 }
 
 export interface SandboxWallRenderState {
@@ -289,7 +320,10 @@ export type VfxEvent =
   | { type: 'shieldRam'; x: number; y: number; z: number; targetX: number; targetZ: number; charged: boolean }
   | { type: 'explosion'; x: number; y: number; z: number; color: string; scale: number }
   | { type: 'wallBreak'; x: number; y: number; z: number; width: number; depth: number }
-  | { type: 'bossCharge'; x: number; y: number; z: number; turretYaw: number; entityId: string };
+  | { type: 'bossCharge'; x: number; y: number; z: number; turretYaw: number; entityId: string }
+  | { type: 'shieldShatter'; x: number; y: number; z: number; radius: number; level: number }
+  | { type: 'shieldChargeFlash'; x: number; y: number; z: number; scale: number }
+  | { type: 'wallSlam'; x: number; y: number; z: number; nx: number; nz: number; intensity: number; shielded: boolean };
 
 /** Lightweight immutable snapshot consumed by React HUD components at <=10 Hz + discrete events. */
 export interface HudSnapshot {

@@ -1435,3 +1435,141 @@ describe('multiplayer entity persistence & victim wreck models', () => {
     expect(polyWreck!.scale).toBeCloseTo(1.25, 2);
   });
 });
+
+describe('suspension, wall slam, shield shatter & overdrive integration', () => {
+  it('straight-line high-speed cruise with shield activates overdrive charge, flashes electricity, and squats the hull', async () => {
+    const e = await makeEngine({ dummies: true });
+    // Earn enough XP to unlock Shield Lv 1.
+    for (let round = 0; round < 2; round++) {
+      e.teleportLocal(12, 3, Math.PI / 2);
+      run(e, 0.3, { x: 18, z: 3 });
+      for (let k = 0; k < 5 && dummyOf(e.getRenderState(), 'dummy-orange')?.alive; k++) {
+        if (e.fire()) run(e, 0.45, { x: 18, z: 3 });
+        else run(e, 0.2, { x: 18, z: 3 });
+      }
+      run(e, RESPAWN_DELAY + 1);
+    }
+    expect(e.buyUpgrade('shield')).toBe(true);
+    expect(e.getHudSnapshot().shield).toBe(25);
+    // Drive straight down a clear lane (z = -2 avoids dummy-orange at (18,3)) to build speed & straight-line charge.
+    e.teleportLocal(-6, -2, Math.PI / 2);
+    e.setKeys({ w: true });
+    let sawChargeFlash = false;
+    let maxCharge = 0;
+    let minSquat = 0;
+    for (let i = 0; i < 180; i++) {
+      const s = e.tick(DT, null);
+      for (const v of s.drainVfxEvents()) {
+        if (v.type === 'shieldChargeFlash') sawChargeFlash = true;
+      }
+      if ((s.localTank.shieldCharge ?? 0) > maxCharge) maxCharge = s.localTank.shieldCharge ?? 0;
+      if ((s.localTank.juice.squat ?? 0) < minSquat) minSquat = s.localTank.juice.squat ?? 0;
+      if (sawChargeFlash && maxCharge > 0.5 && minSquat < -0.05) break;
+    }
+    e.setKeys({});
+    expect(sawChargeFlash).toBe(true);
+    expect(maxCharge).toBeGreaterThan(0.5);
+    expect(minSquat).toBeLessThan(-0.05);
+  });
+
+  it('full-speed wall slam without shield damages HP & pops airY; WITH shield absorbs 100% damage and shatters electrically', async () => {
+    // 1) Unshielded full-speed wall slam against a real maze wall (pen-east in holdJoin sits at x = +11;
+    //    ext-east sits at x = +33, so inside the extension chamber x=13..33 gives a 20u straight runway!).
+    const e1 = await makeEngine({ dummies: false, holdJoin: true });
+    run(e1, 16); // expire spawn protection
+    e1.teleportLocal(13, 0, Math.PI / 2);
+    run(e1, 0.1);
+    const hpBefore = e1.getHudSnapshot().hp;
+    e1.setKeys({ w: true });
+    let sawWallSlam = false;
+    let maxAirY = 0;
+    for (let i = 0; i < 160; i++) {
+      const s = e1.tick(DT, null);
+      for (const v of s.drainVfxEvents()) {
+        if (v.type === 'wallSlam') sawWallSlam = true;
+      }
+      if ((s.localTank.juice.airY ?? 0) > maxAirY) maxAirY = s.localTank.juice.airY ?? 0;
+      if (sawWallSlam && maxAirY > 0.05) break;
+    }
+    e1.setKeys({});
+    expect(sawWallSlam).toBe(true);
+    expect(maxAirY).toBeGreaterThan(0.05);
+    expect(e1.getHudSnapshot().hp).toBeLessThan(hpBefore);
+
+    // 2) Shielded full-speed wall slam: 0 HP damage, shield shatters electrically & damages nearby dummy!
+    //    pen-east sits at x = +11; dummy-orange sits at x = +18, z = +3 (~7.6u from (10,3), inside 8.5u Lv1 shatter radius).
+    const e2 = await makeEngine({ dummies: true, holdJoin: true });
+    for (let round = 0; round < 2; round++) {
+      e2.teleportLocal(12, 3, Math.PI / 2);
+      run(e2, 0.3, { x: 18, z: 3 });
+      for (let k = 0; k < 5 && dummyOf(e2.getRenderState(), 'dummy-orange')?.alive; k++) {
+        if (e2.fire()) run(e2, 0.45, { x: 18, z: 3 });
+        else run(e2, 0.2, { x: 18, z: 3 });
+      }
+      run(e2, RESPAWN_DELAY + 1);
+    }
+    expect(e2.buyUpgrade('shield')).toBe(true);
+    run(e2, 16); // ensure spawn protection expired
+    const hpShieldedBefore = e2.getHudSnapshot().hp;
+    // sandbox-target-a sits at (5.5, -5.5) inside the pen (~6.65u from impact at (9.25, 0), inside 8.5u Lv1 shatter radius!).
+    const targetBefore = dummyOf(e2.getRenderState(), 'sandbox-target-a')?.hp ?? 100;
+    // Start inside the sandbox pen on the clear z=0 centerline at x = -8 facing east (+X) -> full-speed slam into pen-east at x = +11!
+    e2.teleportLocal(-8, 0, Math.PI / 2);
+    run(e2, 0.1);
+    e2.setKeys({ w: true });
+    let sawShatter = false;
+    let sawShieldedWallSlam = false;
+    for (let i = 0; i < 160; i++) {
+      const s = e2.tick(DT, null);
+      for (const v of s.drainVfxEvents()) {
+        if (v.type === 'shieldShatter') sawShatter = true;
+        if (v.type === 'wallSlam' && v.shielded) sawShieldedWallSlam = true;
+      }
+      if (sawShatter) break;
+    }
+    e2.setKeys({});
+    expect(sawShieldedWallSlam).toBe(true);
+    expect(sawShatter).toBe(true);
+    expect(e2.getHudSnapshot().shield).toBe(0);
+    // Shield absorbed 100% of wall-slam damage!
+    expect(e2.getHudSnapshot().hp).toBe(hpShieldedBefore);
+    // Nearby sandbox target took electric shatter AoE damage!
+    const targetAfter = dummyOf(e2.getRenderState(), 'sandbox-target-a')?.hp ?? 100;
+    expect(targetAfter).toBeLessThan(targetBefore);
+  });
+
+  it('fast ram against a surviving light polygon shoves/wedges it aside without dead-stopping the tank', async () => {
+    const e = await makeEngine({ dummies: false });
+    e.teleportLocal(0, 3, Math.PI / 2);
+    run(e, 0.15);
+    const internal = e as unknown as {
+      entitySims: Map<string, { entityId: string; kind: string; alive: boolean; x: number; z: number; level: number; scale: number; hp: number; maxHp: number }>;
+    };
+    // Reposition a REAL stepped chunk polygon onto our east runway with high HP so it survives & visibly flies/slides.
+    const realPoly = [...internal.entitySims.values()].find((en) => en.kind === 'polygon' && en.alive);
+    expect(realPoly).toBeDefined();
+    realPoly!.x = 12;
+    realPoly!.z = 3;
+    realPoly!.level = 1;
+    realPoly!.scale = 0.72;
+    realPoly!.hp = 250;
+    realPoly!.maxHp = 250;
+    run(e, 0.05);
+    e.setKeys({ w: true });
+    let sawAirOrPush = false;
+    let speedAfterHit = 0;
+    for (let i = 0; i < 120; i++) {
+      const s = e.tick(DT, null);
+      const rendered = s.entities.find((en) => en.entityId === realPoly!.entityId);
+      if (rendered && ((rendered.airY ?? 0) > 0.05 || rendered.x > 13.5)) {
+        sawAirOrPush = true;
+        speedAfterHit = s.localTank.speed;
+        break;
+      }
+    }
+    e.setKeys({});
+    expect(sawAirOrPush).toBe(true);
+    // Tank kept substantial forward momentum instead of brick-wall stopping!
+    expect(speedAfterHit).toBeGreaterThan(8);
+  });
+});

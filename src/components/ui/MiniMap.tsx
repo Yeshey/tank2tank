@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { WallBox } from '../../lib/maze';
 import { MINIMAP_BACKGROUND_COLOR, MINIMAP_BLIP_STROKE_COLOR, MINIMAP_BORDER_COLOR, MINIMAP_BOX_SHADOW, MINIMAP_CANVAS_SCALE, MINIMAP_DEAD_BLIP_COLOR, MINIMAP_HEADING_COLOR, MINIMAP_PLAYER_DOT_COLOR, MINIMAP_PLAYER_DOT_SIZE_PX, MINIMAP_RING_COLOR, MINIMAP_SIZE_PX, MINIMAP_VIEW_RANGE_RADIUS, MINIMAP_WALL_DOT_COLOR, MINIMAP_WALL_DOT_MIN_SIZE_PX, minimapBackingSizePx, minimapPoint } from '../../constants';
+import { getHudTheme } from '../../lib/theme';
 
 export interface RadarBlip {
   x: number;
@@ -29,17 +30,20 @@ interface MiniMapProps {
   radarSizePx?: number;
   radarBottomPx?: number;
   radarRightPx?: number;
+  darkMode?: boolean;
 }
 
 /** Circular radar: light walls, player heading wedge at centre, coloured
  *  remote/dummy blips within MINIMAP_VIEW_RANGE_RADIUS. North-up. */
-export function MiniMap({ getLocalPose, walls, blipsRef, compact = false, radarSizePx, radarBottomPx, radarRightPx }: MiniMapProps) {
+export function MiniMap({ getLocalPose, walls, blipsRef, compact = false, radarSizePx, radarBottomPx, radarRightPx, darkMode = false }: MiniMapProps) {
   const cssSize = radarSizePx ?? (compact ? 104 : MINIMAP_SIZE_PX);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wallsRef = useRef(walls);
   wallsRef.current = walls;
   const poseGetterRef = useRef(getLocalPose);
   poseGetterRef.current = getLocalPose;
+  const darkRef = useRef(darkMode);
+  darkRef.current = darkMode;
 
   useEffect(() => {
     let raf = 0;
@@ -61,8 +65,10 @@ export function MiniMap({ getLocalPose, walls, blipsRef, compact = false, radarS
       const R = MINIMAP_VIEW_RANGE_RADIUS;
       const px = pose.x;
       const pz = pose.z;
+      const dark = darkRef.current;
+      const theme = getHudTheme(dark);
       ctx.clearRect(0, 0, S, S);
-      ctx.fillStyle = MINIMAP_BACKGROUND_COLOR;
+      ctx.fillStyle = dark ? theme.minimapBackground : MINIMAP_BACKGROUND_COLOR;
       ctx.beginPath();
       ctx.arc(c, c, c - 1, 0, Math.PI * 2);
       ctx.fill();
@@ -71,7 +77,7 @@ export function MiniMap({ getLocalPose, walls, blipsRef, compact = false, radarS
       ctx.arc(c, c, c - 2, 0, Math.PI * 2);
       ctx.clip();
       // range rings
-      ctx.strokeStyle = MINIMAP_RING_COLOR;
+      ctx.strokeStyle = dark ? theme.minimapRing : MINIMAP_RING_COLOR;
       ctx.lineWidth = 1;
       for (const f of [0.33, 0.66]) {
         ctx.beginPath();
@@ -79,7 +85,7 @@ export function MiniMap({ getLocalPose, walls, blipsRef, compact = false, radarS
         ctx.stroke();
       }
       // walls
-      ctx.fillStyle = MINIMAP_WALL_DOT_COLOR;
+      ctx.fillStyle = dark ? theme.minimapWall : MINIMAP_WALL_DOT_COLOR;
       for (const w of wallsRef.current) {
         const rx = w.position[0] - px;
         const rz = w.position[2] - pz;
@@ -96,29 +102,29 @@ export function MiniMap({ getLocalPose, walls, blipsRef, compact = false, radarS
         const rz = b.z - pz;
         const { x: mx, y: mz } = minimapPoint(rx, rz, S, R);
         const s = b.sizePx ?? 7;
-        ctx.fillStyle = b.dead ? MINIMAP_DEAD_BLIP_COLOR : b.color;
+        ctx.fillStyle = b.dead ? (dark ? theme.minimapDeadBlip : MINIMAP_DEAD_BLIP_COLOR) : b.color;
         ctx.beginPath();
         ctx.arc(mx, mz, s / 2, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = MINIMAP_BLIP_STROKE_COLOR;
+        ctx.strokeStyle = dark ? theme.minimapBlipStroke : MINIMAP_BLIP_STROKE_COLOR;
         ctx.stroke();
       }
       // player heading wedge + centre dot
       const yaw = pose.hullYaw;
       const hx = Math.sin(yaw);
       const hz = Math.cos(yaw);
-      ctx.fillStyle = MINIMAP_HEADING_COLOR;
+      ctx.fillStyle = dark ? theme.minimapHeading : MINIMAP_HEADING_COLOR;
       ctx.beginPath();
       ctx.moveTo(c, c);
       ctx.arc(c, c, 20, Math.atan2(hz, hx) - 0.45, Math.atan2(hz, hx) + 0.45);
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = MINIMAP_PLAYER_DOT_COLOR;
+      ctx.fillStyle = dark ? theme.minimapPlayerDot : MINIMAP_PLAYER_DOT_COLOR;
       ctx.beginPath();
       ctx.arc(c, c, MINIMAP_PLAYER_DOT_SIZE_PX / 2, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
-      ctx.strokeStyle = MINIMAP_BORDER_COLOR;
+      ctx.strokeStyle = dark ? theme.minimapBorder : MINIMAP_BORDER_COLOR;
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.arc(c, c, c - 1.5, 0, Math.PI * 2);
@@ -128,6 +134,7 @@ export function MiniMap({ getLocalPose, walls, blipsRef, compact = false, radarS
     return () => cancelAnimationFrame(raf);
   }, [blipsRef, cssSize]);
 
+  const theme = getHudTheme(darkMode);
   return (
     <canvas
       ref={canvasRef}
@@ -142,7 +149,7 @@ export function MiniMap({ getLocalPose, walls, blipsRef, compact = false, radarS
           : compact ? 'max(198px, calc(env(safe-area-inset-bottom) + 190px))' : 16,
         width: cssSize, height: cssSize,
         borderRadius: '50%', pointerEvents: 'none', zIndex: 100,
-        filter: `drop-shadow(${MINIMAP_BOX_SHADOW})`,
+        filter: `drop-shadow(${darkMode ? theme.minimapShadow : MINIMAP_BOX_SHADOW})`,
       }}
     />
   );

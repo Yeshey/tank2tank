@@ -3568,7 +3568,7 @@ describe('instanced maze walls (#29953663 Lane 1 — TOP MISSION B)', () => {
 describe('Babylon tank geometry kit (#29953664 port — TOP MISSION B)', () => {
   it('tankMeshes builds shared VertexData templates once (no per-mesh minting)', () => {
     const tm = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
-    for (const n of ['createTankGeometryKit', 'createRoundedBoxVertexData', 'createTrackLoopVertexData', 'BODY_SMOOTHNESS', 'BODY_EDGE_RADIUS', 'WHEEL_SEGMENTS', 'WHEEL_HUB_SEGMENTS', 'BARREL_SEGMENTS', 'MUZZLE_BORE_SEGMENTS', 'HULL_METALNESS', 'TURRET_METALNESS', 'HULL_ENVMAP_INTENSITY', 'TURRET_ENVMAP_INTENSITY', 'WHEEL_COLOR', 'WHEEL_HUB_RADIUS', 'WHEEL_HUB_THICKNESS']) {
+    for (const n of ['createTankGeometryKit', 'createRoundedBoxVertexData', 'createSlopedHullVertexData', 'createFacetedTurretVertexData', 'createTrackLoopVertexData', 'WHEEL_SEGMENTS', 'WHEEL_HUB_SEGMENTS', 'BARREL_SEGMENTS', 'MUZZLE_BORE_SEGMENTS', 'HULL_METALNESS', 'TURRET_METALNESS', 'HULL_ENVMAP_INTENSITY', 'TURRET_ENVMAP_INTENSITY', 'WHEEL_COLOR', 'WHEEL_HUB_RADIUS', 'WHEEL_HUB_THICKNESS']) {
       // TURRET_ENVMAP_INTENSITY has no Babylon consumer (paintMaterial
       // folds env response into specular) — accept either the name or
       // its absence only for that one entry.
@@ -3628,7 +3628,7 @@ describe('Babylon wall/VFX geometry (#29953665 port — TOP MISSION B)', () => {
     expect(TURRET_DOME_SQUASH).toBeLessThan(1);
     expect(TURRET_DOME_Y_OFFSET).toBeGreaterThan(0);
     const tm = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
-    for (const n of ['TURRET_DOME_FACTOR', 'TURRET_DOME_SQUASH', 'TURRET_DOME_Y_OFFSET', 'dome']) expect(tm, `tankMeshes must consume ${n}`).toContain(n);
+    for (const n of ['TURRET_DOME_FACTOR', 'createFacetedTurretVertexData', 'createSlopedHullVertexData', 'dome']) expect(tm, `tankMeshes must consume ${n}`).toContain(n);
   });
   it('MazeRenderer buckets slabs by size — sized ThinInstance meshes, no per-frame rebuild', () => {
     const mz = readFileSync(resolve(process.cwd(), 'src/render/mazeMeshes.ts'), 'utf8');

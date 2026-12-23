@@ -3,6 +3,7 @@ import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TE
 import type { NetStatus } from '../../lib/netClient';
 import { sharedAudioEngine, sfxKindForHudTransition, shouldPlayFireSfx } from '../../lib/audio';
 import { MAX_SHIELD_CAPACITY, type DerivedUpgrades } from '../../lib/upgrades';
+import { getHudTheme } from '../../lib/theme';
 
 export interface ScoreEntry {
   /** unique fighter identity (`local` / `dummy-*` / canonical peerId):
@@ -55,9 +56,11 @@ interface HudProps {
    *  defaults to the portrait arrangement so existing callers keep the
    *  verified #29953582 geometry */
   touchCss?: TouchLayoutCss;
+  /** Dark studio theme toggle (from SettingsMenu). */
+  darkMode?: boolean;
 }
 
-const pill: React.CSSProperties = {
+const pillBase: React.CSSProperties = {
   background: HUD_PILL_BACKGROUND_COLOR,
   border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
   borderRadius: 999,
@@ -68,17 +71,27 @@ const pill: React.CSSProperties = {
   backdropFilter: 'blur(6px)',
 };
 
-function Meter({ label, fraction, color, height }: { label: string; fraction: number; color: string; height: number }) {
+function Meter({ label, fraction, color, height, trackColor }: { label: string; fraction: number; color: string; height: number; trackColor?: string }) {
   const percent = Math.max(0, Math.min(100, fraction * 100));
   return (
     <div role="meter" aria-label={label} aria-valuenow={Math.round(percent)}
-      style={{ height, borderRadius: 999, background: height === 8 ? HUD_HP_TRACK_COLOR : HUD_RELOAD_TRACK_COLOR }}>
+      style={{ height, borderRadius: 999, background: trackColor ?? (height === 8 ? HUD_HP_TRACK_COLOR : HUD_RELOAD_TRACK_COLOR) }}>
       <div style={{ width: `${percent}%`, height: '100%', background: color, borderRadius: 999, transition: 'width 160ms ease-out' }} />
     </div>
   );
 }
 
-export function Hud({ playerName, stats, children, shieldMax, shield, hp, maxHp, cooldownEndsAtSeconds = 0, pendingUpgrade, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, spawnProtectedSeconds = 0, touchLayout = false, touchCss }: HudProps) {
+export function Hud({ playerName, stats, children, shieldMax, shield, hp, maxHp, cooldownEndsAtSeconds = 0, pendingUpgrade, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, spawnProtectedSeconds = 0, touchLayout = false, touchCss, darkMode = false }: HudProps) {
+  const theme = getHudTheme(darkMode);
+  const pill: React.CSSProperties = darkMode
+    ? {
+        ...pillBase,
+        background: theme.pillBackground,
+        border: `1px solid ${theme.pillBorder}`,
+        color: theme.pillText,
+        boxShadow: theme.pillShadow,
+      }
+    : pillBase;
   const effectiveMaxHp = typeof maxHp === 'number' && Number.isFinite(maxHp) && maxHp > 0 ? maxHp : MAX_HP;
   const effectiveUpgrade = pendingUpgrade ?? (netStatus as (NetStatus & { pendingUpgrade?: { version: string; rootCid: string; ready: boolean } | null }) | undefined)?.pendingUpgrade ?? null;
   const css = touchCss ?? touchLayoutCss();
@@ -266,16 +279,16 @@ export function Hud({ playerName, stats, children, shieldMax, shield, hp, maxHp,
                 data-testid="shield-bar"
                 style={{ width: `${Math.max(0, Math.min(100, (Math.max(shieldMax, shield) / MAX_SHIELD_CAPACITY) * 100))}%` }}
               >
-                <Meter label="Shield" fraction={shield / Math.max(1, shieldMax)} color={TANK_HULL_COLOR} height={4} />
+                <Meter label="Shield" fraction={shield / Math.max(1, shieldMax)} color={TANK_HULL_COLOR} height={4} trackColor={darkMode ? theme.reloadTrack : undefined} />
               </div>
             )}
-            <Meter label="Health" fraction={hp / effectiveMaxHp} color={hp <= effectiveMaxHp * 0.25 ? STATUS_ERROR_COLOR : STATUS_OK_COLOR} height={8} />
+            <Meter label="Health" fraction={hp / effectiveMaxHp} color={hp <= effectiveMaxHp * 0.25 ? STATUS_ERROR_COLOR : STATUS_OK_COLOR} height={8} trackColor={darkMode ? theme.hpTrack : undefined} />
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <span>LV. {stats.level}</span>
             <span style={{ opacity: 0.65 }}>{stats.xpIntoLevel}/{stats.xpForNextLevel} XP</span>
           </div>
-          <Meter key={stats.level} label="Level progress" fraction={stats.levelProgress} color={AMBER_COLOR} height={5} />
+          <Meter key={stats.level} label="Level progress" fraction={stats.levelProgress} color={AMBER_COLOR} height={5} trackColor={darkMode ? theme.reloadTrack : undefined} />
         </div>
         {children}
       </div>
@@ -373,7 +386,7 @@ export function Hud({ playerName, stats, children, shieldMax, shield, hp, maxHp,
       )}
 
       {/* controls hint */}
-      <div data-testid="controls-hint-pill" style={{ position: 'absolute', ...(touchLayout && css.landscape ? {top: 'max(16px, env(safe-area-inset-top))', width: 'max-content', textAlign: 'center' as const} : { bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14 }), left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: HUD_HINT_TEXT_COLOR, background: HUD_HINT_BACKGROUND_COLOR, padding: '4px 12px', borderRadius: 999, boxSizing: 'border-box', maxWidth: !touchLayout ? 'calc(100vw - 500px)' : css.landscape ? 'max(0px, calc(100vw - 460px))' : '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+      <div data-testid="controls-hint-pill" style={{ position: 'absolute', ...(touchLayout && css.landscape ? {top: 'max(16px, env(safe-area-inset-top))', width: 'max-content', textAlign: 'center' as const} : { bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14 }), left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: darkMode ? theme.hintText : HUD_HINT_TEXT_COLOR, background: darkMode ? theme.hintBackground : HUD_HINT_BACKGROUND_COLOR, padding: '4px 12px', borderRadius: 999, boxSizing: 'border-box', maxWidth: !touchLayout ? 'calc(100vw - 500px)' : css.landscape ? 'max(0px, calc(100vw - 460px))' : '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {touchLayout ? 'Left drives · hold right stick to aim & fire' : 'WASD drive · mouse aim · click / Space fire'}
       </div>
     </div>

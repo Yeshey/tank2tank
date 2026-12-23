@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { WHEEL_ZS } from '../constants';
-import { computeTrackBeltYAtZ } from './tankMeshes';
+import { BODY_DEPTH, BODY_HEIGHT, BODY_WIDTH, TANK_GROUND_Y, WHEEL_ZS } from '../constants';
+import { computeTrackBeltYAtZ, createFacetedTurretVertexData, createSlopedHullVertexData } from './tankMeshes';
 
 describe('computeTrackBeltYAtZ', () => {
   const bottom = 0.005;
@@ -41,5 +41,30 @@ describe('computeTrackBeltYAtZ', () => {
     expect(y(1)).toBeCloseTo(top + 0.16);
     expect(y(2)).toBe(top);
     expect(y(4)).toBe(top);
+  });
+});
+
+describe('reference tank silhouette geometry', () => {
+  it('createSlopedHullVertexData emits finite geometry with positive ground clearance', () => {
+    const vd = createSlopedHullVertexData(BODY_WIDTH * 1.08, BODY_HEIGHT * 1.06, BODY_DEPTH * 1.38);
+    expect(vd.positions && vd.positions.length).toBeGreaterThan(0);
+    expect(vd.normals && vd.normals.length).toBe(vd.positions!.length);
+    expect(vd.indices && vd.indices.length).toBeGreaterThan(0);
+    let minY = Infinity;
+    for (let i = 1; i < vd.positions!.length; i += 3) {
+      const y = vd.positions![i];
+      expect(Number.isFinite(y)).toBe(true);
+      if (y < minY) minY = y;
+    }
+    // Even after a -0.14u overdrive squat, hull bottom stays well above y = 0.
+    expect(TANK_GROUND_Y + 0.03 + minY - 0.14).toBeGreaterThan(0.1);
+  });
+
+  it('createFacetedTurretVertexData emits crisp beveled octagonal turret vertices & normals', () => {
+    const vd = createFacetedTurretVertexData(1.8, 0.72, 1.9);
+    expect(vd.positions && vd.positions.length).toBeGreaterThan(0);
+    expect(vd.normals && vd.normals.length).toBe(vd.positions!.length);
+    for (const v of vd.positions!) expect(Number.isFinite(v)).toBe(true);
+    for (const n of vd.normals!) expect(Number.isFinite(n)).toBe(true);
   });
 });

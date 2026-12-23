@@ -9,6 +9,7 @@ import { ArenaRenderer } from '../render/arenaRenderer';
 import { useTouchLayout } from '../hooks/useTouchLayout';
 import type { UpgradeTrack } from '../lib/upgrades';
 import { deriveUpgrades, initialUpgrades } from '../lib/upgrades';
+import { getHudTheme, loadDarkMode, saveDarkMode } from '../lib/theme';
 import {
   CAMERA_DESIGN_ASPECT,
   FIRE_COOLDOWN,
@@ -97,10 +98,14 @@ function initialHudSnapshot(playerName: string): HudSnapshot {
 export function GameScene({ playerName }: GameSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
+  const rendererRef = useRef<ArenaRenderer | null>(null);
   const blipsRef = useRef<RadarBlip[]>([]);
   const shellCountElRef = useRef<HTMLSpanElement | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(() => initialHudSnapshot(playerName));
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => loadDarkMode());
+  const darkModeRef = useRef(darkMode);
+  darkModeRef.current = darkMode;
 
   const [holdJoin] = useState(
     () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('holdJoin') === '1',
@@ -165,6 +170,8 @@ export function GameScene({ playerName }: GameSceneProps) {
           return frame;
         },
       });
+      rendererRef.current = renderer;
+      renderer.setDarkMode(darkModeRef.current);
 
       created.setSceneReady();
       created.start();
@@ -177,10 +184,20 @@ export function GameScene({ playerName }: GameSceneProps) {
       cancelled = true;
       unsubHud?.();
       renderer?.dispose();
+      if (rendererRef.current === renderer) rendererRef.current = null;
       engine?.dispose();
       if (engineRef.current === engine) engineRef.current = null;
     };
   }, [playerName, showDummies, holdJoin]);
+
+  useEffect(() => {
+    saveDarkMode(darkMode);
+    rendererRef.current?.setDarkMode(darkMode);
+  }, [darkMode]);
+
+  const handleToggleDarkMode = useCallback(() => {
+    setDarkMode((prev) => !prev);
+  }, []);
 
   // KeyU toggles the UpgradeMenu (kept in React shell so UI stays decoupled).
   useEffect(() => {
@@ -219,6 +236,7 @@ export function GameScene({ playerName }: GameSceneProps) {
       : 'vh';
 
   const { netStatus, spawnNearInfo } = hud;
+  const theme = getHudTheme(darkMode);
 
   return (
     <div
@@ -232,9 +250,10 @@ export function GameScene({ playerName }: GameSceneProps) {
         display: 'grid',
         gridTemplate: 'minmax(0, 1fr) / minmax(0, 1fr)',
         placeItems: 'center',
-        background: '#e5ebf1',
+        background: theme.pageBackground,
       }}
       data-testid="game-root"
+      data-theme={darkMode ? 'dark' : 'light'}
     >
       <div
         className={touchLayout ? 'touch-arena' : undefined}
@@ -244,7 +263,7 @@ export function GameScene({ playerName }: GameSceneProps) {
           aspectRatio: CAMERA_DESIGN_ASPECT,
           minWidth: 0,
           minHeight: 0,
-          boxShadow: '0 0 25px #344c651a',
+          boxShadow: theme.frameShadow,
         }}
       >
         <canvas
@@ -253,7 +272,7 @@ export function GameScene({ playerName }: GameSceneProps) {
             width: '100%',
             height: '100%',
             display: 'block',
-            background: SCENE_CLEAR_COLOR,
+            background: darkMode ? theme.canvasBackground : SCENE_CLEAR_COLOR,
             outline: 'none',
             touchAction: 'none',
           }}
@@ -286,9 +305,11 @@ export function GameScene({ playerName }: GameSceneProps) {
         netStatus={netStatus}
         touchLayout={touchLayout}
         touchCss={touchCss}
+        darkMode={darkMode}
       >
         <UpgradeMenu
           touchLayout={touchLayout}
+          darkMode={darkMode}
           eco={hud.eco}
           derived={hud.stats}
           open={upgradeOpen}
@@ -307,6 +328,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         radarSizePx={touchLayout ? touchCss.radarSizePx : undefined}
         radarBottomPx={touchLayout ? touchCss.radarBottomPx : undefined}
         radarRightPx={touchLayout ? touchCss.radarRightPx : undefined}
+        darkMode={darkMode}
       />
 
       {touchLayout && (
@@ -322,7 +344,7 @@ export function GameScene({ playerName }: GameSceneProps) {
         />
       )}
 
-      <SettingsMenu touchLayout={touchLayout} />
+      <SettingsMenu touchLayout={touchLayout} darkMode={darkMode} onToggleDarkMode={handleToggleDarkMode} />
 
       {hud.joinHold && (
         <JoiningOverlay

@@ -28,7 +28,7 @@ import { angleDelta } from '../lib/protocol';
 import { classifyRenderLod, distSqToCameraFocus } from '../lib/renderLod';
 import {
   BARREL_END_RADIUS_FACTOR, BARREL_LENGTH, BARREL_RADIUS, BARREL_SEGMENTS, BARREL_Y_OFFSET,
-  BARREL_Z_OFFSET, BODY_DEPTH, BODY_EDGE_RADIUS, BODY_HEIGHT, BODY_SMOOTHNESS, BODY_WIDTH,
+  BARREL_Z_OFFSET, BODY_DEPTH, BODY_HEIGHT, BODY_WIDTH,
   CAMERA_X_OFFSET, CAMERA_Z_OFFSET, HP_BAR_FILL_HEIGHT, HP_BAR_OPACITY,
   HP_BAR_TRACK_COLOR, HP_BAR_TRACK_HEIGHT, HP_BAR_WIDTH, HP_BAR_Y_OFFSET, HULL_ENVMAP_INTENSITY,
   HULL_METALNESS, HULL_ROUGHNESS, IMPACT_SQUASH_MAX, MANTLET_LENGTH, MANTLET_RADIUS,
@@ -40,9 +40,9 @@ import {
   NAME_TAG_WIDTH, NAME_TAG_Y_OFFSET, TRACK_BAND_THICKNESS, TRACK_BAND_WIDTH, TRACK_CURVE_SEGMENTS,
   TRACK_PANEL_RADIUS, TRACK_PANEL_THICKNESS, TREAD_CENTER_INSET, TREAD_COLOR,
   TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_Y_DROP, TURRET_DEPTH_FACTOR, TURRET_DOME_FACTOR,
-  TURRET_DOME_SQUASH, TURRET_DOME_THETA_FACTOR, TURRET_DOME_Y_OFFSET, TURRET_EDGE_RADIUS,
+  TURRET_DOME_THETA_FACTOR,
   TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET, TURRET_HATCH_RADIUS, TURRET_HATCH_SEGMENTS,
-  TURRET_HATCH_THICKNESS, TURRET_HATCH_X_OFFSET, TURRET_HATCH_Y_OFFSET, TURRET_HATCH_Z_OFFSET,
+  TURRET_HATCH_THICKNESS, TURRET_HATCH_Y_OFFSET,
   TURRET_HEIGHT, TURRET_METALNESS, TURRET_RADIUS, TURRET_ROUGHNESS, TURRET_SMOOTHNESS,
   TURRET_VISUAL_SCALE_Y, TURRET_WIDTH_FACTOR, WHEEL_COLOR, WHEEL_CORNER_HUB_RADIUS,
   WHEEL_CORNER_RADIUS, WHEEL_HUB_COLOR, WHEEL_HUB_RADIUS, WHEEL_HUB_SEGMENTS,
@@ -67,9 +67,9 @@ const _m2 = new Matrix();
 const _color = new Color3(0, 0, 0);
 
 // Shared dimensions for local, remote and AI assemblies.
-const BARREL_EXTENSION = 0.6;
-const BARREL_SCALE_XZ = 0.55;
-const TURRET_LIFT = 0.18;
+const BARREL_EXTENSION = 0.56;
+const BARREL_SCALE_XZ = 0.62;
+const TURRET_LIFT = 0.16;
 const GUN_HEIGHT = BARREL_Y_OFFSET + TURRET_LIFT;
 const MUZZLE_TIP = BARREL_Z_OFFSET - BARREL_LENGTH / 2 - BARREL_EXTENSION;
 const BORE_RADIUS = BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR;
@@ -213,6 +213,140 @@ export function createRoundedBoxVertexData(
   out.normals = normals;
   out.uvs = new Float32Array((verts.length / 3) * 2);
   return out;
+}
+
+/** Build flat-shaded (unshared-face) extruded convex polygon along X from a
+ *  CCW (z, y) side profile. Used for the reference tank's crisp sloped-glacis
+ *  hull silhouette with clean planar studio lighting. */
+export function createSlopedHullVertexData(
+  width: number,
+  height: number,
+  depth: number,
+): VertexData {
+  const hx = Math.max(0.05, width / 2);
+  const h = Math.max(0.05, height);
+  const hz = Math.max(0.05, depth / 2);
+  // CCW profile in (z, y) seen from +X (-Z = front nose, +Z = rear transom).
+  const profile: [number, number][] = [
+    [-hz * 0.88, -h * 0.32], // lower front chin
+    [hz * 0.88, -h * 0.32],  // lower rear belly
+    [hz * 0.98, h * 0.44],   // rear upper transom
+    [hz * 0.78, h * 0.58],   // rear upper deck bevel
+    [-hz * 0.36, h * 0.58],  // top of sloped glacis
+    [-hz * 1.0, h * 0.08],   // front glacis nose
+  ];
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+    const base = positions.length / 3;
+    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    indices.push(base, base + 1, base + 2);
+  };
+  const pushQuad = (a: [number, number, number], b: [number, number, number], c: [number, number, number], d: [number, number, number]) => {
+    pushTri(a, b, c);
+    pushTri(a, c, d);
+  };
+  const n = profile.length;
+  // Perimeter faces (crisp unshared normals per bevel/slope face).
+  for (let i = 0; i < n; i++) {
+    const [z0, y0] = profile[i];
+    const [z1, y1] = profile[(i + 1) % n];
+    pushQuad([-hx, y0, z0], [-hx, y1, z1], [hx, y1, z1], [hx, y0, z0]);
+  }
+  // Left (-hx) and right (+hx) flat hull side walls.
+  let cz = 0;
+  let cy = 0;
+  for (const [z, y] of profile) { cz += z; cy += y; }
+  cz /= n;
+  cy /= n;
+  for (let i = 0; i < n; i++) {
+    const [z0, y0] = profile[i];
+    const [z1, y1] = profile[(i + 1) % n];
+    pushTri([hx, cy, cz], [hx, y0, z0], [hx, y1, z1]);
+    pushTri([-hx, cy, cz], [-hx, y1, z1], [-hx, y0, z0]);
+  }
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.indices = indices;
+  const normals = new Float32Array(positions.length);
+  VertexData.ComputeNormals(positions, indices, normals);
+  vd.normals = normals;
+  vd.uvs = new Float32Array((positions.length / 3) * 2);
+  return vd;
+}
+
+/** Build the reference tank's crisp beveled octagonal turret (flat-shaded
+ *  sloped cheeks, narrower front face, subtle roof chamfer) with local -Z
+ *  facing forward. */
+export function createFacetedTurretVertexData(
+  width: number,
+  height: number,
+  depth: number,
+): VertexData {
+  const hw = Math.max(0.05, width / 2);
+  const h = Math.max(0.05, height);
+  const hd = Math.max(0.05, depth / 2);
+  // CCW octagon in XZ seen from +Y (-Z = front mantlet face, +Z = rear bustle).
+  const ringXZ: [number, number][] = [
+    [-hw * 0.56, -hd * 1.0],  // front-left cheek corner
+    [hw * 0.56, -hd * 1.0],   // front-right cheek corner
+    [hw * 1.0, -hd * 0.34],   // mid-front right
+    [hw * 0.92, hd * 0.64],   // rear-side right
+    [hw * 0.58, hd * 1.0],    // rear-right bustle
+    [-hw * 0.58, hd * 1.0],   // rear-left bustle
+    [-hw * 0.92, hd * 0.64],  // rear-side left
+    [-hw * 1.0, -hd * 0.34],  // mid-front left
+  ];
+  const yBot = -h * 0.44;
+  const yMid = h * 0.36;
+  const yTop = h * 0.52;
+  const layers: { y: number; sx: number; sz: number }[] = [
+    { y: yBot, sx: 1.0, sz: 1.0 },
+    { y: yMid, sx: 0.88, sz: 0.90 },
+    { y: yTop, sx: 0.74, sz: 0.78 },
+  ];
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+    const base = positions.length / 3;
+    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    indices.push(base, base + 1, base + 2);
+  };
+  const pushQuad = (a: [number, number, number], b: [number, number, number], c: [number, number, number], d: [number, number, number]) => {
+    pushTri(a, b, c);
+    pushTri(a, c, d);
+  };
+  const n = ringXZ.length;
+  for (let l = 0; l < layers.length - 1; l++) {
+    const lo = layers[l];
+    const hi = layers[l + 1];
+    for (let i = 0; i < n; i++) {
+      const [x0, z0] = ringXZ[i];
+      const [x1, z1] = ringXZ[(i + 1) % n];
+      pushQuad(
+        [x0 * lo.sx, lo.y, z0 * lo.sz],
+        [x1 * lo.sx, lo.y, z1 * lo.sz],
+        [x1 * hi.sx, hi.y, z1 * hi.sz],
+        [x0 * hi.sx, hi.y, z0 * hi.sz],
+      );
+    }
+  }
+  const top = layers[layers.length - 1];
+  const bot = layers[0];
+  for (let i = 0; i < n; i++) {
+    const [x0, z0] = ringXZ[i];
+    const [x1, z1] = ringXZ[(i + 1) % n];
+    pushTri([0, top.y, 0], [x0 * top.sx, top.y, z0 * top.sz], [x1 * top.sx, top.y, z1 * top.sz]);
+    pushTri([0, bot.y, 0], [x1 * bot.sx, bot.y, z1 * bot.sz], [x0 * bot.sx, bot.y, z0 * bot.sz]);
+  }
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.indices = indices;
+  const normals = new Float32Array(positions.length);
+  VertexData.ComputeNormals(positions, indices, normals);
+  vd.normals = normals;
+  vd.uvs = new Float32Array((positions.length / 3) * 2);
+  return vd;
 }
 
 /** Stadium ring & backing panel wrapping the road wheels. Geometry is in
@@ -436,20 +570,24 @@ function buildTracks(scene: Scene, band?: Mesh, panel?: Mesh): Mesh {
 export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   const halfStraight = WHEEL_ZS[WHEEL_ZS.length - 1];
   const hull = meshFromVertexData('tank-hull', scene,
-    createRoundedBoxVertexData(BODY_WIDTH, BODY_HEIGHT, BODY_DEPTH * 1.38, BODY_EDGE_RADIUS * 0.6, BODY_SMOOTHNESS));
+    createSlopedHullVertexData(BODY_WIDTH * 1.08, BODY_HEIGHT * 1.06, BODY_DEPTH * 1.38));
   const deck = meshFromVertexData('tank-deck', scene,
-    createRoundedBoxVertexData(BODY_WIDTH * 1.53, 0.14, BODY_DEPTH * 1.48, 0.065, 2));
+    createRoundedBoxVertexData(BODY_WIDTH * 1.62, 0.12, BODY_DEPTH * 1.44, 0.045, 2));
+  const fenderLip = meshFromVertexData('tank-fender-lip', scene,
+    createRoundedBoxVertexData(0.56, 0.085, 0.30, 0.03, 2));
+  const rearStowage = meshFromVertexData('tank-rear-stowage', scene,
+    createRoundedBoxVertexData(0.32, 0.18, 0.22, 0.04, 2));
   const trackBand = meshFromVertexData('tank-track-band', scene,
     createTrackLoopVertexData(halfStraight, WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH, TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_CURVE_SEGMENTS));
   const trackPanel = meshFromVertexData('tank-track-panel', scene,
     createTrackLoopVertexData(halfStraight, TRACK_PANEL_RADIUS, TRACK_PANEL_RADIUS, TRACK_PANEL_THICKNESS, TRACK_CURVE_SEGMENTS));
   const turretBox = meshFromVertexData('tank-turret-box', scene,
-    createRoundedBoxVertexData(TURRET_RADIUS * TURRET_WIDTH_FACTOR * 1.53, TURRET_HEIGHT * 1.18, TURRET_RADIUS * TURRET_DEPTH_FACTOR * 1.52, TURRET_EDGE_RADIUS * 0.9, TURRET_SMOOTHNESS));
-  // Dome: sphere sliced just past the equator (slice = thetaLength/PI).
+    createFacetedTurretVertexData(TURRET_RADIUS * TURRET_WIDTH_FACTOR * 1.62, TURRET_HEIGHT * 1.24, TURRET_RADIUS * TURRET_DEPTH_FACTOR * 1.66));
+  // Dome: retained in kit for interface compatibility (merged into faceted turret collar).
   const dome = meshFromVertexData('tank-dome', scene,
     CreateSphereVertexData({
       segments: TURRET_SMOOTHNESS * 6,
-      diameter: TURRET_RADIUS * TURRET_DOME_FACTOR * 2,
+      diameter: TURRET_RADIUS * TURRET_DOME_FACTOR * 1.5,
       slice: Math.min(1, TURRET_DOME_THETA_FACTOR),
     }));
   const barrelTube = meshFromVertexData('tank-barrel', scene,
@@ -490,29 +628,47 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
     return { data: transformedData(tpl, _m) };
   };
 
-  const hullAssembly = mergedMesh('tank-hull-assembly', scene, [
-    { data: transformedData(hull, Matrix.Identity()) },
-    { data: transformedData(deck, Matrix.Translation(0, 0.347, 0)) },
-  ]);
+  const hullParts: { data: VertexData }[] = [
+    { data: transformedData(hull, Matrix.Translation(0, 0.03, 0)) },
+    { data: transformedData(deck, Matrix.Translation(0, 0.25, 0.02)) },
+  ];
+  const fenderX = BODY_WIDTH * 0.62;
+  const fenderHalfZ = BODY_DEPTH * 0.72;
+  for (const side of [-1, 1]) {
+    // Front curved/angled mudguard lip (keeps y well above floor).
+    Matrix.ComposeToRef(
+      new Vector3(1, 1, 1),
+      Quaternion.RotationAxis(_AXIS_X, 0.48),
+      new Vector3(side * fenderX, 0.19, -fenderHalfZ - 0.07),
+      _m,
+    );
+    hullParts.push({ data: transformedData(fenderLip, _m) });
+    // Rear mudguard lip.
+    Matrix.ComposeToRef(
+      new Vector3(1, 1, 1),
+      Quaternion.RotationAxis(_AXIS_X, -0.45),
+      new Vector3(side * fenderX, 0.19, fenderHalfZ + 0.09),
+      _m,
+    );
+    hullParts.push({ data: transformedData(fenderLip, _m) });
+    // Twin rear stowage/exhaust blocks matching the close-up reference.
+    hullParts.push({
+      data: transformedData(rearStowage, Matrix.Translation(side * (BODY_WIDTH * 0.34), 0.42, BODY_DEPTH * 0.62)),
+    });
+  }
+  fenderLip.dispose(false, false);
+  rearStowage.dispose(false, false);
+  const hullAssembly = mergedMesh('tank-hull-assembly', scene, hullParts);
   const trackAssembly = buildTracks(scene, trackBand, trackPanel);
 
   const turretAssembly = mergedMesh('tank-turret-assembly', scene, [
+    { data: transformedData(turretBox, Matrix.Translation(0, TURRET_LIFT + 0.12, 0.04)) },
+    barrelPart(mantlet, 0, GUN_HEIGHT, MANTLET_Z_OFFSET + 0.06),
     (() => {
       Matrix.ComposeToRef(
-        new Vector3(1, TURRET_DOME_SQUASH * 1.18, 1),
+        new Vector3(1.85, 2.2, 1.85),
         Quaternion.Identity(),
-        new Vector3(0, TURRET_DOME_Y_OFFSET + 0.07, 0),
-        _m,
-      );
-      return { data: transformedData(dome, _m) };
-    })(),
-    { data: transformedData(turretBox, Matrix.Translation(0, TURRET_LIFT + 0.06, 0)) },
-    barrelPart(mantlet, 0, GUN_HEIGHT, MANTLET_Z_OFFSET),
-    (() => {
-      Matrix.ComposeToRef(
-        new Vector3(1.6, 2, 1.6),
-        Quaternion.Identity(),
-        new Vector3(TURRET_HATCH_X_OFFSET, TURRET_HATCH_Y_OFFSET + 0.15, TURRET_HATCH_Z_OFFSET),
+        new Vector3(0, TURRET_HATCH_Y_OFFSET + 0.14, 0.12),
         _m,
       );
       return { data: transformedData(hatch, _m) };
@@ -529,8 +685,10 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
 
   const tread = paintMaterial('tank-tread', scene, TREAD_COLOR, TREAD_METALNESS, TREAD_ROUGHNESS);
   const wheel = paintMaterial('tank-wheel', scene, WHEEL_COLOR, 0, 0.85);
-  wheel.ambientColor.setAll(0.55);
+  wheel.diffuseColor.fromHexString('#c2cbd6');
+  wheel.ambientColor.setAll(0.6);
   const hub = paintMaterial('tank-hub', scene, WHEEL_HUB_COLOR, 0, 0.85);
+  hub.diffuseColor.fromHexString('#404854');
   const boreMat = new StandardMaterial('tank-bore', scene);
   boreMat.diffuseColor.setAll(0);
   boreMat.specularColor.setAll(0);

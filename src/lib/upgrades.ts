@@ -256,6 +256,16 @@ export interface DerivedUpgrades {
   upgradesRemaining: number;
 }
 
+/** Turret turn-speed level penalty: stock Level 1 stays at full 1.0x speed,
+ *  then grows progressively heavier/slower as tank level increases (floor 0.48x).
+ *  Upgrading the `turret` track recovers and boosts turn speed. */
+export const TURRET_LEVEL_PENALTY_FLOOR = 0.48;
+export function turretLevelPenalty(level: number): number {
+  const clean = Number.isFinite(level) && level >= 1 ? Math.floor(level) : 1;
+  const extra = clean - 1;
+  return Math.max(TURRET_LEVEL_PENALTY_FLOOR, 1 / (1 + extra * 0.045));
+}
+
 export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
   const l = state.levels;
   const equipment = lvl(l.damage) + lvl(l.heavy) + lvl(l.shield) + lvl(l.reload) + lvl(l.turret) + lvl(l.mines);
@@ -298,7 +308,9 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
     bodyDamageMultiplier: 1 + lvl(l.bodyDamage) * 0.35,
     ricochetBounces: lvl(l.ricochet),
     shieldMax,
-    turretMultiplier: 1 + 0.25 * Math.min(lvl(l.turret), UPGRADE_TRACKS.turret.maxLevel),
+    turretMultiplier: Number(
+      (turretLevelPenalty(prog.level) * (1 + 0.25 * Math.min(lvl(l.turret), UPGRADE_TRACKS.turret.maxLevel))).toFixed(4),
+    ),
     mineCapacity: lvl(l.mines) * 2,
     // maxHp/regen are deliberately outside the equipment-weight penalty.
     maxHp: MAX_HP + lvl(l.maxHp) * 25,

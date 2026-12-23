@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR } from '../../constants';
 import { sharedAudioEngine } from '../../lib/audio';
+import { getHudTheme } from '../../lib/theme';
 
 /** Settings entry point (mobile-friendly): a compact button next to the player name pill in the top-left corner, opening
  *  a frosted-glass modal that holds the sound toggle.
@@ -17,8 +18,17 @@ import { sharedAudioEngine } from '../../lib/audio';
  *    so E2E/diagnostics keep working while Settings is closed.
  *  - Safari <16 rule: no Object.fromEntries / Object.hasOwn /
  *    String.replaceAll anywhere here. */
-export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean }) {
+export function SettingsMenu({
+  touchLayout = false,
+  darkMode = false,
+  onToggleDarkMode,
+}: {
+  touchLayout?: boolean;
+  darkMode?: boolean;
+  onToggleDarkMode?: () => void;
+}) {
   const engine = sharedAudioEngine();
+  const theme = getHudTheme(darkMode);
   const [muted, setMuted] = useState(() => engine.isMuted());
   const [musicMuted, setMusicMuted] = useState(() => engine.isMusicMuted());
   const [open, setOpen] = useState(false);
@@ -78,11 +88,17 @@ export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean })
     }
   };
 
+  const onToggleDark = () => {
+    engine.unlock();
+    if (!engine.isMuted()) engine.play('ui');
+    onToggleDarkMode?.();
+  };
+
   const pillButton: React.CSSProperties = {
-    background: HUD_PILL_BACKGROUND_COLOR,
-    border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
-    boxShadow: HUD_PILL_BOX_SHADOW,
-    color: HUD_PILL_TEXT_COLOR,
+    background: darkMode ? theme.pillBackground : HUD_PILL_BACKGROUND_COLOR,
+    border: `1px solid ${darkMode ? theme.pillBorder : HUD_PILL_BORDER_COLOR}`,
+    boxShadow: darkMode ? theme.pillShadow : HUD_PILL_BOX_SHADOW,
+    color: darkMode ? theme.pillText : HUD_PILL_TEXT_COLOR,
     cursor: 'pointer',
   };
 
@@ -144,7 +160,7 @@ export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean })
               inset: 0,
               zIndex: 144,
               pointerEvents: 'auto',
-              background: 'rgba(30,38,50,0.35)',
+              background: theme.backdropBackground,
             }}
           />
           <div
@@ -166,11 +182,11 @@ export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean })
               boxSizing: 'border-box',
               borderRadius: 20,
               padding: '18px 18px 16px',
-              background: 'rgba(255,255,255,0.92)',
-              border: `1px solid ${HUD_PILL_BORDER_COLOR}`,
+              background: theme.modalBackground,
+              border: `1px solid ${darkMode ? theme.pillBorder : HUD_PILL_BORDER_COLOR}`,
               boxShadow: '0 12px 40px rgba(60,70,90,0.28)',
               backdropFilter: 'blur(10px)',
-              color: HUD_PILL_TEXT_COLOR,
+              color: darkMode ? theme.pillText : HUD_PILL_TEXT_COLOR,
               fontFamily: 'system-ui, sans-serif',
             }}
           >
@@ -252,6 +268,32 @@ export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean })
                   }}
                 >
                   {musicMuted || muted ? '🔇 Off' : '🎵 On'}
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <span style={{ fontSize: 15, fontWeight: 600 }}>Dark Mode</span>
+                <button
+                  type="button"
+                  data-testid="dark-mode-toggle"
+                  aria-pressed={darkMode}
+                  aria-label={darkMode ? 'Disable dark mode' : 'Enable dark mode'}
+                  title={darkMode ? 'Dark mode on — click for light studio' : 'Dark mode off — click for dark studio'}
+                  onClick={onToggleDark}
+                  onPointerDown={stop}
+                  onMouseDown={stop}
+                  onTouchStart={stop}
+                  style={{
+                    ...pillButton,
+                    minHeight: 40,
+                    minWidth: 96,
+                    borderRadius: 999,
+                    padding: '8px 16px',
+                    fontSize: 15,
+                    fontWeight: 700,
+                  }}
+                >
+                  {darkMode ? '🌙 On' : '☀️ Off'}
                 </button>
               </div>
             </div>

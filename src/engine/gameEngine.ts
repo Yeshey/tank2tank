@@ -45,6 +45,7 @@ import {
   FIRE_COOLDOWN,
   IMPACT_BURST_MAX,
   INITIAL_SPAWN_HULL_YAW,
+  MAX_LINEAR_VELOCITY,
   PLAYER_COLORS,
   RESPAWN_DELAY,
   SANDBOX_POINTS_PER_KILL,
@@ -57,6 +58,7 @@ import {
   SHELL_LIFE,
   SHELL_SPEED,
   SPAWN_POSITION,
+  TANK_BODY_MASS,
   TANK_COLLIDER_HALF_WIDTH_PAD,
   TANK_GROUND_Y,
   TREAD_MARK_MAX,
@@ -111,10 +113,25 @@ import {
   CHARGE_COST,
   closingSpeed,
   computeRamKnockback,
+  computeWallSlam,
+  createShieldChargeState,
+  entityMassFor,
   ramClaimForContact,
   remoteVelocityFromPose,
+  resolveDynamicRamImpulse,
   shieldRamDamage,
+  shieldShatterSpec,
+  stepShieldCharge,
+  tankMassFor,
+  type ShieldChargeState,
 } from '../lib/ramCollision';
+import {
+  applyWheelImpact,
+  createSuspensionState,
+  resetSuspensionState,
+  stepSuspension,
+  type SuspensionState,
+} from '../lib/trackSuspension';
 import {
   AiConsensusTracker,
   committeeEpochAt,
@@ -123,6 +140,7 @@ import {
   type EntityCommittee,
 } from '../lib/aiConsensus';
 import {
+  applyEntityImpulse,
   chunkEntities,
   damageEntity,
   entityAnchors,
@@ -167,7 +185,11 @@ import {
   type UpgradeTrack,
 } from '../lib/upgrades';
 import { invalidateTouchInputEpoch, resetTouchInput, touchInput, touchInputEpoch } from '../helpers/touchInput';
-import { PhysicsWorld2D, LOCAL_TANK_ID } from './physics2d';
+import {
+  BASE_CRUISE_SPEED_SCALE,
+  LOCAL_TANK_ID,
+  PhysicsWorld2D,
+} from './physics2d';
 import type {
   DummyRenderState,
   EntityRenderState,
@@ -189,6 +211,7 @@ import type {
   TankJuiceState,
   VfxEvent,
   WallColliderDef,
+  WallContactEvent,
 } from './types';
 import type { RadarBlip } from '../components/ui/MiniMap';
 import type { ScoreEntry } from '../components/ui/Hud';
@@ -404,8 +427,14 @@ export class GameEngine {
   // --- pose cache (last physics step) ---
   private pose = { x: SPAWN_POSITION[0], z: SPAWN_POSITION[2], hullYaw: INITIAL_SPAWN_HULL_YAW, vx: 0, vz: 0, speed: 0, moving: false };
 
-  // --- juice ---
+  // --- juice & suspension ---
   private readonly localJuice: JuiceSim = makeJuice();
+  private readonly suspension: SuspensionState = createSuspensionState();
+  private readonly shieldChargeState: ShieldChargeState = createShieldChargeState();
+  private shieldChargeIntensity = 0;
+  private shieldChargeRamMult = 1;
+  private lastAngVel = 0;
+  private lastWallSlamAt = -Infinity;
   private readonly remoteJuice = new Map<string, JuiceSim & { prevX: number | null; prevZ: number | null; speedEma: number; recoilPrevYaw: number | null; lastRecoilAt: number | null }>();
   private readonly remoteMoving = new Map<string, boolean>();
 
@@ -1015,9 +1044,191 @@ export class GameEngine {
 
   private shieldSplit(damage: number): number {
     if (this.shield <= 0) return damage;
+    const before = this.shield;
     const absorbed = Math.min(this.shield, Math.max(0, damage));
     this.shield -= absorbed;
+    if (before > 0 && this.shield <= 0) {
+      this.shield = 0;
+      this.triggerShieldShatter(this.pose.x, this.pose.z);
+    }
     return damage - absorbed;
+  }
+
+  private applyLocalWheelImpactWorld(worldDirX: number, worldDirZ: number, strength: number): void {
+    const yaw = this.pose.hullYaw;
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    // Hull right (+X in local space) is (-cos yaw, sin yaw) since local -Z is forward.
+    const rx = -fz;
+    const rz = fx;
+    const localX = worldDirX * rx + worldDirZ * rz;
+    const localZ = worldDirX * fx + worldDirZ * fz;
+    applyWheelImpact(this.suspension, localX, localZ, strength);
+  }
+
+  private resetShieldCharge(): void {
+    this.shieldChargeState.active = false;
+    this.shieldChargeState.straightTimer = 0;
+    this.shieldChargeState.intensity = 0;
+    this.shieldChargeIntensity = 0;
+    this.shieldChargeRamMult = 1;
+  }
+
+  /** Trigger electric shatter explosion whenever the shield breaks (wall slam,
+   *  enemy fire, or ram). Deals modest AoE damage scaling with shield level
+   *  and pushes nearby entities outward. */
+  private triggerShieldShatter(x: number, z: number): void {
+    this.resetShieldCharge();
+    const level = Math.max(1, Math.floor(this.eco.levels.shield) || 1);
+    const spec = shieldShatterSpec(level);
+    const radiusSq = spec.radius * spec.radius;
+    this.pushBurst(x, 0.8, z, '#00d8ff', 1.9 + 0.25 * level, 'shield');
+    this.vfxQueue.push({
+      type: 'shieldShatter',
+      x,
+      y: TANK_GROUND_Y,
+      z,
+      radius: spec.radius,
+      level,
+    });
+    // Damage & knock back nearby local simulated entities (polygons, AI, bosses).
+    for (const sim of this.entitySims.values()) {
+      if (!sim.alive) continue;
+      const dx = sim.x - x;
+      const dz = sim.z - z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > radiusSq) continue;
+      const dist = Math.sqrt(dSq);
+      const falloff = Math.max(0.35, 1 - (dist / spec.radius) * 0.65);
+      const ux = dist > 1e-4 ? dx / dist : 1;
+      const uz = dist > 1e-4 ? dz / dist : 0;
+      const push = spec.knockback * falloff / Math.max(0.5, entityMassFor(sim.kind, sim.level, sim.scale));
+      applyEntityImpulse(sim, ux * push, uz * push, sim.kind === 'polygon' ? 7 * falloff : 0, sim.kind === 'polygon' ? 4.5 * falloff : 0, sim.kind === 'polygon' ? 0.6 * falloff : 0);
+      const dmg = Math.max(1, Math.round(spec.damage * falloff));
+      if (damageEntity(sim, dmg)) {
+        this.handleKillEntity(sim);
+      }
+    }
+    // Non-authority entities: publish victim-authoritative hit claims.
+    if (this.net && this.localPeerId) {
+      for (const e of this.entityWorld.list()) {
+        if (!e.alive || this.entitySims.has(e.entityId)) continue;
+        const dx = e.x - x;
+        const dz = e.z - z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > radiusSq) continue;
+        const falloff = Math.max(0.35, 1 - (Math.sqrt(dSq) / spec.radius) * 0.65);
+        const dmg = Math.max(1, Math.round(spec.damage * falloff));
+        this.net.publish({
+          kind: 'hit',
+          victim: entityVictimId(e.entityId),
+          shooter: this.localPeerId,
+          shooterName: this.playerName,
+          damage: dmg,
+          seq: this.shellIdSeq++,
+        });
+      }
+      // Remote players inside blast radius.
+      for (const { tank, pose } of this.lastRemoteSample) {
+        if (!pose.alive) continue;
+        const dx = pose.x - x;
+        const dz = pose.z - z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > radiusSq) continue;
+        const falloff = Math.max(0.35, 1 - (Math.sqrt(dSq) / spec.radius) * 0.65);
+        const dmg = Math.max(1, Math.round(spec.damage * falloff));
+        this.net.publish({
+          kind: 'hit',
+          victim: tank.peerId,
+          shooter: this.localPeerId,
+          shooterName: this.playerName,
+          damage: dmg,
+          seq: this.shellIdSeq++,
+        });
+      }
+    }
+    // Sandbox / training dummies.
+    for (const sim of this.dummySims.values()) {
+      const f = this.fighters[sim.def.key];
+      if (!f?.alive) continue;
+      if (sim.sandboxOnly && !this.sandboxActive) continue;
+      const dx = sim.def.x - x;
+      const dz = sim.def.z - z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > radiusSq) continue;
+      const falloff = Math.max(0.35, 1 - (Math.sqrt(dSq) / spec.radius) * 0.65);
+      const dmg = Math.max(1, Math.round(spec.damage * falloff));
+      if (this.applyHitToFighter(sim.def.key, LOCAL_KEY, dmg)) {
+        this.handleKillFighter(sim.def.key);
+      }
+    }
+    // Nearby arena walls take modest electric blast damage.
+    const wallDmg = Math.round(spec.damage * 2);
+    for (const w of this.walls) {
+      const dx = w.position[0] - x;
+      const dz = w.position[2] - z;
+      if (dx * dx + dz * dz > (spec.radius + 4) * (spec.radius + 4)) continue;
+      this.applyWallDamage(w.id, wallDmg, true, { x: w.position[0], y: TANK_GROUND_Y, z: w.position[2] });
+    }
+  }
+
+  private processWallContacts(contacts: WallContactEvent[], speedMultiplier: number): void {
+    if (contacts.length === 0) return;
+    const me = this.localFighter();
+    if (!me?.alive) return;
+    let best = contacts[0];
+    for (let i = 1; i < contacts.length; i++) {
+      if (contacts[i].impactSpeed > best.impactSpeed) best = contacts[i];
+    }
+    const baseMaxSpeed = MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE * speedMultiplier;
+    if (best.impactSpeed >= 2.5) {
+      this.applyLocalWheelImpactWorld(
+        -best.nx,
+        -best.nz,
+        Math.min(1, best.impactSpeed / Math.max(1, baseMaxSpeed)),
+      );
+    }
+    if (this.elapsed - this.lastWallSlamAt < 0.35) return;
+    const slam = computeWallSlam(best.impactSpeed, baseMaxSpeed, this.shield, this.eco.levels.shield);
+    if (!slam.triggered) return;
+    this.lastWallSlamAt = this.elapsed;
+    this.applyLocalWheelImpactWorld(-best.nx, -best.nz, slam.intensity);
+    this.suspension.airVy = Math.max(this.suspension.airVy, slam.airPopVy);
+    springKickInto(this.localJuice.squash, this.localJuice.squash, 4 * slam.intensity);
+    this.physics.applyLocalImpulse(
+      best.nx * slam.reboundSpeed * TANK_BODY_MASS,
+      best.nz * slam.reboundSpeed * TANK_BODY_MASS,
+    );
+    const hitX = this.pose.x - best.nx * 1.1;
+    const hitZ = this.pose.z - best.nz * 1.1;
+    this.pushBurst(
+      hitX,
+      0.75,
+      hitZ,
+      slam.shieldBroken ? '#00d8ff' : BURST_WALL_COLOR,
+      1.3 + slam.intensity,
+      slam.shieldBroken ? 'shield' : 'wall',
+      best.nx,
+      best.nz,
+    );
+    this.vfxQueue.push({
+      type: 'wallSlam',
+      x: hitX,
+      y: TANK_GROUND_Y,
+      z: hitZ,
+      nx: best.nx,
+      nz: best.nz,
+      intensity: slam.intensity,
+      shielded: slam.shieldBroken,
+    });
+    if (slam.shieldBroken) {
+      // Full-speed wall slam with shield active: shield absorbs 100% of damage and shatters!
+      this.shield = 0;
+      this.triggerShieldShatter(this.pose.x, this.pose.z);
+      this.notifyHudNow();
+    } else if (slam.hpDamage > 0 && !isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed)) {
+      this.damageLocalFighter(slam.hpDamage, { attackerId: 'wall', attackerName: 'Wall', kind: 'ram' });
+    }
   }
 
   /**
@@ -1943,10 +2154,28 @@ export class GameEngine {
       }
       this.ramLastClaim.set(victimKey, now);
       const charged = shieldRamDamage(approachSpeed, closing, this.shield);
-      const damage = Math.round((charged || claim.damage) * stats.bodyDamageMultiplier);
+      const baseRamDamage = charged || claim.damage;
+      const damage = Math.round(baseRamDamage * stats.bodyDamageMultiplier * this.shieldChargeRamMult);
       if (charged) this.shieldSplit(CHARGE_COST);
       const kb = computeRamKnockback(normal, closing);
       springKickInto(this.localJuice.squash, this.localJuice.squash, 4);
+      this.applyLocalWheelImpactWorld(normal.x, normal.z, Math.min(1, closing / 16));
+      const attackerMass = tankMassFor(stats.tankScale, this.shieldChargeIntensity);
+      const victimMass = isEntity
+        ? entityMassFor(isPolygon ? 'polygon' : bossVariant ? 'boss' : 'ai', polygonLevel ?? 1, scale)
+        : tankMassFor(scale, 0);
+      const dyn = resolveDynamicRamImpulse({
+        attackerVx: approachVx,
+        attackerVz: approachVz,
+        victimVx: otherVel.x,
+        victimVz: otherVel.z,
+        normalX: normal.x,
+        normalZ: normal.z,
+        attackerMass,
+        victimMass,
+        victimKind: isPolygon ? 'polygon' : bossVariant ? 'boss' : isEntity ? 'ai' : isDummy ? 'dummy' : 'remote',
+        shieldCharge: this.shieldChargeIntensity,
+      });
       const midX = (this.pose.x + contact.otherX) / 2;
       const midZ = (this.pose.z + contact.otherZ) / 2;
       this.pushBurst(midX, 0.85, midZ, charged ? '#00cfff' : '#ffb74d', charged ? 1.7 : 1, 'ram');
@@ -2034,8 +2263,22 @@ export class GameEngine {
         this.recentRams.delete(victimKey);
         this.launchWreck(wreck);
         void publishedClaim;
-      } else if (!charged) {
-        this.physics.applyLocalImpulse(-kb.x, -kb.z);
+      } else {
+        // Surviving target: push/wedge local simulated entities physically
+        // and restore the tank's mass-ratio momentum velocity so light
+        // polygons get shoved/clipped aside instead of brick-wall stopping.
+        if (isEntity && localSimTarget) {
+          const sim = this.entitySims.get(contact.otherId);
+          if (sim?.alive) {
+            applyEntityImpulse(sim, dyn.victimPushVx, dyn.victimPushVz, dyn.victimSpin, dyn.wedgedAirVy, dyn.wedgedTilt);
+          }
+        }
+        if (!charged) {
+          this.physics.setLocalVelocity(dyn.attackerNextVx, dyn.attackerNextVz);
+          this.pose.vx = dyn.attackerNextVx;
+          this.pose.vz = dyn.attackerNextVz;
+          this.pose.speed = Math.hypot(dyn.attackerNextVx, dyn.attackerNextVz);
+        }
       }
     }
   }
@@ -2128,6 +2371,9 @@ export class GameEngine {
     j.wheelAngleRight = 0;
     for (let i = 0; i < j.wheelAngles.length; i++) j.wheelAngles[i] = 0;
     j.prevVx = 0;
+    resetSuspensionState(this.suspension);
+    this.resetShieldCharge();
+    this.lastAngVel = 0;
     j.prevVz = 0;
     j.prevYaw = null;
     j.seeded = false;
@@ -2199,6 +2445,18 @@ export class GameEngine {
         springStepInto(j.squash, j.squash, 0, step, 120, 0.4);
       }
     }
+    stepSuspension(
+      this.suspension,
+      {
+        forwardAccel: alive ? j.acc.fwdAcc : 0,
+        lateralAccel: alive ? j.acc.latAcc : 0,
+        speed: alive ? Math.hypot(vx, vz) : 0,
+        angVel: alive ? this.lastAngVel : 0,
+        shieldCharge: alive ? this.shieldChargeIntensity : 0,
+        scale: this.stats().tankScale,
+      },
+      dt,
+    );
     wheelTrackSpeeds(j.trk, fwdSpeed, yawRate);
     j.wheelAngleLeft = wheelTrackAngleStep(j.wheelAngleLeft, j.trk.left, dt);
     j.wheelAngleRight = wheelTrackAngleStep(j.wheelAngleRight, j.trk.right, dt);
@@ -3023,12 +3281,43 @@ export class GameEngine {
         speedMultiplier: stats.speedMultiplier,
         turnMultiplier: stats.turnMultiplier,
         heaviness: stats.startupHeaviness,
+        shieldCharge: this.shieldChargeIntensity,
       };
       const step = this.physics.step(input, dt);
       this.pose = { x: step.x, z: step.z, hullYaw: step.hullYaw, vx: step.vx, vz: step.vz, speed: step.speed, moving: step.moving };
+      this.lastAngVel = step.angVel;
+
+      // Shield straight-line overdrive charge state.
+      const baseMaxSpeed = MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE * stats.speedMultiplier;
+      const turnCmd = Math.max(Math.abs(input.keyTurn), input.touchActive ? Math.abs(input.touchTurn) : 0);
+      const chargeState = stepShieldCharge(this.shieldChargeState, {
+        dt,
+        speed: step.speed,
+        baseMaxSpeed,
+        angVel: step.angVel,
+        turnCmd,
+        shield: this.shield,
+        shieldLevel: this.eco.levels.shield,
+        alive: this.localFighter()?.alive === true,
+      });
+      this.shieldChargeIntensity = chargeState.intensity;
+      this.shieldChargeRamMult = chargeState.ramMultiplier;
+      if (chargeState.justActivated) {
+        this.vfxQueue.push({
+          type: 'shieldChargeFlash',
+          x: step.x,
+          y: TANK_GROUND_Y,
+          z: step.z,
+          scale: stats.tankScale,
+        });
+      }
+
       if (this.localFighter()?.alive) {
         this.stepTurretAim(dt, aimGroundPoint);
       }
+
+      // Immovable wall impacts (wheel flex, full-speed wall slam, shield shatter).
+      this.processWallContacts(step.wallContacts, stats.speedMultiplier);
 
       // Ram contacts from the step just taken.
       this.processRamContacts(step.ramContacts, step.approachVx, step.approachVz, remotes);
@@ -3298,10 +3587,20 @@ export class GameEngine {
       name: me?.name ?? this.playerName,
       shield: this.shield,
       shieldMax: stats.shieldMax,
+      shieldLevel: this.eco.levels.shield,
+      shieldCharge: this.shieldChargeIntensity,
       spawnProtected: isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed),
       spawnProtectedUntil: this.spawnProtectedUntil,
       moving: this.pose.moving,
-      juice: juiceSnapshot(this.localJuice),
+      juice: {
+        ...juiceSnapshot(this.localJuice),
+        pitch: this.suspension.hullPitch,
+        roll: this.suspension.hullRoll,
+        bob: this.suspension.bob,
+        wheelOffsets: this.suspension.wheelOffsets.slice(),
+        squat: this.suspension.squat,
+        airY: this.suspension.airY,
+      },
     };
     const dummies: DummyRenderState[] = [];
     for (const sim of this.dummySims.values()) {
@@ -3364,6 +3663,9 @@ export class GameEngine {
         alive: sim ? sim.alive : e.alive,
         level: e.level,
         scale: e.scale,
+        airY: sim?.airY ?? 0,
+        tiltX: sim?.tiltX ?? 0,
+        tiltZ: sim?.tiltZ ?? 0,
       });
     }
     for (const sim of this.entitySims.values()) {
@@ -3383,6 +3685,9 @@ export class GameEngine {
         alive: sim.alive,
         level: sim.level,
         scale: sim.scale,
+        airY: sim.airY ?? 0,
+        tiltX: sim.tiltX ?? 0,
+        tiltZ: sim.tiltZ ?? 0,
       });
     }
     const sandboxWallsRender: SandboxWallRenderState[] = this.sandboxActive

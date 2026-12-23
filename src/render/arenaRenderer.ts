@@ -113,9 +113,11 @@ export class ArenaRenderer {
       this.targetPosScratch.x = frame.localTank.x;
       this.targetPosScratch.y = frame.localTank.y;
       this.targetPosScratch.z = frame.localTank.z;
-      this.studio.updateCamera(this.targetPosScratch, dt);
+      const charge = frame.localTank.shieldCharge ?? 0;
+      const zoomOut = charge > 0 ? 0.22 * charge : 0;
+      this.studio.updateCamera(this.targetPosScratch, dt, zoomOut);
     } else {
-      this.studio.updateCamera(null, dt);
+      this.studio.updateCamera(null, dt, 0);
     }
 
     const camPos = this.studio.camera.position;
@@ -197,6 +199,12 @@ export class ArenaRenderer {
     if (next !== curDpr) {
       this.engineHandle.setTargetDpr(next);
     }
+  }
+
+  setDarkMode(dark: boolean): void {
+    if (this.disposed) return;
+    this.studio.setDarkMode(dark);
+    this.mazeRenderer.setDarkMode(dark);
   }
 
   dispose(): void {

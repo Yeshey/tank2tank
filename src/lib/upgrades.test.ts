@@ -569,3 +569,21 @@ it('startupHeaviness is 0 at stock and rises smoothly as upgrades accumulate', (
   expect(deriveUpgrades(heavy).startupHeaviness).toBeGreaterThan(midH);
   expect(deriveUpgrades(heavy).startupHeaviness).toBeLessThanOrEqual(1);
 });
+
+it('turret turning slows smoothly as tank level grows while turret upgrades recover speed', () => {
+  const lv1 = initialUpgrades();
+  const lv5 = awardPoints(lv1, 1000);
+  const lv15 = awardPoints(lv1, 8000);
+  const d1 = deriveUpgrades(lv1);
+  const d5 = deriveUpgrades(lv5);
+  const d15 = deriveUpgrades(lv15);
+  expect(d1.level).toBe(1);
+  expect(d1.turretMultiplier).toBe(1);
+  expect(d5.level).toBeGreaterThan(d1.level);
+  expect(d5.turretMultiplier).toBeLessThan(d1.turretMultiplier);
+  expect(d15.level).toBeGreaterThan(d5.level);
+  expect(d15.turretMultiplier).toBeLessThan(d5.turretMultiplier);
+  expect(d15.turretMultiplier).toBeGreaterThanOrEqual(0.48);
+  const upgraded = buyUpgrade(buyUpgrade(lv15, 'turret'), 'turret');
+  expect(deriveUpgrades(upgraded).turretMultiplier).toBeGreaterThan(d15.turretMultiplier);
+});

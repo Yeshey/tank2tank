@@ -42,6 +42,7 @@ function initialHudSnapshot(playerName: string): HudSnapshot {
     maxHp: stats.maxHp,
     alive: true,
     shield: 0,
+    shieldMax: stats.shieldMax,
     level: stats.level,
     speedMultiplier: stats.speedMultiplier,
     cooldownEndsAtSeconds: 0,

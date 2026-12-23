@@ -21,6 +21,13 @@ import {
   BASE_CRUISE_SPEED_SCALE,
   STRAIGHT_MOMENTUM_MAX_BONUS,
   driveStartupProfile,
+  DRIFT_LATERAL_GRIP_RATE,
+  DRIFT_SPEED_THRESHOLD,
+  LATERAL_GRIP_RATE,
+  driftCarvingFloor,
+  driftIntensity,
+  driftSpeedThresholdFor,
+  driftStopBrakeRate,
 } from './physics2d';
 import type {
   TankDriveInput,
@@ -262,6 +269,28 @@ describe('tank driving physics (responsive smooth acceleration + straight-line m
     expect(reversed.z).toBeLessThan(before.z);
   });
 
+  it('brake-before-reverse still holds at high speed: half a second of reverse demand brakes through zero, never jumps', async () => {
+    const w = await make(0, 0, 0);
+    runFor(w, drive({ demand: 1 }), 2.5);
+    const before = w.getLocalPose();
+    expect(before.vz).toBeGreaterThan(12);
+    // 0.1s of reverse: still clearly forward (drift-glide braking).
+    const braking = runFor(w, drive({ demand: -1 }), 0.1).last;
+    expect(braking.vz).toBeGreaterThan(1);
+    expect(braking.vz).toBeLessThan(before.vz);
+    // 0.5s total of reverse demand: forward motion has bled through
+    // zero toward reverse (the old crisp rate stopped dead in ~0.3s
+    // and then spent the rest of the window creeping back — the drift
+    // glide instead crosses zero smoothly, never snapping).
+    const crossed = runFor(w, drive({ demand: -1 }), 0.4).last;
+    expect(crossed.vz).toBeGreaterThan(-before.vz * 0.5);
+    expect(crossed.vz).toBeLessThan(before.vz * 0.6);
+    // Sustained reverse still ends up driving backwards cleanly.
+    const reversed = runFor(w, drive({ demand: -1 }), 2).last;
+    expect(reversed.vz).toBeLessThan(-2);
+    expect(reversed.z).toBeLessThan(before.z);
+  });
+
   it('releasing input brakes to a stop', async () => {
     const w = await make(0, 0, 0);
     runFor(w, drive({ demand: 1 }), 1.5);
@@ -386,6 +415,177 @@ describe('tank driving physics (responsive smooth acceleration + straight-line m
     const r = w.step(drive(), DT);
     expect(r.approachVx).toBeCloseTo(before.vx, 9);
     expect(r.approachVz).toBeCloseTo(before.vz, 9);
+  });
+});
+
+describe('playful high-speed drift', () => {
+  const BASE_MAX = MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE;
+  const wrapAngleToPi = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+  /** Hull-space slip of a step result: cross-track velocity component. */
+  const slipOf = (r: ReturnType<PhysicsWorld2D['step']>) =>
+    r.vx * Math.cos(r.hullYaw) - r.vz * Math.sin(r.hullYaw);
+
+  it('drift tuning helpers: threshold, carve floor taper, intensity and brake rates', () => {
+    expect(DRIFT_SPEED_THRESHOLD).toBeCloseTo(BASE_MAX * 0.28, 6);
+    expect(driftSpeedThresholdFor(BASE_MAX)).toBeCloseTo(DRIFT_SPEED_THRESHOLD, 6);
+    expect(driftSpeedThresholdFor(BASE_MAX * 2)).toBeCloseTo(DRIFT_SPEED_THRESHOLD * 2, 6);
+    expect(LATERAL_GRIP_RATE).toBeGreaterThan(DRIFT_LATERAL_GRIP_RATE);
+
+    // Carve floor: full through 120°, tapering to the hairpin floor.
+    expect(driftCarvingFloor(0)).toBe(0.65);
+    expect(driftCarvingFloor(Math.PI / 2)).toBe(0.65);
+    expect(driftCarvingFloor((2 * Math.PI) / 3)).toBeCloseTo(0.65, 6);
+    expect(driftCarvingFloor((5 * Math.PI) / 6)).toBeCloseTo(0.5, 6);
+    expect(driftCarvingFloor(Math.PI)).toBe(0.35);
+    expect(driftCarvingFloor(-Math.PI)).toBe(0.35);
+    expect(driftCarvingFloor(NaN)).toBe(0.65);
+
+    // Intensity: 0 when slow or driving straight; 1 when fast + turning.
+    const base = { baseMaxSpeed: BASE_MAX };
+    expect(driftIntensity({ ...base, speed0: BASE_MAX, touchActive: true, touchMag: 1, touchTurn: 1, touchAngleDelta: Math.PI / 2 })).toBe(1);
+    expect(driftIntensity({ ...base, speed0: BASE_MAX, touchActive: false, keyTurn: 0 })).toBe(0);
+    expect(driftIntensity({ ...base, speed0: 2, touchActive: true, touchMag: 1, touchTurn: 1, touchAngleDelta: Math.PI / 2 })).toBe(0);
+    expect(driftIntensity({ ...base, speed0: BASE_MAX, braking: true })).toBeGreaterThan(0.9);
+    expect(driftIntensity({ ...base, speed0: BASE_MAX, touchActive: true, touchMag: 0.1, touchTurn: 1 })).toBe(0);
+
+    // Brake rates: crisp low, playful glide high.
+    expect(driftStopBrakeRate(3, false)).toBeCloseTo(0.3 * 14, 6);
+    expect(driftStopBrakeRate(3, true)).toBe(15);
+    expect(driftStopBrakeRate(18, false)).toBeCloseTo(3.2, 6);
+    expect(driftStopBrakeRate(18, true)).toBeCloseTo(6.0, 6);
+    expect(driftStopBrakeRate(8, false)).toBeGreaterThan(3.2);
+    expect(driftStopBrakeRate(8, false)).toBeLessThan(0.3 * 14);
+  });
+
+  it('mobile 90° stick direction change at speed: keeps speed, builds real drift slip, rotates toward new heading', async () => {
+    const w = await make(0, 0, 0);
+    runFor(w, drive({ demand: 1 }), 2.5); // cruise ~18 u/s along +Z
+    const pre = w.getLocalPose();
+    expect(pre.speed).toBeGreaterThan(15);
+    // Stick hard to the LEFT at 90° (desired direction = +90° from hull).
+    const turn = drive({
+      touchActive: true, touchTurn: 1, demand: 0,
+      touchMagnitude: 1, touchAngleDelta: Math.PI / 2,
+    });
+    let last = w.step(turn, 0);
+    let maxSlip = 0;
+    let doorYaw = 0;
+    for (let i = 0; i < 45; i++) {
+      last = w.step(turn, DT);
+      maxSlip = Math.max(maxSlip, Math.abs(slipOf(last)));
+      if (i === 14) doorYaw = last.hullYaw; // 0.25s in: initial turn
+    }
+    // The old cosine cap + hard brake snapped this to ~0 in one substep;
+    // the carve must keep well over half the pre-turn speed through the
+    // initial turn...
+    expect(doorYaw).toBeGreaterThan(0.2);
+    expect(last.speed).toBeGreaterThan(pre.speed * 0.5);
+    // ...while the hull yaws ahead of the velocity vector (real slip).
+    expect(maxSlip).toBeGreaterThan(2);
+    // Heading rotated substantially toward the new direction.
+    expect(last.hullYaw).toBeGreaterThan(0.8);
+    expect(last.hullYaw).toBeLessThan(Math.PI / 2 + 0.6);
+    expect(Math.abs(wrapAngleToPi(last.hullYaw - Math.PI / 2))).toBeLessThan(0.9);
+  });
+
+  it('mobile 135° stick direction change at speed: carves a fast arc instead of braking to a pivot', async () => {
+    const w = await make(0, 0, 0);
+    runFor(w, drive({ demand: 1 }), 2.5);
+    const pre = w.getLocalPose();
+    expect(pre.speed).toBeGreaterThan(15);
+    const turn = drive({
+      touchActive: true, touchTurn: 1, demand: -0.7071,
+      touchMagnitude: 1, touchAngleDelta: (3 * Math.PI) / 4,
+    });
+    let last = w.step(turn, 0);
+    let maxSlip = 0;
+    for (let i = 0; i < 45; i++) {
+      last = w.step(turn, DT);
+      maxSlip = Math.max(maxSlip, Math.abs(slipOf(last)));
+    }
+    expect(last.speed).toBeGreaterThan(pre.speed * 0.5);
+    expect(maxSlip).toBeGreaterThan(2);
+    expect(last.hullYaw).toBeGreaterThan(0.8);
+    expect(Math.abs(wrapAngleToPi(last.hullYaw - Math.PI / 2))).toBeLessThan(1.1);
+  });
+
+  it('mobile sideways stick at LOW speed still turns crisply without phantom thrust', async () => {
+    const w = await make(0, 0, 0);
+    runFor(w, drive({ demand: 1 }), 0.2); // just rolling (~2-3 u/s)
+    const preSpeed = w.getLocalPose().speed;
+    expect(preSpeed).toBeLessThan(DRIFT_SPEED_THRESHOLD);
+    const turn = drive({
+      touchActive: true, touchTurn: 1, demand: 0,
+      touchMagnitude: 1, touchAngleDelta: Math.PI / 2,
+    });
+    const after = runFor(w, turn, 0.3).last;
+    // No carve thrust below the drift threshold: speed bleeds off under
+    // the crisp low-speed brake/grip instead of jumping up, while the
+    // hull still yaws smartly toward the stick (angVel ~1.45 rad/s).
+    expect(after.speed).toBeLessThan(preSpeed);
+    expect(after.hullYaw).toBeGreaterThan(0.2);
+    expect(after.angVel).toBeGreaterThan(0.8);
+  });
+
+  it('stopping from high speed glides playfully, flicks the tail (bounded), and settles cleanly', async () => {
+    const w = await make(0, 0, 0);
+    runFor(w, drive({ demand: 1 }), 2.5);
+    const pre = w.getLocalPose();
+    expect(pre.speed).toBeGreaterThan(15);
+    const yaw0 = pre.hullYaw;
+    // Release the throttle: must NOT slam to a stop.
+    const after015 = runFor(w, drive(), 0.15).last;
+    expect(after015.speed).toBeGreaterThan(pre.speed * 0.35);
+    expect(after015.speed).toBeGreaterThan(3);
+    // ...but must settle to ~0 within ~1.5s with a bounded playful yaw swing.
+    const after15 = runFor(w, drive(), 1.35).last;
+    expect(after15.speed).toBeLessThan(0.3);
+    // Peak yaw excursion over the whole stop stayed playful (< 45°) yet real.
+    expect(Math.abs(wrapAngleToPi(after15.hullYaw - yaw0))).toBeLessThan(0.8);
+  });
+
+  it('setLocalVelocity sets exact velocity and rejects NaN / parked / disposed', async () => {
+    const w = await make(0, 0, 0);
+    w.setLocalVelocity(3, -4);
+    const r = w.step(IDLE, 0);
+    expect(r.vx).toBeCloseTo(3, 6);
+    expect(r.vz).toBeCloseTo(-4, 6);
+    expect(w.getLocalPose().speed).toBeCloseTo(5, 6);
+    // NaN / Infinity are ignored (velocity unchanged).
+    w.setLocalVelocity(NaN, 1);
+    w.setLocalVelocity(1, Infinity);
+    expect(w.getLocalPose().vx).toBeCloseTo(3, 6);
+    expect(w.getLocalPose().vz).toBeCloseTo(-4, 6);
+    // Parked: ignored.
+    w.parkLocalTank();
+    w.setLocalVelocity(9, 9);
+    expect(w.getLocalPose().speed).toBe(0);
+    // Disposed: ignored, no throw.
+    w.teleportLocalTank(0, 0, 0);
+    w.dispose();
+    expect(() => w.setLocalVelocity(1, 1)).not.toThrow();
+    expect(w.getLocalPose().speed).toBe(0);
+  });
+
+  it('removeKinematic removes immediately (ray-miss + drive-through) and tolerates unknown ids', async () => {
+    const w = await make(0, 0, 0);
+    w.syncKinematics([kin({ id: 'victim', x: 0, z: 6 })]);
+    publish(w);
+    expect(mustHit(w.castShellRay(0, 0, 0, 1, 30)).id).toBe('victim');
+    w.removeKinematic('victim');
+    // Same-frame (pre-step) raycast already misses the removed body.
+    expect(w.castShellRay(0, 0, 0, 1, 30)).toBeNull();
+    // Unknown / double removal is a safe no-op.
+    expect(() => w.removeKinematic('nope')).not.toThrow();
+    expect(() => w.removeKinematic('victim')).not.toThrow();
+    // And the tank drives straight through the former body line.
+    const { last, ramHits } = runFor(w, drive({ demand: 1 }), 3);
+    expect(last.z).toBeGreaterThan(7);
+    expect(ramHits.filter((c) => c.otherId === 'victim')).toHaveLength(0);
+    // Re-syncing the id afterwards resurrects it cleanly as a fresh body.
+    w.syncKinematics([kin({ id: 'victim', x: 30, z: 30 })]);
+    publish(w);
+    expect(mustHit(w.castShellRay(30, 20, 0, 1, 30)).id).toBe('victim');
   });
 });
 

@@ -2776,6 +2776,7 @@ export class GameEngine {
         touchTurn: stick.turn,
         speedMultiplier: stats.speedMultiplier,
         turnMultiplier: stats.turnMultiplier,
+        heaviness: stats.startupHeaviness,
       };
       const step = this.physics.step(input, dt);
       this.pose = { x: step.x, z: step.z, hullYaw: step.hullYaw, vx: step.vx, vz: step.vz, speed: step.speed, moving: step.moving };

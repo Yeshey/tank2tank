@@ -20,6 +20,7 @@ import {
   GROUP_KINEMATIC_ACTOR,
   BASE_CRUISE_SPEED_SCALE,
   STRAIGHT_MOMENTUM_MAX_BONUS,
+  driveStartupProfile,
 } from './physics2d';
 import type {
   TankDriveInput,
@@ -172,22 +173,45 @@ describe('tank driving physics (responsive smooth acceleration + straight-line m
   const BASE_MAX = MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE;
   const OVERDRIVE_MAX = BASE_MAX * (1 + STRAIGHT_MOMENTUM_MAX_BONUS);
 
-  it('progressive throttle ramp: responsive off the line, non-instantaneous acceleration to brisk cruise', async () => {
+  it('progressive throttle ramp: nimble stock tank starts quickly yet non-instantaneously to brisk cruise', async () => {
     const w = await make(0, 0, 0);
     const launch = runFor(w, drive({ demand: 1 }), 0.15).last;
-    // Responsive start (immediately moving) yet clearly non-instantaneous.
-    expect(launch.speed).toBeGreaterThan(0.5);
-    expect(launch.speed).toBeLessThan(BASE_MAX * 0.35);
+    // Brand-new stock tank (heaviness = 0) gets going promptly right after
+    // input while still smoothly accelerating rather than teleporting to top speed.
+    expect(launch.speed).toBeGreaterThan(1.8);
+    expect(launch.speed).toBeLessThan(BASE_MAX * 0.45);
     expect(launch.vz).toBeGreaterThan(0);
 
-    const mid = runFor(w, drive({ demand: 1 }), 0.5).last;
+    const mid = runFor(w, drive({ demand: 1 }), 0.45).last;
     expect(mid.speed).toBeGreaterThan(launch.speed * 2);
-    expect(mid.speed).toBeLessThan(BASE_MAX * 0.95);
+    expect(mid.speed).toBeLessThan(BASE_MAX * 0.98);
 
-    const cruise = runFor(w, drive({ demand: 1 }), 1.5).last;
-    expect(cruise.speed).toBeGreaterThan(BASE_MAX * 0.9);
+    const cruise = runFor(w, drive({ demand: 1 }), 1.4).last;
+    expect(cruise.speed).toBeGreaterThan(BASE_MAX * 0.95);
     expect(cruise.speed).toBeLessThanOrEqual(OVERDRIVE_MAX + 1e-6);
     expect(cruise.z).toBeGreaterThan(15);
+  });
+
+  it('heaviness from upgrades makes startup progressively slower while preserving top speed', async () => {
+    const stockProfile = driveStartupProfile(0);
+    const midProfile = driveStartupProfile(0.5);
+    const heavyProfile = driveStartupProfile(1);
+    expect(stockProfile.launchFloor).toBeGreaterThan(midProfile.launchFloor);
+    expect(midProfile.launchFloor).toBeGreaterThan(heavyProfile.launchFloor);
+    expect(stockProfile.rampRate).toBeGreaterThan(heavyProfile.rampRate * 2);
+
+    const wStock = await make(0, 0, 0);
+    const wMid = await make(0, 0, 0);
+    const wHeavy = await make(0, 0, 0);
+    const s0 = runFor(wStock, drive({ demand: 1, heaviness: 0 }), 0.25).last.speed;
+    const sMid = runFor(wMid, drive({ demand: 1, heaviness: 0.5 }), 0.25).last.speed;
+    const sHeavy = runFor(wHeavy, drive({ demand: 1, heaviness: 1 }), 0.25).last.speed;
+    expect(s0).toBeGreaterThan(sMid * 1.25);
+    expect(sMid).toBeGreaterThan(sHeavy * 1.25);
+
+    // Once rolling straight, even a heavy upgraded tank still reaches full overdrive.
+    const heavyCruise = runFor(wHeavy, drive({ demand: 1, heaviness: 1 }), 4.5).last.speed;
+    expect(heavyCruise).toBeGreaterThan(BASE_MAX * 1.2);
   });
 
   it('straight-line momentum builds speed over base cruise and bleeds on sharp turns or braking', async () => {

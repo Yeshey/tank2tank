@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { touchInput, resetTouchInput } from '../../helpers/touchInput';
 import { shouldReclaimStickOwner, shouldReleaseAllSticksOnTouchEnd } from '../../lib/touchStickGuards';
-import { touchStickVector, touchFiring, clampFloatingStickOrigin, floatingStickMinOriginY, floatingStickDeflectionPx, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_BASE_PX, TOUCH_STICK_TRAVEL_PX, TOUCH_KNOB_PX, TOUCH_FIRE_BUTTON_PX, TOUCH_STICK_LABEL_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
+import { touchStickVector, touchFiring, clampFloatingStickOrigin, floatingStickMinOriginY, floatingStickDeflectionPx, TOUCH_FLOAT_ZONE_PX, TOUCH_STICK_BASE_PX, TOUCH_STICK_TRAVEL_PX, TOUCH_STICK_TRAVEL_PX_LANDSCAPE, TOUCH_KNOB_PX, TOUCH_FIRE_BUTTON_PX, TOUCH_STICK_LABEL_COLOR, TOUCH_STICK_BACKGROUND_ACTIVE_COLOR, TOUCH_STICK_BACKGROUND_IDLE_COLOR, TOUCH_STICK_BORDER_COLOR, TOUCH_STICK_BOX_SHADOW, TOUCH_STICK_KNOB_BACKGROUND_COLOR, TOUCH_STICK_KNOB_BORDER_COLOR, TOUCH_STICK_LABEL_TEXT_SHADOW, FIRE_BUTTON_BACKGROUND_COLOR, FIRE_BUTTON_BOX_SHADOW } from '../../constants';
 
 /**
  * Floating multi-touch twin thumbsticks — unified AIM + FIRE on the
@@ -106,9 +106,14 @@ function ThumbStick({ testId, label, side, onVector, basePx = BASE_PX, travelPx 
         thumbX: clientX, thumbY: clientY,
         thumbOriginX: t.x, thumbOriginY: t.y, travelPx,
       });
-      const v = touchStickVector(d.dxPx, d.dyPx, travelPx);
-      setKnob({ x: v.x * travelPx + (t.x - o.x), y: v.y * travelPx + (t.y - o.y) });
-      onVector(v.x, v.y, v.magnitude, true);
+      // Visual knob follows the layout ring (`travelPx`), while gameplay
+      // throttle/aim response uses a uniform 38 CSS px radius across every
+      // phone so large/portrait phones feel identical to compact phones.
+      const visual = touchStickVector(d.dxPx, d.dyPx, travelPx);
+      const controlRadiusPx = Math.min(travelPx, TOUCH_STICK_TRAVEL_PX_LANDSCAPE);
+      const control = touchStickVector(d.dxPx, d.dyPx, controlRadiusPx);
+      setKnob({ x: visual.x * travelPx + (t.x - o.x), y: visual.y * travelPx + (t.y - o.y) });
+      onVector(control.x, control.y, control.magnitude, true);
     },
     [onVector, travelPx],
   );

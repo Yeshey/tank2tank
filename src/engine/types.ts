@@ -52,6 +52,10 @@ export interface TankDriveInput {
   touchTurn: number;
   speedMultiplier: number;
   turnMultiplier: number;
+  /** Normalized [0, 1] upgrade-driven startup inertia: 0 = brand-new stock
+   *  tank (snappy launch right after input), 1 = heavily upgraded tank
+   *  (weightier, slower spool-up from rest). Defaults to 0 when omitted. */
+  heaviness?: number;
 }
 
 export type RayHitKind = 'wall' | 'sandbox' | 'stash' | 'remote' | 'entity' | 'dummy' | 'local';

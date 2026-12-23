@@ -153,6 +153,10 @@ export interface DerivedUpgrades {
   /** Hull turn-speed multiplier: BASE_TURN_MULTIPLIER at stock, dragged
    *  down by size, lifted by maneuver ranks. */
   turnMultiplier: number;
+  /** Normalized [0, 1] startup inertia from total upgrades (0 stock =
+   *  quick snappy launch; climbs toward 1 as upgrades accumulate so heavy
+   *  high-level tanks take longer to spool up from rest). */
+  startupHeaviness: number;
   /** Ram/contact damage multiplier (1.0 stock → 2.4× at bodyDamage 4). */
   bodyDamageMultiplier: number;
   /** Wall bounces available to shells (0 stock → 4 at ricochet 4). */
@@ -183,6 +187,12 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
   // speed-weight penalty above (only gun/shield/turret/mines weigh).
   const sizeTurnPenalty = 1 / (1 + (tankScale - 1) * 1.15);
   const turnMultiplier = BASE_TURN_MULTIPLIER * sizeTurnPenalty * Math.pow(1.22, lvl(l.maneuver));
+  // Startup inertia scales smoothly with total upgrades (plus extra weight
+  // for heavy ordnance/armor): 0 at stock for a snappy nimble launch,
+  // approaching 1.0 around 20+ upgrades.
+  const startupHeaviness = Number(
+    Math.min(1, Math.max(0, (total + lvl(l.heavy) * 2) / 20)).toFixed(4),
+  );
   return {
     level: 1 + total,
     // sandbox curves: 1.5^damageLevel, heavy x2 (constants.ts)
@@ -192,6 +202,7 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
     speedMultiplier: mobility * Math.pow(1.12, lvl(l.speed)),
     tankScale: Number(tankScale.toFixed(4)),
     turnMultiplier,
+    startupHeaviness,
     bodyDamageMultiplier: 1 + lvl(l.bodyDamage) * 0.35,
     ricochetBounces: lvl(l.ricochet),
     shieldMax,

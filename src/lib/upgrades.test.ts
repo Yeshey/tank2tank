@@ -410,3 +410,24 @@ it('equipment adds weight while a speed upgrade still enables a shield charge', 
   expect(deriveUpgrades(state).speedMultiplier * 12).toBeGreaterThan(12.4);
   expect(deriveUpgrades(state).level).toBe(3);
 });
+
+it('startupHeaviness is 0 at stock and rises smoothly as upgrades accumulate', () => {
+  const stock = initialUpgrades();
+  expect(deriveUpgrades(stock).startupHeaviness).toBe(0);
+
+  let mid = awardPoints(stock, 50_000);
+  for (const track of ['damage', 'reload', 'shield'] as const) {
+    for (let i = 0; i < 2; i++) mid = buyUpgrade(mid, track);
+  }
+  const midH = deriveUpgrades(mid).startupHeaviness;
+  expect(midH).toBeGreaterThan(0.2);
+  expect(midH).toBeLessThan(0.6);
+
+  let heavy = awardPoints(mid, 500_000);
+  heavy = buyUpgrade(heavy, 'heavy');
+  for (const track of ['shield', 'maxHp', 'reload', 'regen', 'turret'] as const) {
+    for (let i = 0; i < 4; i++) heavy = buyUpgrade(heavy, track);
+  }
+  expect(deriveUpgrades(heavy).startupHeaviness).toBeGreaterThan(midH);
+  expect(deriveUpgrades(heavy).startupHeaviness).toBeLessThanOrEqual(1);
+});

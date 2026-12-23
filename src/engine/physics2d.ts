@@ -81,18 +81,39 @@ export const LOCAL_TANK_ID = 'local';
  *    corridors feel fluid rather than sluggish.
  *  - Sustained straight-line driving with minimal turning builds smooth
  *    momentum up to +40% overdrive (25.2 u/s * speedMultiplier).
- *  - Acceleration is responsive off the line (immediate launch floor) yet
- *    non-instantaneous (progressive throttle ramp + smooth target approach). */
+ *  - Startup responsiveness scales with upgrade `heaviness` in [0, 1]:
+ *    brand-new stock tanks (heaviness = 0) launch quickly right after input,
+ *    while upgraded tanks progressively take longer to spool up from rest. */
 export const BASE_CRUISE_SPEED_SCALE = 1.5;
 export const STRAIGHT_MOMENTUM_MAX_BONUS = 0.4;
 export const DRIVE_ACCEL_FORCE_SCALE = 3.2;
-const THROTTLE_LAUNCH_FLOOR = 0.22;
-const THROTTLE_RAMP_RATE = 4.0;
+const STOCK_LAUNCH_FLOOR = 0.65;
+const HEAVY_LAUNCH_FLOOR = 0.2;
+const STOCK_THROTTLE_RAMP_RATE = 11.5;
+const HEAVY_THROTTLE_RAMP_RATE = 2.8;
+const STOCK_ACCEL_SCALE = 1.25;
+const HEAVY_ACCEL_SCALE = 0.78;
 const LATERAL_GRIP_RATE = 6.8;
 const MOMENTUM_BUILD_SECONDS = 2.6;
 const MOMENTUM_GENTLE_TURN_DECAY = 0.22;
 const MOMENTUM_SHARP_TURN_DECAY = 0.9;
 const MOMENTUM_STOP_DECAY = 1.75;
+
+/** Compute startup launch parameters from normalized upgrade heaviness [0, 1].
+ *  0 = nimble stock tank (starts moving briskly right after input);
+ *  1 = fully upgraded heavy tank (longer, weightier spool-up). */
+export function driveStartupProfile(heaviness = 0): {
+  launchFloor: number;
+  rampRate: number;
+  accelScale: number;
+} {
+  const h = Number.isFinite(heaviness) ? Math.max(0, Math.min(1, heaviness)) : 0;
+  return {
+    launchFloor: STOCK_LAUNCH_FLOOR + (HEAVY_LAUNCH_FLOOR - STOCK_LAUNCH_FLOOR) * h,
+    rampRate: STOCK_THROTTLE_RAMP_RATE * Math.pow(HEAVY_THROTTLE_RAMP_RATE / STOCK_THROTTLE_RAMP_RATE, h),
+    accelScale: STOCK_ACCEL_SCALE + (HEAVY_ACCEL_SCALE - STOCK_ACCEL_SCALE) * h,
+  };
+}
 
 // 32-bit InteractionGroups: (membership << 16) | filter.
 //   local tank: member of LOCAL, collides with STATIC walls + KINEMATIC
@@ -606,15 +627,16 @@ export class PhysicsWorld2D {
       const maxSpeed = baseMaxSpeed * overdriveScale;
 
       if (Math.abs(demand) > 0.001 && demand * longitudinal >= -0.05) {
-        // Responsive yet non-instantaneous acceleration: prime a modest
-        // launch floor on initial input so movement starts immediately, then
-        // ramp throttle smoothly up toward full demand.
+        // Upgrade-scaled startup curve: brand-new tanks (heaviness=0) jump
+        // smoothly into motion right after input; upgraded tanks (heaviness->1)
+        // take progressively longer to spool up from rest.
+        const startup = driveStartupProfile(input?.heaviness ?? 0);
         const demandSign = Math.sign(demand);
-        const launchFloor = THROTTLE_LAUNCH_FLOOR * Math.abs(demand);
+        const launchFloor = startup.launchFloor * Math.abs(demand);
         if (this.throttle * demandSign < launchFloor) {
           this.throttle = demandSign * launchFloor;
         }
-        this.throttle += (demand - this.throttle) * (1 - Math.exp(-THROTTLE_RAMP_RATE * stepDt));
+        this.throttle += (demand - this.throttle) * (1 - Math.exp(-startup.rampRate * stepDt));
 
         // Partial stick targets a proportional speed; full stick smoothly
         // accelerates toward base cruise and then into straight-line overdrive.
@@ -632,6 +654,7 @@ export class PhysicsWorld2D {
         const impulse =
           MOVE_FORCE *
           DRIVE_ACCEL_FORCE_SCALE *
+          startup.accelScale *
           speedMultiplier *
           momentumThrust *
           driveGain *

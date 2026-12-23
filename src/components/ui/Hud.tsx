@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, FIRE_COOLDOWN, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, p2pHudLabel, p2pHudState, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, cooldownLeftAt, cooldownNextWakeMs, reloadFraction, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
+import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, p2pHudLabel, p2pHudState, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 import { sharedAudioEngine, sfxKindForHudTransition, shouldPlayFireSfx } from '../../lib/audio';
-import { SettingsMenu } from './SettingsMenu';
+import type { DerivedUpgrades } from '../../lib/upgrades';
 
 export interface ScoreEntry {
   /** unique fighter identity (`local` / `dummy-*` / canonical peerId):
@@ -17,20 +17,16 @@ export interface ScoreEntry {
 }
 
 interface HudProps {
-  level: number;
-  speedMultiplier: number;
+  stats: DerivedUpgrades;
+  children: React.ReactNode;
+  shieldMax: number;
   shield: number;
   playerName: string;
   hp: number;
   /** raised HP cap from the maxHp upgrade track; defaults to MAX_HP */
   maxHp?: number;
-  /** performance-clock second the current reload ends (0 = never fired);
-   *  display-only — Hud ticks its own reload bar from this stamp on the
-   *  tested COOLDOWN_UI_STEP_MS grid so GameScene's rAF loop never
-   *  setStates per frame (#29953661). */
+  /** Fire timestamp drives the shot sound even without a reload indicator. */
   cooldownEndsAtSeconds?: number;
-  /** active reload duration (upgraded guns reload faster); defaults to FIRE_COOLDOWN */
-  cooldownDurationSeconds?: number;
   /** incremental upgrade ready to apply (explicit prop wins; falls back to netStatus.pendingUpgrade) */
   pendingUpgrade?: { version: string; rootCid: string; ready: boolean } | null;
   scores: ScoreEntry[];
@@ -72,12 +68,19 @@ const pill: React.CSSProperties = {
   backdropFilter: 'blur(6px)',
 };
 
-/** Minimal pill HUD matching docs/reference/arena-view.jpg:
- *  name/status badge (TL), health+reload (BL), scoreboard (TR), kill feed. */
-export function Hud({ playerName, level, speedMultiplier, shield, hp, maxHp, cooldownEndsAtSeconds = 0, cooldownDurationSeconds = FIRE_COOLDOWN, pendingUpgrade, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, spawnProtectedSeconds = 0, touchLayout = false, touchCss }: HudProps) {
+function Meter({ label, fraction, color, height }: { label: string; fraction: number; color: string; height: number }) {
+  const percent = Math.max(0, Math.min(100, fraction * 100));
+  return (
+    <div role="meter" aria-label={label} aria-valuenow={Math.round(percent)}
+      style={{ height, borderRadius: 999, background: height === 8 ? HUD_HP_TRACK_COLOR : HUD_RELOAD_TRACK_COLOR }}>
+      <div style={{ width: `${percent}%`, height: '100%', background: color, borderRadius: 999, transition: 'width 160ms ease-out' }} />
+    </div>
+  );
+}
+
+export function Hud({ playerName, stats, children, shieldMax, shield, hp, maxHp, cooldownEndsAtSeconds = 0, pendingUpgrade, scores, feed, notice, netStatus, noticeAgeSeconds = 0, noticeRaisedAtSeconds, noticeLifeSeconds: noticeLife, spawnProtectedSeconds = 0, touchLayout = false, touchCss }: HudProps) {
   const effectiveMaxHp = typeof maxHp === 'number' && Number.isFinite(maxHp) && maxHp > 0 ? maxHp : MAX_HP;
   const effectiveUpgrade = pendingUpgrade ?? (netStatus as (NetStatus & { pendingUpgrade?: { version: string; rootCid: string; ready: boolean } | null }) | undefined)?.pendingUpgrade ?? null;
-  const cooldownDuration = Number.isFinite(cooldownDurationSeconds) && cooldownDurationSeconds > 0 ? cooldownDurationSeconds : FIRE_COOLDOWN;
   const css = touchCss ?? touchLayoutCss();
   const linkState = p2pHudState(netStatus);
   const linkDotColor = linkState === 'solo' || linkState === 'direct' || linkState === 'relayed'
@@ -88,29 +91,6 @@ export function Hud({ playerName, level, speedMultiplier, shield, hp, maxHp, coo
   const errorExcerpt = netStatus?.state === 'error' ? (touchLayout ? netErrorTouchText(netStatus.error) : netErrorDisplayText(netStatus.error)) : '';
   const errorHint = netStatus?.state === 'error' ? netErrorHintText(netStatus.error, undefined, touchLayout) : '';
   const showErrorHint = errorHint !== '' && errorHint !== errorExcerpt;
-  // Reload bar: derive from the fire-time stamp on our own timer grid.
-  // Local state ticks at most every COOLDOWN_UI_STEP_MS (50ms) while
-  // cooling and stops at READY — never a parent rAF setState (#29953661:
-  // that re-rendered the whole 3D tree 60x/s for 0.38s per shot).
-  const [reloadNow, setReloadNow] = useState(() => nowSeconds());
-  useEffect(() => {
-    if (!(cooldownEndsAtSeconds > 0)) return;
-    let timer = 0;
-    let cancelled = false;
-    const tick = () => {
-      if (cancelled) return;
-      const now = nowSeconds();
-      setReloadNow(now);
-      const wait = cooldownNextWakeMs(cooldownEndsAtSeconds, now, cooldownDuration);
-      if (wait <= 0) return;
-      timer = window.setTimeout(tick, wait);
-    };
-    tick();
-    return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [cooldownEndsAtSeconds, cooldownDuration]);
-  const cooldownLeft = cooldownLeftAt(cooldownEndsAtSeconds, reloadNow, cooldownDuration);
-  const reloadPct = reloadFraction(cooldownEndsAtSeconds, reloadNow, cooldownDuration);
-
   // WebAudio SFX (Lane 12 audio): derive fire/hit/explosion/respawn
   // purely from HUD-observable transitions so GameScene (other lane)
   // needs no changes. - fire: reload stamp goes 0 -> future (a shot was
@@ -221,40 +201,23 @@ export function Hud({ playerName, level, speedMultiplier, shield, hp, maxHp, coo
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [feed]);
   return (
-    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 100, fontFamily: 'system-ui, sans-serif' }}>
-      {/* top-left identity pill */}
-      {/* Touch portrait (390px): the centred P2P pill below + scoreboard
-          right leave this pill ~150px (measured QA fps-82d815a-mobile:
-          'FPS PHONE LVL. 1 - FAS…' clipped mid-word). Cap it at 38vw
-          and let the name truncate with the full name in `title`; the
-          LVL suffix yields on touch (identity > decoration). Desktop
-          + landscape keep the shipped uncapped row. */}
-      <div style={{ ...pill, position: 'absolute', top: 'max(14px, env(safe-area-inset-top))', left: 'max(14px, env(safe-area-inset-left))', display: 'flex', gap: 8, alignItems: 'center', ...(touchLayout ? { padding: '5px 11px', fontSize: 13, maxWidth: '38vw', boxSizing: 'border-box', overflow: 'hidden' } : {}) }}>
-        <span style={{ fontSize: 16, flex: '0 0 auto' }}>🍌</span>
-        <span data-testid="player-name" title={playerName} style={{ fontWeight: 700, letterSpacing: 0.4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{playerName.toUpperCase()}</span>
-        {(!touchLayout || css.landscape) && <span style={{ opacity: 0.6, fontSize: 12, flex: '0 0 auto' }}>LV. {level} · {Math.round(speedMultiplier * 100)}% SPD</span>}
+    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 115, fontFamily: 'system-ui, sans-serif' }}>
+      {/* Reserve the leading slot for the independently layered settings button. */}
+      <div style={{ ...pill, position: 'absolute', top: 'max(14px, env(safe-area-inset-top))',
+        left: 'calc(max(14px, env(safe-area-inset-left)) + 40px)', display: 'flex', gap: 8,
+        alignItems: 'center', height: 32, boxSizing: 'border-box', fontSize: 13,
+        maxWidth: touchLayout ? (css.landscape ? 'min(24vw, 164px)' : 'min(38vw, calc(100vw - 230px))') : '20vw', padding: '0 12px' }}>
+        <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: scores.find(s => s.id === 'local')?.color ?? TANK_HULL_COLOR }} />
+        <span data-testid="player-name" title={playerName} style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{playerName}</span>
       </div>
 
-      {/* top-right scoreboard — row-capped on touch layouts: the box
-          has no max-height, so every extra player used to add a row
-          downward over the P2P pill (portrait) / radar (landscape).
-          RENDER BUDGET (measured, #29953650): the shipped 3-row box
-          bottom is 111px; p2pTopPx:118 and the landscape radar top
-          (120) were clearanced against exactly that. So the cap is 3
-          rows and the overflow count rides INSIDE the header line
-          (`SCOREBOARD +8`) — adding a separate `+N more` row-line
-          would rebuild the box 23px taller (bottom ~134) and breach
-          both clearances, reintroducing the overlap by construction.
-          Desktop keeps every row (space is not scarce there).
-          The local player is always shown — by CONTRACT, not by
-          construction order: scoreboardVisibleRows anchors the
-          `local` row first at any list position, and rows key by
-          fighter id (callsigns collide; ids don't, #29953653). */}
+      {/* On touch keep the local player among three single-line rows and
+          count the remaining players in the header to clear the radar. */}
       <div style={touchLayout ? { display: 'contents' } : {
         position: 'absolute', top: 'max(14px, env(safe-area-inset-top))', right: 'max(14px, env(safe-area-inset-right))',
         display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8,
       }}>
-        <div data-testid="scoreboard" style={{ ...pill, position: touchLayout ? 'absolute' : 'static', top: 'max(14px, env(safe-area-inset-top))', right: 'max(14px, env(safe-area-inset-right))', borderRadius: 18, minWidth: touchLayout ? css.scoreboardMinWidthPx : 168, ...(touchLayout ? { padding: '5px 10px' } : {}) }}>
+        <div data-testid="scoreboard" style={{ ...pill, position: touchLayout ? 'absolute' : 'static', top: 'max(14px, env(safe-area-inset-top))', right: 'max(14px, env(safe-area-inset-right))', borderRadius: 18, lineHeight: '15px', minWidth: touchLayout ? css.scoreboardMinWidthPx : 168, maxWidth: touchLayout ? 132 : '20vw', ...(touchLayout ? { padding: '5px 10px' } : {}) }}>
           <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, opacity: 0.55, marginBottom: 4, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
             <span>SCOREBOARD</span>
             {touchLayout && Number.isFinite(css.scoreboardMaxRows) && css.scoreboardMaxRows > 0 && scores.length > css.scoreboardMaxRows && (
@@ -263,46 +226,49 @@ export function Hud({ playerName, level, speedMultiplier, shield, hp, maxHp, coo
           </div>
           {(touchLayout ? scoreboardVisibleRows(scores, css.scoreboardMaxRows) : scores).map((s) => (
             <div key={s.id ?? s.name} data-player={s.name} data-player-id={s.id ?? ''} data-hp={s.hp} data-alive={s.alive ? '1' : '0'} data-kills={s.kills} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13, padding: '1px 0' }}>
-              <span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 <span style={{ display: 'inline-block', width: 9, height: 9, borderRadius: 3, background: s.color, marginRight: 7 }} />
                 {s.name}
               </span>
-              <span style={{ fontVariantNumeric: 'tabular-nums' }}>{s.alive ? `${s.kills}💥` : '💀'}</span>
+              <span style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{s.alive ? s.kills : '—'}</span>
             </div>
           ))}
         </div>
 
-        {/* kill feed */}
-        {/* Touch line cap (css.killFeedMaxLines): the feed stacks
-            downward from killFeedTopPx with no height budget, so the
-            shipped 4 lines bottomed out over the landscape HP pill
-            (60+4*31=184 > HP top ~138). State still holds all lines
-            (pushKillFeedEntry caps at KILL_FEED_MAX); only the touch
-            RENDER slices, newest-first (feed is newest-first). */}
-        <div data-testid="kill-feed" style={{ position: touchLayout ? 'absolute' : 'static', top: css.killFeedTopPx, ...(touchLayout && css.killFeedOnLeft ? { left: 'max(14px, env(safe-area-inset-left))', alignItems: 'flex-start' } : { right: 'max(14px, env(safe-area-inset-right))', alignItems: 'flex-end' }), display: 'flex', flexDirection: 'column', gap: 5 }}>
+        {/* Limit the rendered feed only. The newest entries come first. */}
+        <div data-testid="kill-feed" style={{ position: touchLayout ? 'absolute' : 'static', top: css.landscape ? css.killFeedTopPx : 'max(218px, calc(env(safe-area-inset-top) + 204px))',
+          maxHeight: !touchLayout ? undefined : css.landscape ? 'max(0px, calc(100vh - 322px))' : `max(0px, calc(100vh - ${css.hpBottomPx + 356}px))`, overflow: 'hidden', maxWidth: touchLayout && css.landscape ? '27vw' : '80vw', ...(touchLayout && css.killFeedOnLeft ? { left: 'max(14px, env(safe-area-inset-left))', alignItems: 'flex-start' } : { right: 'max(14px, env(safe-area-inset-right))', alignItems: 'flex-end' }), display: 'flex', flexDirection: 'column', gap: 5 }}>
           {(touchLayout ? feed.slice(0, Number.isFinite(css.killFeedMaxLines) && css.killFeedMaxLines > 0 ? Math.floor(css.killFeedMaxLines) : feed.length) : feed).map((f) => (
-            <div key={f.id} data-testid="kill-feed-line" data-born-at={f.bornAt} style={{ ...pill, fontSize: 12, padding: '4px 11px', opacity: killFeedOpacity(noticeAgeFromStamp(f.bornAt, feedNow)) }}>{f.text}</div>
+            <div key={f.id} data-testid="kill-feed-line" data-born-at={f.bornAt} style={{ ...pill, flexShrink: 0, maxWidth: '100%', boxSizing: 'border-box', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, lineHeight: '15px', padding: '3px 11px', opacity: killFeedOpacity(noticeAgeFromStamp(f.bornAt, feedNow)) }}>{f.text}</div>
           ))}
         </div>
 
       </div>
 
-      {/* bottom-left health + reload — on touch layouts it lifts well
-          above the drive stick (bottom:190) so the hint pill (152) and
-          the stick labels stay clear; MiniMap mirrors this height */}
-      <div data-testid="hp-pill" style={{ ...pill, position: 'absolute', left: 'max(14px, env(safe-area-inset-left))', bottom: touchLayout ? `max(${css.hpBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hpBottomPx - 8}px))` : 14, width: touchLayout ? 168 : 210, borderRadius: 18, ...(touchLayout ? { padding: '5px 11px' } : {}) }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>
-          <span>{effectiveMaxHp !== MAX_HP ? `HP ${Math.round(hp)}/${effectiveMaxHp}` : `HP ${Math.round(hp)}`}</span>
-          {shield > 0 && <span style={{ color: '#1376b2' }}>◆ {Math.round(shield)}</span>}
-          {spawnProtectedSeconds > 0 && <span data-testid="spawn-protection-badge" style={{ color: '#1376b2', fontWeight: 700 }}>{touchLayout ? `🛡️ ${spawnProtectedSeconds}s` : `🛡️ SAFE ${spawnProtectedSeconds}s`}</span>}
-          <span style={{ opacity: 0.6 }}>{cooldownLeft > 0.02 ? (touchLayout && shield > 0 ? 'LOAD' : 'RELOADING…') : 'READY'}</span>
+      {/* One flow keeps the trigger attached when the shield appears or expires. */}
+      <div style={{
+        position: 'absolute', left: 'max(14px, env(safe-area-inset-left))',
+        bottom: touchLayout
+          ? `max(${css.hpBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hpBottomPx - 8}px))`
+          : 14,
+        width: touchLayout ? 'min(184px, calc(100vw - 148px))' : 220,
+        display: 'grid', gap: 6,
+      }}>
+        <div data-testid="hp-pill" style={{ ...pill, display: 'grid', gap: css.landscape ? 3 : 5, padding: css.landscape ? '5px 10px' : '9px 12px',
+          borderRadius: 16, fontSize: 11, lineHeight: '13px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+          {shield > 0 && <Meter label="Shield" fraction={shield / Math.max(1, shieldMax)} color={TANK_HULL_COLOR} height={5} />}
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span>HP {Math.round(hp)}{effectiveMaxHp !== MAX_HP && `/${effectiveMaxHp}`}</span>
+            {spawnProtectedSeconds > 0 && <span data-testid="spawn-protection-badge">SAFE {spawnProtectedSeconds}s</span>}
+          </div>
+          <Meter label="Health" fraction={hp / effectiveMaxHp} color={hp <= effectiveMaxHp * 0.25 ? STATUS_ERROR_COLOR : STATUS_OK_COLOR} height={8} />
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span>LV. {stats.level}</span>
+            <span style={{ opacity: 0.65 }}>{stats.xpIntoLevel}/{stats.xpForNextLevel} XP</span>
+          </div>
+          <Meter key={stats.level} label="Level progress" fraction={stats.levelProgress} color={AMBER_COLOR} height={5} />
         </div>
-        <div style={{ height: 8, borderRadius: 999, background: HUD_HP_TRACK_COLOR, marginTop: 6, overflow: 'hidden' }}>
-          <div style={{ width: `${Math.min(100, Math.max(0, (hp / effectiveMaxHp) * 100))}%`, height: '100%', background: hp > effectiveMaxHp * 0.35 ? TANK_HULL_COLOR : STATUS_ERROR_COLOR, borderRadius: 999 }} />
-        </div>
-        <div style={{ height: 5, borderRadius: 999, background: HUD_RELOAD_TRACK_COLOR, marginTop: 5, overflow: 'hidden' }}>
-          <div style={{ width: `${reloadPct * 100}%`, height: '100%', background: AMBER_COLOR, borderRadius: 999 }} />
-        </div>
+        {children}
       </div>
 
       {/* centre notice (respawn etc.) */}
@@ -324,7 +290,7 @@ export function Hud({ playerName, level, speedMultiplier, shield, hp, maxHp, coo
       {netStatus && (
         <div title={touchLayout ? `${netStatus.state}${rttSuffix} · ${netStatus.playerPeers} player${netStatus.playerPeers === 1 ? '' : 's'} · ${ipfsHudSummary(netStatus).text}` : undefined} style={{ ...pill, position: 'absolute', ...(touchLayout
           ? { top: `max(${css.p2pTopPx}px, calc(env(safe-area-inset-top) + ${css.p2pTopPx - 8}px))`, left: '50%', transform: 'translateX(-50%)', maxWidth: `${TOUCH_P2P_PILL_MAX_WIDTH_VW}vw`, boxSizing: 'border-box' }
-          : { top: `max(${DESKTOP_P2P_TOP_PX}px, env(safe-area-inset-top))`, left: '50%', transform: 'translateX(-50%)' }), fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }} data-testid="p2p-pill">
+          : { top: `max(${DESKTOP_P2P_TOP_PX}px, env(safe-area-inset-top))`, left: '50%', transform: 'translateX(-50%)', maxWidth: 'calc(50vw - 60px)' }), fontSize: touchLayout ? 11 : 12, display: 'flex', gap: 8, alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }} data-testid="p2p-pill">
           <span style={{ width: 8, height: 8, borderRadius: 999, background: linkDotColor, display: 'inline-block', flex: '0 0 auto' }} />
           <span style={{ fontWeight: 700, flex: '0 0 auto' }}>
             {p2pHudLabel(netStatus, touchLayout)}
@@ -388,20 +354,17 @@ export function Hud({ playerName, level, speedMultiplier, shield, hp, maxHp, coo
         <button
           type="button"
           data-testid="upgrade-ready-badge"
+          data-hud-interactive="true"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => window.location.reload()}
-          style={{ ...pill, position: 'absolute', top: touchLayout ? `max(${(css.p2pTopPx + 40)}px, calc(env(safe-area-inset-top) + ${css.p2pTopPx + 32}px))` : 56, left: '50%', transform: 'translateX(-50%)', pointerEvents: 'auto', cursor: 'pointer', fontSize: touchLayout ? 11 : 12, fontWeight: 700 }}
+          style={{ ...pill, position: 'absolute', top: touchLayout ? (css.landscape ? 104 : 58) : 56, left: touchLayout && !css.landscape ? 'max(14px, env(safe-area-inset-left))' : '50%', transform: touchLayout && !css.landscape ? undefined : 'translateX(-50%)', maxWidth: touchLayout ? '40vw' : undefined, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', pointerEvents: 'auto', cursor: 'pointer', fontSize: touchLayout ? 11 : 12, fontWeight: 700 }}
         >
           {`Update v${effectiveUpgrade.version} ready · Reload`}
         </button>
       )}
 
-      {/* settings (⚙️ below the name pill): sound toggle lives in the
-          modal so mobile thumbsticks/radar stay clear of it */}
-      <SettingsMenu touchLayout={touchLayout} />
-
       {/* controls hint */}
-      <div data-testid="controls-hint-pill" style={{ position: 'absolute', ...(touchLayout && css.landscape ? {top: 'max(16px, env(safe-area-inset-top))', width: 'max-content', textAlign: 'center' as const} : { bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14 }), left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: HUD_HINT_TEXT_COLOR, background: HUD_HINT_BACKGROUND_COLOR, padding: '4px 12px', borderRadius: 999, maxWidth: touchLayout && css.landscape ? 'max(0px, calc(100vw - 460px))' : '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+      <div data-testid="controls-hint-pill" style={{ position: 'absolute', ...(touchLayout && css.landscape ? {top: 'max(16px, env(safe-area-inset-top))', width: 'max-content', textAlign: 'center' as const} : { bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14 }), left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: HUD_HINT_TEXT_COLOR, background: HUD_HINT_BACKGROUND_COLOR, padding: '4px 12px', borderRadius: 999, boxSizing: 'border-box', maxWidth: !touchLayout ? 'calc(100vw - 500px)' : css.landscape ? 'max(0px, calc(100vw - 460px))' : '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {touchLayout ? 'Left drives · hold right stick to aim & fire' : 'WASD drive · mouse aim · click / Space fire'}
       </div>
     </div>

@@ -1607,13 +1607,13 @@ describe('netErrorTouchText (tight touch cap, measured 844x390 overlap at 80 #29
 });
 
 describe('touch HUD pill truncation (QA @82d815a P3: name + P2P pills clipped mid-word at 390x844)', () => {
-  it('source guard: identity pill caps/truncates on touch, desktop keeps LVL suffix; P2P pill renders compact touch wording, desktop full wording', () => {
+  it('source guard: identity pill caps/truncates on touch, level moves to progress bar; P2P pill renders compact touch wording, desktop full wording', () => {
     const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
-    // identity: 38vw cap + ellipsis name with full name in title; LV.1 suffix yields in portrait only
-    expect(hud).toContain("maxWidth: '38vw'");
+    // identity: width cap and ellipsis with full name in title
+    expect(hud).toContain('min(38vw,');
     expect(hud).toContain('data-testid="player-name"');
     expect(hud).toContain('title={playerName}');
-    expect(hud).toContain("(!touchLayout || css.landscape)");
+    expect(hud).toContain('LV. {stats.level}');
     // P2P: touch short state words + compact count, full wording in pill title; desktop branches untouched
     // UX STEER 2026-12-16: wording now comes from the pure p2pHudLabel
     // helper (solo/relayed/direct states); touch short forms still work.
@@ -3420,10 +3420,7 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
     expect(cooldownNextWakeMs(0, 100)).toBe(0);
   });
 
-  it('GameEngine stamps reload once per shot; Hud ticks locally (no 60Hz React churn)', () => {
-    // The stamp now happens in the headless engine at fire() time and
-    // rides the HUD snapshot (cooldownEndsAtSeconds +
-    // cooldownDurationSeconds); Hud owns the local tick loop.
+  it('GameEngine stamps shots for sound while the HUD displays level progress', () => {
     const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
     expect(engine).toContain('this.cooldownEndsAt = this.elapsed + effectiveCooldown');
     expect(engine).toContain('cooldownEndsAtSeconds: this.cooldownEndsAt');
@@ -3433,9 +3430,14 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
     expect(gs).toContain('cooldownEndsAtSeconds={hud.cooldownEndsAtSeconds}');
     expect(gs).not.toContain('setCooldown');
     const hud = readFileSync(resolve(process.cwd(), 'src/components/ui/Hud.tsx'), 'utf8');
-    expect(hud).toContain('cooldownNextWakeMs(cooldownEndsAtSeconds, now');
-    expect(hud).toContain('reloadFraction(cooldownEndsAtSeconds, reloadNow');
-    expect(hud).toContain('cooldownDurationSeconds');
+    expect(hud).toContain("if (shouldPlayFireSfx(prev.cooldown, next.cooldown)) engine.play('fire')");
+    expect(hud).toContain('[scores, hp, cooldownEndsAtSeconds]');
+    expect(hud).not.toContain('reloadFraction(');
+    expect(hud).toContain('fraction={stats.levelProgress}');
+    expect(hud).toContain('shield > 0 && <Meter');
+    expect(hud).toContain('hp <= effectiveMaxHp * 0.25 ? STATUS_ERROR_COLOR : STATUS_OK_COLOR');
+    expect(gs).toContain('shieldMax={hud.shieldMax}');
+    expect(gs).toContain('stats={hud.stats}');
     expect(hud).toContain('upgrade-ready-badge');
     expect(hud).not.toContain('cooldownLeft: number');
   });

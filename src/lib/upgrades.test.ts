@@ -354,7 +354,10 @@ describe('maneuverability, body damage & ricochet tracks', () => {
   it('UpgradeMenu splits sections with tabs, labels and summary stats', () => {
     const menu = readFileSync(resolve(process.cwd(), 'src/components/ui/UpgradeMenu.tsx'), 'utf8');
     expect(menu).toContain("data-testid={section === 'tank' ? 'upgrade-tab-tank' : 'upgrade-tab-bullets'}");
-    expect(menu).toContain('Tank & Turret');
+    expect(menu).toContain("['tank', 'Tank', tankInvested]");
+    expect(menu).toContain('const points = derived.upgradePointsAvailable');
+    expect(menu).toContain('maxed || capReached || points < 1');
+    expect(menu).not.toContain('eco.points');
     expect(menu).toContain('Bullets');
     expect(menu).toContain('Maneuverability');
     expect(menu).toContain('+22% turn speed / rank');

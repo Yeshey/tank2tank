@@ -2,8 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR } from '../../constants';
 import { sharedAudioEngine } from '../../lib/audio';
 
-/** Settings entry point (mobile-friendly): a compact ⚙️ button tucked
- *  directly below the player name pill in the top-left corner, opening
+/** Settings entry point (mobile-friendly): a compact button next to the player name pill in the top-left corner, opening
  *  a frosted-glass modal that holds the sound toggle.
  *  - Position is clear of the bottom thumbsticks, scoreboard, radar,
  *    HP pill and P2P pill on both portrait and desktop layouts.
@@ -89,9 +88,14 @@ export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean })
 
   return (
     <>
-      <button
+      <style>{`
+        .settings-trigger svg { opacity: .55; transition: opacity 120ms }
+        .settings-trigger:hover svg, .settings-trigger:active svg { opacity: .95 }
+      `}</style>
+      <button className="settings-trigger"
         type="button"
         data-testid="settings-toggle"
+        data-hud-interactive="true"
         aria-label="Settings"
         title="Settings"
         aria-haspopup="dialog"
@@ -104,11 +108,13 @@ export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean })
           ...pillButton,
           position: 'absolute',
           pointerEvents: 'auto',
-          zIndex: 135,
-          top: touchLayout ? 'max(54px, calc(env(safe-area-inset-top) + 40px))' : 'max(58px, calc(env(safe-area-inset-top) + 44px))',
+          zIndex: 140,
+          top: 'max(14px, env(safe-area-inset-top))',
           left: 'max(14px, env(safe-area-inset-left))',
-          width: touchLayout ? 36 : 38,
-          height: touchLayout ? 36 : 38,
+          width: 32,
+          height: 32,
+          ...(touchLayout && { border: '4px solid transparent', backgroundClip: 'padding-box', boxSizing: 'content-box', margin: -4 }),
+          boxShadow: 'none',
           borderRadius: 999,
           fontSize: 17,
           lineHeight: 1,
@@ -118,13 +124,17 @@ export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean })
           justifyContent: 'center',
         }}
       >
-        ⚙️
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
+          <path d="M10 2h4l.7 2.7 2 .9 2.5-1.3 2 3.5-2.1 2v4.4l2.1 2-2 3.5-2.5-1.3-2 .9L14 22h-4l-.7-2.7-2-.9-2.5 1.3-2-3.5 2.1-2V9.8l-2.1-2 2-3.5 2.5 1.3 2-.9Z" />
+          <circle cx="12" cy="12" r="3.5" />
+        </svg>
       </button>
 
       {open && (
         <>
           <div
             data-testid="settings-backdrop"
+            data-hud-interactive="true"
             onClick={close}
             onPointerDown={stop}
             onMouseDown={stop}
@@ -139,6 +149,7 @@ export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean })
           />
           <div
             data-testid="settings-menu"
+            data-hud-interactive="true"
             role="dialog"
             aria-label="Settings"
             onPointerDown={stop}
@@ -164,7 +175,7 @@ export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean })
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-              <span style={{ fontSize: 16, fontWeight: 700, letterSpacing: 0.4 }}>⚙️ Settings</span>
+              <span style={{ fontSize: 16, fontWeight: 700, letterSpacing: 0.4 }}>Settings</span>
               <button
                 type="button"
                 data-testid="settings-close"

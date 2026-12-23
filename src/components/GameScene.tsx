@@ -22,6 +22,7 @@ import {
   sandboxWalls,
 } from '../constants';
 import { Hud } from './ui/Hud';
+import { SettingsMenu } from './ui/SettingsMenu';
 import { UpgradeMenu } from './ui/UpgradeMenu';
 import { MiniMap, type RadarBlip } from './ui/MiniMap';
 import { TouchControls } from './ui/TouchControls';
@@ -108,7 +109,14 @@ export function GameScene({ playerName }: GameSceneProps) {
     () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('dummies') === '1',
   );
 
-  const { touchLayout, touchCss, signature: touchSignature } = useTouchLayout();
+  const { touchLayout, touchCss: layout, signature: touchSignature } = useTouchLayout();
+  // On short screens reserve a 14px gutter above the 96px sticks at bottom:36.
+  // Keep the floating origins clamped below the very same HUD edges.
+  const touchCss = layout.landscape
+    ? { ...layout, hpBottomPx: 146, hudClearBottomPx: 146, radarBottomPx: 142, aimHudClearBottomPx: 142 }
+    : touchLayout && window.innerHeight < 640
+      ? { ...layout, hpBottomPx: 222, radarBottomPx: 222, hintBottomPx: 182, hudClearBottomPx: 182, aimHudClearBottomPx: 182 }
+      : layout;
 
   // Boot headless Rapier2D GameEngine + Babylon.js 8 ArenaRenderer.
   useEffect(() => {
@@ -252,17 +260,20 @@ export function GameScene({ playerName }: GameSceneProps) {
         />
       </div>
 
-      {touchLayout && !touchCss.landscape && !hud.joinHold && <LandscapePrompt />}
+      {touchLayout && !touchCss.landscape && !hud.joinHold && (
+        <div style={{ display: upgradeOpen ? 'none' : 'contents' }}>
+          <LandscapePrompt />
+        </div>
+      )}
 
       <Hud
-        level={hud.level}
+        stats={hud.stats}
         shield={hud.shield}
-        speedMultiplier={hud.speedMultiplier}
+        shieldMax={hud.shieldMax}
         playerName={hud.playerName}
         hp={hud.hp}
         maxHp={hud.maxHp}
         cooldownEndsAtSeconds={hud.cooldownEndsAtSeconds}
-        cooldownDurationSeconds={hud.cooldownDurationSeconds}
         scores={hud.scores}
         feed={hud.feed}
         notice={hud.alive ? hud.notice : (hud.notice ?? '💀 Destroyed — respawning…')}
@@ -275,16 +286,16 @@ export function GameScene({ playerName }: GameSceneProps) {
         netStatus={netStatus}
         touchLayout={touchLayout}
         touchCss={touchCss}
-      />
-
-      <UpgradeMenu
-        shortLandscape={touchCss.landscape}
-        touchLayout={touchLayout}
-        eco={hud.eco}
-        open={upgradeOpen}
-        onToggle={() => setUpgradeOpen((o) => !o)}
-        onBuy={handleBuyUpgrade}
-      />
+      >
+        <UpgradeMenu
+          touchLayout={touchLayout}
+          eco={hud.eco}
+          derived={hud.stats}
+          open={upgradeOpen}
+          onToggle={() => setUpgradeOpen((o) => !o)}
+          onBuy={handleBuyUpgrade}
+        />
+      </Hud>
 
       <span data-testid="shield-value" style={{ display: 'none' }}>{Math.round(hud.shield)}</span>
 
@@ -310,6 +321,8 @@ export function GameScene({ playerName }: GameSceneProps) {
           aimHudClearBottomPx={touchCss.aimHudClearBottomPx}
         />
       )}
+
+      <SettingsMenu touchLayout={touchLayout} />
 
       {hud.joinHold && (
         <JoiningOverlay

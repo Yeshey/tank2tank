@@ -14,8 +14,8 @@ export default defineConfig({
           if (id.includes('node_modules/@babylonjs/core/')) {
             return 'vendor-babylon';
           }
-          if (id.includes('node_modules/@dimforge/rapier2d-compat/')) {
-            return 'vendor-rapier2d';
+          if (id.includes('node_modules/@dimforge/rapier3d-compat/')) {
+            return 'vendor-rapier3d';
           }
           if (id.includes('node_modules/libp2p/') || id.includes('node_modules/@libp2p/')) {
               return 'vendor-libp2p'; // stable across game updates -> IPFS/browser cache friendly

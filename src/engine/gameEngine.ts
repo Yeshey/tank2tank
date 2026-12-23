@@ -231,6 +231,10 @@ const MUZZLE_FORWARD = 2.4; // turret offset + barrel tip, along turret dir
 const HUD_SNAPSHOT_INTERVAL_S = 0.1; // <=10 Hz throttled HUD notifications
 const BLIPS_INTERVAL_S = 0.12;
 const ENTITY_PUBLISH_INTERVAL_S = 0.1;
+/** Remote peers silent longer than this stop qualifying for entity
+ *  committee authority so local peers seamlessly take over polygons & AI
+ *  long before RemoteWorld/EntityWorld prune timeouts ever expire. */
+export const ENTITY_AUTHORITY_LIVENESS_MS = 4_000;
 
 interface DummyDef {
   key: string;
@@ -1766,10 +1770,12 @@ export class GameEngine {
       let victimKey: string | null = null;
       let otherVel = { x: 0, z: 0 };
       let otherYaw = 0;
+      let otherTurretYaw = 0;
       let color = '#c2571b';
       let scale = 1;
       let isPolygon = false;
       let polygonLevel: number | undefined;
+      let bossVariant: SimWreck['bossVariant'] = undefined;
       let localSimTarget = false;
       let isDummy = false;
       let isEntity = false;
@@ -1781,26 +1787,40 @@ export class GameEngine {
         victimKey = peerId;
         otherVel = remoteVelocityFromPose(pose.hullYaw, pose.speed);
         otherYaw = pose.hullYaw;
+        otherTurretYaw = pose.turretYaw ?? pose.hullYaw;
         color = sample?.tank.color ?? this.remoteWorld.get(peerId)?.color ?? color;
       } else if (contact.otherKind === 'entity') {
         const sim = this.entitySims.get(contact.otherId);
-        const meta = sim ?? this.entityWorld.get(contact.otherId);
+        const remoteMeta = sim ? undefined : this.entityWorld.get(contact.otherId);
+        const meta = sim ?? remoteMeta;
         if (!meta) continue;
+        const entityKind = sim ? sim.kind : remoteMeta!.entityKind;
         victimKey = entityVictimId(contact.otherId);
         isEntity = true;
         localSimTarget = sim !== undefined;
         otherVel = remoteVelocityFromPose(meta.hullYaw, meta.speed);
         otherYaw = meta.hullYaw;
+        otherTurretYaw = meta.turretYaw ?? meta.hullYaw;
         scale = meta.scale;
-        isPolygon = meta.kind === 'polygon';
+        isPolygon = entityKind === 'polygon';
         polygonLevel = isPolygon ? meta.level : undefined;
-        color = isPolygon ? '' : this.fighters[victimKey]?.color || '#c2571b';
+        bossVariant = entityKind === 'boss'
+          ? (contact.otherId === 'boss-siege' ? 'boss-siege' : 'boss')
+          : undefined;
+        color = isPolygon
+          ? ''
+          : contact.otherId === 'boss-siege'
+            ? '#572b87'
+            : entityKind === 'boss'
+              ? '#8e2434'
+              : '#c2571b';
       } else {
         const f = this.fighters[contact.otherId];
         if (!f) continue;
         victimKey = contact.otherId;
         isDummy = true;
         localSimTarget = true;
+        otherTurretYaw = this.dummySims.get(contact.otherId)?.turretYaw ?? 0;
         color = f.color;
       }
       if (!victimKey || victimKey === this.effectiveSelfId()) continue;
@@ -1843,10 +1863,12 @@ export class GameEngine {
         vx: kb.x * 0.29,
         vz: kb.z * 0.29,
         yaw: otherYaw,
+        turretYaw: otherTurretYaw,
         color,
         scale,
         kind: isPolygon ? 'polygon' : 'tank',
         polygonLevel,
+        ...(bossVariant ? { bossVariant } : {}),
       };
       // --- resolve damage FIRST, then recoil (zero-slowdown kill) ---
       // Whether the ram kills decides the recoil: a destroyed target
@@ -1903,7 +1925,11 @@ export class GameEngine {
         this.pose.vx = approachVx;
         this.pose.vz = approachVz;
         this.pose.speed = Math.hypot(approachVx, approachVz);
-        if (!publishedClaim) this.launchWreck(wreck);
+        // Launch the victim's own wreck immediately on kill (and clear
+        // recentRams so a later network confirm never double-launches).
+        this.recentRams.delete(victimKey);
+        this.launchWreck(wreck);
+        void publishedClaim;
       } else if (!charged) {
         this.physics.applyLocalImpulse(-kb.x, -kb.z);
       }
@@ -2186,16 +2212,28 @@ export class GameEngine {
 
   private stepEntities(dt: number): void {
     if (!this.joinGate.unlocked) return;
-    const selfId = this.effectiveSelfId();
-    const players: { peerId: string; x: number; z: number }[] = [];
+    const selfId = canonicalPeerId(this.effectiveSelfId());
+    const nowWall = nowMs();
+    const combatPlayers: { peerId: string; x: number; z: number }[] = [];
+    // Authority roster ALWAYS includes the watching local client (even
+    // while respawning) plus only FRESHLY heard remote peers, so a
+    // disconnecting/silent peer hands off polygons & AI seamlessly
+    // without anything ever disappearing.
+    const authorityPlayers: { peerId: string; x: number; z: number }[] = [
+      { peerId: selfId, x: this.pose.x, z: this.pose.z },
+    ];
     const me = this.localFighter();
-    if (me?.alive) players.push({ peerId: selfId, x: this.pose.x, z: this.pose.z });
+    if (me?.alive) combatPlayers.push({ peerId: selfId, x: this.pose.x, z: this.pose.z });
     for (const { tank, pose } of this.lastRemoteSample) {
-      if (pose.alive) players.push({ peerId: tank.peerId, x: pose.x, z: pose.z });
+      const peerId = canonicalPeerId(tank.peerId);
+      if (pose.alive) combatPlayers.push({ peerId, x: pose.x, z: pose.z });
+      const silentMs = nowWall - tank.lastSeenMs;
+      if (Number.isFinite(silentMs) && silentMs <= ENTITY_AUTHORITY_LIVENESS_MS) {
+        authorityPlayers.push({ peerId, x: pose.x, z: pose.z });
+      }
     }
-    if (players.length === 0) return;
-    const [cx, cz] = chunkOfWorld(players[0].x, players[0].z);
-    const epoch = committeeEpochAt(nowMs());
+    const [cx, cz] = chunkOfWorld(this.pose.x, this.pose.z);
+    const epoch = committeeEpochAt(nowWall);
     const specs = [...entityAnchors()];
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) specs.push(...chunkEntities(cx + dx, cz + dz));
@@ -2216,7 +2254,7 @@ export class GameEngine {
     for (const anchor of specs) {
       if (seenSpec.has(anchor.entityId)) continue;
       seenSpec.add(anchor.entityId);
-      const committee = electEntityCommittee(anchor.entityId, anchor, players, epoch, this.aiConsensus.untrustedSet());
+      const committee = electEntityCommittee(anchor.entityId, anchor, authorityPlayers, epoch, this.aiConsensus.untrustedSet());
       this.committees.set(anchor.entityId, committee);
       if (committee.primary !== selfId) {
         this.entitySims.delete(anchor.entityId);
@@ -2242,11 +2280,11 @@ export class GameEngine {
               scale: seen.scale,
               value: seen.value,
               seq: seen.seq,
-              respawnInS: 0,
+              respawnInS: seen.alive ? 0 : seen.entityKind === 'boss' ? 45 : seen.entityKind === 'ai' ? 12 : 8,
               wanderX: seen.x,
               wanderZ: seen.z,
-              anchorX: seen.x,
-              anchorZ: seen.z,
+              anchorX: anchor.x,
+              anchorZ: anchor.z,
               fireInS: 1.5,
             }
           : initialEntityState(anchor);
@@ -2257,7 +2295,7 @@ export class GameEngine {
       const prevZ = sim.z;
       const walls = this.nearbyWalls(sim.x, sim.z).slice();
       let firedBossCharge = false;
-      stepEntityDeterministic(sim, dt, players, {
+      stepEntityDeterministic(sim, dt, combatPlayers, {
         walls,
         otherEntities,
         onFire: (from, dir) => {
@@ -2327,7 +2365,7 @@ export class GameEngine {
     this.entityPublishAcc += dt;
     if (this.entityPublishAcc >= ENTITY_PUBLISH_INTERVAL_S) {
       this.entityPublishAcc = 0;
-      this.entityWorld.prune();
+      this.entityWorld.prune(20_000, seenSpec);
       const nowPub = nowMs();
       const hasRemotePeers = (this.netStatus.playerPeers ?? 0) > 0 || this.remoteWorld.size > 0;
       for (const id of [...this.entityLastNetPub.keys()]) {
@@ -2359,10 +2397,10 @@ export class GameEngine {
           const prev = this.entityLastNetPub.get(sim.entityId);
           const stateFlipped = !prev || prev.hp !== sim.hp || prev.alive !== sim.alive;
           let nearRemote = false;
-          if (players.length > 1) {
-            for (let pi = 1; pi < players.length; pi++) {
-              const ddx = players[pi].x - sim.x;
-              const ddz = players[pi].z - sim.z;
+          if (authorityPlayers.length > 1) {
+            for (let pi = 1; pi < authorityPlayers.length; pi++) {
+              const ddx = authorityPlayers[pi].x - sim.x;
+              const ddz = authorityPlayers[pi].z - sim.z;
               if (ddx * ddx + ddz * ddz <= 120 * 120) {
                 nearRemote = true;
                 break;
@@ -2669,8 +2707,9 @@ export class GameEngine {
             vx: kb.x * 0.29,
             vz: kb.z * 0.29,
             yaw: this.pose.hullYaw,
+            turretYaw: this.turretYaw,
             color: cur.color,
-            scale: 1,
+            scale: this.stats().tankScale,
             kind: 'tank',
           });
         }

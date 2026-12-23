@@ -128,10 +128,6 @@ export class EntityRenderer {
   private readonly beamMatrices = new Float32Array(ENTITY_MAX * 16);
   private readonly markerMesh: Mesh;
   private readonly markerMatrices = new Float32Array(ENTITY_MAX * 16);
-  private readonly wreckTankMesh: Mesh;
-  private readonly wreckTankMat: StandardMaterial;
-  private readonly wreckTankMatrices = new Float32Array(WRECK_MAX * 16);
-  private readonly wreckTankColors = new Float32Array(WRECK_MAX * 4);
   private readonly wreckPolygonMeshes: Mesh[] = [];
   private readonly wreckPolygonMatrices: Float32Array[] = [];
   private readonly hpSlots: HpSlot[] = [];
@@ -252,20 +248,10 @@ export class EntityRenderer {
     marker.thinInstanceCount = 0;
     this.markerMesh = marker;
 
-    // Wreck pools: one tank pool (per-instance colour) + per-tier prisms.
-    this.wreckTankMat = paint('wreck-hull', scene, '#ffffff', 0.65, 0.05);
-    const wreckHull = this.kit.hullAssembly.clone('wreck-hull', null) as Mesh;
-    wreckHull.makeGeometryUnique();
-    wreckHull.material = this.wreckTankMat;
-    wreckHull.isVisible = true;
-    wreckHull.receiveShadows = true;
-    wreckHull.isPickable = false;
-    wreckHull.thinInstanceSetBuffer('matrix', this.wreckTankMatrices, 16, false);
-    wreckHull.thinInstanceRegisterAttribute('color', 4);
-    wreckHull.thinInstanceSetBuffer('color', this.wreckTankColors, 4, false);
-    wreckHull.alwaysSelectAsActiveMesh = true;
-    wreckHull.thinInstanceCount = 0;
-    this.wreckTankMesh = wreckHull;
+    // Wreck polygon pools (per-tier prisms matching live polygons 1:1).
+    // Tank & boss wrecks reuse the full 7-part tankParts + podMesh pools
+    // directly in sync() so a rammed tank/boss tumbles with its own full
+    // model (hull + tracks + wheels + turret + barrel + boss pods).
     for (let tier = 1; tier <= 4; tier++) {
       const m = new Mesh(`wreck-polygon-${tier}`, scene);
       polygonTierVertexData(tier).applyToMesh(m);
@@ -476,11 +462,97 @@ export class EntityRenderer {
       }
     }
 
+    // Append tumbling wrecks BEFORE flushing tankParts / podMesh so every
+    // rammed tank/boss/polygon tumbles using its own complete 3D model.
+    const wreckPolyCounts = [0, 0, 0, 0, 0];
+    for (const w of wrecks) {
+      const t = Math.min(0.52, Math.max(0, elapsedTime - w.start));
+      if (elapsedTime - w.start >= 0.52) continue; // airburst elsewhere
+      const x = w.x + t * w.vx;
+      const z = w.z + t * w.vz;
+      const y = 0.45 + 9.5 * t - 10.5 * t * t;
+      const scale = Math.max(0.01, Number.isFinite(w.scale) ? w.scale : 1);
+      Quaternion.RotationAxisToRef(_AXIS_X, t * 3.8, _q);
+      const qy = Quaternion.RotationAxis(_AXIS_Y, w.yaw + Math.PI + t * 2.1);
+      qy.multiplyToRef(_q, _q);
+      const qz = Quaternion.RotationAxis(_AXIS_Z, t * 2.8);
+      qz.multiplyToRef(_q, _q);
+      _v2.setAll(scale);
+      _v.set(x, y, z);
+      Matrix.ComposeToRef(_v2, _q, _v, _m);
+
+      if (w.kind === 'polygon') {
+        const tier = Math.max(1, Math.min(4, Math.floor(w.polygonLevel ?? 1) || 1));
+        if (wreckPolyCounts[tier] >= WRECK_MAX) continue;
+        const slot = wreckPolyCounts[tier]++;
+        _m.copyToArray(this.wreckPolygonMatrices[tier - 1], slot * 16);
+      } else {
+        if (tankCount.n >= ENTITY_MAX) continue;
+        const idx = tankCount.n++;
+        const write = (partIdx: number, local: Matrix | null) => {
+          const part = this.tankParts[partIdx];
+          if (local) { local.multiplyToRef(_m, _m2); _m2.copyToArray(part.matrices, idx * 16); }
+          else _m.copyToArray(part.matrices, idx * 16);
+        };
+        write(0, null); write(1, null); write(2, null); write(3, null);
+
+        const turretYawLocal = angleDelta(w.yaw, w.turretYaw ?? w.yaw);
+        Quaternion.RotationAxisToRef(_AXIS_Y, turretYawLocal, _q);
+        Matrix.ComposeToRef(_ONE, _q, _ZERO, turretChain);
+        turretChain.multiplyToRef(turretGroupM, turretChain);
+        squashM.multiplyToRef(turretChain, turretChain);
+        write(4, turretChain);
+        write(5, turretChain);
+        boreLocalM.multiplyToRef(turretChain, chain);
+        write(6, chain);
+
+        const hex = typeof w.color === 'string' && w.color.length > 0 ? w.color : '#888888';
+        _color.fromHexString(hex);
+        for (const pi of [0, 4, 5]) {
+          const part = this.tankParts[pi];
+          if (part.colors) {
+            part.colors[idx * 4] = _color.r;
+            part.colors[idx * 4 + 1] = _color.g;
+            part.colors[idx * 4 + 2] = _color.b;
+            part.colors[idx * 4 + 3] = 1;
+          }
+        }
+
+        if (w.bossVariant) {
+          const podLen = w.bossVariant === 'boss-siege' ? 2.3 : 1.25;
+          const podHex = w.bossVariant === 'boss-siege' ? BOSS_SIEGE_POD_COLOR : BOSS_POD_COLOR;
+          _color.fromHexString(podHex);
+          for (const side of [-1, 1]) {
+            if (podCount >= ENTITY_MAX * 2) break;
+            Matrix.ComposeToRef(
+              new Vector3(1, 1, podLen),
+              Quaternion.Identity(),
+              new Vector3(side * 1.07, 0.48, 0.15),
+              _m2,
+            );
+            _m2.multiplyToRef(_m, _m2);
+            _m2.copyToArray(this.podMatrices, podCount * 16);
+            this.podColors[podCount * 4] = _color.r;
+            this.podColors[podCount * 4 + 1] = _color.g;
+            this.podColors[podCount * 4 + 2] = _color.b;
+            this.podColors[podCount * 4 + 3] = 1;
+            podCount++;
+          }
+        }
+      }
+    }
+
     for (let tier = 1; tier <= 4; tier++) {
       const mesh = this.polygonMeshes[tier - 1];
       mesh.isVisible = polyCounts[tier] > 0;
       mesh.thinInstanceCount = polyCounts[tier];
       if (polyCounts[tier] > 0) mesh.thinInstanceBufferUpdated('matrix');
+    }
+    for (let tier = 1; tier <= 4; tier++) {
+      const mesh = this.wreckPolygonMeshes[tier - 1];
+      mesh.isVisible = wreckPolyCounts[tier] > 0;
+      mesh.thinInstanceCount = wreckPolyCounts[tier];
+      if (wreckPolyCounts[tier] > 0) mesh.thinInstanceBufferUpdated('matrix');
     }
     for (const part of this.tankParts) {
       part.mesh.isVisible = tankCount.n > 0;
@@ -504,58 +576,6 @@ export class EntityRenderer {
       this.beamMesh.thinInstanceBufferUpdated('matrix');
       this.markerMesh.thinInstanceBufferUpdated('matrix');
     }
-
-    this.syncWrecks(wrecks, elapsedTime);
-  }
-
-  private syncWrecks(wrecks: readonly SimWreck[], elapsedTime: number): void {
-    let tankN = 0;
-    const polyCounts = [0, 0, 0, 0, 0];
-    for (const w of wrecks) {
-      const t = Math.min(0.52, Math.max(0, elapsedTime - w.start));
-      if (elapsedTime - w.start >= 0.52) continue; // airburst elsewhere
-      const x = w.x + t * w.vx;
-      const z = w.z + t * w.vz;
-      const y = 0.45 + 9.5 * t - 10.5 * t * t;
-      const scale = Math.max(0.01, Number.isFinite(w.scale) ? w.scale : 1);
-      Quaternion.RotationAxisToRef(_AXIS_X, t * 3.8, _q);
-      const qy = Quaternion.RotationAxis(_AXIS_Y, w.yaw + Math.PI + t * 2.1);
-      qy.multiplyToRef(_q, _q);
-      const qz = Quaternion.RotationAxis(_AXIS_Z, t * 2.8);
-      qz.multiplyToRef(_q, _q);
-      _v2.setAll(scale);
-      _v.set(x, y, z);
-      Matrix.ComposeToRef(_v2, _q, _v, _m);
-
-      if (w.kind === 'polygon') {
-        const tier = Math.max(1, Math.min(4, Math.floor(w.polygonLevel ?? 1) || 1));
-        if (polyCounts[tier] >= WRECK_MAX) continue;
-        const slot = polyCounts[tier]++;
-        _m.copyToArray(this.wreckPolygonMatrices[tier - 1], slot * 16);
-      } else {
-        if (tankN >= WRECK_MAX) continue;
-        _m.copyToArray(this.wreckTankMatrices, tankN * 16);
-        const hex = typeof w.color === 'string' && w.color.length > 0 ? w.color : '#888888';
-        _color.fromHexString(hex);
-        this.wreckTankColors[tankN * 4] = _color.r;
-        this.wreckTankColors[tankN * 4 + 1] = _color.g;
-        this.wreckTankColors[tankN * 4 + 2] = _color.b;
-        this.wreckTankColors[tankN * 4 + 3] = 1;
-        tankN++;
-      }
-    }
-    this.wreckTankMesh.isVisible = tankN > 0;
-    this.wreckTankMesh.thinInstanceCount = tankN;
-    if (tankN > 0) {
-      this.wreckTankMesh.thinInstanceBufferUpdated('matrix');
-      this.wreckTankMesh.thinInstanceBufferUpdated('color');
-    }
-    for (let tier = 1; tier <= 4; tier++) {
-      const mesh = this.wreckPolygonMeshes[tier - 1];
-      mesh.isVisible = polyCounts[tier] > 0;
-      mesh.thinInstanceCount = polyCounts[tier];
-      if (polyCounts[tier] > 0) mesh.thinInstanceBufferUpdated('matrix');
-    }
   }
 
   dispose(): void {
@@ -567,8 +587,6 @@ export class EntityRenderer {
     this.podMesh.dispose(false, false);
     this.beamMesh.dispose(false, false);
     this.markerMesh.dispose(false, false);
-    this.wreckTankMesh.dispose(false, false);
-    this.wreckTankMat.dispose();
     for (const m of this.wreckPolygonMeshes) m.dispose(false, false);
     for (const slot of this.hpSlots) {
       slot.fillMat.dispose();

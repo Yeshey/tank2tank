@@ -1243,3 +1243,124 @@ describe('lifecycle', () => {
     expect(s.localTank.z).toBeCloseTo(-5, 1);
   });
 });
+
+describe('multiplayer entity persistence & victim wreck models', () => {
+  it('polygons owned by a disconnecting peer NEVER disappear (seamless local takeover at live pose/hp)', async () => {
+    const e = await makeEngine({ dummies: false });
+    run(e, 0.3);
+    const localPolys = e.getRenderState().entities.filter((en) => en.kind === 'polygon' && en.alive);
+    expect(localPolys.length).toBeGreaterThan(0);
+
+    // Connect a nearby remote peer and tick so committee elections assign
+    // some local polygons to that peer.
+    const remotePeerId = 'peer-disconnect-owner';
+    e.injectRemoteMessage({
+      kind: 'state', peerId: remotePeerId, seq: 1, t: 1000, name: 'Friend', color: '#e67e22',
+      x: 4, z: 4, hullYaw: 0, turretYaw: 0, speed: 0, hp: 100, alive: true,
+    });
+    run(e, 0.3);
+    const beforeIds = new Set(e.getRenderState().entities.filter((en) => en.kind === 'polygon' && en.alive).map((en) => en.entityId));
+    expect(beforeIds.size).toBeGreaterThan(0);
+
+    // Pick a polygon currently owned by the remote peer (not in local entitySims)
+    // and feed a live moved/damaged snapshot from that peer.
+    const internal = e as unknown as {
+      entitySims: Map<string, { entityId: string }>;
+      entityWorld: { prune: (timeoutMs?: number, keepIds?: ReadonlySet<string>) => string[] };
+      committees: Map<string, { primary: string | null }>;
+    };
+    let remoteOwned = [...beforeIds].find((id) => internal.committees.get(id)?.primary === remotePeerId);
+    // Try an alternate peer id if hash happened to give all polygons to 'local'
+    let activePeer = remotePeerId;
+    if (!remoteOwned) {
+      activePeer = 'peer-disconnect-owner-b';
+      e.injectRemoteMessage({
+        kind: 'state', peerId: activePeer, seq: 1, t: 1000, name: 'FriendB', color: '#e67e22',
+        x: 4, z: 4, hullYaw: 0, turretYaw: 0, speed: 0, hp: 100, alive: true,
+      });
+      run(e, 0.3);
+      remoteOwned = [...beforeIds].find((id) => internal.committees.get(id)?.primary === activePeer);
+    }
+    expect(remoteOwned).toBeDefined();
+    const targetPoly = e.getRenderState().entities.find((en) => en.entityId === remoteOwned)!;
+    const movedX = targetPoly.x + 0.5;
+    const movedZ = targetPoly.z + 0.5;
+    const damagedHp = Math.max(5, targetPoly.hp - 15);
+    e.injectRemoteMessage({
+      kind: 'entity',
+      peerId: activePeer,
+      entityId: targetPoly.entityId,
+      entityKind: 'polygon',
+      name: targetPoly.name,
+      seq: 500,
+      t: Date.now(),
+      x: movedX,
+      z: movedZ,
+      hullYaw: 0.4,
+      turretYaw: 0.4,
+      speed: 0.5,
+      hp: damagedHp,
+      maxHp: targetPoly.maxHp,
+      alive: true,
+      level: targetPoly.level,
+      scale: targetPoly.scale,
+      value: 30,
+    });
+    run(e, 0.15);
+
+    // Peer disconnects via bye: polygon MUST remain alive on every tick
+    // and hand off to local authority without vanishing or resetting HP.
+    e.injectRemoteMessage({ kind: 'bye', peerId: activePeer });
+    for (let i = 0; i < 20; i++) {
+      const frame = e.tick(DT, null);
+      const found = frame.entities.find((en) => en.entityId === targetPoly.entityId);
+      expect(found, `tick ${i}: polygon must not disappear on peer disconnect`).toBeDefined();
+      expect(found!.alive).toBe(true);
+    }
+    const after = e.getRenderState().entities.find((en) => en.entityId === targetPoly.entityId)!;
+    expect(after.hp).toBe(damagedHp);
+    expect(Math.hypot(after.x - movedX, after.z - movedZ)).toBeLessThan(2);
+    expect(internal.entitySims.has(targetPoly.entityId)).toBe(true);
+  });
+
+  it('ramming a remote-authority polygon launches a polygon wreck (own tier model, never a tank)', async () => {
+    const e = await makeEngine({ dummies: false });
+    e.teleportLocal(0, 3, Math.PI / 2);
+    run(e, 0.2);
+    // Inject a remote-authority tier-3 Pentagon polygon right along our east driving lane
+    // (stored in entityWorld, NOT in local entitySims — previously meta.kind === 'entity'
+    // falsely fell through to a 'tank' wreck!).
+    e.injectRemoteMessage({
+      kind: 'entity',
+      peerId: 'peer-remote-poly-owner',
+      entityId: 'remote-poly-pentagon',
+      entityKind: 'polygon',
+      name: 'Pentagon',
+      seq: 1,
+      t: Date.now(),
+      x: 7.5,
+      z: 3,
+      hullYaw: 0.2,
+      turretYaw: 0.2,
+      speed: 0,
+      hp: 15,
+      maxHp: 185,
+      alive: true,
+      level: 3,
+      scale: 1.25,
+      value: 130,
+    });
+    run(e, 0.1);
+    e.setKeys({ w: true });
+    let polyWreck: RenderFrameState['wrecks'][number] | undefined;
+    for (let i = 0; i < 90; i++) {
+      const s = e.tick(DT, null);
+      polyWreck = s.wrecks.find((w) => w.kind === 'polygon');
+      if (polyWreck || s.wrecks.length > 0) break;
+    }
+    expect(polyWreck).toBeDefined();
+    expect(polyWreck!.kind).toBe('polygon');
+    expect(polyWreck!.polygonLevel).toBe(3);
+    expect(polyWreck!.scale).toBeCloseTo(1.25, 2);
+  });
+});

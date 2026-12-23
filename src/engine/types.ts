@@ -140,10 +140,12 @@ export interface SimWreck {
   vx: number;
   vz: number;
   yaw: number;
+  turretYaw?: number;
   color: string;
   scale: number;
   kind: 'tank' | 'polygon';
   polygonLevel?: number;
+  bossVariant?: 'boss' | 'boss-siege';
 }
 
 export interface SimScar {

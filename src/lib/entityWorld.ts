@@ -15,6 +15,7 @@
 import { SnapshotBuffer, type EntityKind, type EntityMessage, type PoseSnapshot } from './protocol';
 import { verifyEntityTransition } from './aiConsensus';
 import { ENTITY_KIND_SPEED } from './entities';
+import { canonicalPeerId } from './peerId';
 
 export interface EntityPose extends PoseSnapshot {
   entityId: string;
@@ -51,7 +52,7 @@ export class EntityWorld {
     if (!e) {
       e = { msg: m, buffer: new SnapshotBuffer(), lastSeenMs: 0 };
       this.entities.set(m.entityId, e);
-    } else if (e.msg.peerId !== m.peerId) {
+    } else if (canonicalPeerId(e.msg.peerId) !== canonicalPeerId(m.peerId)) {
       // Authority failover: new publisher owns the entity now.
       e.buffer = new SnapshotBuffer();
     }
@@ -71,11 +72,11 @@ export class EntityWorld {
     m: EntityMessage,
     expectedAuthority?: string | null,
   ): { accepted: boolean; violation?: string } {
-    if (expectedAuthority != null && m.peerId !== expectedAuthority) {
+    if (expectedAuthority != null && canonicalPeerId(m.peerId) !== canonicalPeerId(expectedAuthority)) {
       return { accepted: false, violation: 'unexpected-authority' };
     }
     const e = this.entities.get(m.entityId);
-    if (e && e.msg.peerId === m.peerId) {
+    if (e && canonicalPeerId(e.msg.peerId) === canonicalPeerId(m.peerId)) {
       const verdict = verifyEntityTransition(
         { x: e.msg.x, z: e.msg.z, hp: e.msg.hp, maxHp: e.msg.maxHp, alive: e.msg.alive, seq: e.msg.seq, t: e.msg.t },
         { x: m.x, z: m.z, hp: m.hp, maxHp: m.maxHp, alive: m.alive, seq: m.seq, t: m.t },
@@ -122,11 +123,14 @@ export class EntityWorld {
     return [...this.entities.values()].map((e) => e.msg);
   }
 
-  /** Drop entities silent longer than timeoutMs (authority left/died). */
-  prune(timeoutMs = 20_000): string[] {
+  /** Drop entities silent longer than timeoutMs (authority left/died),
+   *  EXCEPT ids in `keepIds` (watched local-chunk entities that must stay
+   *  visible and hand off seamlessly rather than popping out of existence). */
+  prune(timeoutMs = 20_000, keepIds?: ReadonlySet<string>): string[] {
     const now = this.now();
     const gone: string[] = [];
     for (const [id, e] of this.entities) {
+      if (keepIds?.has(id)) continue;
       if (now - e.lastSeenMs > timeoutMs) {
         this.entities.delete(id);
         gone.push(id);

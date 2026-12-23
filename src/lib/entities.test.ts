@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AI_RETALIATION_TTL_S, ENTITY_KIND_SPEED, POLYGON_COLLISION_RADIUS_SCALE, chunkEntities, damageEntity, entityAnchors,
-  entityAuthority, entityVictimId, initialEntityState, resolvePolygonCollisions, retaliateEntity,
+  applyEntityImpulse, entityAuthority, entityVictimId, initialEntityState, resolvePolygonCollisions, retaliateEntity,
   stepEntity, stepEntityDeterministic,
   type EntityPlayerPose, type EntityState,
 } from './entities';
@@ -741,5 +741,78 @@ describe('EntityWorld authority failover', () => {
     w.applyEntity(emsg({ seq: 2, t: 5016, x: 421 }));
     expect(w.authorityOf('boss-bugcub')).toBe('auth-1');
     expect(w.poses(5016).length).toBe(1);
+  });
+});
+
+describe('entity impulse motion', () => {
+  const polygon = () => initialEntityState({ entityId: 'wedge', kind: 'polygon', level: 1, x: 0, z: 0 });
+
+  it('slides and reflects only the wall-normal velocity, even across a thin wall at maximum speed', () => {
+    const e = polygon();
+    const wall: WallBox = { id: 'slab', position: [1.5, 1, 0], size: [0.05, 2, 10] };
+    applyEntityImpulse(e, 24, 10);
+    stepEntity(e, 0.1, [], { walls: [wall] });
+    expect(e.x).toBeGreaterThan(0);
+    expect(e.x + e.scale * 1.05).toBeLessThanOrEqual(1.475);
+    expect(e.pushVx).toBeCloseTo(-24 * 0.45 * Math.exp(-0.42));
+    expect(e.pushVz).toBeCloseTo(10 * Math.exp(-0.42));
+    const x = e.x;
+    stepEntity(e, 0.1, [], { walls: [wall] });
+    expect(e.x).toBeLessThan(x);
+  });
+
+  it('adds and caps repeated pushes without changing their direction', () => {
+    const e = polygon();
+    applyEntityImpulse(e, 12, 16, 3);
+    applyEntityImpulse(e, 12, 16, 4);
+    expect(e.pushVx).toBeCloseTo(15.6);
+    expect(e.pushVz).toBeCloseTo(20.8);
+    expect(e.pushSpin).toBe(7);
+    stepEntity(e, 0.1, []);
+    expect(e.hullYaw).toBeCloseTo(0.7);
+    for (let i = 0; i < 30; i++) stepEntity(e, 0.1, []);
+    expect(e).toMatchObject({ pushVx: 0, pushVz: 0, pushSpin: 0 });
+  });
+
+  it('tumbles in a ballistic arc with lighter drag, bounces once and settles flat', () => {
+    const e = polygon();
+    applyEntityImpulse(e, 12, 0, 5, 10, 1.2);
+    stepEntity(e, 0.1, []);
+    expect(e.airY).toBeCloseTo(0.88);
+    expect(e.airVy).toBeCloseTo(7.6);
+    expect(e.pushVx).toBeCloseTo(12 * Math.exp(-0.11));
+    expect(e.hullYaw).toBeCloseTo(0.5);
+    expect(e.tiltZ).toBeGreaterThan(0);
+    let bounces = 0;
+    for (let i = 0; i < 120; i++) {
+      const vy = e.airVy ?? 0;
+      stepEntity(e, 1 / 60, []);
+      expect(e.airY).toBeGreaterThanOrEqual(0);
+      if (vy < 0 && (e.airVy ?? 0) > 0) {
+        bounces++;
+        expect(e.airVy).toBeCloseTo((0.4 - vy) * 0.32);
+      }
+    }
+    expect(bounces).toBe(1);
+    expect(e).toMatchObject({ airY: 0, airVy: 0, tiltX: 0, tiltZ: 0 });
+  });
+
+  it('clears motion on death and ignores blows to a dead entity', () => {
+    const e = polygon();
+    applyEntityImpulse(e, 10, 10, 4, 8, 1);
+    damageEntity(e, 1000);
+    stepEntity(e, 0.1, []);
+    applyEntityImpulse(e, 10, 10, 4, 8, 1);
+    expect(e).toMatchObject({ x: 0, z: 0, pushVx: 0, pushVz: 0, airVy: 0, pushSpin: 0, tiltX: 0 });
+  });
+
+  it('leaves untouched entities on their original path without adding motion state', () => {
+    const e = polygon();
+    for (let i = 0; i < 10; i++) stepEntity(e, 0.1, [P('nearby', 0, 10)]);
+    expect(e.x).toBe(0);
+    expect(e.z).toBeCloseTo(0.6);
+    expect(e.hullYaw).toBe(0);
+    expect(e.speed).toBeCloseTo(0.6);
+    expect(Object.keys(e)).toEqual(Object.keys(polygon()));
   });
 });

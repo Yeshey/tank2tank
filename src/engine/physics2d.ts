@@ -60,6 +60,7 @@ import type {
   TankDriveInput,
   ShellRayHit,
   RamContactEvent,
+  WallContactEvent,
 } from './types';
 
 type RapierMod = typeof import('@dimforge/rapier2d-compat');
@@ -195,6 +196,7 @@ export interface PhysicsStepResult {
   speed: number;
   moving: boolean;
   ramContacts: RamContactEvent[];
+  wallContacts: WallContactEvent[];
   /** Hull velocity captured before this step's substeps ran, so ram
    *  closing-speed checks see the pre-impact velocity, not the
    *  post-solver velocity. */
@@ -563,7 +565,7 @@ export class PhysicsWorld2D {
       };
       return {
         x: pose.x, z: pose.z, hullYaw: pose.hullYaw, vx: 0, vz: 0, angVel: 0,
-        speed: 0, moving: false, ramContacts: [], approachVx: 0, approachVz: 0,
+        speed: 0, moving: false, ramContacts: [], wallContacts: [], approachVx: 0, approachVz: 0,
       };
     }
     const body = this.localBody;
@@ -571,6 +573,7 @@ export class PhysicsWorld2D {
     const approachVx = startVel.x;
     const approachVz = startVel.y;
     const ramContacts: RamContactEvent[] = [];
+    const wallContacts: WallContactEvent[] = [];
     const ramSeen = new Set<string>();
 
     // Publish pending sync* proxies BEFORE drive input is applied, so
@@ -586,7 +589,7 @@ export class PhysicsWorld2D {
     if (this.syncPending) {
       this.syncPending = false;
       this.staleHandles.clear();
-      this.rawStep(ramContacts, ramSeen);
+      this.rawStep(ramContacts, ramSeen, wallContacts);
     }
 
     const clampedDt = Number.isFinite(dt) ? Math.max(0, Math.min(dt, 0.1)) : 0;
@@ -599,7 +602,7 @@ export class PhysicsWorld2D {
     while (this.accumulator + 1e-9 >= PHYSICS_FIXED_DT && guard < 16) {
       this.accumulator -= PHYSICS_FIXED_DT;
       guard += 1;
-      this.substep(input, targetYaw, PHYSICS_FIXED_DT, ramContacts, ramSeen);
+      this.substep(input, targetYaw, PHYSICS_FIXED_DT, ramContacts, ramSeen, wallContacts);
     }
     if (guard >= 16) this.accumulator = 0;
 
@@ -616,14 +619,18 @@ export class PhysicsWorld2D {
       speed: pose.speed,
       moving: vel.x * vel.x + vel.y * vel.y > 0.1 || Math.abs(hullAngVel) > 0.1,
       ramContacts,
+      wallContacts,
       approachVx,
       approachVz,
     };
   }
 
-  private rawStep(ramContacts: RamContactEvent[], ramSeen: Set<string>): void {
+  private rawStep(
+    ramContacts: RamContactEvent[], ramSeen: Set<string>, wallContacts: WallContactEvent[],
+  ): void {
+    const pre = this.localBody.linvel();
     this.world.step(this.eventQueue);
-    this.drainRamContacts(ramContacts, ramSeen);
+    this.drainContacts(ramContacts, ramSeen, wallContacts, pre.x, pre.y);
   }
 
   private substep(
@@ -632,6 +639,7 @@ export class PhysicsWorld2D {
     stepDt: number,
     ramContacts: RamContactEvent[],
     ramSeen: Set<string>,
+    wallContacts: WallContactEvent[],
   ): void {
     if (this.disposed) return;
     const body = this.localBody;
@@ -655,7 +663,9 @@ export class PhysicsWorld2D {
 
       const demand = clampUnit(input?.demand ?? 0);
       const speedMultiplier = positiveOr(input?.speedMultiplier ?? 1, 1);
-      const effectiveTurn = positiveOr(input?.turnMultiplier ?? 1, 1);
+      const charge = clamp01(input?.shieldCharge ?? 0);
+      const effectiveTurn = positiveOr(input?.turnMultiplier ?? 1, 1) * (1 + 0.30 * charge);
+      const stopScale = 1 - 0.38 * charge;
       const touchActive = input?.touchActive === true;
       const keyTurn = clampUnit(input?.keyTurn ?? 0);
       const touchTurn = touchActive ? clampUnit(input?.touchTurn ?? 0) : 0;
@@ -728,7 +738,7 @@ export class PhysicsWorld2D {
         } else if (absAng < 1.0 && turnCmd < 0.55) {
           this.straightMomentum = Math.max(
             0,
-            this.straightMomentum - MOMENTUM_GENTLE_TURN_DECAY * stepDt,
+            this.straightMomentum - MOMENTUM_GENTLE_TURN_DECAY * stepDt * stopScale,
           );
         } else {
           this.straightMomentum = Math.max(
@@ -739,7 +749,7 @@ export class PhysicsWorld2D {
       } else {
         this.straightMomentum = Math.max(
           0,
-          this.straightMomentum - MOMENTUM_STOP_DECAY * stepDt,
+          this.straightMomentum - MOMENTUM_STOP_DECAY * stepDt * stopScale,
         );
       }
 
@@ -747,7 +757,7 @@ export class PhysicsWorld2D {
       // surges progressively rather than snapping.
       const m = this.straightMomentum;
       const momentumCurve = m * m * (3 - 2 * m);
-      const overdriveScale = 1 + STRAIGHT_MOMENTUM_MAX_BONUS * momentumCurve;
+      const overdriveScale = 1 + (STRAIGHT_MOMENTUM_MAX_BONUS + 0.05 * charge) * momentumCurve;
       const maxSpeed = baseMaxSpeed * overdriveScale;
 
       if (Math.abs(effectiveDemand) > 0.001 && effectiveDemand * longitudinal >= -0.05) {
@@ -818,7 +828,7 @@ export class PhysicsWorld2D {
         const rate = driftStopBrakeRate(Math.abs(longitudinal), reverseBraking);
         const brake = Math.min(
           Math.abs(longitudinal),
-          Math.abs(longitudinal) * rate * stepDt + 2 * stepDt,
+          (Math.abs(longitudinal) * rate * stepDt + 2 * stepDt) * stopScale,
         );
         const impulse = -Math.sign(longitudinal) * brake * mass;
         body.applyImpulse({ x: fx * impulse, y: fz * impulse }, true);
@@ -852,12 +862,15 @@ export class PhysicsWorld2D {
       }
     }
 
-    this.rawStep(ramContacts, ramSeen);
+    this.rawStep(ramContacts, ramSeen, wallContacts);
   }
 
-  private drainRamContacts(
+  private drainContacts(
     ramContacts: RamContactEvent[],
     ramSeen: Set<string>,
+    wallContacts: WallContactEvent[],
+    preVx: number,
+    preVz: number,
   ): void {
     this.eventQueue.drainCollisionEvents((handle1, handle2, started) => {
       if (!started) return;
@@ -866,6 +879,28 @@ export class PhysicsWorld2D {
       else if (handle2 === this.localHandle) otherHandle = handle1;
       if (otherHandle === null) return;
       if (this.parked) return;
+      const wallMeta = this.wallMetaByHandle.get(otherHandle);
+      if (wallMeta) {
+        const wall = this.walls.get(wallMeta.id)?.def;
+        if (!wall) return;
+        const tank = this.localBody.translation();
+        const dx = tank.x - wall.x, dz = tank.y - wall.z;
+        // Larger signed face distance gives the closest face when inside
+        // and the dominant separation axis when outside a corner.
+        const xFace = Math.abs(dx) - wall.width / 2 >= Math.abs(dz) - wall.depth / 2;
+        const nx = xFace ? (dx < 0 ? -1 : 1) : 0;
+        const nz = xFace ? 0 : (dz < 0 ? -1 : 1);
+        const impactSpeed = Math.max(0, -(preVx * nx + preVz * nz));
+        const prior = wallContacts.find(c => c.wallId === wall.id);
+        if (!prior) {
+          wallContacts.push({ wallId: wall.id, wallKind: wall.kind, nx, nz, impactSpeed });
+        } else if (impactSpeed > prior.impactSpeed) {
+          prior.nx = nx;
+          prior.nz = nz;
+          prior.impactSpeed = impactSpeed;
+        }
+        return;
+      }
       const meta = this.kinematicMetaByHandle.get(otherHandle);
       if (!meta || ramSeen.has(meta.id)) return;
       ramSeen.add(meta.id);

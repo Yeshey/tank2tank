@@ -127,3 +127,170 @@ export function ramClaimForContact(
   if (now - last < RAM_CLAIM_COOLDOWN_S) return null;
   return { damage, relativeSpeed: Math.round(finiteOr(contact.closingSpeed, 0) * 100) / 100 };
 }
+
+const unit = (value: number) => Math.min(1, Math.max(0, finiteOr(value, 0)));
+const tierIndex = (level: number) => Math.max(0, Math.min(3, Math.floor(finiteOr(level, 1)) - 1));
+const positive = (value: number) => Number.isFinite(value) && value > 0 ? value : 1;
+const polygonMasses = [0.32, 0.52, 0.82, 1.35];
+
+export function entityMassFor(kind: 'polygon' | 'ai' | 'boss', level: number, scale: number): number {
+  if (kind === 'polygon') return polygonMasses[tierIndex(level)];
+  return (kind === 'boss' ? 2.8 : 0.95) * positive(scale);
+}
+
+export function tankMassFor(scale: number, shieldCharge = 0): number {
+  return positive(scale) ** 2 * (1 + 0.55 * unit(shieldCharge));
+}
+
+interface DynamicRamInput {
+  attackerVx: number;
+  attackerVz: number;
+  victimVx: number;
+  victimVz: number;
+  /** From attacker toward victim. */
+  normalX: number;
+  normalZ: number;
+  /** Supply tankMassFor(scale, charge) for the charged mass. */
+  attackerMass: number;
+  victimMass: number;
+  victimKind: 'polygon' | 'ai' | 'boss' | 'remote' | 'tank' | 'dummy';
+  shieldCharge?: number;
+}
+
+/** Attacker gets an absolute velocity to restore after the kinematic
+ * solver. Victim gets a delta to add on top of its existing motion. */
+export function resolveDynamicRamImpulse(p: DynamicRamInput) {
+  const vx = finiteOr(p.attackerVx, 0), vz = finiteOr(p.attackerVz, 0);
+  const result = {
+    attackerNextVx: vx, attackerNextVz: vz, victimPushVx: 0, victimPushVz: 0,
+    victimSpin: 0, wedgedAirVy: 0, wedgedTilt: 0,
+  };
+  const length = Math.hypot(p.normalX, p.normalZ);
+  if (!Number.isFinite(length) || length <= 0) return result;
+  const nx = p.normalX / length, nz = p.normalZ / length;
+  const dx = vx - finiteOr(p.victimVx, 0), dz = vz - finiteOr(p.victimVz, 0);
+  const closing = dx * nx + dz * nz;
+  if (closing <= 0) return result;
+
+  const a = positive(p.attackerMass), b = positive(p.victimMass);
+  const charge = unit(p.shieldCharge ?? 0);
+  const speed = Math.hypot(vx, vz);
+  const tangent = dz * nx - dx * nz;
+  const polygon = p.victimKind === 'polygon';
+  const glancing = speed >= 8 && Math.abs(tangent) >= 0.5 * speed;
+  const wedge = polygon && a >= 1.25 * b && (closing >= 10 || glancing);
+  // Partially elastic normal impulse, plus limited friction along the
+  // tangent. Equal and opposite impulses preserve planar momentum.
+  const restitution = polygon ? 0.48 : 0.22 + 0.12 * charge;
+  const normalDelta = (1 + restitution) * closing;
+  const shear = Math.sign(tangent) * Math.min(Math.abs(tangent) * 0.18, closing * 0.25);
+  const ix = normalDelta * nx - shear * nz, iz = normalDelta * nz + shear * nx;
+  const victimShare = a / (a + b);
+  let recoilShare = b / (a + b);
+  result.victimPushVx = ix * victimShare;
+  result.victimPushVz = iz * victimShare;
+  if (polygon) {
+    const sign = Math.sign(tangent) || 1;
+    result.victimSpin = sign * Math.min(16, (closing * 0.55 + Math.abs(shear)) * victimShare);
+    if (wedge) {
+      const t = unit((Math.max(speed, closing) - 8) / 18);
+      result.wedgedAirVy = 5.5 + 5 * t;
+      result.wedgedTilt = sign * (0.65 + 0.8 * t);
+      // The tracks drive under the lifting polygon. Throw it clear of the
+      // bow, including on shallow clips with little normal velocity.
+      const aside = sign * (3 + 4 * t);
+      result.victimPushVx -= nz * aside;
+      result.victimPushVz += nx * aside;
+    }
+    if (a > b) {
+      // Ground traction supplies the remaining impulse during a drive-through.
+      const loss = wedge ? 0.08 + 0.14 * unit(b / a) * (1 - charge) : 0.38;
+      recoilShare = Math.min(recoilShare, loss * speed / Math.hypot(ix, iz));
+    }
+  }
+  result.attackerNextVx -= ix * recoilShare;
+  result.attackerNextVz -= iz * recoilShare;
+  return result;
+}
+
+export const WALL_SLAM_MIN_SPEED = 13;
+export const WALL_SLAM_MIN_FRACTION = 0.72;
+
+export function computeWallSlam(
+  impactSpeed: number, effectiveMaxSpeed: number, shield: number, shieldLevel: number,
+) {
+  // A wall always consumes the entire shield. Only the resulting shatter
+  // depends on the upgrade level.
+  void shieldLevel;
+  const maxSpeed = finiteOr(effectiveMaxSpeed, 0);
+  const threshold = Math.max(WALL_SLAM_MIN_SPEED, maxSpeed * WALL_SLAM_MIN_FRACTION);
+  if (finiteOr(impactSpeed, 0) < threshold) {
+    return {
+      triggered: false, hpDamage: 0, shieldAbsorbed: 0, shieldBroken: false,
+      reboundSpeed: 0, airPopVy: 0, intensity: 0,
+    };
+  }
+  const t = unit((impactSpeed - threshold) / Math.max(4, maxSpeed - threshold));
+  const shieldAbsorbed = Math.max(0, finiteOr(shield, 0));
+  return {
+    triggered: true, hpDamage: shieldAbsorbed > 0 ? 0 : Math.round(14 + 22 * t),
+    shieldAbsorbed, shieldBroken: shieldAbsorbed > 0,
+    reboundSpeed: 4 + 8 * t, airPopVy: 3.5 + 5 * t, intensity: 0.3 + 0.7 * t,
+  };
+}
+
+const shatterLevels = [
+  { damage: 16, radius: 8.5, knockback: 10 },
+  { damage: 28, radius: 9.8, knockback: 13 },
+  { damage: 40, radius: 11, knockback: 16 },
+  { damage: 54, radius: 12.2, knockback: 19 },
+];
+
+export function shieldShatterSpec(shieldLevel: number) {
+  return { ...shatterLevels[tierIndex(shieldLevel)] };
+}
+
+export const SHIELD_CHARGE_BUILD_S = 1.15;
+export const SHIELD_CHARGE_SPEED_FRACTION = 0.80;
+
+export interface ShieldChargeState {
+  straightTimer: number;
+  active: boolean;
+  intensity: number;
+}
+
+export function createShieldChargeState(): ShieldChargeState {
+  return { straightTimer: 0, active: false, intensity: 0 };
+}
+
+export function stepShieldCharge(state: ShieldChargeState, p: {
+  dt: number; speed: number; baseMaxSpeed: number; angVel: number; turnCmd: number;
+  shield: number; shieldLevel: number; alive: boolean;
+}) {
+  const dt = Math.max(0, finiteOr(p.dt, 0));
+  const wasActive = state.active;
+  const speed = finiteOr(p.speed, 0);
+  const base = finiteOr(p.baseMaxSpeed, 0);
+  const eligible = p.alive && finiteOr(p.shield, 0) > 0 && base > 0 && speed >= 0.58 * base;
+  if (!eligible) {
+    state.active = false;
+    state.straightTimer = state.intensity = 0;
+  } else if (!state.active) {
+    const straight = Math.abs(p.angVel) < 0.65 && Math.abs(p.turnCmd) < 0.35;
+    state.straightTimer = straight && speed >= base * SHIELD_CHARGE_SPEED_FRACTION
+      ? Math.min(SHIELD_CHARGE_BUILD_S, state.straightTimer + dt) : 0;
+    if (state.straightTimer + 1e-9 >= SHIELD_CHARGE_BUILD_S) {
+      state.straightTimer = SHIELD_CHARGE_BUILD_S;
+      state.active = true;
+    }
+  }
+  if (state.active) state.intensity = Math.min(1, state.intensity + dt * 4);
+  const { active, intensity } = state;
+  const level = Math.max(1, finiteOr(p.shieldLevel, 1));
+  return {
+    active, intensity, justActivated: active && !wasActive,
+    ramMultiplier: 1 + intensity * (0.45 + level * 0.12),
+    turnBoost: 1 + 0.30 * intensity, stopResistance: intensity,
+    cameraZoomOut: 0.22 * intensity,
+  };
+}

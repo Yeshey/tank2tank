@@ -52,6 +52,15 @@ export interface EntityState {
   aggroEntityId?: string | null;
   /** seconds left of retaliation aggro (authority-local) */
   aggroTtlS?: number;
+  /** Transient authority-side motion, absent until an impact. */
+  pushVx?: number;
+  pushVz?: number;
+  pushSpin?: number;
+  airY?: number;
+  airVy?: number;
+  tiltX?: number;
+  tiltZ?: number;
+  hasBounced?: boolean;
 }
 
 export interface EntityPlayerPose { peerId: string; x: number; z: number }
@@ -187,6 +196,72 @@ export interface SimEvents {
   onDeath?: (entityId: string) => void;
 }
 
+/** Add world-space velocity, keeping repeated hits within the slide budget. */
+export function applyEntityImpulse(
+  e: EntityState, pushVx: number, pushVz: number, spin = 0, liftVy = 0, tiltKick = 0,
+): void {
+  if (!e.alive) return;
+  const vx = (e.pushVx ?? 0) + clampNum(pushVx, 0);
+  const vz = (e.pushVz ?? 0) + clampNum(pushVz, 0);
+  const scale = 26 / Math.max(26, Math.hypot(vx, vz));
+  e.pushVx = vx * scale;
+  e.pushVz = vz * scale;
+  e.pushSpin = Math.max(-18, Math.min(18, (e.pushSpin ?? 0) + clampNum(spin, 0)));
+  if (clampNum(liftVy, 0) > 0) {
+    e.airY ??= 0;
+    e.airVy = Math.min(12, Math.max(0, e.airVy ?? 0) + liftVy);
+    e.hasBounced = false;
+    e.tiltX = clampNum(tiltKick, 0);
+    e.tiltZ = 0;
+  }
+}
+
+function stepEntityImpulse(e: EntityState, dt: number, walls?: readonly WallBox[]): void {
+  const airborne = (e.airY ?? 0) > 0 || (e.airVy ?? 0) > 0;
+  const friction = airborne ? 1.1 : 4.2;
+  const decay = Math.exp(-friction * dt);
+  if (e.pushVx || e.pushVz) {
+    // Integrate exponential drag exactly. Advance by less than a hull
+    // radius at a time so even a thin wall catches a full-speed throw.
+    const travel = (1 - decay) / friction;
+    const distance = Math.hypot(e.pushVx ?? 0, e.pushVz ?? 0) * travel;
+    const steps = walls?.length ? Math.max(1, Math.ceil(distance / Math.max(0.1, entityHullRadius(e) * 0.5))) : 1;
+    for (let i = 0; i < steps; i++) {
+      e.x += (e.pushVx ?? 0) * travel / steps;
+      e.z += (e.pushVz ?? 0) * travel / steps;
+      if (walls?.length) resolveWallOverlap(e, walls, true);
+    }
+    e.pushVx = (e.pushVx ?? 0) * decay;
+    e.pushVz = (e.pushVz ?? 0) * decay;
+    if (Math.hypot(e.pushVx, e.pushVz) < 0.01) e.pushVx = e.pushVz = 0;
+  }
+  if (e.pushSpin) {
+    e.hullYaw += e.pushSpin * dt;
+    e.pushSpin *= decay;
+    if (Math.abs(e.pushSpin) < 0.01) e.pushSpin = 0;
+  }
+  if (!airborne) return;
+  const vy = e.airVy ?? 0;
+  e.airY = (e.airY ?? 0) + (vy - 12 * dt) * dt;
+  e.airVy = vy - 24 * dt;
+  // Rotate the tilt axis as the polygon spins.
+  const angle = (e.pushSpin ?? 0) * dt;
+  const x = e.tiltX ?? 0, z = e.tiltZ ?? 0;
+  e.tiltX = x * Math.cos(angle) - z * Math.sin(angle);
+  e.tiltZ = x * Math.sin(angle) + z * Math.cos(angle);
+  if (e.airY <= 0) {
+    e.airY = 0;
+    if (!e.hasBounced && e.airVy < -1.8) {
+      e.hasBounced = true;
+      e.airVy *= -0.32;
+      e.tiltX *= 0.32;
+      e.tiltZ *= 0.32;
+    } else {
+      e.airVy = e.tiltX = e.tiltZ = 0;
+    }
+  }
+}
+
 /** Advance one entity one tick (authority-only). Players = live poses
  *  (local + remotes). Polygons drift + rarely nudge toward the nearest
  *  player inside aggro range; AI chase/strafe/fire; bosses chase slowly
@@ -197,6 +272,10 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
   if (dt <= 0) return;
   e.seq++;
   if (!e.alive) {
+    if (e.pushVx || e.pushVz || e.pushSpin || e.airY || e.airVy) {
+      e.pushVx = e.pushVz = e.pushSpin = e.airY = e.airVy = e.tiltX = e.tiltZ = 0;
+      e.hasBounced = false;
+    }
     e.aggroEntityId = null;
     e.aggroTtlS = 0;
     e.respawnInS -= dt;
@@ -209,6 +288,9 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
       e.wanderX = e.x; e.wanderZ = e.z;
     }
     return;
+  }
+  if (e.pushVx || e.pushVz || e.pushSpin || e.airY || e.airVy) {
+    stepEntityImpulse(e, dt, events?.walls);
   }
   // Retaliation TTL: counts down while the victim is alive; expiry
   // clears aggro and normal player targeting resumes next tick.
@@ -398,10 +480,10 @@ function hashPairAngle(idA: string, idB: string): number {
   return (h / 4294967296) * Math.PI * 2;
 }
 
-/** Push a polygon's hull circle fully out of any wall box it penetrates
+/** Push a hull circle fully out of any wall box it penetrates
  *  (centre-inside exits via the nearest face). A few passes so adjacent
  *  walls traded off against each other still settle clear. */
-function resolvePolygonWallOverlap(e: EntityState, walls: readonly WallBox[]): void {
+function resolveWallOverlap(e: EntityState, walls: readonly WallBox[], bounce = false): void {
   const r = entityHullRadius(e);
   const r2 = r * r;
   for (let pass = 0; pass < 3; pass++) {
@@ -422,6 +504,15 @@ function resolvePolygonWallOverlap(e: EntityState, walls: readonly WallBox[]): v
         const push = (r - d) / d;
         e.x += dx * push;
         e.z += dz * push;
+        if (bounce) {
+          // Reflect only the incoming component. Preserve tangential slide.
+          const vx = e.pushVx ?? 0, vz = e.pushVz ?? 0;
+          const dot = vx * dx + vz * dz;
+          if (dot < 0) {
+            e.pushVx = vx - 1.45 * dot * dx / d2;
+            e.pushVz = vz - 1.45 * dot * dz / d2;
+          }
+        }
       } else {
         const left = e.x - minX, right = maxX - e.x, top = e.z - minZ, bottom = maxZ - e.z;
         const m = Math.min(left, right, top, bottom);
@@ -482,8 +573,8 @@ export function resolvePolygonCollisions(
         a.x -= nx * pushA; a.z -= nz * pushA;
         b.x += nx * pushB; b.z += nz * pushB;
         if (hasWalls) {
-          resolvePolygonWallOverlap(a, walls);
-          resolvePolygonWallOverlap(b, walls);
+          resolveWallOverlap(a, walls);
+          resolveWallOverlap(b, walls);
         }
         // Nudge wander targets apart when they point into each other.
         if ((a.wanderX - a.x) * nx + (a.wanderZ - a.z) * nz > 0) {
@@ -529,7 +620,7 @@ function separateFromOtherPolygons(
     if (!(overlap > 0)) continue;
     e.x += nx * overlap;
     e.z += nz * overlap;
-    if (walls && walls.length > 0) resolvePolygonWallOverlap(e, walls);
+    if (walls && walls.length > 0) resolveWallOverlap(e, walls);
     if ((e.wanderX - e.x) * nx + (e.wanderZ - e.z) * nz < 0) {
       e.wanderX += nx * overlap;
       e.wanderZ += nz * overlap;
@@ -602,7 +693,7 @@ function moveToward(e: EntityState, tx: number, tz: number, maxSpeed: number, dt
   const dist = Math.hypot(dx, dz);
   if (dist < 0.05 || maxSpeed <= 0) { e.speed = 0; return 0; }
   const wantYaw = Math.atan2(dx, dz);
-  e.hullYaw += angleDelta(e.hullYaw, wantYaw) * Math.min(1, dt * 4);
+  if (!e.airY && !e.pushSpin) e.hullYaw += angleDelta(e.hullYaw, wantYaw) * Math.min(1, dt * 4);
   const step = Math.min(dist, maxSpeed * dt);
   const mx = (dx / dist) * step;
   const mz = (dz / dist) * step;

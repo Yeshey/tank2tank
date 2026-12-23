@@ -1055,3 +1055,84 @@ describe('kinematic sync behaviour', () => {
     expect(ids).toEqual(['left', 'right']);
   });
 });
+
+describe('local wall contacts', () => {
+  it.each([
+    { x: 0, z: 1, nx: 0, nz: -1 }, { x: 0, z: -1, nx: 0, nz: 1 },
+    { x: 1, z: 0, nx: -1, nz: 0 }, { x: -1, z: 0, nx: 1, nz: 0 },
+  ])('reports outward ($nx, $nz) and only the incoming normal speed on sync', async ({ x, z, nx, nz }) => {
+    const w = await make();
+    const d = (x ? LOCAL_HALF_W : LOCAL_HALF_D) + 0.49;
+    w.syncWalls([wall('edge', d * x, d * z, x ? 1 : 30, z ? 1 : 30, 'stash')]);
+    w.setLocalVelocity(20 * x + 3 * z, 20 * z - 3 * x);
+    const result = w.step(IDLE, 0);
+    expect(result.wallContacts).toEqual([{ wallId: 'edge', wallKind: 'stash', nx, nz, impactSpeed: 20 }]);
+    expect(result.ramContacts).toEqual([]);
+    expect(result.speed).toBeLessThan(5);
+    expect(w.step(IDLE, DT).wallContacts).toEqual([]);
+  });
+
+  it('captures velocity after drive impulses on the actual contact substep of a long frame', async () => {
+    const w = await make();
+    w.syncWalls([wall('barrier', 0, LOCAL_HALF_D + 1.15, 20, 1)]);
+    publish(w);
+    w.setLocalVelocity(0, 17);
+    const result = w.step(drive({ demand: 1 }), 0.1);
+    expect(result.wallContacts).toHaveLength(1);
+    const hit = result.wallContacts[0];
+    expect(hit).toMatchObject({ wallId: 'barrier', wallKind: 'maze', nx: 0, nz: -1 });
+    expect(hit.impactSpeed).toBeGreaterThan(result.approachVz);
+    expect(hit.impactSpeed).toBeLessThanOrEqual(18.1);
+    expect(result.speed).toBeLessThan(1);
+  });
+
+  it('returns empty contacts when parked or disposed', async () => {
+    const w = await make();
+    w.parkLocalTank();
+    w.syncWalls([wall('edge', 0, 0, 3, 3)]);
+    expect(w.step(IDLE, DT).wallContacts).toEqual([]);
+    w.dispose();
+    expect(w.step(IDLE, DT).wallContacts).toEqual([]);
+  });
+});
+
+describe('shield charge drive modifiers', () => {
+  it('zero and omitted charge give exactly the same motion through cruise, turn, coast and reverse', async () => {
+    const a = await make(), b = await make();
+    for (const input of [drive({ demand: 1 }), drive({ demand: 1, keyTurn: 1 }), IDLE, drive({ demand: -1 })]) {
+      for (let i = 0; i < 80; i++) {
+        expect(a.step(input, DT)).toEqual(b.step({ ...input, shieldCharge: 0 }, DT));
+      }
+    }
+  });
+
+  it('adds turn authority and a small straight-line cruise bonus', async () => {
+    const a = await make(), b = await make();
+    const regular = runFor(a, drive({ demand: 1 }), 5).last;
+    const charged = runFor(b, drive({ demand: 1, shieldCharge: 1 }), 5).last;
+    expect(charged.speed).toBeGreaterThan(regular.speed);
+    expect(charged.speed).toBeLessThan(regular.speed * 1.1);
+    a.setLocalVelocity(0, 16);
+    b.setLocalVelocity(0, 16);
+    const turn = drive({ demand: 1, keyTurn: 1 });
+    const normalTurn = a.step(turn, DT);
+    const chargedTurn = b.step({ ...turn, shieldCharge: 1 }, DT);
+    expect(chargedTurn.angVel / normalTurn.angVel).toBeCloseTo(1.3, 4);
+  });
+
+  it.each([0, -1])('takes longer to stop from the same speed with demand %i', async demand => {
+    const distances: number[] = [];
+    for (const shieldCharge of [0, 1]) {
+      const w = await make();
+      w.setLocalVelocity(0, 17);
+      let result = w.getLocalPose();
+      for (let i = 0; i < 180 && result.vz > 0.01; i++) {
+        w.step(drive({ demand, shieldCharge }), DT);
+        result = w.getLocalPose();
+      }
+      expect(result.vz).toBeLessThanOrEqual(0.01);
+      distances.push(result.z);
+    }
+    expect(distances[1]).toBeGreaterThan(distances[0] * 1.1);
+  });
+});

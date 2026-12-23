@@ -23,8 +23,8 @@ describe('regional density variation (2026-12-16)', () => {
       expect(REGION_CLASSES.filter((c) => c.name === biome)).toHaveLength(1);
     }
     expect(REGION_CLASSES.filter((c) => c.name === 'maze').map((c) => c.braidRate)).toEqual([0.25]);
-    // Stash gate tightened 3->2 so world stash density stays healthy.
-    expect(MAZE_STASH_GATE_MODULO).toBe(2);
+    // Stash gate raised 2->11 so discovering a stash room feels special.
+    expect(MAZE_STASH_GATE_MODULO).toBe(11);
     for (const c of REGION_CLASSES.filter((c) => c.name === 'grandMaze')) expect(c.braidRate).toBe(0.24);
     expect(GRAND_BRAID_RATE).toBe(0.24);
     // True connected maze biome: emitRate 1.0 + minGap 0 — every remaining
@@ -167,11 +167,11 @@ describe('regional density variation (2026-12-16)', () => {
     }
   });
   it('maze stash chunks carve a clean courtyard: no wall touches the stash AABB (pad 1), room reachable', () => {
-    // isMazeStashChunk gate: only maze chunks, ~1 in 2 of them (modulo 2).
+    // isMazeStashChunk gate: only maze chunks, ~1 in 11 of them (modulo 11).
     let mazeTotal = 0;
     let stashChunks = 0;
     // Window widened for REGION_CHUNKS=4 (see merged-runs test): -16..16
-    // covers several full 4x4 maze regions so the ~1-in-3 stash gate
+    // covers several full 4x4 maze regions so the ~1-in-11 stash gate
     // ratio (charged per chunk) is sampled over enough maze chunks.
     for (let cx = -16; cx <= 16; cx++)
       for (let cz = -16; cz <= 16; cz++) {
@@ -184,8 +184,8 @@ describe('regional density variation (2026-12-16)', () => {
       }
     expect(mazeTotal).toBeGreaterThan(0);
     expect(stashChunks).toBeGreaterThan(0);
-    expect(stashChunks / mazeTotal).toBeGreaterThan(0.15);
-    expect(stashChunks / mazeTotal).toBeLessThan(0.6);
+    expect(stashChunks / mazeTotal).toBeGreaterThan(0.03);
+    expect(stashChunks / mazeTotal).toBeLessThan(0.25);
     expect(isMazeStashChunk(NaN, 0)).toBe(false);
     // Courtyard guarantee: a stash chunk's emitted walls never intersect
     // the chamber AABB (cells [2..4], expanded by the 1u clearance) —
@@ -543,13 +543,13 @@ describe('deterministic maze', () => {
 });
 
 describe('small-maze corridor spacing: mostly 2 wall lengths (12u), occasionally 1 (6u)', () => {
-  it('pins the corridor constants: 2-cell (12u) primary, ~20% narrowings, chute gate 2', () => {
+  it('pins the corridor constants: 2-cell (12u) primary, ~20% narrowings, stash gate 11', () => {
     expect(SMALL_MAZE_CORRIDOR_CELLS).toBe(2);
     expect(SMALL_MAZE_CORRIDOR_CELLS * CELL).toBe(12); // 2 wall lengths = 12u
     expect(SMALL_MAZE_NARROW_RATE).toBe(0.2);
     expect(SMALL_MAZE_SUPER_PER_CHUNK).toBe(4); // 4x4 grid of 2x2 super-cells per 48u chunk
     expect(SMALL_MAZE_SUPER_PER_CHUNK * SMALL_MAZE_CORRIDOR_CELLS).toBe(CHUNK_CELLS);
-    expect(MAZE_STASH_GATE_MODULO).toBe(2);
+    expect(MAZE_STASH_GATE_MODULO).toBe(11);
   });
 
   // Deterministic search for 'maze' chunks (non-stash + stash) in a wide

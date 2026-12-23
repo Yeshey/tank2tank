@@ -29,7 +29,7 @@ export interface UpgradeState {
 }
 
 export type UpgradeTrack =
-  | 'damage' | 'heavy' | 'reload' | 'speed' | 'shield' | 'turret' | 'mines' | 'maxHp' | 'regen'
+  | 'damage' | 'heavy' | 'penetration' | 'reload' | 'speed' | 'shield' | 'turret' | 'mines' | 'maxHp' | 'regen'
   | 'maneuver' | 'bodyDamage' | 'ricochet';
 
 export const UPGRADE_TRACKS: Record<UpgradeTrack, { maxLevel: number; baseCost: number; costGrowth: number }> = {
@@ -38,6 +38,7 @@ export const UPGRADE_TRACKS: Record<UpgradeTrack, { maxLevel: number; baseCost: 
   // and the arena share one economy with one balance.
   damage: { maxLevel: 2, baseCost: 150, costGrowth: 1 },
   heavy: { maxLevel: 1, baseCost: 400, costGrowth: 1 },
+  penetration: { maxLevel: 4, baseCost: 140, costGrowth: 1.55 },
   reload: { maxLevel: 4, baseCost: 120, costGrowth: 1.5 },
   speed: { maxLevel: 4, baseCost: 100, costGrowth: 1.5 },
   shield: { maxLevel: 4, baseCost: 160, costGrowth: 1.6 },
@@ -53,7 +54,7 @@ export const UPGRADE_TRACKS: Record<UpgradeTrack, { maxLevel: number; baseCost: 
 /** Tank/hull upgrade tracks shown in the Tank & Turret section. */
 export const TANK_UPGRADE_TRACKS: UpgradeTrack[] = ['speed', 'maneuver', 'turret', 'maxHp', 'regen', 'shield', 'bodyDamage'];
 /** Shell upgrade tracks shown in the Bullets section. */
-export const BULLET_UPGRADE_TRACKS: UpgradeTrack[] = ['damage', 'reload', 'ricochet', 'heavy'];
+export const BULLET_UPGRADE_TRACKS: UpgradeTrack[] = ['damage', 'reload', 'penetration', 'ricochet'];
 
 /** Stock hull turning starts noticeably heavier than the old 1.0 baseline. */
 export const BASE_TURN_MULTIPLIER = 0.68;
@@ -167,7 +168,7 @@ export function initialUpgrades(): UpgradeState {
     points: 0,
     spentPoints: 0,
     survivalBankS: 0,
-    levels: { damage: 0, heavy: 0, reload: 0, speed: 0, shield: 0, turret: 0, mines: 0, maxHp: 0, regen: 0, maneuver: 0, bodyDamage: 0, ricochet: 0 },
+    levels: { damage: 0, heavy: 0, penetration: 0, reload: 0, speed: 0, shield: 0, turret: 0, mines: 0, maxHp: 0, regen: 0, maneuver: 0, bodyDamage: 0, ricochet: 0 },
   };
 }
 
@@ -251,6 +252,11 @@ export interface DerivedUpgrades {
   upgradePointsAvailable: number;
   damageMultiplier: number;
   heavyMultiplier: number;
+  penetrationLevel: number;
+  /** Bullet durability vs targets/walls (1.0 stock -> 4.40 at max rank). */
+  penetrationHealth: number;
+  penetrationDamageMultiplier: number;
+  bulletKnockbackMultiplier: number;
   reloadSeconds: number;
   speedMultiplier: number;
   /** Hull scale from total points (1.0 stock → up to MAX_TANK_SCALE). */
@@ -317,9 +323,14 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
     levelProgress: prog.progress,
     upgradePointsEarned: Math.min(MAX_TOTAL_UPGRADES, Math.max(0, prog.level - 1)),
     upgradePointsAvailable: Math.max(0, Math.min(MAX_TOTAL_UPGRADES, Math.max(0, prog.level - 1)) - total),
-    // sandbox curves: 1.5^damageLevel, heavy x2 (constants.ts)
-    damageMultiplier: Math.pow(1.5, lvl(l.damage)),
-    heavyMultiplier: lvl(l.heavy) > 0 ? 2 : 1,
+    // Gentler damage curve (+25%/rank), no heavy doubling — penetration
+    // replaces heavy as the wired bullet-depth track.
+    damageMultiplier: Math.pow(1.25, lvl(l.damage)),
+    heavyMultiplier: 1,
+    penetrationLevel: lvl(l.penetration),
+    penetrationHealth: Number((1 + lvl(l.penetration) * 0.85).toFixed(2)),
+    penetrationDamageMultiplier: Number((1 + lvl(l.penetration) * 0.10).toFixed(2)),
+    bulletKnockbackMultiplier: Number((1 + lvl(l.penetration) * 0.30).toFixed(2)),
     reloadSeconds: Math.max(0.18, Number((FIRE_COOLDOWN * Math.pow(0.86, lvl(l.reload))).toFixed(3))),
     speedMultiplier: mobility * Math.pow(1.12, lvl(l.speed)),
     tankScale: Number(tankScale.toFixed(4)),
@@ -343,5 +354,5 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
 
 export function gunDamageFromUpgrades(state: UpgradeState): number {
   const d = deriveUpgrades(state);
-  return Math.round(SHELL_DAMAGE * d.damageMultiplier * d.heavyMultiplier);
+  return Math.round(SHELL_DAMAGE * d.damageMultiplier * d.penetrationDamageMultiplier);
 }

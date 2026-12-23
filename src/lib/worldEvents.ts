@@ -54,11 +54,12 @@ export const STASH_WEAK_WALL_HP = ARENA_WALL_HP;
 /** Side-wall (N/S/E) hit points: also ARENA_WALL_HP — every chamber
  *  wall is a full-strength normal wall, breakable from any side. */
 export const STASH_SIDE_WALL_HP = ARENA_WALL_HP;
-/** Random stash reward bounds (triangular distribution: 300..2000, peak 1000). */
-export const STASH_LOOT_MIN = 300;
-export const STASH_LOOT_PEAK = 1000;
-export const STASH_LOOT_MAX = 2000;
-/** Legacy alias matching the distribution peak (1000). */
+/** Random stash reward bounds (piecewise-uniform distribution:
+ *  150..1400, peak/typical value 650). */
+export const STASH_LOOT_MIN = 150;
+export const STASH_LOOT_MAX = 1400;
+export const STASH_LOOT_PEAK = 650;
+/** Legacy alias matching the distribution peak (650). */
 export const STASH_LOOT_POINTS = STASH_LOOT_PEAK;
 /** Destructible stash crate hit points: low health (~3 stock 34-dmg hits
  *  or one solid ram) so breaching the chamber is the main barrier and
@@ -67,21 +68,21 @@ export const STASH_CRATE_HP = 100;
 /** Half-extent (XZ) of the golden stash crate collider (1.7u x 1.7u). */
 export const STASH_CRATE_HALF = 0.85;
 
-/** Sample a random stash reward in [STASH_LOOT_MIN, STASH_LOOT_MAX] using
- *  a triangular distribution whose probability density peaks at STASH_LOOT_PEAK
- *  (300..2000, mode at 1000). Pure & NaN-safe for unit testing. */
+/** Sample a random stash reward using a piecewise-uniform distribution
+ *  on u in [0, 1] — wide spread, lower average (~665), peak at 650:
+ *   - 50% of rolls (u < 0.50):     uniform across [400, 900]
+ *   - 30% of rolls (0.50..0.80):   uniform across [150, 400]
+ *   - 20% of rolls (u >= 0.80):    uniform across [900, 1400]
+ *  Pure & NaN-safe (fallback u=0.25 -> 650) for unit testing. */
 export function rollStashReward(rng: () => number = Math.random): number {
-  const raw = rng();
-  const u = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0.5;
-  const min = STASH_LOOT_MIN;
-  const mode = STASH_LOOT_PEAK;
-  const max = STASH_LOOT_MAX;
-  const fc = (mode - min) / (max - min);
+  let raw = NaN;
+  try { raw = rng(); } catch { raw = NaN; }
+  const u = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0.25;
   const value =
-    u < fc
-      ? min + Math.sqrt(u * (max - min) * (mode - min))
-      : max - Math.sqrt((1 - u) * (max - min) * (max - mode));
-  return Math.max(min, Math.min(max, Math.round(value)));
+    u < 0.5 ? 400 + (u / 0.5) * 500
+    : u < 0.8 ? 150 + ((u - 0.5) / 0.3) * 250
+    : 900 + ((u - 0.8) / 0.2) * 500;
+  return Math.max(STASH_LOOT_MIN, Math.min(STASH_LOOT_MAX, Math.round(value)));
 }
 
 /** Deterministic wire/collider id for a chunk's destructible stash crate. */
@@ -94,7 +95,7 @@ export function isStashCrateId(wallId: string): boolean {
   return typeof wallId === 'string' && wallId.startsWith('stash-crate:');
 }
 /** Maze-chunk gate: hash % STASH_GATE_MODULO === 0 admits the chunk
- *  (~1/3 of 'maze' chunks, before the spawn-disc reject). Kept in
+ *  (~1/11 of 'maze' chunks, before the spawn-disc reject). Kept in
  *  lockstep with maze.ts MAZE_STASH_GATE_MODULO — the courtyard carve
  *  and this gate share the isMazeStashChunk predicate, so they can
  *  never drift apart. */

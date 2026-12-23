@@ -293,14 +293,13 @@ export const GRAND_BRAID_RATE = 0.24;
 /** Minimum macro openings on every grandMaze region side (shared boundary
  *  id — both neighbouring regions agree; mirrors BOUNDARY_OPENINGS_MIN). */
 export const GRAND_BOUNDARY_OPENINGS_MIN = 2;
-/** Stash-chunk gate inside 'maze' chunks (~1 in 2): isMazeStashChunk is
+/** Stash-chunk gate inside 'maze' chunks (~1 in 11): isMazeStashChunk is
  *  the single predicate worldEvents and the courtyard carve in genBlock
  *  share, so a gated chunk ALWAYS spawns its 4-walled stash room in a
  *  carved clearing with zero stray maze walls (see genBlock). Raised
- *  from 3 to 2 because 'maze' regions are now 1 slot instead of 2 —
- *  keeps the overall world stash density healthy (a gated 4x4 maze
- *  region still hosts ~8 stash chambers). */
-export const MAZE_STASH_GATE_MODULO = 2;
+ *  2 -> 11 so discovering a stash room feels special — a gated 4x4
+ *  maze region now hosts only ~1-2 stash chambers instead of ~8. */
+export const MAZE_STASH_GATE_MODULO = 11;
 export type RegionDensityName = (typeof REGION_CLASSES)[number]['name'];
 /** Seeded density params for a chunk coord (pure). The spawn region
  *  (containing world origin) is pinned to `standard` so the judged

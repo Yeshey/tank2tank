@@ -59,6 +59,7 @@ describe('upgrade economy', () => {
       levels: {
         damage: UPGRADE_TRACKS.damage.maxLevel,
         heavy: UPGRADE_TRACKS.heavy.maxLevel,
+        penetration: UPGRADE_TRACKS.penetration.maxLevel,
         reload: UPGRADE_TRACKS.reload.maxLevel,
         speed: UPGRADE_TRACKS.speed.maxLevel,
         shield: UPGRADE_TRACKS.shield.maxLevel,
@@ -72,8 +73,11 @@ describe('upgrade economy', () => {
       },
     };
     const d = deriveUpgrades(maxed);
-    // sandbox curves at max: 34 * 1.5^2 * 2 = 153 (< 34*5, still < boss HP pools)
+    // Gentler curve at max: 34 * 1.25^2 * 1.40 (penetration) = 74 (no 2x heavy)
+    expect(gunDamageFromUpgrades(maxed)).toBe(74);
     expect(gunDamageFromUpgrades(maxed)).toBeLessThan(34 * 5);
+    expect(d.heavyMultiplier).toBe(1);
+    expect(d.damageMultiplier).toBeCloseTo(1.5625, 9);
     expect(d.reloadSeconds).toBeGreaterThanOrEqual(0.18);
     expect(d.shieldMax).toBe(100);
     expect(d.turretMultiplier).toBe(1.5);
@@ -266,14 +270,34 @@ describe('maneuverability, body damage & ricochet tracks', () => {
     expect(UPGRADE_TRACKS.maneuver).toEqual({ maxLevel: 4, baseCost: 110, costGrowth: 1.5 });
     expect(UPGRADE_TRACKS.bodyDamage).toEqual({ maxLevel: 4, baseCost: 140, costGrowth: 1.5 });
     expect(UPGRADE_TRACKS.ricochet).toEqual({ maxLevel: 4, baseCost: 150, costGrowth: 1.6 });
+    expect(UPGRADE_TRACKS.penetration).toEqual({ maxLevel: 4, baseCost: 140, costGrowth: 1.55 });
     expect(BASE_TURN_MULTIPLIER).toBe(0.68);
     expect(MAX_TANK_SCALE).toBe(1.38);
     expect(TANK_UPGRADE_TRACKS).toEqual(['speed', 'maneuver', 'turret', 'maxHp', 'regen', 'shield', 'bodyDamage']);
-    expect(BULLET_UPGRADE_TRACKS).toEqual(['damage', 'reload', 'ricochet', 'heavy']);
+    expect(BULLET_UPGRADE_TRACKS).toEqual(['damage', 'reload', 'penetration', 'ricochet']);
+    expect(BULLET_UPGRADE_TRACKS).not.toContain('heavy');
     expect(initialUpgrades().levels).toEqual({
-      damage: 0, heavy: 0, reload: 0, speed: 0, shield: 0, turret: 0, mines: 0,
+      damage: 0, heavy: 0, penetration: 0, reload: 0, speed: 0, shield: 0, turret: 0, mines: 0,
       maxHp: 0, regen: 0, maneuver: 0, bodyDamage: 0, ricochet: 0,
     });
+  });
+
+  it('penetration derived stats: Diep durability, +10% dmg, +30% knockback per rank; damage gentler, heavy neutralised', () => {
+    const at = (rank: number) => deriveUpgrades(withLevels({ penetration: rank }));
+    expect([0, 1, 2, 3, 4].map((r) => at(r).penetrationLevel)).toEqual([0, 1, 2, 3, 4]);
+    expect([0, 1, 2, 3, 4].map((r) => at(r).penetrationHealth)).toEqual([1, 1.85, 2.7, 3.55, 4.4]);
+    expect([0, 1, 2, 3, 4].map((r) => at(r).penetrationDamageMultiplier)).toEqual([1, 1.1, 1.2, 1.3, 1.4]);
+    expect([0, 1, 2, 3, 4].map((r) => at(r).bulletKnockbackMultiplier)).toEqual([1, 1.3, 1.6, 1.9, 2.2]);
+    const dmgAt = (rank: number) => deriveUpgrades(withLevels({ damage: rank })).damageMultiplier;
+    expect([0, 1, 2].map(dmgAt)).toEqual([1, 1.25, 1.5625]);
+    // Legacy heavy rank no longer doubles damage.
+    expect(deriveUpgrades(withLevels({ heavy: 1 })).heavyMultiplier).toBe(1);
+    expect(gunDamageFromUpgrades(withLevels({ heavy: 1 }))).toBe(34);
+    expect(gunDamageFromUpgrades(withLevels({ damage: 2 }))).toBe(Math.round(34 * 1.5625));
+    expect(gunDamageFromUpgrades(withLevels({ penetration: 4 }))).toBe(Math.round(34 * 1.4));
+    expect(gunDamageFromUpgrades(withLevels({ damage: 2, penetration: 4 }))).toBe(74);
+    // Penetration does not add equipment speed-weight penalty.
+    expect(at(4).speedMultiplier).toBe(deriveUpgrades(initialUpgrades()).speedMultiplier);
   });
 
   it('stock turn is the harder base and tank size starts at 1.0x', () => {
@@ -342,13 +366,14 @@ describe('maneuverability, body damage & ricochet tracks', () => {
     expect(menu).toContain('[...TANK_UPGRADE_TRACKS, ...BULLET_UPGRADE_TRACKS]');
     const all = [...TANK_UPGRADE_TRACKS, ...BULLET_UPGRADE_TRACKS];
     expect(new Set(all).size).toBe(all.length);
-    expect(all).toEqual(['speed', 'maneuver', 'turret', 'maxHp', 'regen', 'shield', 'bodyDamage', 'damage', 'reload', 'ricochet', 'heavy']);
+    expect(all).toEqual(['speed', 'maneuver', 'turret', 'maxHp', 'regen', 'shield', 'bodyDamage', 'damage', 'reload', 'penetration', 'ricochet']);
     const wired = new Set(all);
     for (const tank of TANK_UPGRADE_TRACKS) expect(BULLET_UPGRADE_TRACKS).not.toContain(tank);
     for (const t of wired) expect(UPGRADE_TRACKS[t]).toBeDefined();
-    // `mines` stays the only unwired track (no UI in either section).
+    // `mines` and legacy `heavy` stay unwired (no UI in either section).
     expect(wired.has('mines')).toBe(false);
-    expect(Object.keys(UPGRADE_TRACKS).filter((t) => !wired.has(t as UpgradeTrack))).toEqual(['mines']);
+    expect(wired.has('heavy')).toBe(false);
+    expect(Object.keys(UPGRADE_TRACKS).filter((t) => !wired.has(t as UpgradeTrack))).toEqual(['heavy', 'mines']);
   });
 
   it('UpgradeMenu splits sections with tabs, labels and summary stats', () => {
@@ -366,9 +391,13 @@ describe('maneuverability, body damage & ricochet tracks', () => {
     expect(menu).toContain('Wall bounce');
     expect(menu).toContain('+1 wall bounce / rank');
     expect(menu).toContain('Bullet damage');
-    expect(menu).toContain('+50% bullet damage / rank');
-    expect(menu).toContain('Heavy bullet');
-    expect(menu).toContain('Bullet damage ×2 (1 rank)');
+    expect(menu).toContain('+25% bullet damage / rank');
+    expect(menu).toContain('Penetration');
+    expect(menu).toContain('Bullets pierce through targets & walls');
+    expect(menu).not.toContain('data-testid="buy-heavy"');
+    // Legacy heavy metadata stays only for the Record<UpgradeTrack> type;
+    // heavy is not in BULLET_UPGRADE_TRACKS so it is never rendered.
+    expect(BULLET_UPGRADE_TRACKS).not.toContain('heavy');
     expect(menu).toContain('data-testid="upgrade-slots"');
     expect(menu).toContain('derived.turnMultiplier');
     expect(menu).toContain('derived.tankScale.toFixed(2)');

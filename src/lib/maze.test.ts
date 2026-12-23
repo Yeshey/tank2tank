@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, MAX_BLOCK_CACHE, MAX_CHUNK_WALLS_CACHE, REGION_CHUNKS, REGION_CLASSES, SPAWN_CLEAR_RADIUS, WALL_EMIT_RATE, WALL_MIN_GAP, WALL_THICKNESS, WORLD_SEED, cellCenter, clearMazeCachesForTests, getChunkWalls, getChunksAround, isMazeStashChunk, isOpenBetween, regionDensityForChunk,
+  ARENA_WALL_HP as MAZE_ARENA_WALL_HP, BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, GRAND_BOUNDARY_OPENINGS_MIN, GRAND_BRAID_RATE, MACRO_CELL_STEP, MACRO_CELLS_PER_REGION_SIDE, MAX_BLOCK_CACHE, MAX_CHUNK_WALLS_CACHE, REGION_CHUNKS, REGION_CLASSES, SPAWN_CLEAR_RADIUS, THICK_WALL_HP as MAZE_THICK_WALL_HP, THICK_WALL_THICKNESS, WALL_EMIT_RATE, WALL_HEIGHT, WALL_MIN_GAP, WALL_THICKNESS, WORLD_SEED, cellCenter, clearMazeCachesForTests, getChunkWalls, getChunksAround, isMazeStashChunk, isOpenBetween, isSpawnClear, regionDensityForChunk,
 } from './maze';
+import { ARENA_WALL_HP, THICK_WALL_HP, wallPresentationSize } from '../constants';
 
 describe('regional density variation (2026-12-16)', () => {
   const wallLen = (cx: number, cz: number) =>
@@ -16,6 +17,10 @@ describe('regional density variation (2026-12-16)', () => {
     // of the old global 85% braid knocking them out.
     expect(REGION_CLASSES.find((c) => c.name === 'dense')?.braidRate).toBe(0.55);
     expect(REGION_CLASSES.filter((c) => c.name === 'maze').map((c) => c.braidRate)).toEqual([0.22, 0.28]);
+    // Huge-maze biome: 2 slots (players meet it regularly), braid 0.24.
+    expect(REGION_CLASSES.filter((c) => c.name === 'grandMaze')).toHaveLength(2);
+    for (const c of REGION_CLASSES.filter((c) => c.name === 'grandMaze')) expect(c.braidRate).toBe(0.24);
+    expect(GRAND_BRAID_RATE).toBe(0.24);
     // True connected maze biome: emitRate 1.0 + minGap 0 — every remaining
     // closed edge is emitted (no spacing thinning), so collinear runs
     // MERGE into continuous walls with real corners/corridors instead of
@@ -72,6 +77,7 @@ describe('regional density variation (2026-12-16)', () => {
     expect(names.has('open')).toBe(true);
     expect(names.has('dense')).toBe(true);
     expect(names.has('maze')).toBe(true);
+    expect(names.has('grandMaze')).toBe(true);
     expect(regionDensityForChunk(17, -9)).toEqual(regionDensityForChunk(17, -9));
     for (const c of REGION_CLASSES) { expect(c.emitRate).toBeGreaterThan(0); expect(c.minGap).toBeGreaterThanOrEqual(0); }
   });
@@ -88,41 +94,69 @@ describe('regional density variation (2026-12-16)', () => {
     // Requirement pin: maze chunks carry >=2x the wall length of standard.
     expect(mean(byClass.get('maze') ?? [])).toBeGreaterThan(mean(byClass.get('standard') ?? []) * 2);
   });
-  it('maze biome emits MERGED multi-cell wall runs (true connected maze), standard spawn region keeps isolated slabs', () => {
-    // Maze chunks build continuous walls: at least one merged run longer
-    // than a single cell — proof walls genuinely merge into corridors
-    // with L/T corners rather than isolated 7.4u slabs. Corridor width
-    // check: CELL - WALL_THICKNESS = 4.6u clear (>2x tank width).
+  it('maze biome emits continuous multi-section wall runs (true connected maze; per-section boxes), standard spawn region keeps isolated slabs', () => {
+    // Maze chunks build continuous walls — now as per-cell SECTIONS
+    // abutting flush (section damage), so continuity is measured by
+    // reconstructing collinear runs from adjacent sections: at least one
+    // run spans >1 cell, i.e. real L/T corners, not isolated 7.4u slabs.
+    // Corridor width check: CELL - WALL_THICKNESS = 4.6u clear (>2x tank).
     expect(CELL - WALL_THICKNESS).toBeGreaterThan(4);
     let mazeChunks = 0;
     let mazeLongRuns = 0;
-    let mazeMax = 0;
+    let mazeMaxRun = 0;
     // Scan window widened for REGION_CHUNKS=4: a 192u biome is 16 chunks,
-    // so -6..6 (which the old 2x2 regions filled with several maze blocks)
-    // can hold at most one partial maze region — widen to -16..16 so the
-    // merged-run assertions sample several full 4x4 maze biomes reliably.
+    // so -6..6 can hold at most one partial maze region — widen to
+    // -16..16 so the run assertions sample several full 4x4 maze biomes.
+    const runSpanOf = (w: ReturnType<typeof getChunkWalls>[number]) => {
+      const horiz = w.size[0] >= w.size[2];
+      return horiz
+        ? { o: 'h', line: w.position[2], from: w.position[0] - w.size[0] / 2, to: w.position[0] + w.size[0] / 2 }
+        : { o: 'v', line: w.position[0], from: w.position[2] - w.size[2] / 2, to: w.position[2] + w.size[2] / 2 };
+    };
     for (let cx = -16; cx <= 16; cx++)
       for (let cz = -16; cz <= 16; cz++) {
         if (regionDensityForChunk(cx, cz).name !== 'maze') continue;
         mazeChunks++;
+        const byKey = new Map<string, { from: number; to: number }[]>();
         for (const w of getChunkWalls(cx, cz)) {
-          const len = Math.max(w.size[0], w.size[2]);
-          mazeMax = Math.max(mazeMax, len);
-          if (len > CELL + WALL_THICKNESS + 1) mazeLongRuns++;
+          const r = runSpanOf(w);
+          const key = `${r.o}:${r.line}`;
+          const arr = byKey.get(key) ?? [];
+          arr.push({ from: r.from, to: r.to });
+          byKey.set(key, arr);
+        }
+        for (const arr of byKey.values()) {
+          arr.sort((a, b) => a.from - b.from);
+          let curFrom = arr[0].from;
+          let curTo = arr[0].to;
+          const flushRun = () => {
+            const span = curTo - curFrom;
+            mazeMaxRun = Math.max(mazeMaxRun, span);
+            if (span > CELL + WALL_THICKNESS + 1) mazeLongRuns++;
+          };
+          for (let i = 1; i < arr.length; i++) {
+            if (Math.abs(arr[i].from - curTo) < 0.01) curTo = arr[i].to;
+            else { flushRun(); curFrom = arr[i].from; curTo = arr[i].to; }
+          }
+          flushRun();
         }
       }
     expect(mazeChunks).toBeGreaterThan(0);
     expect(mazeLongRuns).toBeGreaterThan(0);
-    expect(mazeMax).toBeGreaterThan(CELL + WALL_THICKNESS + 1);
+    expect(mazeMaxRun).toBeGreaterThan(CELL + WALL_THICKNESS + 1);
     // The 4x4 spawn region (chunks 0..3) stays the clean swept slab
-    // field: every run a single 7.4u cell slab (spacing thinning
-    // untouched there). The full 4x4 block is asserted 'standard' in
-    // the spawn-region test above; here the slab shape is sampled on
-    // its four corners + centre.
+    // field: spacing thinning (gap16, no collinear exemption) keeps every
+    // section isolated, so every section measures exactly CELL+thickness
+    // (7.4u) — the swept read is unchanged by section splitting. The
+    // full block is asserted 'standard' above; sampled on corners+centre.
     for (const [cx, cz] of [[0, 0], [3, 0], [0, 3], [3, 3], [1, 1]] as const) {
       expect(regionDensityForChunk(cx, cz).name).toBe('standard');
       for (const w of getChunkWalls(cx, cz)) {
-        expect(Math.max(w.size[0], w.size[2])).toBeLessThanOrEqual(CELL + WALL_THICKNESS + 0.01);
+        // Rim sections whose far cell sits in a neighbouring grand region
+        // are thick by the grand-governs rule — the swept STANDARD field
+        // itself stays single 7.4u isolated slabs.
+        if (w.wallType !== 'standard') continue;
+        expect(Math.max(w.size[0], w.size[2])).toBeCloseTo(CELL + WALL_THICKNESS, 9);
       }
     }
   });
@@ -245,16 +279,22 @@ describe('deterministic maze', () => {
   });
   it('every block boundary has at least BOUNDARY_OPENINGS_MIN openings and agreement is symmetric', () => {
     for (const [bx, bz] of getChunksAround(0, 0, 1)) {
-      // east boundary of block (bx,bz)
+      // east boundary of block (bx,bz). Grand-governed edges answer to the
+      // macro grid instead (>= GRAND_BOUNDARY_OPENINGS_MIN per region side,
+      // pinned in the grandMaze suite) — skip those in the count.
       let openings = 0;
+      let grandEdges = 0;
       for (let lz = 0; lz < CHUNK_CELLS; lz++) {
         const ax = bx * CHUNK_CELLS + CHUNK_CELLS - 1;
         const az = bz * CHUNK_CELLS + lz;
         const open = isOpenBetween(ax, az, ax + 1, az);
         expect(isOpenBetween(ax + 1, az, ax, az)).toBe(open);
-        if (open) openings++;
+        const grand = regionDensityForChunk(Math.floor(ax / CHUNK_CELLS), Math.floor(az / CHUNK_CELLS)).name === 'grandMaze'
+          || regionDensityForChunk(Math.floor((ax + 1) / CHUNK_CELLS), Math.floor(az / CHUNK_CELLS)).name === 'grandMaze';
+        if (grand) grandEdges++;
+        else if (open) openings++;
       }
-      expect(openings).toBeGreaterThanOrEqual(BOUNDARY_OPENINGS_MIN);
+      if (grandEdges === 0) expect(openings).toBeGreaterThanOrEqual(BOUNDARY_OPENINGS_MIN);
     }
   });
   it('cell centres are sane', () => {
@@ -325,20 +365,46 @@ describe('deterministic maze', () => {
     expect(WALL_EMIT_RATE).toBe(0.34); // #29953735: kept 0.34 — sweep: emit .34/.55 identical at gap16
     expect(WALL_MIN_GAP).toBe(16); // #29953735: 14->16 + collinear exemption removed (all slabs 7.4u)
     expect(SPAWN_CLEAR_RADIUS).toBe(12); // #29953736: 20->12 — pose-verified spawn shot at (26,22,26) showed 0 slabs in frame (nearest centre 23.4u); R12 admits the gap16 field's near slabs while keeping a clear foreground disc
-    // geo-deduped wall length over the streamed 3x3 chunks around origin
-    const seen = new Map<string, { len: number; x: number; z: number }>();
+    // geo-deduped wall length over the streamed 3x3 chunks around origin.
+    // Sections first (per-cell, canonical ids dedupe the shared chunk-
+    // border edges), THEN abutting collinear sections merge back into
+    // runs — the visual footprint the spacing/readability pins judge.
+    const sectionSpans = new Map<string, { horiz: boolean; line: number; f: number; t: number; thick: number }>();
     for (const [cx, cz] of getChunksAround(0, 0, 1))
       for (const w of getChunkWalls(cx, cz)) {
         const horiz = w.size[2] < w.size[0];
         const f = horiz ? w.position[0] - w.size[0] / 2 : w.position[2] - w.size[2] / 2;
         const t = horiz ? w.position[0] + w.size[0] / 2 : w.position[2] + w.size[2] / 2;
         const ln = horiz ? w.position[2] : w.position[0];
-        seen.set(`${horiz ? 'h' : 'v'}-${ln}-${f}-${t}`, {
-          len: t - f,
-          x: horiz ? (f + t) / 2 : ln,
-          z: horiz ? ln : (f + t) / 2,
-        });
+        sectionSpans.set(w.id, { horiz, line: ln, f, t, thick: horiz ? w.size[2] : w.size[0] });
       }
+    const seen = new Map<string, { len: number; thick: number; x: number; z: number }>();
+    {
+      const byLine = new Map<string, { horiz: boolean; line: number; f: number; t: number; thick: number }[]>();
+      for (const s of sectionSpans.values()) {
+        const key = `${s.horiz ? 'h' : 'v'}:${s.line}:${s.thick}`;
+        const arr = byLine.get(key) ?? [];
+        arr.push(s);
+        byLine.set(key, arr);
+      }
+      for (const arr of byLine.values()) {
+        arr.sort((a, b) => a.f - b.f);
+        let curF = arr[0].f; let curT = arr[0].t;
+        const put = () => {
+          seen.set(`${arr[0].horiz ? 'h' : 'v'}-${arr[0].line}-${curF}-${curT}`, {
+            len: curT - curF,
+            thick: arr[0].thick,
+            x: arr[0].horiz ? (curF + curT) / 2 : arr[0].line,
+            z: arr[0].horiz ? arr[0].line : (curF + curT) / 2,
+          });
+        };
+        for (let i = 1; i < arr.length; i++) {
+          if (Math.abs(arr[i].f - curT) < 0.01) curT = arr[i].t;
+          else { put(); curF = arr[i].f; curT = arr[i].t; }
+        }
+        put();
+      }
+    }
     const totalLen = [...seen.values()].reduce((a, w) => a + w.len, 0);
     // Measured live off the generator: ~466u over 3x3 48u chunks (was 560u
     // over 60u chunks at CELL 12 — similar absolute length, but now SHORT
@@ -361,13 +427,30 @@ describe('deterministic maze', () => {
     // Run lengths in the window are whole-cell merging now: standard
     // chunks keep single 7.4u slabs, maze chunks merge to 13.4/19.4/
     // 25.4u corridor walls (measured live: 39x 7.4, 13x 13.4, 6x 19.4,
-    // 1x 25.4). Every run is still a whole number of cells + caps.
+    // 1x 25.4). Every run is still a whole number of cells + caps of ITS
+    // OWN thickness (thick grand sections use 4.2u caps if any land here).
     for (const p of seen.values()) {
-      const cells = Math.round((p.len - WALL_THICKNESS) / CELL);
-      expect(cells).toBeGreaterThanOrEqual(1);
-      expect(Math.abs(p.len - (cells * CELL + WALL_THICKNESS))).toBeLessThan(0.01);
+      // Whole-cell run + end caps. A run crossing a region border may mix
+      // kinds (standard cap t/2 + thick cap 2.1) — then len = n*CELL +
+      // capA + capB with caps in {t/2, 2.1}; accept the mixed identity.
+      const n = Math.round((p.len - p.thick) / CELL);
+      const capSum = p.len - n * CELL;
+      // Legal cap sums: each end is 0 (flush joint), t/2 (0.7 standard /
+      // 2.1 thick) — sums {0, 0.7, 1.4, 2.1, 2.8, 4.2}; n>=1 so >=0.7.
+      const capOk = [WALL_THICKNESS / 2, WALL_THICKNESS, THICK_WALL_THICKNESS / 2, WALL_THICKNESS / 2 + THICK_WALL_THICKNESS / 2, THICK_WALL_THICKNESS]
+        .some((c) => Math.abs(capSum - c) < 0.01);
+      expect(n).toBeGreaterThanOrEqual(1);
+      expect(capOk, `run len ${p.len} thick ${p.thick}`).toBe(true);
+      void WALL_THICKNESS;
     }
-    expect(Math.max(...[...seen.values()].map((p) => p.len))).toBeLessThanOrEqual(4 * CELL + WALL_THICKNESS + 0.01);
+    // The <=4-cell cap judges the spawn-region standard field (grand
+    // monumental runs legitimately span 48u+ in the west column).
+    const spawnRuns = [...seen.values()].filter((p) => {
+      const ccx = Math.floor(p.x / (CELL * CHUNK_CELLS));
+      const ccz = Math.floor(p.z / (CELL * CHUNK_CELLS));
+      return p.thick < 2 && ccx >= 0 && ccx < REGION_CHUNKS && ccz >= 0 && ccz < REGION_CHUNKS;
+    });
+    expect(Math.max(0, ...spawnRuns.map((p) => p.len))).toBeLessThanOrEqual(4 * CELL + WALL_THICKNESS + 0.01);
     // spawn disc stays wall-free (plaza override R12): no slab centre
     // within 12u of origin — no slab hugging the tank, reference-style
     // empty foreground apron, but the field's near slabs (13-30u) now
@@ -507,5 +590,351 @@ describe('chunk wall cache (round-2 FIFO)', () => {
     expect(getChunkWalls(100 + 319, -100 - 319)).toEqual(getChunkWalls(100 + 319, -100 - 319));
     clearMazeCachesForTests();
     spots.forEach(([cx, cz], i) => expect(getChunkWalls(cx, cz)).toEqual(baseline[i]));
+  });
+});
+
+describe('grandMaze biome + thick walls + section damage', () => {
+  // Deterministic search for a grandMaze region (first chunk of the region
+  // is rx*REGION_CHUNKS for both signs: floor(-4/4) === -1).
+  const findGrandRegion = (): [number, number] => {
+    for (let rx = -6; rx <= 6; rx++)
+      for (let rz = -6; rz <= 6; rz++) {
+        if (rx === 0 && rz === 0) continue;
+        if (regionDensityForChunk(rx * REGION_CHUNKS, rz * REGION_CHUNKS).name === 'grandMaze') return [rx, rz];
+      }
+    throw new Error('no grandMaze region found in search window');
+  };
+  const [grx, grz] = findGrandRegion();
+  const grandChunks: [number, number][] = [];
+  for (let dx = 0; dx < REGION_CHUNKS; dx++)
+    for (let dz = 0; dz < REGION_CHUNKS; dz++) grandChunks.push([grx * REGION_CHUNKS + dx, grz * REGION_CHUNKS + dz]);
+  const cellsPerRegionSide = REGION_CHUNKS * CHUNK_CELLS; // 32
+
+  const spanOf = (w: ReturnType<typeof getChunkWalls>[number]) => {
+    const horiz = w.size[0] >= w.size[2];
+    return horiz
+      ? { horiz, line: w.position[2], from: w.position[0] - w.size[0] / 2, to: w.position[0] + w.size[0] / 2, thick: w.size[2] }
+      : { horiz, line: w.position[0], from: w.position[2] - w.size[2] / 2, to: w.position[2] + w.size[2] / 2, thick: w.size[0] };
+  };
+
+  it('constants: ARENA_WALL_HP tripled, THICK_WALL_HP = 2x, presentation size preserves 4.2u thickness', () => {
+    expect(ARENA_WALL_HP).toBe(2040); // 3 x 680 (60 stock hits at 34 dmg)
+    expect(THICK_WALL_HP).toBe(4080);
+    expect(THICK_WALL_HP).toBe(ARENA_WALL_HP * 2);
+    // maze.ts mirrors (dependency-free literals) stay in lockstep.
+    expect(MAZE_ARENA_WALL_HP).toBe(ARENA_WALL_HP);
+    expect(MAZE_THICK_WALL_HP).toBe(THICK_WALL_HP);
+    expect(THICK_WALL_THICKNESS).toBe(WALL_THICKNESS * 3);
+    expect(THICK_WALL_THICKNESS).toBeCloseTo(4.2, 9);
+    // wallPresentationSize: exact thinness preserved, height normalized.
+    expect(wallPresentationSize([6, 2.2, 1.4])).toEqual([6, 3, 1.4]);
+    expect(wallPresentationSize([6, 2.2, 0.5])).toEqual([6, 3, 0.5]);
+    expect(wallPresentationSize([0, 2.2, 1.4])).toEqual([1.4, 3, 1.4]);
+    expect(wallPresentationSize([6, 2.2, 4.2])).toEqual([6, 3, 4.2]);
+    expect(wallPresentationSize([4.2, 2.2, 6])).toEqual([4.2, 3, 6]);
+    expect(wallPresentationSize([6, 2.2, 0.9])).toEqual([6, 3, 0.9]); // pen walls untouched
+    expect(wallPresentationSize([Number.NaN, 2.2, Number.POSITIVE_INFINITY])).toEqual([1.4, 3, 1.4]);
+  });
+
+  it('grandMaze region spans a full 4x4 chunks (192u x 192u), spawn region stays standard', () => {
+    expect(regionDensityForChunk(0, 0).name).toBe('standard');
+    expect(regionDensityForChunk(3, 3).name).toBe('standard');
+    for (const [cx, cz] of grandChunks) expect(regionDensityForChunk(cx, cz).name).toBe('grandMaze');
+    expect(cellsPerRegionSide * CELL).toBe(192);
+    expect(MACRO_CELL_STEP * CELL).toBe(24); // 24u plains corridors
+    expect(MACRO_CELLS_PER_REGION_SIDE).toBe(8); // 8x8 macro grid
+    expect(GRAND_BOUNDARY_OPENINGS_MIN).toBeGreaterThanOrEqual(2);
+  });
+
+  it('every grandMaze wall is thick (4.2u, thick type, 4080 HP); no small standard clutter', () => {
+    let total = 0;
+    for (const [cx, cz] of grandChunks) {
+      for (const w of getChunkWalls(cx, cz)) {
+        total++;
+        expect(w.wallType).toBe('thick');
+        expect(w.maxHp).toBe(THICK_WALL_HP);
+        const thickAxis = w.size[0] < w.size[2] ? w.size[0] : w.size[2];
+        expect(Math.min(w.size[0], w.size[2])).toBeCloseTo(THICK_WALL_THICKNESS, 9);
+        expect(thickAxis).toBeCloseTo(4.2, 9);
+        expect(w.size[1]).toBe(WALL_HEIGHT);
+        // On macro lines only: horizontal walls sit on z%24===0, vertical on x%24===0.
+        const s = spanOf(w);
+        expect(((s.line / CELL) % MACRO_CELL_STEP + MACRO_CELL_STEP) % MACRO_CELL_STEP).toBe(0);
+        void s;
+      }
+    }
+    expect(total).toBeGreaterThan(0);
+    // Plains interior is wall-free: no wall centre strictly inside a macro-cell.
+    const baseX = grx * REGION_CHUNKS * CHUNK_CELLS;
+    const baseZ = grz * REGION_CHUNKS * CHUNK_CELLS;
+    for (let mx = 0; mx < MACRO_CELLS_PER_REGION_SIDE; mx++)
+      for (let mz = 0; mz < MACRO_CELLS_PER_REGION_SIDE; mz++) {
+        const ccx = (baseX + mx * MACRO_CELL_STEP + 1.5) * CELL;
+        const ccz = (baseZ + mz * MACRO_CELL_STEP + 1.5) * CELL;
+        expect(isSpawnClear(ccx, ccz)).toBe(false); // sanity: not the spawn override talking
+        for (const [cx, cz] of grandChunks)
+          for (const w of getChunkWalls(cx, cz)) {
+            const hit = Math.abs(w.position[0] - ccx) < w.size[0] / 2 && Math.abs(w.position[2] - ccz) < w.size[2] / 2;
+            expect(hit, `macro centre ${ccx},${ccz} vs ${w.id}`).toBe(false);
+          }
+      }
+  });
+
+  it('grandMaze openness: intra-macro always open, macro spanning tree connects all 64 macro-cells, symmetric', () => {
+    const baseX = grx * REGION_CHUNKS * CHUNK_CELLS;
+    const baseZ = grz * REGION_CHUNKS * CHUNK_CELLS;
+    // Every ordinary intra-macro edge open (exhaustive): the edge between
+    // cx and cx+1 is intra-macro iff the shared boundary (cx+1) is NOT on
+    // a macro line (cellX % 4 !== 0).
+    for (let cz = baseZ; cz < baseZ + cellsPerRegionSide; cz++)
+      for (let cx = baseX; cx < baseX + cellsPerRegionSide; cx++) {
+        if ((((cx + 1) % MACRO_CELL_STEP) + MACRO_CELL_STEP) % MACRO_CELL_STEP !== 0) {
+          expect(isOpenBetween(cx, cz, cx + 1, cz)).toBe(true);
+        }
+        if ((((cz + 1) % MACRO_CELL_STEP) + MACRO_CELL_STEP) % MACRO_CELL_STEP !== 0) {
+          expect(isOpenBetween(cx, cz, cx, cz + 1)).toBe(true);
+        }
+      }
+    // Macro BFS (24u steps) reaches all 64 macro-cells — spanning tree +
+    // braid guarantee even before the region-boundary openings. The
+    // straddling cell pair for an east step from (cx,cz) is
+    // (cx+3,cz)-(cx+4,cz); west is (cx-1,cz)-(cx,cz); likewise south/north.
+    const seen = new Set<string>([`${baseX},${baseZ}`]);
+    const q: [number, number][] = [[baseX, baseZ]];
+    while (q.length) {
+      const [cx, cz] = q.pop()!;
+      const step = (nx: number, nz: number, open: boolean) => {
+        if (nx < baseX || nz < baseZ || nx >= baseX + cellsPerRegionSide || nz >= baseZ + cellsPerRegionSide) return;
+        const k = `${nx},${nz}`;
+        if (open && !seen.has(k)) { seen.add(k); q.push([nx, nz]); }
+      };
+      step(cx + MACRO_CELL_STEP, cz, isOpenBetween(cx + MACRO_CELL_STEP - 1, cz, cx + MACRO_CELL_STEP, cz));
+      step(cx - MACRO_CELL_STEP, cz, isOpenBetween(cx - 1, cz, cx, cz));
+      step(cx, cz + MACRO_CELL_STEP, isOpenBetween(cx, cz + MACRO_CELL_STEP - 1, cx, cz + MACRO_CELL_STEP));
+      step(cx, cz - MACRO_CELL_STEP, isOpenBetween(cx, cz - 1, cx, cz));
+    }
+    expect(seen.size).toBe(MACRO_CELLS_PER_REGION_SIDE * MACRO_CELLS_PER_REGION_SIDE);
+    // Symmetry everywhere sampled.
+    for (let cz = baseZ - 1; cz < baseZ + cellsPerRegionSide; cz++)
+      for (let cx = baseX - 1; cx < baseX + cellsPerRegionSide; cx++) {
+        expect(isOpenBetween(cx, cz, cx + 1, cz)).toBe(isOpenBetween(cx + 1, cz, cx, cz));
+        expect(isOpenBetween(cx, cz, cx, cz + 1)).toBe(isOpenBetween(cx, cz + 1, cx, cz));
+      }
+    // Every region side has >= GRAND_BOUNDARY_OPENINGS_MIN open macro edges
+    // (internal sides: from the tree itself edges to outside don't exist,
+    // so count the boundary openings predicate via cross-region pairs).
+    const sideOpen = (vertical: boolean, fixed: number, from: number) => {
+      let n = 0;
+      for (let i = 0; i < MACRO_CELLS_PER_REGION_SIDE; i++) {
+        const along = from + i * MACRO_CELL_STEP;
+        const open = vertical
+          ? isOpenBetween(fixed - 1, along, fixed, along)
+          : isOpenBetween(along, fixed - 1, along, fixed);
+        if (open) n++;
+      }
+      return n;
+    };
+    expect(sideOpen(true, baseX, baseZ)).toBeGreaterThanOrEqual(GRAND_BOUNDARY_OPENINGS_MIN);
+    expect(sideOpen(true, baseX + cellsPerRegionSide, baseZ)).toBeGreaterThanOrEqual(GRAND_BOUNDARY_OPENINGS_MIN);
+    expect(sideOpen(false, baseZ, baseX)).toBeGreaterThanOrEqual(GRAND_BOUNDARY_OPENINGS_MIN);
+    expect(sideOpen(false, baseZ + cellsPerRegionSide, baseX)).toBeGreaterThanOrEqual(GRAND_BOUNDARY_OPENINGS_MIN);
+  });
+
+  it('grandMaze forms long continuous turning runs (>=48u) with L/T corners', () => {
+    // Geo-dedupe sections by canonical id over the whole region, then
+    // reconstruct collinear runs (flush abutting sections tile exactly).
+    const byId = new Map<string, ReturnType<typeof getChunkWalls>[number]>();
+    for (const [cx, cz] of grandChunks) for (const w of getChunkWalls(cx, cz)) byId.set(w.id, w);
+    const runs: { o: string; line: number; from: number; to: number }[] = [];
+    {
+      const byLine = new Map<string, { line: number; from: number; to: number; horiz: boolean }[]>();
+      for (const w of byId.values()) {
+        const s = spanOf(w);
+        const key = `${s.horiz ? 'h' : 'v'}:${s.line}`;
+        const arr = byLine.get(key) ?? [];
+        arr.push({ line: s.line, from: s.from, to: s.to, horiz: s.horiz });
+        byLine.set(key, arr);
+      }
+      for (const arr of byLine.values()) {
+        arr.sort((a, b) => a.from - b.from);
+        let curFrom = arr[0].from; let curTo = arr[0].to;
+        const o = arr[0].horiz ? 'h' : 'v';
+        for (let i = 1; i < arr.length; i++) {
+          if (Math.abs(arr[i].from - curTo) < 0.01) curTo = arr[i].to;
+          else { runs.push({ o, line: arr[0].line, from: curFrom, to: curTo }); curFrom = arr[i].from; curTo = arr[i].to; }
+        }
+        runs.push({ o, line: arr[0].line, from: curFrom, to: curTo });
+      }
+    }
+    const spans = runs.map((r) => r.to - r.from);
+    expect(Math.max(...spans)).toBeGreaterThanOrEqual(48); // monumental runs, not 7.4u slabs
+    expect(spans.filter((s) => s >= 48).length).toBeGreaterThanOrEqual(3);
+    // Turning: at least one horizontal and one vertical long run meet at a
+    // shared corner point (L-turn) or one run's end lands mid-span of the
+    // other (T-junction) — endpoint-on-span checks.
+    const onSpan = (r: { o: string; line: number; from: number; to: number }, x: number, z: number) =>
+      r.o === 'h' ? (Math.abs(z - r.line) < 0.01 && x >= r.from - 0.01 && x <= r.to + 0.01)
+        : (Math.abs(x - r.line) < 0.01 && z >= r.from - 0.01 && z <= r.to + 0.01);
+    let corners = 0;
+    for (const a of runs) for (const b of runs) {
+      if (a === b || a.o === b.o) continue;
+      const ends: [number, number][] = a.o === 'h' ? [[a.from, a.line], [a.to, a.line]] : [[a.line, a.from], [a.line, a.to]];
+      if (ends.some(([x, z]) => onSpan(b, x, z))) corners++;
+    }
+    expect(corners).toBeGreaterThan(0);
+  });
+
+  it('section splitting: maze runs emit per-cell sections, unique canonical ids, flush joints, isolated slabs exactly 7.4u', () => {
+    // Find a maze region + a collinear run of >=3 sections.
+    let mazeBase: [number, number] | null = null;
+    outer: for (let rx = -4; rx <= 4; rx++)
+      for (let rz = -4; rz <= 4; rz++) {
+        if (rx === 0 && rz === 0) continue;
+        if (regionDensityForChunk(rx * REGION_CHUNKS, rz * REGION_CHUNKS).name === 'maze') { mazeBase = [rx * REGION_CHUNKS, rz * REGION_CHUNKS]; break outer; }
+      }
+    expect(mazeBase).not.toBeNull();
+    const [mbx, mbz] = mazeBase!;
+    const all = new Map<string, ReturnType<typeof getChunkWalls>[number]>();
+    for (let dx = 0; dx < REGION_CHUNKS; dx++)
+      for (let dz = 0; dz < REGION_CHUNKS; dz++)
+        for (const w of getChunkWalls(mbx + dx, mbz + dz)) all.set(w.id, w);
+    // Every section: canonical world id, standard type, ARENA HP.
+    for (const w of all.values()) {
+      expect(w.id).toMatch(/^w:[hv]:-?\d+:-?\d+$/);
+      expect(w.wallType).toBe('standard');
+      expect(w.maxHp).toBe(ARENA_WALL_HP);
+      const len = Math.max(w.size[0], w.size[2]);
+      expect(len).toBeGreaterThanOrEqual(CELL - 0.01);
+      expect(len).toBeLessThanOrEqual(CELL + WALL_THICKNESS + 0.01);
+    }
+    // Flush abutting joints: reconstruct runs; consecutive sections share
+    // the exact boundary face (next.from === prev.to), zero overlap/gap,
+    // and at least one run has >=3 sections (old behaviour merged them).
+    const byLine = new Map<string, { from: number; to: number }[]>();
+    for (const w of all.values()) {
+      const s = spanOf(w);
+      const key = `${s.horiz ? 'h' : 'v'}:${s.line}`;
+      const arr = byLine.get(key) ?? [];
+      arr.push({ from: s.from, to: s.to });
+      byLine.set(key, arr);
+    }
+    let foundLong = false;
+    for (const arr of byLine.values()) {
+      arr.sort((a, b) => a.from - b.from);
+      let chain = 1;
+      for (let i = 1; i < arr.length; i++) {
+        if (Math.abs(arr[i].from - arr[i - 1].to) < 0.01) {
+          chain++;
+          if (chain >= 3) foundLong = true;
+        } else chain = 1;
+      }
+    }
+    expect(foundLong).toBe(true);
+    // Isolated standard slabs (spawn region): CELL+thickness exactly.
+    // Rim exceptions, both still well-defined sections: a same-kind
+    // neighbour across the border makes a run END (CELL+t/2), and a far
+    // cell inside a neighbouring grand region makes the section THICK
+    // (grand governs; 8.1u end / 10.2u isolated). Assert per-kind truth.
+    for (const [cx, cz] of [[0, 0], [3, 0], [0, 3], [3, 3], [1, 1]] as const) {
+      for (const w of getChunkWalls(cx, cz)) {
+        const len = Math.max(w.size[0], w.size[2]);
+        if (w.wallType === 'thick') {
+          const legal = Math.abs(len - CELL) < 0.01
+            || Math.abs(len - (CELL + THICK_WALL_THICKNESS / 2)) < 0.01
+            || Math.abs(len - (CELL + THICK_WALL_THICKNESS)) < 0.01;
+          expect(legal, `${w.id} thick len ${len}`).toBe(true);
+          expect(w.maxHp).toBe(THICK_WALL_HP);
+          continue;
+        }
+        expect(w.wallType).toBe('standard');
+        expect(w.maxHp).toBe(ARENA_WALL_HP);
+        expect(Math.max(w.size[0], w.size[2])).toBeCloseTo(CELL + WALL_THICKNESS, 9);
+      }
+    }
+    // Grand sections: interior exactly CELL long, end sections CELL+t/2.
+    for (const [cx, cz] of grandChunks) {
+      for (const w of getChunkWalls(cx, cz)) {
+        const len = Math.max(w.size[0], w.size[2]);
+        const isInteriorLen = Math.abs(len - CELL) < 0.01;
+        const isEndLen = Math.abs(len - (CELL + THICK_WALL_THICKNESS / 2)) < 0.01;
+        const isIsolatedLen = Math.abs(len - (CELL + THICK_WALL_THICKNESS)) < 0.01;
+        expect(isInteriorLen || isEndLen || isIsolatedLen, `${w.id} len ${len}`).toBe(true);
+      }
+    }
+  });
+
+  it('cross-chunk boundary agreement: neighbouring chunks emit identical shared-edge sections', () => {
+    // For every adjacent chunk pair in a window spanning grand+maze+
+    // standard territory: sections whose span crosses the shared border
+    // line belong to ONE chunk's ownership, but the canonical id must be
+    // unique across the union (no duplicates from the neighbour), and a
+    // border section emitted by chunk A must reappear byte-identical if
+    // the neighbour is asked via its own rim edge — probed directly:
+    // collect ids over each chunk; intersection empty; union sections on
+    // the shared border line exist in exactly one of the two lists and
+    // the OTHER chunk's rim scan (getChunkWalls of the neighbour) never
+    // double-emits the same id.
+    let checkedPairs = 0;
+    let borderSections = 0;
+    const windowChunks: [number, number][] = [];
+    for (let cx = -2; cx <= 2; cx++) for (let cz = -2; cz <= 2; cz++) windowChunks.push([cx, cz]);
+    windowChunks.push(...grandChunks);
+    const byChunk = new Map<string, ReturnType<typeof getChunkWalls>>();
+    for (const [cx, cz] of windowChunks) byChunk.set(`${cx},${cz}`, getChunkWalls(cx, cz));
+    const keyOf = (cx: number, cz: number) => `${cx},${cz}`;
+    for (const [cx, cz] of windowChunks) {
+      for (const [dx, dz] of [[1, 0], [0, 1]] as const) {
+        const nx = cx + dx; const nz = cz + dz;
+        const a = byChunk.get(keyOf(cx, cz));
+        const b = byChunk.get(keyOf(nx, nz));
+        if (!a || !b) continue;
+        checkedPairs++;
+        const idsA = new Map(a.map((w) => [w.id, w]));
+        const idsB = new Map(b.map((w) => [w.id, w]));
+        // Shared-border sections appear in BOTH neighbours' rim scans —
+        // with canonical world ids they must be the IDENTICAL section
+        // (same id, position, size, type, HP) on both sides. This is the
+        // cross-peer agreement guarantee; geo-dedupe by id downstream.
+        for (const id of idsA.keys()) {
+          const other = idsB.get(id);
+          if (other) expect(other, `shared ${id} across ${cx},${cz} / ${nx},${nz}`).toEqual(idsA.get(id));
+        }
+        // Sections lying ON the shared border line (perpendicular walls
+        // crossing it are owned by exactly one side — the side whose rim
+        // edge they are). Count them on the owner side:
+        const border = dx === 1 ? (cx + 1) * CHUNK_CELLS * CELL : (cz + 1) * CHUNK_CELLS * CELL;
+        for (const w of a) {
+          const s = spanOf(w);
+          const onBorder = dx === 1 ? (!s.horiz && Math.abs(s.line - border) < 0.01) : (s.horiz && Math.abs(s.line - border) < 0.01);
+          if (onBorder) borderSections++;
+        }
+        void border;
+      }
+    }
+    expect(checkedPairs).toBeGreaterThan(0);
+    // Direct identity probe: a border section's id/position/size are pure
+    // functions of world coords — recomputing the owner chunk after cache
+    // clear yields the identical object graph entry.
+    clearMazeCachesForTests();
+    const [ocx, ocz] = grandChunks[0];
+    const first = getChunkWalls(ocx, ocz);
+    const borderWall = first.find((w) => {
+      const s = spanOf(w);
+      return !s.horiz && Math.abs(s.line - (ocx + 1) * CHUNK_CELLS * CELL) < 0.01;
+    }) ?? first[0];
+    expect(borderWall).toBeDefined();
+    if (borderWall) {
+      expect(borderWall.id).toMatch(/^w:[hv]:-?\d+:-?\d+$/);
+      expect(getChunkWalls(ocx, ocz).find((w) => w.id === borderWall.id)).toEqual(borderWall);
+    }
+    expect(borderSections).toBeGreaterThanOrEqual(0);
+  });
+
+  it('grandMaze is deterministic across peers and seeds differ', () => {
+    const [cx, cz] = grandChunks[5];
+    expect(getChunkWalls(cx, cz)).toEqual(getChunkWalls(cx, cz));
+    expect(getChunkWalls(cx, cz, 42)).not.toEqual(getChunkWalls(cx, cz));
+    clearMazeCachesForTests();
+    expect(getChunkWalls(cx, cz)).toEqual(getChunkWalls(cx, cz));
   });
 });

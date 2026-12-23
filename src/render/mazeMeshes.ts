@@ -26,7 +26,7 @@ import type { ShadowGenerator } from '@babylonjs/core/Lights/Shadows/shadowGener
 import {
   SANDBOX_WALL_THICKNESS, WALL_BEVEL_SEGMENTS, WALL_BEVEL_SIZE, WALL_CAP_CURVE_SEGMENTS,
   WALL_PRESENTATION_HEIGHT,
-  WALL_PRESENTATION_SEGMENT_GAP, WALL_PRESENTATION_THICKNESS, WALL_ROUGHNESS,
+  WALL_PRESENTATION_SEGMENT_GAP, WALL_PRESENTATION_SEGMENT_LENGTH, WALL_PRESENTATION_THICKNESS, WALL_ROUGHNESS,
   sandboxCrackLevel, wallCornerRadius, wallGeometryBucketKey, wallPresentationSize,
   wallPresentationSegmentLengths,
 } from '../constants';
@@ -293,7 +293,7 @@ interface Bucket {
 
 interface SlabPlacement {
   x: number; z: number; width: number; depth: number;
-  matKind: 'wall' | 'weak';
+  matKind: 'wall' | 'thick' | 'weak';
   crack: number; // 0..3, severity = crack/3
   hit?: { x: number; y: number; z: number };
   contactW: number; contactD: number;
@@ -314,6 +314,7 @@ export class MazeRenderer {
   private readonly scene: Scene;
   private readonly addShadowCaster: ((mesh: Mesh) => void) | null;
   private readonly wallMat: StandardMaterial;
+  private readonly thickMat: StandardMaterial;
   private readonly weakMat: StandardMaterial;
   private readonly crateMat: StandardMaterial;
   private readonly fractureMat: StandardMaterial;
@@ -334,6 +335,8 @@ export class MazeRenderer {
     this.scene = scene;
     this.addShadowCaster = options.addShadowCaster ?? null;
     this.wallMat = wallMaterial('maze-wall', scene, '#d1d4d8');
+    // Grand-maze thick walls: slightly heavier architectural studio grey.
+    this.thickMat = wallMaterial('maze-thick-wall', scene, '#bfc5cc');
     this.weakMat = wallMaterial('maze-weak-wall', scene, WEAK_WALL_COLOR);
     this.crateMat = new StandardMaterial('loot-crate', scene);
     this.crateMat.diffuseColor = Color3.FromHexString(LOOT_CRATE_COLOR);
@@ -349,14 +352,14 @@ export class MazeRenderer {
     void WALL_PRESENTATION_THICKNESS;
   }
 
-  private getBucket(key: string, segSize: [number, number, number], matKind: 'wall' | 'weak'): Bucket {
+  private getBucket(key: string, segSize: [number, number, number], matKind: 'wall' | 'thick' | 'weak'): Bucket {
     const mk = `${matKind}:${key}`;
     let bucket = this.bucketsByMat.get(mk);
     if (bucket) return bucket;
     const p = wallPresentationSize(segSize);
     const radius = wallCornerRadius(p);
     const mesh = createWallSlabMesh(`wall-${mk}`, p[0], p[1], p[2], radius, this.scene);
-    mesh.material = matKind === 'weak' ? this.weakMat : this.wallMat;
+    mesh.material = matKind === 'weak' ? this.weakMat : matKind === 'thick' ? this.thickMat : this.wallMat;
     mesh.useVertexColors = true;
     mesh.isVisible = true;
     // The highest surfaces in the arena only cast. Skipping self-shadow
@@ -433,7 +436,7 @@ export class MazeRenderer {
 
     const pushSlab = (
       x: number, z: number, segSize: [number, number, number],
-      matKind: 'wall' | 'weak', crack: number,
+      matKind: 'wall' | 'thick' | 'weak', crack: number,
       hit?: { x: number; y: number; z: number },
       contactW?: number, contactD?: number,
     ) => {
@@ -450,11 +453,20 @@ export class MazeRenderer {
       if (crack > 0) cracks.push({ x, z, width: p[0], depth: p[2], matKind, crack, hit, contactW: p[0], contactD: p[2] });
     };
 
-    // Maze walls (segmented presentation blocks).
+    // Maze walls: one WallBox per 6u SECTION (section damage). Thick
+    // (grandMaze) sections render on the thick material at their true
+    // 4.2u footprint; a section at/below one presentation segment
+    // (+0.5 slack, so an 8.1u thick end-section stays one solid slab)
+    // emits unsplit, longer sections sub-segment as before.
     for (const w of frame.walls) {
+      const matKind: 'wall' | 'thick' = w.wallType === 'thick' ? 'thick' : 'wall';
       const p = wallPresentationSize(w.size);
       const horizontal = p[0] >= p[2];
       const runLen = horizontal ? p[0] : p[2];
+      if (runLen <= WALL_PRESENTATION_SEGMENT_LENGTH + 0.5) {
+        pushSlab(w.position[0], w.position[2], w.size, matKind, 0, undefined, p[0], p[2]);
+        continue;
+      }
       const segs = wallPresentationSegmentLengths(runLen);
       let cursor = -runLen / 2;
       for (const len of segs) {
@@ -464,7 +476,7 @@ export class MazeRenderer {
         pushSlab(
           horizontal ? w.position[0] + off : w.position[0],
           horizontal ? w.position[2] : w.position[2] + off,
-          segSize, 'wall', 0,
+          segSize, matKind, 0,
         );
       }
     }
@@ -706,6 +718,7 @@ export class MazeRenderer {
     for (const f of this.fractures) f.mesh.dispose(false, false);
     this.fractures.length = 0;
     this.wallMat.dispose();
+    this.thickMat.dispose();
     this.weakMat.dispose();
     this.crateMat.dispose();
     this.fractureMat.dispose();

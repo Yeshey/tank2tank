@@ -617,19 +617,18 @@ describe('death & respawn rebuild reset', () => {
 });
 
 describe('stash rooms', () => {
-  it('weak-wall blast (4 stock hits) opens the chamber and entry pays STASH_LOOT_POINTS', async () => {
+  it('normal-strength stash wall blast (ARENA_WALL_HP) opens the chamber and entry pays >=400 STASH_LOOT_POINTS', async () => {
     const e = await makeEngine({ dummies: false });
     const stash = findStashNear(-27, 21);
     expect(stash).not.toBeNull();
     const room = stash!;
-    // Stand right in front of the weak wall (south half) so neither a
+    // Stand right in front of the west wall (south half) so neither a
     // neighbouring maze grid line nor a wandering chunk polygon crosses the line of fire.
     const aimZ = room.aabb.minZ + 3;
     e.teleportLocal(room.aabb.minX - 2.6, aimZ, Math.PI / 2);
     run(e, 0.4, { x: room.aabb.minX, z: aimZ });
-    const points0 = e.getHudSnapshot().eco.points;
     let sawBreak = false;
-    for (let k = 0; k < 8; k++) {
+    for (let k = 0; k < 80; k++) {
       if (!e.fire()) {
         run(e, 0.45, { x: room.aabb.minX, z: aimZ });
         continue;
@@ -641,15 +640,16 @@ describe('stash rooms', () => {
     }
     const opened = e.getRenderState().stashes.find((x) => x.room.id === room.id);
     expect(opened?.wallHp[room.weakWall.id]).toBe(0);
-    expect(STASH_WEAK_WALL_HP).toBeGreaterThan(3 * SHELL_DAMAGE);
-    expect(STASH_WEAK_WALL_HP).toBeLessThanOrEqual(4 * SHELL_DAMAGE);
+    expect(STASH_WEAK_WALL_HP).toBe(ARENA_WALL_HP);
+    expect(STASH_LOOT_POINTS).toBeGreaterThanOrEqual(400);
     expect(sawBreak).toBe(true);
-    expect(stashWallInitialHp(room.weakWall.id)).toBe(STASH_WEAK_WALL_HP);
+    expect(stashWallInitialHp(room.weakWall.id)).toBe(ARENA_WALL_HP);
     // Enter through the blown west wall and loot.
+    const pointsBeforeLoot = e.getHudSnapshot().eco.points;
     e.teleportLocal(room.center.x, room.center.z);
     const s = run(e, 0.3);
     expect(s.stashes.find((x) => x.room.id === room.id)?.looted).toBe(true);
-    expect(e.getHudSnapshot().eco.points).toBe(points0 + STASH_LOOT_POINTS);
+    expect(e.getHudSnapshot().eco.points).toBe(pointsBeforeLoot + STASH_LOOT_POINTS);
     expect(e.getHudSnapshot().notice).toContain('Stash looted');
     // Re-entry is quiet (paid once).
     const pts = e.getHudSnapshot().eco.points;

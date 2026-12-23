@@ -4004,7 +4004,7 @@ describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake cla
     // ( Rapier rotation is -yaw in the 2D plane convention).
     const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
     expect(phys).toContain('initialYaw: number = INITIAL_SPAWN_HULL_YAW');
-    expect(phys).toContain('.setRotation(-yaw)');
+    expect(phys).toContain('.setRotation(quatFromYaw(yaw))');
     expect(phys).toContain('INITIAL_SPAWN_HULL_YAW');
   });
 
@@ -4027,7 +4027,7 @@ describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake cla
     // hullYaw = wrapAngle(-rotation()) directly from the body, and
     // the engine juice step consumes that pose yaw.
     const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
-    expect(phys).toContain('hullYaw: wrapAngle(-this.localBody.rotation())');
+    expect(phys).toContain('hullYaw: yawFromQuat(this.localBody.rotation())');
     expect(phys).not.toContain('__t2tUnpark');
     const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
     expect(engine).toContain('stepLocalJuice');
@@ -4333,7 +4333,7 @@ describe('respawn heading cannot be eaten by a sleeping body (#29953715 port, BU
     const tp = phys.slice(phys.indexOf('teleportLocalTank('));
     const body = tp.slice(0, tp.indexOf('applyLocalImpulse'));
     expect(body).toContain('setTranslation(');
-    expect(body).toContain('setRotation(-yaw, true)');
+    expect(body).toContain('setRotation(quatFromYaw(yaw), true)');
     expect(phys).not.toContain('__t2tUnpark');
   });
 });
@@ -4347,7 +4347,7 @@ describe('dead-park cannot free-fall (BUG-QAE677-1 port, Lane 1 #29953722)', () 
     const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
     const park = phys.slice(phys.indexOf('parkLocalTank(): void'));
     const parkBody = park.slice(0, park.indexOf('teleportLocalTank('));
-    expect(parkBody).toContain('setLinvel({ x: 0, y: 0 }, true)');
+    expect(parkBody).toContain('setLinvel({ x: 0, y: 0, z: 0 }, true)');
     expect(parkBody).toContain('localBody.setEnabled(false)');
     const tp = phys.slice(phys.indexOf('teleportLocalTank('));
     const tpBody = tp.slice(0, tp.indexOf('applyLocalImpulse'));
@@ -4355,7 +4355,7 @@ describe('dead-park cannot free-fall (BUG-QAE677-1 port, Lane 1 #29953722)', () 
     const writeAt = tpBody.indexOf('localBody.setTranslation(');
     expect(enableAt).toBeGreaterThan(-1);
     expect(writeAt).toBeGreaterThan(enableAt);
-    expect(tpBody).toContain('setLinvel({ x: 0, y: 0 }, true)');
+    expect(tpBody).toContain('setLinvel({ x: 0, y: 0, z: 0 }, true)');
     expect(phys).not.toContain('__tank2tankLegs');
     expect(phys).not.toContain('__tank2tankTankState');
   });

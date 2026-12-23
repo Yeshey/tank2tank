@@ -329,18 +329,27 @@ export class EntityRenderer {
       if (lod === 'culled') continue;
       const scale = Math.max(0.2, Number.isFinite(e.scale) ? e.scale : 1);
 
+      const hasPhys3d = e.kind === 'polygon'
+        && e.qx !== undefined && e.qy !== undefined && e.qz !== undefined && e.qw !== undefined;
       const airY = Math.max(0, e.airY ?? 0);
-      const y = (e.kind === 'polygon' ? e.y : Math.max(e.y, TANK_GROUND_Y * scale)) + airY;
+      const y = hasPhys3d
+        ? e.y
+        : (e.kind === 'polygon' ? e.y : Math.max(e.y, TANK_GROUND_Y * scale)) + airY;
       if (e.kind === 'polygon') {
         const tier = Math.max(1, Math.min(4, Math.floor(e.level) || 1));
         if (polyCounts[tier] >= ENTITY_MAX) continue;
         const slot = polyCounts[tier]++;
-        const tiltX = e.tiltX ?? 0;
-        const tiltZ = e.tiltZ ?? 0;
-        if (tiltX || tiltZ) Quaternion.RotationYawPitchRollToRef(spin + e.hullYaw, tiltX, tiltZ, _q);
-        else Quaternion.RotationAxisToRef(_AXIS_Y, spin + e.hullYaw, _q);
+        if (hasPhys3d) {
+          _q.set(e.qx as number, e.qy as number, e.qz as number, e.qw as number);
+          _v.set(e.x, y, e.z);
+        } else {
+          const tiltX = e.tiltX ?? 0;
+          const tiltZ = e.tiltZ ?? 0;
+          if (tiltX || tiltZ) Quaternion.RotationYawPitchRollToRef(spin + e.hullYaw, tiltX, tiltZ, _q);
+          else Quaternion.RotationAxisToRef(_AXIS_Y, spin + e.hullYaw, _q);
+          _v.set(e.x, y + polygonTierY(tier) * scale, e.z);
+        }
         _v2.setAll(scale);
-        _v.set(e.x, y + polygonTierY(tier) * scale, e.z);
         Matrix.ComposeToRef(_v2, _q, _v, _m);
         _m.copyToArray(this.polygonMatrices[tier - 1], slot * 16);
       } else {
@@ -432,7 +441,7 @@ export class EntityRenderer {
         if (slot) {
           slot.active = true;
           if (e.kind === 'polygon') {
-            slot.root.position.set(e.x, y + (polygonTierY(e.level) + 1.5) * scale, e.z);
+            slot.root.position.set(e.x, hasPhys3d ? y + 1.45 * scale : y + (polygonTierY(e.level) + 1.5) * scale, e.z);
           } else {
             // Tank HP bar sits (0.34 + HP_BAR_Y_OFFSET) above the pose:
             // the TankModel bar is at HP_BAR_Y_OFFSET inside the hull.
@@ -472,19 +481,26 @@ export class EntityRenderer {
     // rammed tank/boss/polygon tumbles using its own complete 3D model.
     const wreckPolyCounts = this.wreckPolyCounts.fill(0);
     for (const w of wrecks) {
-      const t = Math.min(0.52, Math.max(0, elapsedTime - w.start));
-      if (elapsedTime - w.start >= 0.52) continue; // airburst elsewhere
-      const x = w.x + t * w.vx;
-      const z = w.z + t * w.vz;
-      const y = 0.45 + 9.5 * t - 10.5 * t * t;
+      const hasPhysWreck = w.qx !== undefined && w.qy !== undefined && w.qz !== undefined && w.qw !== undefined && w.y !== undefined;
+      const age = Math.max(0, elapsedTime - w.start);
+      if (hasPhysWreck ? age >= 0.88 : age >= 0.52) continue; // airburst elsewhere
       const scale = Math.max(0.01, Number.isFinite(w.scale) ? w.scale : 1);
-      Quaternion.RotationAxisToRef(_AXIS_X, t * 3.8, _q);
-      Quaternion.RotationAxisToRef(_AXIS_Y, w.yaw + Math.PI + t * 2.1, _extraRotation);
-      _extraRotation.multiplyToRef(_q, _q);
-      Quaternion.RotationAxisToRef(_AXIS_Z, t * 2.8, _extraRotation);
-      _extraRotation.multiplyToRef(_q, _q);
+      if (hasPhysWreck) {
+        _q.set(w.qx as number, w.qy as number, w.qz as number, w.qw as number);
+        _v.set(w.x, w.y as number, w.z);
+      } else {
+        const t = Math.min(0.52, age);
+        const x = w.x + t * w.vx;
+        const z = w.z + t * w.vz;
+        const y = 0.45 + 9.5 * t - 10.5 * t * t;
+        Quaternion.RotationAxisToRef(_AXIS_X, t * 3.8, _q);
+        Quaternion.RotationAxisToRef(_AXIS_Y, w.yaw + Math.PI + t * 2.1, _extraRotation);
+        _extraRotation.multiplyToRef(_q, _q);
+        Quaternion.RotationAxisToRef(_AXIS_Z, t * 2.8, _extraRotation);
+        _extraRotation.multiplyToRef(_q, _q);
+        _v.set(x, y, z);
+      }
       _v2.setAll(scale);
-      _v.set(x, y, z);
       Matrix.ComposeToRef(_v2, _q, _v, _m);
 
       if (w.kind === 'polygon') {

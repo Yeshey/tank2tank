@@ -205,9 +205,12 @@ import {
   BASE_CRUISE_SPEED_SCALE,
   LOCAL_TANK_ID,
   PhysicsWorld2D,
+  polygonBodyMassFor,
+  polygonTierHalfHeight,
 } from './physics2d';
 import type {
   DummyRenderState,
+  DynamicPolygonDef,
   EntityRenderState,
   HudSnapshot,
   KinematicBodyDef,
@@ -449,7 +452,10 @@ export class GameEngine {
   private turretYaw: number = INITIAL_SPAWN_HULL_YAW;
 
   // --- pose cache (last physics step) ---
-  private pose = { x: SPAWN_POSITION[0], z: SPAWN_POSITION[2], hullYaw: INITIAL_SPAWN_HULL_YAW, vx: 0, vz: 0, speed: 0, moving: false };
+  private pose = { x: SPAWN_POSITION[0], y: TANK_GROUND_Y, z: SPAWN_POSITION[2], hullYaw: INITIAL_SPAWN_HULL_YAW, vx: 0, vz: 0, speed: 0, moving: false };
+  /** Tracks last Rapier3D-synced polygon coordinates so external teleports
+   *  (e.g. tests or authority handoff) resync cleanly into Rapier3D. */
+  private readonly lastPhysPolyPos = new Map<string, { x: number; y: number; z: number }>();
 
   // --- juice & suspension ---
   private readonly localJuice: JuiceSim = makeJuice();
@@ -836,6 +842,10 @@ export class GameEngine {
   private localFighter(): FighterState {
     return this.fighters[LOCAL_KEY];
   }
+  private localAirY(): number {
+    const physAir = Math.max(0, this.pose.y - TANK_GROUND_Y * this.stats().tankScale);
+    return Math.max(this.suspension.airY, physAir);
+  }
 
   // ------------------------------------------------------------------
   // Join gate
@@ -1129,8 +1139,9 @@ export class GameEngine {
     const speed = alive ? this.pose.speed : 0;
     const handbrake = alive && this.keys[' '] === true;
     // Compute lateral slip intensity for drift / handbrake skid audio.
+    const airborne = this.localAirY() > 0.05;
     let skid = 0;
-    if (alive && this.suspension.airY <= 0.05 && speed > 1.8) {
+    if (alive && !airborne && speed > 1.8) {
       const fx = Math.sin(this.pose.hullYaw);
       const fz = Math.cos(this.pose.hullYaw);
       const latSpeed = Math.abs(-fz * this.pose.vx + fx * this.pose.vz);
@@ -1176,7 +1187,7 @@ export class GameEngine {
 
     sharedAudioEngine().updateTracks({
       localSpeed: speed,
-      localAirborne: this.suspension.airY > 0.05,
+      localAirborne: airborne,
       localWheelsLocked: handbrake,
       localSkid: skid,
       localScale: this.stats().tankScale,
@@ -1263,8 +1274,23 @@ export class GameEngine {
       const falloff = Math.max(0.35, 1 - (dist / spec.radius) * 0.65);
       const ux = dist > 1e-4 ? dx / dist : 1;
       const uz = dist > 1e-4 ? dz / dist : 0;
-      const push = spec.knockback * falloff / Math.max(0.5, entityMassFor(sim.kind, sim.level, sim.scale));
-      applyEntityImpulse(sim, ux * push, uz * push, sim.kind === 'polygon' ? 7 * falloff : 0, sim.kind === 'polygon' ? 4.5 * falloff : 0, sim.kind === 'polygon' ? 0.6 * falloff : 0);
+      if (sim.kind === 'polygon' && sim.physicsDriven && this.physics.hasDynamicPolygon(sim.entityId)) {
+        const mass = polygonBodyMassFor(sim.level);
+        const horizImp = Math.min(26, spec.knockback * falloff) * mass * 0.65;
+        const upImp = (7.5 + 2.5 * falloff) * mass;
+        this.physics.applyDynamicPolygonImpulse(
+          sim.entityId,
+          ux * horizImp,
+          upImp,
+          uz * horizImp,
+          -uz * mass * 2.8 * falloff,
+          mass * 1.4 * falloff,
+          ux * mass * 2.8 * falloff,
+        );
+      } else {
+        const push = spec.knockback * falloff / Math.max(0.5, entityMassFor(sim.kind, sim.level, sim.scale));
+        applyEntityImpulse(sim, ux * push, uz * push, sim.kind === 'polygon' ? 7 * falloff : 0, sim.kind === 'polygon' ? 4.5 * falloff : 0, sim.kind === 'polygon' ? 0.6 * falloff : 0);
+      }
       const dmg = Math.max(1, Math.round(spec.damage * falloff));
       if (damageEntity(sim, dmg)) {
         this.handleKillEntity(sim);
@@ -1363,11 +1389,11 @@ export class GameEngine {
     this.lastWallSlamAt = this.elapsed;
     this.playLocalSfx('wallSlamHard', { intensity: Math.min(1.4, 0.78 + 0.55 * slam.intensity) });
     this.applyLocalWheelImpactWorld(-best.nx, -best.nz, slam.intensity);
-    this.suspension.airVy = Math.max(this.suspension.airVy, slam.airPopVy);
     springKickInto(this.localJuice.squash, this.localJuice.squash, 4 * slam.intensity);
     this.physics.applyLocalImpulse(
       best.nx * slam.reboundSpeed * TANK_BODY_MASS,
       best.nz * slam.reboundSpeed * TANK_BODY_MASS,
+      slam.airPopVy * TANK_BODY_MASS,
     );
     const hitX = this.pose.x - best.nx * 1.1;
     const hitZ = this.pose.z - best.nz * 1.1;
@@ -1755,8 +1781,44 @@ export class GameEngine {
   }
 
   private launchWreck(wreck: SimWreck): void {
-    if (this.wrecks.length > 3) this.wrecks.splice(0, this.wrecks.length - 3);
-    this.wrecks.push({ ...wreck, start: this.elapsed });
+    if (this.wrecks.length > 3) {
+      const removed = this.wrecks.splice(0, this.wrecks.length - 3);
+      for (const old of removed) this.physics.removeDynamicWreck(old.id);
+    }
+    const startY = wreck.y !== undefined && Number.isFinite(wreck.y)
+      ? wreck.y
+      : wreck.kind === 'polygon'
+        ? polygonTierHalfHeight(wreck.polygonLevel ?? 1, wreck.scale) + 0.08
+        : TANK_GROUND_Y * wreck.scale;
+    const horizSpeed = Math.hypot(wreck.vx, wreck.vz);
+    const upVy = wreck.kind === 'polygon'
+      ? Math.max(8.5, Math.min(13.0, 8.2 + horizSpeed * 0.25))
+      : Math.max(9.0, Math.min(13.5, 8.8 + horizSpeed * 0.22));
+    const dirX = horizSpeed > 1e-4 ? wreck.vx / horizSpeed : Math.sin(wreck.yaw);
+    const dirZ = horizSpeed > 1e-4 ? wreck.vz / horizSpeed : Math.cos(wreck.yaw);
+    this.physics.spawnDynamicWreck({
+      id: wreck.id,
+      kind: wreck.kind,
+      x: wreck.x,
+      y: startY,
+      z: wreck.z,
+      yaw: wreck.yaw,
+      scale: wreck.scale,
+      polygonLevel: wreck.polygonLevel,
+      vx: wreck.vx * 1.35,
+      vy: upVy,
+      vz: wreck.vz * 1.35,
+      angVx: dirZ * 5.2 + 1.8,
+      angVy: 3.1,
+      angVz: -dirX * 5.2 - 1.4,
+    });
+    const spawned = this.physics.getDynamicWreckPose(wreck.id);
+    this.wrecks.push({
+      ...wreck,
+      y: spawned ? spawned.y : startY,
+      ...(spawned ? { qx: spawned.qx, qy: spawned.qy, qz: spawned.qz, qw: spawned.qw } : {}),
+      start: this.elapsed,
+    });
   }
 
   private confirmRam(key: string): void {
@@ -1771,10 +1833,22 @@ export class GameEngine {
     const survivors: SimWreck[] = [];
     for (const w of this.wrecks) {
       const t = this.elapsed - w.start;
-      if (t >= 0.52) {
-        const bx = w.x + Math.min(0.52, t) * w.vx;
-        const bz = w.z + Math.min(0.52, t) * w.vz;
-        const by = 0.45 + 9.5 * 0.52 - 10.5 * 0.52 * 0.52;
+      const pose = this.physics.getDynamicWreckPose(w.id);
+      if (pose) {
+        w.x = pose.x;
+        w.y = pose.y;
+        w.z = pose.z;
+        w.qx = pose.qx;
+        w.qy = pose.qy;
+        w.qz = pose.qz;
+        w.qw = pose.qw;
+      }
+      const life = pose ? 0.85 : 0.52;
+      if (t >= life) {
+        const bx = pose ? pose.x : w.x + Math.min(0.52, t) * w.vx;
+        const bz = pose ? pose.z : w.z + Math.min(0.52, t) * w.vz;
+        const by = pose ? Math.max(0.35, pose.y) : 0.45 + 9.5 * 0.52 - 10.5 * 0.52 * 0.52;
+        this.physics.removeDynamicWreck(w.id);
         this.pushBurst(bx, by, bz, '#ff5b15', 2.8, 'explosion');
         this.vfxQueue.push({ type: 'explosion', x: bx, y: by, z: bz, color: '#ff5b15', scale: w.scale });
       } else {
@@ -1904,42 +1978,105 @@ export class GameEngine {
     const halfW = BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD;
     const halfD = BODY_DEPTH / 2;
     const kins: KinematicBodyDef[] = [];
+    const dynPolys: DynamicPolygonDef[] = [];
     for (const { tank, pose } of remotes) {
       if (!pose.alive) continue;
       const dx = pose.x - localX;
       const dz = pose.z - localZ;
       if (dx * dx + dz * dz > COLLIDER_RANGE * COLLIDER_RANGE) continue;
-      kins.push({ id: tank.peerId, kind: 'remote', x: pose.x, z: pose.z, yaw: pose.hullYaw, halfWidth: halfW, halfDepth: halfD });
+      kins.push({
+        id: tank.peerId,
+        kind: 'remote',
+        x: pose.x,
+        y: TANK_GROUND_Y,
+        z: pose.z,
+        yaw: pose.hullYaw,
+        halfWidth: halfW,
+        halfHeight: TANK_GROUND_Y,
+        halfDepth: halfD,
+      });
     }
-    const airborneClearY = 1.35 * this.stats().tankScale;
     for (const sim of this.entitySims.values()) {
-      if (!sim.alive) continue;
-      if (sim.kind === 'polygon' && (sim.airY ?? 0) > airborneClearY) continue;
+      if (!sim.alive) {
+        sim.physicsDriven = false;
+        this.lastPhysPolyPos.delete(sim.entityId);
+        continue;
+      }
       const edx = sim.x - localX;
       const edz = sim.z - localZ;
-      if (edx * edx + edz * edz > COLLIDER_RANGE * COLLIDER_RANGE) continue;
-      kins.push({
-        id: sim.entityId,
-        kind: 'entity',
-        x: sim.x,
-        z: sim.z,
-        yaw: sim.hullYaw,
-        halfWidth: halfW * sim.scale,
-        halfDepth: halfD * sim.scale,
-      });
+      if (edx * edx + edz * edz > COLLIDER_RANGE * COLLIDER_RANGE) {
+        sim.physicsDriven = false;
+        this.lastPhysPolyPos.delete(sim.entityId);
+        continue;
+      }
+      if (sim.kind === 'polygon') {
+        const halfH = polygonTierHalfHeight(sim.level, sim.scale);
+        const airY = Math.max(0, sim.airY ?? 0);
+        const desiredY = halfH + airY;
+        const prev = this.lastPhysPolyPos.get(sim.entityId);
+        if (prev && this.physics.hasDynamicPolygon(sim.entityId)) {
+          // If external code or a test directly teleported sim.x/z/airY,
+          // re-seat the live Rapier3D dynamic body to match immediately.
+          if (
+            Math.abs(sim.x - prev.x) > 0.2 ||
+            Math.abs(sim.z - prev.z) > 0.2 ||
+            Math.abs(airY - prev.y) > 0.2
+          ) {
+            this.physics.setDynamicPolygonPose(
+              sim.entityId,
+              sim.x,
+              desiredY,
+              sim.z,
+              sim.pushVx ?? 0,
+              sim.airVy ?? 0,
+              sim.pushVz ?? 0,
+            );
+            sim.y3d = desiredY;
+            this.lastPhysPolyPos.set(sim.entityId, { x: sim.x, y: airY, z: sim.z });
+          }
+        }
+        dynPolys.push({
+          id: sim.entityId,
+          x: sim.x,
+          y: sim.y3d !== undefined && Number.isFinite(sim.y3d) ? sim.y3d : desiredY,
+          z: sim.z,
+          yaw: sim.hullYaw,
+          level: sim.level,
+          scale: sim.scale,
+          mass: polygonBodyMassFor(sim.level),
+        });
+        sim.physicsDriven = true;
+      } else {
+        kins.push({
+          id: sim.entityId,
+          kind: 'entity',
+          x: sim.x,
+          y: TANK_GROUND_Y * sim.scale,
+          z: sim.z,
+          yaw: sim.hullYaw,
+          halfWidth: halfW * sim.scale,
+          halfHeight: TANK_GROUND_Y * sim.scale,
+          halfDepth: halfD * sim.scale,
+        });
+      }
     }
     for (const e of this.entityWorld.list()) {
       if (!e.alive || this.entitySims.has(e.entityId)) continue;
       const ex = e.x - localX;
       const ez = e.z - localZ;
       if (ex * ex + ez * ez > COLLIDER_RANGE * COLLIDER_RANGE) continue;
+      const halfH = e.entityKind === 'polygon'
+        ? polygonTierHalfHeight(e.level, e.scale)
+        : TANK_GROUND_Y * e.scale;
       kins.push({
         id: e.entityId,
         kind: 'entity',
         x: e.x,
+        y: halfH,
         z: e.z,
         yaw: e.hullYaw,
         halfWidth: halfW * e.scale,
+        halfHeight: halfH,
         halfDepth: halfD * e.scale,
       });
     }
@@ -1954,13 +2091,48 @@ export class GameEngine {
         id: sim.def.key,
         kind: 'dummy',
         x: sim.def.x,
+        y: TANK_GROUND_Y,
         z: sim.def.z,
         yaw: 0,
         halfWidth: halfW,
+        halfHeight: TANK_GROUND_Y,
         halfDepth: halfD,
       });
     }
+    this.physics.syncDynamicPolygons(dynPolys);
     this.physics.syncKinematics(kins);
+  }
+
+  /** Pull live Rapier3D dynamic polygon transforms back into EntityState
+   *  right after physics.step() so shells, AI, HUD, and Babylon rendering
+   *  read the exact 3D positions & tumbling quaternions. */
+  private syncDynamicPolygonsFromPhysics(): void {
+    const poses = this.physics.getDynamicPolygonPoses();
+    const seen = new Set<string>();
+    for (const p of poses) {
+      seen.add(p.id);
+      const sim = this.entitySims.get(p.id);
+      if (!sim || !sim.alive) continue;
+      const halfH = polygonTierHalfHeight(sim.level, sim.scale);
+      sim.x = p.x;
+      sim.z = p.z;
+      sim.y3d = p.y;
+      sim.airY = Math.max(0, p.y - halfH);
+      sim.airVy = p.vy;
+      sim.qx = p.qx;
+      sim.qy = p.qy;
+      sim.qz = p.qz;
+      sim.qw = p.qw;
+      sim.speed = Math.hypot(p.vx, p.vz);
+      sim.hullYaw = Math.atan2(
+        2 * (p.qw * p.qy + p.qx * p.qz),
+        1 - 2 * (p.qy * p.qy + p.qz * p.qz),
+      );
+      this.lastPhysPolyPos.set(p.id, { x: p.x, y: sim.airY, z: p.z });
+    }
+    for (const id of [...this.lastPhysPolyPos.keys()]) {
+      if (!seen.has(id)) this.lastPhysPolyPos.delete(id);
+    }
   }
 
   // ------------------------------------------------------------------
@@ -2034,7 +2206,7 @@ export class GameEngine {
     const targets: ShellTarget[] = [];
     const me = this.localFighter();
     if (me?.alive) {
-      const bounds = targetVerticalBounds('local', this.stats().tankScale, this.suspension.airY);
+      const bounds = targetVerticalBounds('local', this.stats().tankScale, this.localAirY());
       targets.push({ key: LOCAL_KEY, kind: 'local', x: this.pose.x, z: this.pose.z, radius: SHELL_HIT_RADIUS, bottomY: bounds.bottomY, topY: bounds.topY, name: me.name });
     }
     for (const sim of this.dummySims.values()) {
@@ -2053,7 +2225,12 @@ export class GameEngine {
     for (const sim of this.entitySims.values()) {
       seen.add(sim.entityId);
       if (!sim.alive) continue;
-      const bounds = targetVerticalBounds(sim.kind, sim.scale, sim.airY ?? 0, sim.level);
+      const bounds = sim.kind === 'polygon' && sim.physicsDriven && sim.y3d !== undefined
+        ? (() => {
+            const halfH = polygonTierHalfHeight(sim.level, sim.scale);
+            return { bottomY: Math.max(0, sim.y3d - halfH), topY: sim.y3d + halfH };
+          })()
+        : targetVerticalBounds(sim.kind, sim.scale, sim.airY ?? 0, sim.level);
       targets.push({
         key: entityVictimId(sim.entityId),
         kind: 'entity',
@@ -2130,7 +2307,7 @@ export class GameEngine {
       }
       const rayHit: ShellRayHit | null =
         segLen > 1e-9
-          ? this.physics.castShellRay(prevX, prevZ, shell.dirX, shell.dirZ, segLen, { excludeIds: exclude })
+          ? this.physics.castShellRay(prevX, prevZ, shell.dirX, shell.dirZ, segLen, { excludeIds: exclude, y: shell.y })
           : null;
       let bestT = rayHit ? rayHit.t : Infinity;
       let bestTarget: ShellTarget | null = null;
@@ -2439,10 +2616,12 @@ export class GameEngine {
         targetZ: contact.otherZ,
         charged: charged > 0,
       });
+      const simForWreck = isEntity && localSimTarget ? this.entitySims.get(contact.otherId) : undefined;
       const wreck: SimWreck = {
         id: this.wreckIdSeq++,
         start: now,
         x: contact.otherX,
+        ...(simForWreck?.y3d !== undefined ? { y: simForWreck.y3d } : {}),
         z: contact.otherZ,
         vx: kb.x * 0.29,
         vz: kb.z * 0.29,
@@ -2547,20 +2726,39 @@ export class GameEngine {
         this.launchWreck(wreck);
         void publishedClaim;
       } else {
-        // Surviving target: push/wedge local simulated entities physically
-        // and restore the tank's mass-ratio momentum velocity so light
-        // polygons get shoved/clipped aside instead of brick-wall stopping.
-        if (isEntity && localSimTarget) {
-          const sim = this.entitySims.get(contact.otherId);
+        // Surviving target: dynamic Rapier3D polygons already exchanged real
+        // 3D momentum with our tank in the solver — add a crisp 3D wedge hop
+        // & tumble torque on fast/charged rams without overwriting tank vel.
+        const sim = isEntity && localSimTarget ? this.entitySims.get(contact.otherId) : undefined;
+        if (sim?.alive && sim.physicsDriven && this.physics.hasDynamicPolygon(sim.entityId)) {
+          const mass = polygonBodyMassFor(sim.level);
+          const nLen = Math.hypot(normal.x, normal.z);
+          const nx = nLen > 1e-4 ? normal.x / nLen : Math.sin(this.pose.hullYaw);
+          const nz = nLen > 1e-4 ? normal.z / nLen : Math.cos(this.pose.hullYaw);
+          if (closing >= 6.5 || this.shieldChargeIntensity > 0.2 || dyn.wedgedAirVy > 0.5) {
+            const kickStrength = Math.min(1.5, Math.max(0.35, (closing - 4) / 10) + this.shieldChargeIntensity * 0.7);
+            const upImp = (dyn.wedgedAirVy > 0.5 ? dyn.wedgedAirVy : 3.2 * kickStrength) * mass;
+            const fwdImp = Math.max(0, closing * 0.18 + this.shieldChargeIntensity * 3.5) * mass;
+            this.physics.applyDynamicPolygonImpulse(
+              sim.entityId,
+              nx * fwdImp,
+              upImp,
+              nz * fwdImp,
+              -nz * mass * 2.1 * kickStrength,
+              mass * (dyn.victimSpin * 0.35 || 1.2),
+              nx * mass * 2.1 * kickStrength,
+            );
+          }
+        } else {
           if (sim?.alive) {
             applyEntityImpulse(sim, dyn.victimPushVx, dyn.victimPushVz, dyn.victimSpin, dyn.wedgedAirVy, dyn.wedgedTilt);
           }
-        }
-        if (!charged) {
-          this.physics.setLocalVelocity(dyn.attackerNextVx, dyn.attackerNextVz);
-          this.pose.vx = dyn.attackerNextVx;
-          this.pose.vz = dyn.attackerNextVz;
-          this.pose.speed = Math.hypot(dyn.attackerNextVx, dyn.attackerNextVz);
+          if (!charged) {
+            this.physics.setLocalVelocity(dyn.attackerNextVx, dyn.attackerNextVz);
+            this.pose.vx = dyn.attackerNextVx;
+            this.pose.vz = dyn.attackerNextVz;
+            this.pose.speed = Math.hypot(dyn.attackerNextVx, dyn.attackerNextVz);
+          }
         }
       }
     }
@@ -2595,6 +2793,9 @@ export class GameEngine {
 
     for (const sim of this.entitySims.values()) {
       if (!sim.alive || sim.kind !== 'polygon') continue;
+      // Nearby polygons are real 3D dynamic rigid bodies in Rapier3D:
+      // the 3D solver handles pushing, mass resistance, and wall stops directly.
+      if (sim.physicsDriven) continue;
       if ((sim.airY ?? 0) > 0.5) continue;
       const polyRadius = entityHullRadius(sim);
       const contactDist = tankRadius + polyRadius;
@@ -2684,7 +2885,7 @@ export class GameEngine {
       this.physics.setLocalTankScale(this.stats().tankScale);
       this.physics.teleportLocalTank(sx, sz, yaw);
       this.turretYaw = yaw;
-      this.pose = { x: sx, z: sz, hullYaw: yaw, vx: 0, vz: 0, speed: 0, moving: false };
+      this.pose = { x: sx, y: TANK_GROUND_Y * this.stats().tankScale, z: sz, hullYaw: yaw, vx: 0, vz: 0, speed: 0, moving: false };
       this.resyncLocalJuice();
       this.threadAnchor = null;
       this.activateSpawnProtection();
@@ -2714,7 +2915,7 @@ export class GameEngine {
     const targetYaw = yaw !== undefined && Number.isFinite(yaw) ? yaw : pose.hullYaw;
     this.physics.teleportLocalTank(x, z, targetYaw);
     if (yaw !== undefined && Number.isFinite(yaw)) this.turretYaw = targetYaw;
-    this.pose = { x, z, hullYaw: targetYaw, vx: 0, vz: 0, speed: 0, moving: false };
+    this.pose = { x, y: TANK_GROUND_Y * this.stats().tankScale, z, hullYaw: targetYaw, vx: 0, vz: 0, speed: 0, moving: false };
     this.localRespawnPos = [x, SPAWN_POSITION[1], z];
     this.resyncLocalJuice();
     this.threadAnchor = null;
@@ -3090,7 +3291,8 @@ export class GameEngine {
       if (!seenSpec.has(id)) this.entitySims.delete(id);
     }
     if (this.entitySims.size > 1) {
-      resolvePolygonCollisions([...this.entitySims.values()], this.walls);
+      const kinematicEntities = [...this.entitySims.values()].filter((s) => !s.physicsDriven);
+      if (kinematicEntities.length > 1) resolvePolygonCollisions(kinematicEntities, this.walls);
     }
     for (const id of [...this.committees.keys()]) {
       if (!seenSpec.has(id)) this.committees.delete(id);
@@ -3558,7 +3760,7 @@ export class GameEngine {
       const yaw = spawnClearHeading({ x: res.x, z: res.z }, this.walls).yaw;
       this.physics.teleportLocalTank(res.x, res.z, yaw);
       this.turretYaw = yaw;
-      this.pose = { x: res.x, z: res.z, hullYaw: yaw, vx: 0, vz: 0, speed: 0, moving: false };
+      this.pose = { x: res.x, y: TANK_GROUND_Y * this.stats().tankScale, z: res.z, hullYaw: yaw, vx: 0, vz: 0, speed: 0, moving: false };
       this.resyncLocalJuice();
       this.threadAnchor = null;
       this.publishLocalStateNow();
@@ -3659,8 +3861,9 @@ export class GameEngine {
         handbrake: alive && this.keys[' '] === true,
       };
       const step = this.physics.step(input, dt);
-      this.pose = { x: step.x, z: step.z, hullYaw: step.hullYaw, vx: step.vx, vz: step.vz, speed: step.speed, moving: step.moving };
+      this.pose = { x: step.x, y: step.y, z: step.z, hullYaw: step.hullYaw, vx: step.vx, vz: step.vz, speed: step.speed, moving: step.moving };
       this.lastAngVel = step.angVel;
+      this.syncDynamicPolygonsFromPhysics();
 
       // Shield straight-line overdrive charge state.
       const baseMaxSpeed = MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE * stats.speedMultiplier;
@@ -3989,7 +4192,7 @@ export class GameEngine {
         bob: this.suspension.bob,
         wheelOffsets: this.suspension.wheelOffsets.slice(),
         squat: this.suspension.squat,
-        airY: this.suspension.airY,
+        airY: this.localAirY(),
       },
     };
     const dummies: DummyRenderState[] = [];
@@ -4038,12 +4241,13 @@ export class GameEngine {
     for (const e of this.entityWorld.list()) {
       seenEntity.add(e.entityId);
       const sim = this.entitySims.get(e.entityId);
+      const hasPhys = sim?.physicsDriven === true && sim.y3d !== undefined;
       entities.push({
         entityId: e.entityId,
         kind: e.entityKind,
         name: e.name,
         x: sim ? sim.x : e.x,
-        y: TANK_GROUND_Y,
+        y: hasPhys ? (sim.y3d as number) : TANK_GROUND_Y,
         z: sim ? sim.z : e.z,
         hullYaw: sim ? sim.hullYaw : e.hullYaw,
         turretYaw: sim ? sim.turretYaw : e.turretYaw,
@@ -4056,16 +4260,18 @@ export class GameEngine {
         airY: sim?.airY ?? 0,
         tiltX: sim?.tiltX ?? 0,
         tiltZ: sim?.tiltZ ?? 0,
+        ...(hasPhys && sim.qx !== undefined ? { qx: sim.qx, qy: sim.qy, qz: sim.qz, qw: sim.qw } : {}),
       });
     }
     for (const sim of this.entitySims.values()) {
       if (seenEntity.has(sim.entityId)) continue;
+      const hasPhys = sim.physicsDriven === true && sim.y3d !== undefined;
       entities.push({
         entityId: sim.entityId,
         kind: sim.kind,
         name: sim.name,
         x: sim.x,
-        y: TANK_GROUND_Y,
+        y: hasPhys ? (sim.y3d as number) : TANK_GROUND_Y,
         z: sim.z,
         hullYaw: sim.hullYaw,
         turretYaw: sim.turretYaw,
@@ -4078,6 +4284,7 @@ export class GameEngine {
         airY: sim.airY ?? 0,
         tiltX: sim.tiltX ?? 0,
         tiltZ: sim.tiltZ ?? 0,
+        ...(hasPhys && sim.qx !== undefined ? { qx: sim.qx, qy: sim.qy, qz: sim.qz, qw: sim.qw } : {}),
       });
     }
     const sandboxWallsRender: SandboxWallRenderState[] = this.sandboxActive

@@ -387,7 +387,7 @@ export function Hud({ playerName, stats, children, shieldMax, shield, hp, maxHp,
 
       {/* controls hint */}
       <div data-testid="controls-hint-pill" style={{ position: 'absolute', ...(touchLayout && css.landscape ? {top: 'max(16px, env(safe-area-inset-top))', width: 'max-content', textAlign: 'center' as const} : { bottom: touchLayout ? `max(${css.hintBottomPx}px, calc(env(safe-area-inset-bottom) + ${css.hintBottomPx - 8}px))` : 14 }), left: '50%', transform: 'translateX(-50%)', fontSize: touchLayout ? 11 : 12, color: darkMode ? theme.hintText : HUD_HINT_TEXT_COLOR, background: darkMode ? theme.hintBackground : HUD_HINT_BACKGROUND_COLOR, padding: '4px 12px', borderRadius: 999, boxSizing: 'border-box', maxWidth: !touchLayout ? 'calc(100vw - 500px)' : css.landscape ? 'max(0px, calc(100vw - 460px))' : '86vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-        {touchLayout ? 'Left drives · hold right stick to aim & fire' : 'WASD drive · mouse aim · click / Space fire'}
+        {touchLayout ? 'Left drives · hold right stick to aim & fire' : 'WASD drive · Space brake/drift · mouse aim · hold click fire'}
       </div>
     </div>
   );

@@ -294,3 +294,28 @@ export function stepShieldCharge(state: ShieldChargeState, p: {
     cameraZoomOut: 0.22 * intensity,
   };
 }
+
+/** Modest self-damage suffered by a tank when slamming into a polygon or
+ *  other solid entity. Scales gently with target tier & closing speed,
+ *  and is reduced by bodyDamage upgrades. Absorbed by shield first. */
+export function ramSelfDamageForTarget(
+  victimKind: 'polygon' | 'ai' | 'boss' | 'remote' | 'dummy',
+  victimLevel: number,
+  closingSpeedVal: number,
+  bodyDamageMultiplier = 1,
+): number {
+  const speed = finiteOr(closingSpeedVal, 0);
+  if (speed < RAM_MIN_CLOSING_SPEED) return 0;
+  const t = unit((speed - RAM_MIN_CLOSING_SPEED) / (RAM_MAX_CLOSING_SPEED - RAM_MIN_CLOSING_SPEED));
+  let base = 0;
+  if (victimKind === 'polygon') {
+    const tierBase = [4, 6.5, 9, 13][tierIndex(victimLevel)];
+    base = tierBase * (0.65 + 0.65 * t);
+  } else if (victimKind === 'boss') {
+    base = 12 + 10 * t;
+  } else {
+    base = 5 + 7 * t;
+  }
+  const armor = Math.sqrt(Math.max(1, finiteOr(bodyDamageMultiplier, 1)));
+  return Math.max(1, Math.round(base / armor));
+}

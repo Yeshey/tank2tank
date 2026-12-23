@@ -79,9 +79,9 @@ describe('track suspension', () => {
     const charged = { ...rest, shieldCharge: 1 };
     stepSuspension(s, charged, dt);
     expect(s.squat).toBeLessThan(0);
-    expect(s.squat).toBeGreaterThan(-0.13);
+    expect(s.squat).toBeGreaterThan(-0.075);
     for (let i = 0; i < 90; i++) stepSuspension(s, charged, dt);
-    expect(s.squat).toBeCloseTo(-0.13, 5);
+    expect(s.squat).toBeCloseTo(-0.075, 5);
     expect(s.wheelOffsets).toEqual(Array(10).fill(0));
     for (let i = 0; i < 90; i++) stepSuspension(s, rest, dt);
     expect(s.squat).toBeCloseTo(0, 5);

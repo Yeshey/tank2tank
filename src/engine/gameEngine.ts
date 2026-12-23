@@ -117,6 +117,7 @@ import {
   createShieldChargeState,
   entityMassFor,
   ramClaimForContact,
+  ramSelfDamageForTarget,
   remoteVelocityFromPose,
   resolveDynamicRamImpulse,
   shieldRamDamage,
@@ -419,6 +420,7 @@ export class GameEngine {
 
   // --- input ---
   private keys: Record<string, boolean> = {};
+  private mouseFireHeld = false;
   private lastTouchEpoch = touchInputEpoch;
   private heldAimDir: { x: number; z: number } | null = null;
   private autoAimGroundPoint: { x: number; z: number } | null = null;
@@ -604,6 +606,8 @@ export class GameEngine {
       window.addEventListener('pageshow', this.clearKeys);
       window.addEventListener('pointermove', this.onPointerMove);
       window.addEventListener('pointerdown', this.onPointerDown);
+      window.addEventListener('pointerup', this.onPointerUp);
+      window.addEventListener('pointercancel', this.onPointerUp);
       document.addEventListener('visibilitychange', this.onVisibility);
       this.syncKeysSurface();
       if (this.autoTick) {
@@ -637,6 +641,8 @@ export class GameEngine {
       window.removeEventListener('pageshow', this.clearKeys);
       window.removeEventListener('pointermove', this.onPointerMove);
       window.removeEventListener('pointerdown', this.onPointerDown);
+      window.removeEventListener('pointerup', this.onPointerUp);
+      window.removeEventListener('pointercancel', this.onPointerUp);
       document.removeEventListener('visibilitychange', this.onVisibility);
     }
     if (this.registerDiagnostics) this.unregisterWindowDiagnostics();
@@ -719,11 +725,9 @@ export class GameEngine {
     this.keys[e.key.toLowerCase()] = true;
     this.syncKeysSurface();
     if (e.code === 'Space') {
-      e.preventDefault();
-      if (e.repeat) return;
       const t = e.target as { tagName?: string } | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
-      this.fire();
+      e.preventDefault();
     }
   };
   private readonly onKeyUp = (e: KeyboardEvent): void => {
@@ -732,6 +736,7 @@ export class GameEngine {
   };
   private readonly clearKeys = (): void => {
     this.keys = {};
+    this.mouseFireHeld = false;
     this.syncKeysSurface();
   };
   private readonly onVisibility = (): void => {
@@ -741,8 +746,24 @@ export class GameEngine {
     if (e.pointerType === 'mouse') touchInput.mouseMovedSinceTouch = true;
   };
   private readonly onPointerDown = (e: PointerEvent): void => {
-    if (e.button === 0 && e.pointerType === 'mouse') this.fire();
+    if (e.button === 0 && e.pointerType === 'mouse') {
+      const target = e.target as { closest?: (sel: string) => unknown } | null;
+      if (target && typeof target.closest === 'function' && target.closest('[data-hud-interactive="true"]')) {
+        return;
+      }
+      this.mouseFireHeld = true;
+      this.fire();
+    }
   };
+  private readonly onPointerUp = (e: PointerEvent): void => {
+    if (e.button === 0 || e.type === 'pointercancel') {
+      this.mouseFireHeld = false;
+    }
+  };
+  setMouseFireHeld(held: boolean): void {
+    this.mouseFireHeld = held === true;
+    if (this.mouseFireHeld) this.fire();
+  }
   private syncKeysSurface(): void {
     if (typeof window !== 'undefined') {
       (window as unknown as { __tank2tankKeys?: Record<string, boolean> }).__tank2tankKeys = this.keys;
@@ -2249,6 +2270,38 @@ export class GameEngine {
           }
         }
       }
+      // Ramming objects (polygons, AI, bosses, dummies) also deals modest
+      // self-contact damage to the attacker's own tank (shield absorbs first,
+      // spawn protection still shields new respawns).
+      if (!isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed)) {
+        const selfVictimKind: 'polygon' | 'ai' | 'boss' | 'remote' | 'dummy' =
+          isPolygon ? 'polygon' : bossVariant ? 'boss' : isEntity ? 'ai' : isDummy ? 'dummy' : 'remote';
+        const selfDmg = ramSelfDamageForTarget(
+          selfVictimKind,
+          polygonLevel ?? 1,
+          closing,
+          stats.bodyDamageMultiplier,
+        );
+        if (selfDmg > 0) {
+          const curLocal = this.localFighter();
+          if (curLocal?.alive) {
+            const hpDmg = this.shieldSplit(selfDmg);
+            if (hpDmg > 0) {
+              const res = damageFighter(curLocal, hpDmg, now, RESPAWN_DELAY);
+              if (res.state !== curLocal) {
+                this.fighters[LOCAL_KEY] = res.state;
+                if (res.died) {
+                  this.localAliveChangedAt = now;
+                  this.showNotice('💀 Destroyed — respawning…', true);
+                  this.physics.parkLocalTank();
+                }
+                this.publishLocalStateNow();
+              }
+            }
+            this.notifyHudNow();
+          }
+        }
+      }
       if (killed) {
         // Zero slowdown: skip the backward knockback entirely, remove
         // the victim's kinematic collider synchronously, and restore
@@ -2457,13 +2510,20 @@ export class GameEngine {
       },
       dt,
     );
-    wheelTrackSpeeds(j.trk, fwdSpeed, yawRate);
-    j.wheelAngleLeft = wheelTrackAngleStep(j.wheelAngleLeft, j.trk.left, dt);
-    j.wheelAngleRight = wheelTrackAngleStep(j.wheelAngleRight, j.trk.right, dt);
-    for (let wi = 0; wi < j.wheelAngles.length; wi++) {
-      const sideIdx = wi < WHEEL_ZS.length ? wi : wi - WHEEL_ZS.length;
-      const speed = wi < WHEEL_ZS.length ? j.trk.left : j.trk.right;
-      j.wheelAngles[wi] = wheelTrackAngleStep(j.wheelAngles[wi], speed, dt, sideIdx);
+    const handbrakeHeld = alive && this.keys[' '] === true;
+    if (handbrakeHeld) {
+      // Spacebar handbrake locks the road wheels & continuous tracks completely while the hull drifts/skids.
+      j.trk.left = 0;
+      j.trk.right = 0;
+    } else {
+      wheelTrackSpeeds(j.trk, fwdSpeed, yawRate);
+      j.wheelAngleLeft = wheelTrackAngleStep(j.wheelAngleLeft, j.trk.left, dt);
+      j.wheelAngleRight = wheelTrackAngleStep(j.wheelAngleRight, j.trk.right, dt);
+      for (let wi = 0; wi < j.wheelAngles.length; wi++) {
+        const sideIdx = wi < WHEEL_ZS.length ? wi : wi - WHEEL_ZS.length;
+        const speed = wi < WHEEL_ZS.length ? j.trk.left : j.trk.right;
+        j.wheelAngles[wi] = wheelTrackAngleStep(j.wheelAngles[wi], speed, dt, sideIdx);
+      }
     }
   }
 
@@ -3282,6 +3342,7 @@ export class GameEngine {
         turnMultiplier: stats.turnMultiplier,
         heaviness: stats.startupHeaviness,
         shieldCharge: this.shieldChargeIntensity,
+        handbrake: alive && this.keys[' '] === true,
       };
       const step = this.physics.step(input, dt);
       this.pose = { x: step.x, z: step.z, hullYaw: step.hullYaw, vx: step.vx, vz: step.vz, speed: step.speed, moving: step.moving };
@@ -3314,6 +3375,11 @@ export class GameEngine {
 
       if (this.localFighter()?.alive) {
         this.stepTurretAim(dt, aimGroundPoint);
+        if (this.cooldownLeft <= 0 && this.mouseFireHeld) {
+          this.fire();
+        }
+      } else if (this.mouseFireHeld) {
+        this.mouseFireHeld = false;
       }
 
       // Immovable wall impacts (wheel flex, full-speed wall slam, shield shatter).
@@ -3587,6 +3653,7 @@ export class GameEngine {
       name: me?.name ?? this.playerName,
       shield: this.shield,
       shieldMax: stats.shieldMax,
+      level: stats.level,
       shieldLevel: this.eco.levels.shield,
       shieldCharge: this.shieldChargeIntensity,
       spawnProtected: isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed),

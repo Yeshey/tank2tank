@@ -116,6 +116,16 @@ class StudioTiles extends MaterialPluginBase {
   }
 }
 
+/** Combine subtle per-level camera zoom-out (+1.5%/level, capped at +32%)
+ *  with shield-overdrive speed pullback (+22%) so higher-level tanks and
+ *  charged runs smoothly see further across the arena. */
+export function cameraZoomOutFor(level: number, shieldCharge: number): number {
+  const cleanLevel = Number.isFinite(level) && level >= 1 ? Math.floor(level) : 1;
+  const levelZoom = Math.min(0.32, (cleanLevel - 1) * 0.015);
+  const charge = Number.isFinite(shieldCharge) ? Math.max(0, Math.min(1, shieldCharge)) : 0;
+  return levelZoom + charge * 0.22;
+}
+
 export class StudioSceneRig {
   readonly camera: FreeCamera;
   readonly sunLight: DirectionalLight;
@@ -290,7 +300,7 @@ export class StudioSceneRig {
   updateCamera(targetPos: { x: number; y: number; z: number } | null, dt: number, zoomOutFactor = 0): void {
     if (this.disposed) return;
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.25) : 0;
-    const target = Number.isFinite(zoomOutFactor) ? Math.min(0.35, Math.max(0, zoomOutFactor)) : 0;
+    const target = Number.isFinite(zoomOutFactor) ? Math.min(0.6, Math.max(0, zoomOutFactor)) : 0;
     if (target !== this.zoomOut && safeDt > 0) {
       this.zoomOut += (target - this.zoomOut) * dampingFactor(target > this.zoomOut ? 3.2 : 2.2, safeDt);
       if (Math.abs(target - this.zoomOut) < 1e-6) this.zoomOut = target;

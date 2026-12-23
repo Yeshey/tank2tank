@@ -1572,4 +1572,75 @@ describe('suspension, wall slam, shield shatter & overdrive integration', () => 
     // Tank kept substantial forward momentum instead of brick-wall stopping!
     expect(speedAfterHit).toBeGreaterThan(8);
   });
+
+  it('ramming a polygon also deals modest contact self-damage to the local tank (after spawn protection)', async () => {
+    const e = await makeEngine({ dummies: false });
+    run(e, 16); // expire spawn protection
+    e.teleportLocal(0, 3, Math.PI / 2);
+    run(e, 0.1);
+    const internal = e as unknown as {
+      entitySims: Map<string, { entityId: string; kind: string; alive: boolean; x: number; z: number; level: number; scale: number; hp: number; maxHp: number }>;
+    };
+    const realPoly = [...internal.entitySims.values()].find((en) => en.kind === 'polygon' && en.alive);
+    expect(realPoly).toBeDefined();
+    realPoly!.x = 12;
+    realPoly!.z = 3;
+    realPoly!.level = 2;
+    realPoly!.hp = 200;
+    realPoly!.maxHp = 200;
+    const hpBefore = e.getHudSnapshot().hp;
+    e.setKeys({ w: true });
+    for (let i = 0; i < 120; i++) {
+      e.tick(DT, null);
+      if (e.getHudSnapshot().hp < hpBefore) break;
+    }
+    e.setKeys({});
+    expect(e.getHudSnapshot().hp).toBeLessThan(hpBefore);
+    expect(e.getHudSnapshot().hp).toBeGreaterThan(hpBefore - 20);
+  });
+
+  it('holding PC mouse click auto-fires repeatedly as soon as cooldown allows', async () => {
+    const e = await makeEngine({ dummies: false });
+    e.setMouseFireHeld(true);
+    let shots = 0;
+    for (let i = 0; i < 90; i++) {
+      const s = e.tick(DT, null);
+      for (const v of s.drainVfxEvents()) {
+        if (v.type === 'muzzleFlash') shots++;
+      }
+    }
+    e.setMouseFireHeld(false);
+    // Initial shot on press + at least 2 more automatic cooldown-triggered shots over 1.5s!
+    expect(shots).toBeGreaterThanOrEqual(3);
+  });
+
+  it('Spacebar locks the wheels & tracks (handbrake drift) instead of shooting', async () => {
+    const e = await makeEngine({ dummies: false });
+    e.teleportLocal(-6, 0, Math.PI / 2);
+    e.setKeys({ w: true });
+    run(e, 0.8);
+    const before = e.getRenderState();
+    const speedBefore = before.localTank.speed;
+    expect(speedBefore).toBeGreaterThan(8);
+    const wheelLeftBefore = before.localTank.juice.wheelAngleLeft;
+    const wheelRightBefore = before.localTank.juice.wheelAngleRight;
+    // Hold Space (and even W) -> wheels MUST stop turning, zero shots fired, and tank slides then slows!
+    e.setKeys({ w: true, ' ': true });
+    let firedWhileBraking = false;
+    let movedWhileLocked = false;
+    const startX = before.localTank.x;
+    for (let i = 0; i < 45; i++) {
+      const s = e.tick(DT, null);
+      for (const v of s.drainVfxEvents()) {
+        if (v.type === 'muzzleFlash') firedWhileBraking = true;
+      }
+      if (s.localTank.x > startX + 0.5) movedWhileLocked = true;
+      expect(s.localTank.juice.wheelAngleLeft).toBe(wheelLeftBefore);
+      expect(s.localTank.juice.wheelAngleRight).toBe(wheelRightBefore);
+    }
+    e.setKeys({});
+    expect(firedWhileBraking).toBe(false);
+    expect(movedWhileLocked).toBe(true); // slid/drifted a bit while locked
+    expect(e.getRenderState().localTank.speed).toBeLessThan(speedBefore * 0.5);
+  });
 });

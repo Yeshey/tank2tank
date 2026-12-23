@@ -11,7 +11,7 @@ import {
 } from '../constants';
 import type { DummyRenderState, RenderFrameState } from '../engine/types';
 import { createArenaScene, createBabylonEngine, type BabylonEngineHandle } from './babylonSetup';
-import { createStudioScene, type StudioSceneRig } from './studioScene';
+import { cameraZoomOutFor, createStudioScene, type StudioSceneRig } from './studioScene';
 import {
   createTankGeometryKit,
   RemoteTankPool,
@@ -113,8 +113,7 @@ export class ArenaRenderer {
       this.targetPosScratch.x = frame.localTank.x;
       this.targetPosScratch.y = frame.localTank.y;
       this.targetPosScratch.z = frame.localTank.z;
-      const charge = frame.localTank.shieldCharge ?? 0;
-      const zoomOut = charge > 0 ? 0.22 * charge : 0;
+      const zoomOut = cameraZoomOutFor(frame.localTank.level ?? 1, frame.localTank.shieldCharge ?? 0);
       this.studio.updateCamera(this.targetPosScratch, dt, zoomOut);
     } else {
       this.studio.updateCamera(null, dt, 0);

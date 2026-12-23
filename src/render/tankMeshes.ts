@@ -85,7 +85,7 @@ export function tankBoreTransform(out: Matrix): void {
   );
 }
 
-const TRACK_SQUASH_Y = 0.74;
+const TRACK_SQUASH_Y = 0.64;
 const TRACK_SQUASH_Z = 0.79;
 const TRACK_GROUP_Y = (WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH - WHEEL_Y_OFFSET) * TRACK_SQUASH_Y - TANK_GROUND_Y;
 const MIDDLE_RADIUS = WHEEL_RADIUS * 1.36;
@@ -95,7 +95,7 @@ const TRACK_RADIUS = WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH;
 const TRACK_CENTER_Y = (WHEEL_Y_OFFSET - TREAD_Y_DROP) * TRACK_SQUASH_Y + TRACK_GROUP_Y;
 const TRACK_HALF = WHEEL_ZS[WHEEL_ZS.length - 1];
 const TRACK_X = BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET;
-const SHOE_HEIGHT = 0.065;
+const SHOE_HEIGHT = 0.055;
 const SHOE_DEPTH = 0.135;
 const FLOOR_GAP = 0.006;
 const SHOE_HALF_LOOP = 2 * TRACK_HALF + Math.PI * TRACK_RADIUS;
@@ -103,7 +103,7 @@ const _shoeBefore = new Vector3();
 const _shoeAfter = new Vector3();
 
 function suspensionTravel(offset: number): number {
-  return Number.isFinite(offset) ? Math.min(0.16, Math.max(-0.06, offset)) : 0;
+  return Number.isFinite(offset) ? Math.min(0.11, Math.max(-0.06, offset)) : 0;
 }
 
 /** C1 interpolation through the wheel centres, constant beyond the end axles.
@@ -570,11 +570,12 @@ function buildTracks(scene: Scene, band?: Mesh, panel?: Mesh): Mesh {
 export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   const halfStraight = WHEEL_ZS[WHEEL_ZS.length - 1];
   const hull = meshFromVertexData('tank-hull', scene,
-    createSlopedHullVertexData(BODY_WIDTH * 1.08, BODY_HEIGHT * 1.06, BODY_DEPTH * 1.38));
+    createSlopedHullVertexData(BODY_WIDTH * 1.06, BODY_HEIGHT * 1.04, BODY_DEPTH * 1.38));
+  // Wide overhanging fender deck sits cleanly ABOVE the continuous track shoes (zero upper clipping).
   const deck = meshFromVertexData('tank-deck', scene,
-    createRoundedBoxVertexData(BODY_WIDTH * 1.62, 0.12, BODY_DEPTH * 1.44, 0.045, 2));
+    createRoundedBoxVertexData(BODY_WIDTH * 1.66, 0.11, BODY_DEPTH * 1.46, 0.035, 2));
   const fenderLip = meshFromVertexData('tank-fender-lip', scene,
-    createRoundedBoxVertexData(0.56, 0.085, 0.30, 0.03, 2));
+    createRoundedBoxVertexData(TRACK_BAND_THICKNESS + 0.14, 0.085, 0.28, 0.025, 2));
   const rearStowage = meshFromVertexData('tank-rear-stowage', scene,
     createRoundedBoxVertexData(0.32, 0.18, 0.22, 0.04, 2));
   const trackBand = meshFromVertexData('tank-track-band', scene,
@@ -629,31 +630,31 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   };
 
   const hullParts: { data: VertexData }[] = [
-    { data: transformedData(hull, Matrix.Translation(0, 0.03, 0)) },
-    { data: transformedData(deck, Matrix.Translation(0, 0.25, 0.02)) },
+    { data: transformedData(hull, Matrix.Translation(0, 0.11, 0)) },
+    { data: transformedData(deck, Matrix.Translation(0, 0.39, 0.0)) },
   ];
-  const fenderX = BODY_WIDTH * 0.62;
-  const fenderHalfZ = BODY_DEPTH * 0.72;
+  const fenderX = TRACK_X + 0.01;
+  const fenderHalfZ = (BODY_DEPTH * 1.46) / 2;
   for (const side of [-1, 1]) {
-    // Front curved/angled mudguard lip (keeps y well above floor).
+    // Front downward-angled mudguard lip (negative X rotation tips -Z end DOWNWARD over the track).
     Matrix.ComposeToRef(
       new Vector3(1, 1, 1),
-      Quaternion.RotationAxis(_AXIS_X, 0.48),
-      new Vector3(side * fenderX, 0.19, -fenderHalfZ - 0.07),
+      Quaternion.RotationAxis(_AXIS_X, -0.58),
+      new Vector3(side * fenderX, 0.34, -fenderHalfZ - 0.09),
       _m,
     );
     hullParts.push({ data: transformedData(fenderLip, _m) });
-    // Rear mudguard lip.
+    // Rear downward-angled mudguard lip (positive X rotation tips +Z end DOWNWARD over the track).
     Matrix.ComposeToRef(
       new Vector3(1, 1, 1),
-      Quaternion.RotationAxis(_AXIS_X, -0.45),
-      new Vector3(side * fenderX, 0.19, fenderHalfZ + 0.09),
+      Quaternion.RotationAxis(_AXIS_X, 0.58),
+      new Vector3(side * fenderX, 0.34, fenderHalfZ + 0.09),
       _m,
     );
     hullParts.push({ data: transformedData(fenderLip, _m) });
-    // Twin rear stowage/exhaust blocks matching the close-up reference.
+    // Twin rear stowage/exhaust blocks sitting cleanly on the rear upper deck.
     hullParts.push({
-      data: transformedData(rearStowage, Matrix.Translation(side * (BODY_WIDTH * 0.34), 0.42, BODY_DEPTH * 0.62)),
+      data: transformedData(rearStowage, Matrix.Translation(side * (BODY_WIDTH * 0.34), 0.50, BODY_DEPTH * 0.62)),
     });
   }
   fenderLip.dispose(false, false);
@@ -662,13 +663,13 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   const trackAssembly = buildTracks(scene, trackBand, trackPanel);
 
   const turretAssembly = mergedMesh('tank-turret-assembly', scene, [
-    { data: transformedData(turretBox, Matrix.Translation(0, TURRET_LIFT + 0.12, 0.04)) },
+    { data: transformedData(turretBox, Matrix.Translation(0, TURRET_LIFT + 0.18, 0.04)) },
     barrelPart(mantlet, 0, GUN_HEIGHT, MANTLET_Z_OFFSET + 0.06),
     (() => {
       Matrix.ComposeToRef(
         new Vector3(1.85, 2.2, 1.85),
         Quaternion.Identity(),
-        new Vector3(0, TURRET_HATCH_Y_OFFSET + 0.14, 0.12),
+        new Vector3(0, TURRET_HATCH_Y_OFFSET + 0.20, 0.12),
         _m,
       );
       return { data: transformedData(hatch, _m) };
@@ -677,7 +678,7 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
 
   const barrelAssembly = mergedMesh('tank-barrel-assembly', scene, [
     barrelPart(barrelTube, 0, GUN_HEIGHT, BARREL_Z_OFFSET - (BARREL_EXTENSION - LIP_DEPTH) / 2),
-    barrelPart(rim, 0, GUN_HEIGHT, MUZZLE_TIP + LIP_DEPTH, BARREL_SCALE_XZ),
+    barrelPart(rim, 0, GUN_HEIGHT, MUZZLE_TIP + LIP_DEPTH, BARREL_SCALE_XZ * 0.82),
   ]);
 
   const staticWheels = mergedMesh('tank-static-wheels', scene, staticWheelParts(wheelMiddle, wheelCorner));
@@ -685,10 +686,10 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
 
   const tread = paintMaterial('tank-tread', scene, TREAD_COLOR, TREAD_METALNESS, TREAD_ROUGHNESS);
   const wheel = paintMaterial('tank-wheel', scene, WHEEL_COLOR, 0, 0.85);
-  wheel.diffuseColor.fromHexString('#c2cbd6');
-  wheel.ambientColor.setAll(0.6);
+  wheel.diffuseColor.fromHexString('#94a0ae');
+  wheel.ambientColor.setAll(0.28);
   const hub = paintMaterial('tank-hub', scene, WHEEL_HUB_COLOR, 0, 0.85);
-  hub.diffuseColor.fromHexString('#404854');
+  hub.diffuseColor.fromHexString('#373f4a');
   const boreMat = new StandardMaterial('tank-bore', scene);
   boreMat.diffuseColor.setAll(0);
   boreMat.specularColor.setAll(0);

@@ -78,7 +78,7 @@ export function stepSuspension(s: SuspensionState, p: SuspensionInput, dt: numbe
   const fore = clamp(finite(p.forwardAccel) / (30 * scale), -1, 1);
   const lateral = finite(p.lateralAccel) + 0.4 * finite(p.speed) * finite(p.angVel);
   const side = clamp(lateral / (24 * scale), -1, 1);
-  const squat = -0.13 * clamp(finite(p.shieldCharge), 0, 1);
+  const squat = -0.075 * clamp(finite(p.shieldCharge), 0, 1);
   // Bound catch-up after a suspended tab and keep semi-implicit springs stable.
   const elapsed = Math.min(dt, 0.25);
   const steps = Math.ceil(elapsed * 120);

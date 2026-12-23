@@ -661,7 +661,8 @@ export class PhysicsWorld2D {
       let applyingForce = false;
       let applyingTorque = false;
 
-      const demand = clampUnit(input?.demand ?? 0);
+      const demand = input?.handbrake === true ? 0 : clampUnit(input?.demand ?? 0);
+      const handbrake = input?.handbrake === true;
       const speedMultiplier = positiveOr(input?.speedMultiplier ?? 1, 1);
       const charge = clamp01(input?.shieldCharge ?? 0);
       const effectiveTurn = positiveOr(input?.turnMultiplier ?? 1, 1) * (1 + 0.30 * charge);
@@ -706,15 +707,21 @@ export class PhysicsWorld2D {
           ? lerp(demand, Math.max(demand, carveDemand), carveEngage)
           : demand;
 
-      const drift = driftIntensity({
-        speed0,
-        baseMaxSpeed,
-        touchActive,
-        touchMag,
-        touchAngleDelta,
-        keyTurn,
-      });
-      const gripRate = lerp(LATERAL_GRIP_RATE, DRIFT_LATERAL_GRIP_RATE, drift);
+      const drift = handbrake
+        ? Math.max(
+            smooth01((speed0 - driftThreshold * 0.55) / Math.max(1, driftThreshold)),
+            driftIntensity({ speed0, baseMaxSpeed, touchActive, touchMag, touchAngleDelta, keyTurn }),
+          )
+        : driftIntensity({
+            speed0,
+            baseMaxSpeed,
+            touchActive,
+            touchMag,
+            touchAngleDelta,
+            keyTurn,
+          });
+      const baseGripRate = lerp(LATERAL_GRIP_RATE, DRIFT_LATERAL_GRIP_RATE, drift);
+      const gripRate = handbrake && speed0 > driftThreshold * 0.55 ? baseGripRate * 0.72 : baseGripRate;
       const slip = vx0 * fz - vz0 * fx;
       if (Math.abs(slip) > 0.01) {
         const grip = slip * (1 - Math.exp(-gripRate * stepDt)) * mass;
@@ -825,7 +832,8 @@ export class PhysicsWorld2D {
 
       if (!applyingForce && Math.abs(longitudinal) > 0.001) {
         const reverseBraking = Math.abs(effectiveDemand) > 0.001;
-        const rate = driftStopBrakeRate(Math.abs(longitudinal), reverseBraking);
+        const baseRate = driftStopBrakeRate(Math.abs(longitudinal), reverseBraking);
+        const rate = handbrake && Math.abs(longitudinal) > 3.5 ? baseRate * 0.82 : baseRate;
         const brake = Math.min(
           Math.abs(longitudinal),
           (Math.abs(longitudinal) * rate * stepDt + 2 * stepDt) * stopScale,

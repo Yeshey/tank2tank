@@ -70,6 +70,9 @@ export interface TankDriveInput {
    *  with active shield): boosts maneuvering authority and makes the tank
    *  harder to stop. Defaults to 0 when omitted. */
   shieldCharge?: number;
+  /** PC Spacebar handbrake: locks the road wheels & continuous tracks while
+   *  allowing a playful drift/skid to a stop. */
+  handbrake?: boolean;
 }
 
 export type RayHitKind = 'wall' | 'sandbox' | 'stash' | 'remote' | 'entity' | 'dummy' | 'local';
@@ -227,6 +230,8 @@ export interface LocalTankRenderState {
   name: string;
   shield: number;
   shieldMax: number;
+  /** Current XP-derived tank level (1..); gently expands camera view per level. */
+  level?: number;
   /** Shield upgrade rank (0..4); scales electric shatter & charge power. */
   shieldLevel?: number;
   /** Normalized [0, 1] straight-line shield overdrive charge state:

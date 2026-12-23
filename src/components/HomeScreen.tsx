@@ -108,7 +108,7 @@ export function HomeScreen({ onStart }: HomeScreenProps) {
           <p data-testid="controls-hint" style={{ marginTop: 4, marginBottom: 0, fontSize: 13, opacity: 0.75 }}>
             {touchEnabled
               ? 'Touch twin sticks · Left drives, hold right stick to aim & fire.'
-              : '⌨️ WASD to drive · mouse to aim · click / Space to fire.'}
+              : '⌨️ WASD to drive · Space to brake/drift · mouse to aim · hold click to fire.'}
           </p>
           {showPwaGuidance && (
             <p data-testid="pwa-install-hint" className="home-screen-pwa-hint">

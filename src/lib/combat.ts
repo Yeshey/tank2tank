@@ -188,6 +188,51 @@ export function segmentPointT(a: Vec3Like, b: Vec3Like, px: number, pz: number, 
   return d2 <= radius * radius ? t : null;
 }
 
+/** Visual prism heights per polygon tier (mirrors entityMeshes.ts 1:1). */
+export const POLYGON_TIER_HEIGHTS = [0.85, 0.95, 1.0, 1.25] as const;
+/** Polygon resting centre Y per unit scale (mirrors entityMeshes.ts polygonTierY). */
+export const POLYGON_CENTER_Y_BASE = 0.6;
+/** Grounded tank top Y per unit scale (hull + turret + cupola). */
+export const TANK_BODY_TOP_Y = 1.45;
+
+/** Compute the world-space vertical [bottomY, topY] span of a polygon or tank
+ *  at its current airborne lift `airY`, matching rendered geometry 1:1 so
+ *  shells visibly flying underneath an airborne target pass cleanly below it. */
+export function targetVerticalBounds(
+  kind: 'polygon' | 'ai' | 'boss' | 'remote' | 'local' | 'dummy' | 'tank',
+  scale = 1,
+  airY = 0,
+  polygonLevel = 1,
+): { bottomY: number; topY: number } {
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const lift = Number.isFinite(airY) && airY > 0 ? airY : 0;
+  if (kind === 'polygon') {
+    const idx = Math.max(0, Math.min(3, Math.floor(Number.isFinite(polygonLevel) ? polygonLevel : 1) - 1));
+    const halfH = (POLYGON_TIER_HEIGHTS[idx] * s) / 2;
+    const centerY = lift + POLYGON_CENTER_Y_BASE * s;
+    return { bottomY: Math.max(0, centerY - halfH), topY: centerY + halfH };
+  }
+  return { bottomY: lift, topY: lift + TANK_BODY_TOP_Y * s };
+}
+
+/** True iff a horizontal shell at height `shellY` with vertical radius
+ *  `shellRadius` passes cleanly BELOW an airborne target (`shellY + r < bottomY`).
+ *  Grounded targets (including low Lv 1 polygons) always have `bottomY < shellY + r`
+ *  so horizontal arena shots reliably hit grounded targets while passing
+ *  underneath airborne polygons and tanks. Non-finite inputs fail safe to `false`. */
+export function shellClearsTargetVertically(
+  shellY: number,
+  shellRadius: number,
+  bottomY: number,
+  topY: number,
+): boolean {
+  if (!Number.isFinite(shellY) || !Number.isFinite(shellRadius) || !Number.isFinite(bottomY) || !Number.isFinite(topY)) {
+    return false;
+  }
+  const r = Math.max(0, shellRadius);
+  return shellY + r < bottomY;
+}
+
 export interface DamageResult {
   hp: number;
   died: boolean;

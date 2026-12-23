@@ -56,6 +56,7 @@ import {
   SHELL_DAMAGE,
   SHELL_HIT_RADIUS,
   SHELL_LIFE,
+  SHELL_RADIUS,
   SHELL_SPEED,
   SPAWN_POSITION,
   TANK_BODY_MASS,
@@ -98,14 +99,23 @@ import {
   type SpringState,
 } from '../constants';
 import {
+  sharedAudioEngine,
+  spatialGainForDistance,
+  spatialPanFromWorldOffset,
+  type SfxKind,
+  type SfxPlayOptions,
+} from '../lib/audio';
+import {
   applyBulletJitter,
   damageFighter,
   isSpawnProtected,
   localSimShouldApplyShellHit,
   reflectDirXZ,
   segmentPointT,
+  shellClearsTargetVertically,
   spawnProtectionRemaining,
   SPAWN_PROTECTION_SECONDS,
+  targetVerticalBounds,
   type BoxXZ,
   type FighterState,
 } from '../lib/combat';
@@ -120,6 +130,7 @@ import {
   ramSelfDamageForTarget,
   remoteVelocityFromPose,
   resolveDynamicRamImpulse,
+  resolvePolygonPush,
   shieldRamDamage,
   shieldShatterSpec,
   stepShieldCharge,
@@ -145,9 +156,11 @@ import {
   chunkEntities,
   damageEntity,
   entityAnchors,
+  entityHullRadius,
   entityVictimId,
   initialEntityState,
   resolvePolygonCollisions,
+  resolveWallOverlap,
   retaliateEntity,
   stepEntityDeterministic,
   type EntityState,
@@ -180,7 +193,9 @@ import {
   gunDamageFromUpgrades,
   initialUpgrades,
   resetUpgradesOnDeath,
+  shieldBreakRegenDelay,
   POINTS_PER_ENTITY_KILL,
+  SHIELD_HIT_REGEN_DELAY_S,
   type DerivedUpgrades,
   type UpgradeState,
   type UpgradeTrack,
@@ -354,8 +369,12 @@ interface ShellTarget {
   x: number;
   z: number;
   radius: number;
+  bottomY: number;
+  topY: number;
   name: string;
   entityId?: string;
+  entityKind?: 'polygon' | 'ai' | 'boss';
+  polygonLevel?: number;
 }
 interface LastImpact {
   victim?: string;
@@ -405,6 +424,9 @@ export class GameEngine {
   private readonly kills: Record<string, number> = {};
   private eco: UpgradeState = initialUpgrades();
   private shield = 0;
+  /** Elapsed time (s) until which shield regeneration is paused (1.5s on
+   *  partial hit; 10s->5.5s on full exhaustion, faster at higher shield ranks). */
+  private shieldRegenBlockedUntil = 0;
   private hpRegenAcc = 0;
   private cooldownLeft = 0;
   private cooldownEndsAt = 0;
@@ -668,6 +690,15 @@ export class GameEngine {
     this.stop();
     this.disposed = true;
     this.hudListeners.clear();
+    sharedAudioEngine().updateTracks({
+      localSpeed: 0,
+      localAirborne: false,
+      localWheelsLocked: false,
+      localSkid: 0,
+      remoteLevel: 0,
+      remoteSpeed: 0,
+      remotePan: 0,
+    });
     this.physics.dispose();
   }
 
@@ -1034,9 +1065,21 @@ export class GameEngine {
         this.fighters[LOCAL_KEY] = { ...cur, hp: Math.min(deriveUpgrades(next).maxHp, cur.hp + deltaHp) };
       }
     } else if (track === 'shield') {
+      const prevMax = deriveUpgrades(prev).shieldMax;
       const nextMax = deriveUpgrades(next).shieldMax;
-      const deltaShield = Math.max(0, nextMax - deriveUpgrades(prev).shieldMax);
-      if (deltaShield > 0) {
+      const deltaShield = Math.max(0, nextMax - prevMax);
+      if (prevMax <= 0 && deltaShield > 0) {
+        // First shield unlock grants an immediate fresh pool.
+        this.shield = Math.min(nextMax, deltaShield);
+        this.shieldRegenBlockedUntil = 0;
+      } else if (this.shield <= 0 && this.elapsed < this.shieldRegenBlockedUntil) {
+        // Already exhausted: upgrading shield speeds up the remaining lockout
+        // to the higher rank's delay without letting players bypass shatter cooldown.
+        const maxRemaining = this.elapsed + shieldBreakRegenDelay(next.levels.shield);
+        if (this.shieldRegenBlockedUntil > maxRemaining) {
+          this.shieldRegenBlockedUntil = maxRemaining;
+        }
+      } else if (deltaShield > 0) {
         this.shield = Math.min(nextMax, this.shield + deltaShield);
       }
     }
@@ -1060,6 +1103,90 @@ export class GameEngine {
   }
 
   // ------------------------------------------------------------------
+  // Audio helpers (spatialized world SFX + rolling tracks)
+  // ------------------------------------------------------------------
+
+  private playLocalSfx(kind: SfxKind, opts?: SfxPlayOptions): void {
+    sharedAudioEngine().play(kind, opts);
+  }
+
+  private playWorldSfx(
+    kind: SfxKind,
+    x: number,
+    z: number,
+    opts?: Omit<SfxPlayOptions, 'distance' | 'pan'>,
+  ): void {
+    const dx = x - this.pose.x;
+    const dz = z - this.pose.z;
+    const distance = Math.hypot(dx, dz);
+    const pan = spatialPanFromWorldOffset(dx, dz);
+    sharedAudioEngine().play(kind, { ...opts, distance, pan });
+  }
+
+  private updateTrackAudio(remotes: RemoteSample[]): void {
+    const me = this.localFighter();
+    const alive = me?.alive === true;
+    const speed = alive ? this.pose.speed : 0;
+    const handbrake = alive && this.keys[' '] === true;
+    // Compute lateral slip intensity for drift / handbrake skid audio.
+    let skid = 0;
+    if (alive && this.suspension.airY <= 0.05 && speed > 1.8) {
+      const fx = Math.sin(this.pose.hullYaw);
+      const fz = Math.cos(this.pose.hullYaw);
+      const latSpeed = Math.abs(-fz * this.pose.vx + fx * this.pose.vz);
+      if (handbrake) {
+        skid = Math.min(1, (speed - 1.5) / 14);
+      } else if (latSpeed > 2.6) {
+        skid = Math.min(0.85, (latSpeed - 2.4) / 10);
+      }
+    }
+
+    // Aggregate nearby moving remote players & AI/boss tank tracks in stereo.
+    let weightSum = 0;
+    let maxGain = 0;
+    let panWeighted = 0;
+    let speedWeighted = 0;
+    const trackRange = 36;
+    const accum = (x: number, z: number, spd: number) => {
+      if (spd < 0.35) return;
+      const dx = x - this.pose.x;
+      const dz = z - this.pose.z;
+      const dist = Math.hypot(dx, dz);
+      const g = spatialGainForDistance(dist, trackRange);
+      if (g <= 0.015) return;
+      if (g > maxGain) maxGain = g;
+      weightSum += g;
+      panWeighted += spatialPanFromWorldOffset(dx, dz, 18) * g;
+      speedWeighted += spd * g;
+    };
+    for (const { pose } of remotes) {
+      if (!pose.alive) continue;
+      accum(pose.x, pose.z, Math.abs(pose.speed));
+    }
+    const seen = new Set<string>();
+    for (const sim of this.entitySims.values()) {
+      seen.add(sim.entityId);
+      if (!sim.alive || sim.kind === 'polygon') continue;
+      accum(sim.x, sim.z, Math.abs(sim.speed));
+    }
+    for (const e of this.entityWorld.list()) {
+      if (seen.has(e.entityId) || !e.alive || e.entityKind === 'polygon') continue;
+      accum(e.x, e.z, Math.abs(e.speed));
+    }
+
+    sharedAudioEngine().updateTracks({
+      localSpeed: speed,
+      localAirborne: this.suspension.airY > 0.05,
+      localWheelsLocked: handbrake,
+      localSkid: skid,
+      localScale: this.stats().tankScale,
+      remoteLevel: Math.min(1, maxGain + Math.max(0, weightSum - maxGain) * 0.35),
+      remoteSpeed: weightSum > 0 ? speedWeighted / weightSum : 0,
+      remotePan: weightSum > 0 ? panWeighted / weightSum : 0,
+    });
+  }
+
+  // ------------------------------------------------------------------
   // Damage helpers
   // ------------------------------------------------------------------
 
@@ -1071,6 +1198,12 @@ export class GameEngine {
     if (before > 0 && this.shield <= 0) {
       this.shield = 0;
       this.triggerShieldShatter(this.pose.x, this.pose.z);
+    } else if (absorbed > 0) {
+      this.shieldRegenBlockedUntil = Math.max(
+        this.shieldRegenBlockedUntil,
+        this.elapsed + SHIELD_HIT_REGEN_DELAY_S,
+      );
+      this.playLocalSfx('shieldHit', { intensity: Math.min(1.2, 0.55 + absorbed / 40) });
     }
     return damage - absorbed;
   }
@@ -1101,6 +1234,13 @@ export class GameEngine {
   private triggerShieldShatter(x: number, z: number): void {
     this.resetShieldCharge();
     const level = Math.max(1, Math.floor(this.eco.levels.shield) || 1);
+    // Substantial recharge delay after exhaustion (faster at higher shield ranks)
+    // so shattered shields cannot immediately regenerate and spam explosions.
+    this.shieldRegenBlockedUntil = Math.max(
+      this.shieldRegenBlockedUntil,
+      this.elapsed + shieldBreakRegenDelay(level),
+    );
+    this.playLocalSfx('shieldShatter', { intensity: Math.min(1.4, 0.95 + 0.1 * level) });
     const spec = shieldShatterSpec(level);
     const radiusSq = spec.radius * spec.radius;
     this.pushBurst(x, 0.8, z, '#00d8ff', 1.9 + 0.25 * level, 'shield');
@@ -1209,10 +1349,19 @@ export class GameEngine {
         Math.min(1, best.impactSpeed / Math.max(1, baseMaxSpeed)),
       );
     }
-    if (this.elapsed - this.lastWallSlamAt < 0.35) return;
-    const slam = computeWallSlam(best.impactSpeed, baseMaxSpeed, this.shield, this.eco.levels.shield);
-    if (!slam.triggered) return;
+    const slam = this.elapsed - this.lastWallSlamAt >= 0.35
+      ? computeWallSlam(best.impactSpeed, baseMaxSpeed, this.shield, this.eco.levels.shield)
+      : { triggered: false, hpDamage: 0, shieldAbsorbed: 0, shieldBroken: false, reboundSpeed: 0, airPopVy: 0, intensity: 0 };
+    if (!slam.triggered) {
+      if (best.impactSpeed >= 2.2) {
+        this.playLocalSfx('wallBumpSoft', {
+          intensity: Math.min(1.0, 0.30 + (best.impactSpeed / Math.max(1, baseMaxSpeed)) * 0.85),
+        });
+      }
+      return;
+    }
     this.lastWallSlamAt = this.elapsed;
+    this.playLocalSfx('wallSlamHard', { intensity: Math.min(1.4, 0.78 + 0.55 * slam.intensity) });
     this.applyLocalWheelImpactWorld(-best.nx, -best.nz, slam.intensity);
     this.suspension.airVy = Math.max(this.suspension.airVy, slam.airPopVy);
     springKickInto(this.localJuice.squash, this.localJuice.squash, 4 * slam.intensity);
@@ -1333,6 +1482,11 @@ export class GameEngine {
     this.pushFeed(`🎯 ${this.playerName} destroyed ${sim.name}`);
     const pts = sim.kind === 'polygon' ? sim.value : Math.max(POINTS_PER_ENTITY_KILL, sim.value);
     this.award(pts);
+    if (sim.kind === 'polygon') {
+      this.playWorldSfx('polygonBreak', sim.x, sim.z, { pitch: 1.2 - (sim.level - 1) * 0.12 });
+    } else {
+      this.playWorldSfx('explosion', sim.x, sim.z, { pitch: sim.kind === 'boss' ? 0.76 : 0.96 });
+    }
     this.notifyHudNow();
   }
 
@@ -1757,8 +1911,10 @@ export class GameEngine {
       if (dx * dx + dz * dz > COLLIDER_RANGE * COLLIDER_RANGE) continue;
       kins.push({ id: tank.peerId, kind: 'remote', x: pose.x, z: pose.z, yaw: pose.hullYaw, halfWidth: halfW, halfDepth: halfD });
     }
+    const airborneClearY = 1.35 * this.stats().tankScale;
     for (const sim of this.entitySims.values()) {
       if (!sim.alive) continue;
+      if (sim.kind === 'polygon' && (sim.airY ?? 0) > airborneClearY) continue;
       const edx = sim.x - localX;
       const edz = sim.z - localZ;
       if (edx * edx + edz * edz > COLLIDER_RANGE * COLLIDER_RANGE) continue;
@@ -1878,42 +2034,55 @@ export class GameEngine {
     const targets: ShellTarget[] = [];
     const me = this.localFighter();
     if (me?.alive) {
-      targets.push({ key: LOCAL_KEY, kind: 'local', x: this.pose.x, z: this.pose.z, radius: SHELL_HIT_RADIUS, name: me.name });
+      const bounds = targetVerticalBounds('local', this.stats().tankScale, this.suspension.airY);
+      targets.push({ key: LOCAL_KEY, kind: 'local', x: this.pose.x, z: this.pose.z, radius: SHELL_HIT_RADIUS, bottomY: bounds.bottomY, topY: bounds.topY, name: me.name });
     }
     for (const sim of this.dummySims.values()) {
       const f = this.fighters[sim.def.key];
       if (!f?.alive) continue;
       if (sim.sandboxOnly && !this.sandboxActive) continue;
-      targets.push({ key: sim.def.key, kind: 'dummy', x: sim.def.x, z: sim.def.z, radius: SHELL_HIT_RADIUS, name: f.name });
+      const bounds = targetVerticalBounds('dummy', 1, 0);
+      targets.push({ key: sim.def.key, kind: 'dummy', x: sim.def.x, z: sim.def.z, radius: SHELL_HIT_RADIUS, bottomY: bounds.bottomY, topY: bounds.topY, name: f.name });
     }
     for (const { tank, pose } of remotes) {
       if (!pose.alive) continue;
-      targets.push({ key: tank.peerId, kind: 'remote', x: pose.x, z: pose.z, radius: SHELL_HIT_RADIUS, name: tank.name });
+      const bounds = targetVerticalBounds('remote', 1, 0);
+      targets.push({ key: tank.peerId, kind: 'remote', x: pose.x, z: pose.z, radius: SHELL_HIT_RADIUS, bottomY: bounds.bottomY, topY: bounds.topY, name: tank.name });
     }
     const seen = new Set<string>();
     for (const sim of this.entitySims.values()) {
       seen.add(sim.entityId);
       if (!sim.alive) continue;
+      const bounds = targetVerticalBounds(sim.kind, sim.scale, sim.airY ?? 0, sim.level);
       targets.push({
         key: entityVictimId(sim.entityId),
         kind: 'entity',
         x: sim.x,
         z: sim.z,
         radius: 1.35 * sim.scale,
+        bottomY: bounds.bottomY,
+        topY: bounds.topY,
         name: sim.name,
         entityId: sim.entityId,
+        entityKind: sim.kind,
+        polygonLevel: sim.kind === 'polygon' ? sim.level : undefined,
       });
     }
     for (const e of this.entityWorld.list()) {
       if (seen.has(e.entityId) || !e.alive) continue;
+      const bounds = targetVerticalBounds(e.entityKind, e.scale, 0, e.level);
       targets.push({
         key: entityVictimId(e.entityId),
         kind: 'entity',
         x: e.x,
         z: e.z,
         radius: 1.35 * e.scale,
+        bottomY: bounds.bottomY,
+        topY: bounds.topY,
         name: e.name,
         entityId: e.entityId,
+        entityKind: e.entityKind,
+        polygonLevel: e.entityKind === 'polygon' ? e.level : undefined,
       });
     }
     return targets;
@@ -1946,9 +2115,19 @@ export class GameEngine {
       const nextX = shell.x + shell.dirX * shell.speed * flight;
       const nextZ = shell.z + shell.dirZ * shell.speed * flight;
       const segLen = Math.hypot(nextX - prevX, nextZ - prevZ);
+      const shellVertRadius = shell.round === 'heavy' ? SHELL_RADIUS * 1.4 : SHELL_RADIUS;
       const exclude = new Set<string>();
       exclude.add(shell.owner);
       if (shell.owner === LOCAL_KEY) exclude.add(LOCAL_TANK_ID);
+      // Exclude airborne targets whose bottom clears cleanly above this shell
+      // so shots visibly flying underneath airborne polygons/tanks pass under them!
+      for (const t of targets) {
+        if (shellClearsTargetVertically(shell.y, shellVertRadius, t.bottomY, t.topY)) {
+          exclude.add(t.key);
+          if (t.entityId) exclude.add(t.entityId);
+          if (t.kind === 'local') exclude.add(LOCAL_TANK_ID);
+        }
+      }
       const rayHit: ShellRayHit | null =
         segLen > 1e-9
           ? this.physics.castShellRay(prevX, prevZ, shell.dirX, shell.dirZ, segLen, { excludeIds: exclude })
@@ -1958,6 +2137,7 @@ export class GameEngine {
       let bestKind: 'circle' | 'ray-target' | null = null;
       for (const t of targets) {
         if (t.key === shell.owner) continue;
+        if (shellClearsTargetVertically(shell.y, shellVertRadius, t.bottomY, t.topY)) continue;
         const ct = segmentPointT({ x: prevX, y: 0, z: prevZ }, { x: nextX, y: 0, z: nextZ }, t.x, t.z, t.radius);
         if (ct !== null && ct < bestT) {
           bestT = ct;
@@ -1969,7 +2149,7 @@ export class GameEngine {
       // collider box outside the circle radius) still counts as a tank hit.
       if (rayHit && (rayHit.kind === 'remote' || rayHit.kind === 'entity' || rayHit.kind === 'dummy') && bestTarget === null) {
         const found = targets.find((t) => t.key === rayHit.id || t.entityId === rayHit.id);
-        if (found) {
+        if (found && !shellClearsTargetVertically(shell.y, shellVertRadius, found.bottomY, found.topY)) {
           bestTarget = found;
           bestKind = 'ray-target';
           bestT = rayHit.t;
@@ -2001,18 +2181,24 @@ export class GameEngine {
           }
           void broke;
         }
-        if (!isTankHit && (shell.bouncesLeft ?? 0) > 0 && shell.life > 0 && rayHit) {
+        if (!isTankHit && (shell.bouncesLeft ?? 0) > 0 && rayHit) {
           willRicochet = true;
           shell.bouncesLeft = (shell.bouncesLeft ?? 0) - 1;
+          // Reset full bullet lifespan on every wall ricochet.
+          shell.life = shell.maxLife;
           const reflected = reflectDirXZ({ x: shell.dirX, y: 0, z: shell.dirZ }, rayHit.nx, rayHit.nz);
           shell.dirX = reflected.x;
           shell.dirZ = reflected.z;
           shell.x = hitX + rayHit.nx * 0.12;
           shell.z = hitZ + rayHit.nz * 0.12;
           this.vfxQueue.push({ type: 'ricochet', x: hitX, y: shell.y, z: hitZ, nx: rayHit.nx, nz: rayHit.nz, dirX: reflected.x, dirZ: reflected.z });
+          this.playWorldSfx('ricochet', hitX, hitZ, { intensity: shell.owner === LOCAL_KEY ? 1.0 : 0.72 });
           survivors.push(shell);
-        } else if (!isTankHit && !shell.replica) {
-          this.vfxQueue.push({ type: 'impact', x: hitX, y: shell.y, z: hitZ, color: BURST_WALL_COLOR, energy: shell.round === 'heavy' ? 1.65 : 1, isWall: true });
+        } else if (!isTankHit) {
+          this.playWorldSfx('wallHit', hitX, hitZ, { intensity: shell.round === 'heavy' ? 1.25 : 0.9 });
+          if (!shell.replica) {
+            this.vfxQueue.push({ type: 'impact', x: hitX, y: shell.y, z: hitZ, color: BURST_WALL_COLOR, energy: shell.round === 'heavy' ? 1.65 : 1, isWall: true });
+          }
         }
         if (!willRicochet) continue; // shell consumed
         continue;
@@ -2028,9 +2214,23 @@ export class GameEngine {
   private resolveShellTankHit(target: ShellTarget, shell: SimShell, dmg: number, hitX: number, hitZ: number): void {
     const owner = shell.owner;
     if (target.kind === 'entity' && target.entityId) {
+      const isPoly = target.entityKind === 'polygon';
       const sim = this.entitySims.get(target.entityId);
       if (sim) {
         const died = damageEntity(sim, dmg);
+        if (!died) {
+          if (isPoly) {
+            this.playWorldSfx('polygonHit', hitX, hitZ, {
+              pitch: 1.22 - ((target.polygonLevel ?? 1) - 1) * 0.12,
+              intensity: owner === LOCAL_KEY ? 1.0 : 0.72,
+            });
+          } else {
+            this.playWorldSfx('hit', hitX, hitZ, {
+              pitch: sim.kind === 'boss' ? 0.8 : 1.0,
+              intensity: shell.round === 'heavy' ? 1.2 : 0.92,
+            });
+          }
+        }
         if (!died && owner.startsWith('entity:')) {
           const attackerId = owner.slice('entity:'.length);
           if (attackerId !== target.entityId) retaliateEntity(sim, attackerId);
@@ -2043,6 +2243,11 @@ export class GameEngine {
             this.kills[owner] = (this.kills[owner] ?? 0) + 1;
             const label = this.entitySims.get(attackerId)?.name ?? this.entityWorld.get(attackerId)?.name ?? attackerId;
             this.pushFeed(`🎯 ${label} destroyed ${sim.name}`);
+            if (isPoly) {
+              this.playWorldSfx('polygonBreak', hitX, hitZ, { pitch: 1.2 - (sim.level - 1) * 0.12 });
+            } else {
+              this.playWorldSfx('explosion', hitX, hitZ, { pitch: sim.kind === 'boss' ? 0.76 : 0.96 });
+            }
           } else {
             this.publishHitClaim(target.key, this.effectiveSelfId(), this.playerName, dmg, shell.id);
           }
@@ -2051,6 +2256,14 @@ export class GameEngine {
       }
       // Not our authority: claim to the authority (local or AI shooter only,
       // mirroring GameScene.handleImpact).
+      if (isPoly) {
+        this.playWorldSfx('polygonHit', hitX, hitZ, {
+          pitch: 1.22 - ((target.polygonLevel ?? 1) - 1) * 0.12,
+          intensity: owner === LOCAL_KEY ? 1.0 : 0.72,
+        });
+      } else {
+        this.playWorldSfx('hit', hitX, hitZ, { intensity: shell.round === 'heavy' ? 1.2 : 0.9 });
+      }
       if (owner === LOCAL_KEY || owner.startsWith('entity:')) {
         const aiSim = owner.startsWith('entity:') ? this.entitySims.get(owner.slice('entity:'.length)) : undefined;
         this.publishHitClaim(target.key, this.effectiveSelfId(), aiSim?.name ?? this.playerName, dmg, shell.id);
@@ -2063,6 +2276,7 @@ export class GameEngine {
         const aiSim = owner.startsWith('entity:') ? this.entitySims.get(owner.slice('entity:'.length)) : undefined;
         this.publishHitClaim(target.key, this.effectiveSelfId(), aiSim?.name ?? this.playerName, dmg, shell.id);
       }
+      this.playWorldSfx('hit', hitX, hitZ, { intensity: shell.round === 'heavy' ? 1.2 : 0.95 });
       this.vfxQueue.push({ type: 'impact', x: hitX, y: shell.y, z: hitZ, color: BURST_TANK_COLOR, energy: 1, isWall: false });
       return;
     }
@@ -2071,6 +2285,7 @@ export class GameEngine {
       // Entity shells have no shooter machine to claim from; the victim
       // sim applies here directly (GameScene.handleImpact leg), shield-first.
       if (isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed)) {
+        this.playLocalSfx('shieldHit', { intensity: 0.75, pitch: 1.15 });
         this.vfxQueue.push({ type: 'shieldHit', x: hitX, y: shell.y, z: hitZ, intensity: 1 });
         return;
       }
@@ -2085,6 +2300,10 @@ export class GameEngine {
     const died = this.applyHitToFighter(target.key, owner, dmg);
     if (target.key === LOCAL_KEY) {
       springKickInto(this.localJuice.squash, this.localJuice.squash, 4);
+    } else if (died) {
+      this.playWorldSfx('explosion', hitX, hitZ);
+    } else {
+      this.playWorldSfx('hit', hitX, hitZ, { intensity: shell.round === 'heavy' ? 1.2 : 0.95 });
     }
     if (died && owner === LOCAL_KEY) {
       this.handleKillFighter(target.key);
@@ -2181,6 +2400,17 @@ export class GameEngine {
       const kb = computeRamKnockback(normal, closing);
       springKickInto(this.localJuice.squash, this.localJuice.squash, 4);
       this.applyLocalWheelImpactWorld(normal.x, normal.z, Math.min(1, closing / 16));
+      if (isPolygon) {
+        this.playLocalSfx('ramPolygon', {
+          intensity: Math.min(1.3, 0.5 + closing / 15),
+          pitch: 1.18 - ((polygonLevel ?? 1) - 1) * 0.11,
+        });
+      } else {
+        this.playLocalSfx('ramTank', {
+          intensity: Math.min(1.35, 0.58 + closing / 14),
+          pitch: bossVariant ? 0.78 : 1,
+        });
+      }
       const attackerMass = tankMassFor(stats.tankScale, this.shieldChargeIntensity);
       const victimMass = isEntity
         ? entityMassFor(isPolygon ? 'polygon' : bossVariant ? 'boss' : 'ai', polygonLevel ?? 1, scale)
@@ -2336,6 +2566,85 @@ export class GameEngine {
     }
   }
 
+  /** Continuous bulldozing/dragging of grounded polygons when the local tank
+   *  presses against them without triggering a ram kill (or while ram claim is
+   *  on cooldown). Prevents kinematic polygons from stalling or dragging the
+   *  tank backwards; push speed scales smoothly with tank-vs-polygon mass. */
+  private stepPolygonPushing(
+    demand: number,
+    baseMaxSpeed: number,
+    approachVx: number,
+    approachVz: number,
+  ): void {
+    const me = this.localFighter();
+    if (!me?.alive) return;
+    if (this.keys[' '] === true) return; // handbrake locked
+    const stats = this.stats();
+    const tankScale = stats.tankScale;
+    const tankRadius = (Math.max(BODY_WIDTH, BODY_DEPTH) / 2 + TANK_COLLIDER_HALF_WIDTH_PAD) * tankScale;
+    const tankMass = tankMassFor(tankScale, this.shieldChargeIntensity);
+    const fx = Math.sin(this.pose.hullYaw);
+    const fz = Math.cos(this.pose.hullYaw);
+    // Use the stronger of current pose velocity and pre-solver approach velocity
+    // so Rapier's infinite-mass kinematic stop never hides our forward push.
+    const refVx = Math.hypot(approachVx, approachVz) > Math.hypot(this.pose.vx, this.pose.vz) ? approachVx : this.pose.vx;
+    const refVz = Math.hypot(approachVx, approachVz) > Math.hypot(this.pose.vx, this.pose.vz) ? approachVz : this.pose.vz;
+    let nextTankVx = this.pose.vx;
+    let nextTankVz = this.pose.vz;
+    let pushedAny = false;
+
+    for (const sim of this.entitySims.values()) {
+      if (!sim.alive || sim.kind !== 'polygon') continue;
+      if ((sim.airY ?? 0) > 0.5) continue;
+      const polyRadius = entityHullRadius(sim);
+      const contactDist = tankRadius + polyRadius;
+      const dx = sim.x - this.pose.x;
+      const dz = sim.z - this.pose.z;
+      if (dx * dx + dz * dz > (contactDist + 0.32) * (contactDist + 0.32)) continue;
+      const polyMass = entityMassFor('polygon', sim.level, sim.scale);
+      const res = resolvePolygonPush({
+        tankX: this.pose.x,
+        tankZ: this.pose.z,
+        tankVx: refVx,
+        tankVz: refVz,
+        tankForwardX: fx,
+        tankForwardZ: fz,
+        driveDemand: demand,
+        maxSpeed: baseMaxSpeed * (1 + 0.38 * this.shieldChargeIntensity),
+        tankMass,
+        polyX: sim.x,
+        polyZ: sim.z,
+        polyMass,
+        contactDist,
+      });
+      if (!res.active) continue;
+      const beforeX = sim.x;
+      const beforeZ = sim.z;
+      if (res.separateDist > 0) {
+        sim.x += res.nx * res.separateDist;
+        sim.z += res.nz * res.separateDist;
+      }
+      const walls = this.nearbyWalls(sim.x, sim.z);
+      if (walls.length > 0) resolveWallOverlap(sim, walls, false);
+      // Check if a solid maze wall blocked the polygon from advancing along our push normal.
+      const movedAlongNormal = (sim.x - beforeX) * res.nx + (sim.z - beforeZ) * res.nz;
+      const wallBlocked = res.separateDist > 0.01 && movedAlongNormal < res.separateDist * 0.2;
+      if (!wallBlocked) {
+        sim.pushVx = res.polyVx;
+        sim.pushVz = res.polyVz;
+        nextTankVx = res.tankNextVx;
+        nextTankVz = res.tankNextVz;
+        pushedAny = true;
+      }
+    }
+    if (pushedAny) {
+      this.physics.setLocalVelocity(nextTankVx, nextTankVz);
+      this.pose.vx = nextTankVx;
+      this.pose.vz = nextTankVz;
+      this.pose.speed = Math.hypot(nextTankVx, nextTankVz);
+    }
+  }
+
   // ------------------------------------------------------------------
   // Respawn
   // ------------------------------------------------------------------
@@ -2370,6 +2679,7 @@ export class GameEngine {
       this.localAliveChangedAt = this.elapsed;
       this.eco = resetUpgradesOnDeath(this.eco);
       this.shield = 0;
+      this.shieldRegenBlockedUntil = 0;
       this.hpRegenAcc = 0;
       this.physics.setLocalTankScale(this.stats().tankScale);
       this.physics.teleportLocalTank(sx, sz, yaw);
@@ -2738,6 +3048,7 @@ export class GameEngine {
             round: sim?.entityId === 'boss-siege' ? 'siege' : 'hostile',
           };
           this.shells.push(shell);
+          this.playWorldSfx('remoteFire', from.x, from.z, { pitch: sim?.kind === 'boss' ? 0.76 : 0.96 });
           springKickInto(this.localJuice.recoil, this.localJuice.recoil, 0);
           if (sim && sim.kind === 'boss' && !firedBossCharge) {
             firedBossCharge = true;
@@ -3021,6 +3332,9 @@ export class GameEngine {
       };
       this.shells.push(shell);
       this.remoteFireCount++;
+      this.playWorldSfx('remoteFire', msg.from.x, msg.from.z, {
+        pitch: msg.name === 'Siege Turtle' ? 0.76 : 1,
+      });
       const j = this.remoteJuice.get(canonicalPeerId(msg.peerId));
       if (j) springKickInto(j.recoil, j.recoil, 6);
       return;
@@ -3364,6 +3678,7 @@ export class GameEngine {
       this.shieldChargeIntensity = chargeState.intensity;
       this.shieldChargeRamMult = chargeState.ramMultiplier;
       if (chargeState.justActivated) {
+        this.playLocalSfx('overdrive');
         this.vfxQueue.push({
           type: 'shieldChargeFlash',
           x: step.x,
@@ -3388,9 +3703,15 @@ export class GameEngine {
       // Ram contacts from the step just taken.
       this.processRamContacts(step.ramContacts, step.approachVx, step.approachVz, remotes);
 
+      // Sustained polygon bulldozing/pushing so polygons glide ahead by size instead of stalling us.
+      this.stepPolygonPushing(demand, baseMaxSpeed, step.approachVx, step.approachVz);
+
       // Entities + shells.
       this.stepEntities(dt);
       this.stepShells(dt, remotes);
+
+      // Continuous tank track rolling & handbrake skid audio (local + nearby peers/AI).
+      this.updateTrackAudio(remotes);
 
       // Regen (FrameDriver parity).
       this.stepRegen(dt);
@@ -3554,7 +3875,9 @@ export class GameEngine {
     if (!cur?.alive || dt <= 0) return;
     const s = this.stats();
     if (this.shield < s.shieldMax && s.shieldRegenPerSecond > 0) {
-      this.shield = Math.min(s.shieldMax, this.shield + dt * s.shieldRegenPerSecond);
+      if (this.elapsed >= this.shieldRegenBlockedUntil) {
+        this.shield = Math.min(s.shieldMax, this.shield + dt * s.shieldRegenPerSecond);
+      }
     } else if (this.shield > s.shieldMax) {
       this.shield = s.shieldMax;
     }

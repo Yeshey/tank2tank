@@ -31,23 +31,23 @@ import {
   BARREL_Z_OFFSET, BODY_DEPTH, BODY_HEIGHT, BODY_WIDTH,
   CAMERA_X_OFFSET, CAMERA_Z_OFFSET, HP_BAR_FILL_HEIGHT, HP_BAR_OPACITY,
   HP_BAR_TRACK_COLOR, HP_BAR_TRACK_HEIGHT, HP_BAR_WIDTH, HP_BAR_Y_OFFSET, HULL_ENVMAP_INTENSITY,
-  HULL_METALNESS, HULL_ROUGHNESS, IMPACT_SQUASH_MAX, MANTLET_LENGTH, MANTLET_RADIUS,
+  HULL_METALNESS, HULL_ROUGHNESS, MANTLET_LENGTH, MANTLET_RADIUS,
   MANTLET_SEGMENTS, MANTLET_Z_OFFSET, MUZZLE_BORE_INSET,
-  MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_THICKNESS, MUZZLE_RIM_RADIUS_FACTOR,
+  MUZZLE_BORE_RADIUS_FACTOR, MUZZLE_BORE_SEGMENTS, MUZZLE_BORE_THICKNESS,
   MUZZLE_RIM_SEGMENTS, NAME_TAG_CANVAS_HEIGHT, NAME_TAG_CANVAS_WIDTH,
   NAME_TAG_FONT_PX, NAME_TAG_FONT_WEIGHT, NAME_TAG_HALO_COLOR, NAME_TAG_HALO_LINE_WIDTH_PX,
   NAME_TAG_HEIGHT, NAME_TAG_MAX_OPACITY, NAME_TAG_MOVING_OPACITY, NAME_TAG_TEXT_COLOR,
-  NAME_TAG_WIDTH, NAME_TAG_Y_OFFSET, TRACK_BAND_THICKNESS, TRACK_BAND_WIDTH, TRACK_CURVE_SEGMENTS,
-  TRACK_PANEL_RADIUS, TRACK_PANEL_THICKNESS, TREAD_CENTER_INSET, TREAD_COLOR,
-  TREAD_METALNESS, TREAD_ROUGHNESS, TREAD_Y_DROP, TURRET_DEPTH_FACTOR, TURRET_DOME_FACTOR,
+  NAME_TAG_WIDTH, NAME_TAG_Y_OFFSET, TRACK_CURVE_SEGMENTS,
+  TREAD_COLOR,
+  TREAD_METALNESS, TREAD_ROUGHNESS, TURRET_DEPTH_FACTOR, TURRET_DOME_FACTOR,
   TURRET_DOME_THETA_FACTOR,
   TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET, TURRET_HATCH_RADIUS, TURRET_HATCH_SEGMENTS,
-  TURRET_HATCH_THICKNESS, TURRET_HATCH_Y_OFFSET,
+  TURRET_HATCH_THICKNESS,
   TURRET_HEIGHT, TURRET_METALNESS, TURRET_RADIUS, TURRET_ROUGHNESS, TURRET_SMOOTHNESS,
-  TURRET_VISUAL_SCALE_Y, TURRET_WIDTH_FACTOR, WHEEL_COLOR, WHEEL_CORNER_HUB_RADIUS,
-  WHEEL_CORNER_RADIUS, WHEEL_HUB_COLOR, WHEEL_HUB_RADIUS, WHEEL_HUB_SEGMENTS,
-  WHEEL_HUB_THICKNESS, WHEEL_RADIUS, WHEEL_SEGMENTS, WHEEL_THICKNESS, WHEEL_X_OFFSET,
-  WHEEL_Y_OFFSET, WHEEL_ZS, destroyedScaleAt, fitNameTagFontPx, hpBarView, nameTagOpacityAt,
+  TURRET_VISUAL_SCALE_Y, TURRET_WIDTH_FACTOR, WHEEL_COLOR,
+  WHEEL_HUB_COLOR, WHEEL_HUB_SEGMENTS,
+  WHEEL_HUB_THICKNESS, WHEEL_RADIUS, WHEEL_SEGMENTS,
+  WHEEL_ZS, destroyedScaleAt, fitNameTagFontPx, hpBarView, nameTagOpacityAt,
   nameTagSpriteOpacity, TANK_GROUND_Y, PLAYER_COLORS,
 } from '../constants';
 import type { DummyRenderState, LocalTankRenderState, RemoteTankRenderState } from '../engine/types';
@@ -67,13 +67,13 @@ const _m2 = new Matrix();
 const _color = new Color3(0, 0, 0);
 
 // Shared dimensions for local, remote and AI assemblies.
-const BARREL_EXTENSION = 0.56;
-const BARREL_SCALE_XZ = 0.62;
-const TURRET_LIFT = 0.16;
+const BARREL_EXTENSION = 0.50;
+const BARREL_SCALE_XZ = 0.64;
+const TURRET_LIFT = 0.22;
 const GUN_HEIGHT = BARREL_Y_OFFSET + TURRET_LIFT;
 const MUZZLE_TIP = BARREL_Z_OFFSET - BARREL_LENGTH / 2 - BARREL_EXTENSION;
 const BORE_RADIUS = BARREL_RADIUS * MUZZLE_BORE_RADIUS_FACTOR;
-const LIP_RADIUS = BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR;
+const LIP_RADIUS = BARREL_RADIUS * 1.04;
 const LIP_DEPTH = (LIP_RADIUS - BORE_RADIUS) * BARREL_SCALE_XZ / 2;
 const BORE_Z = MUZZLE_TIP + LIP_DEPTH - MUZZLE_BORE_INSET;
 
@@ -85,22 +85,50 @@ export function tankBoreTransform(out: Matrix): void {
   );
 }
 
-const TRACK_SQUASH_Y = 0.64;
-const TRACK_SQUASH_Z = 0.79;
-const TRACK_GROUP_Y = (WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH - WHEEL_Y_OFFSET) * TRACK_SQUASH_Y - TANK_GROUND_Y;
-const MIDDLE_RADIUS = WHEEL_RADIUS * 1.36;
-const TRACK_SHOE_COLOR = '#48515c';
-const TRACK_SHOE_COUNT = 32;
-const TRACK_RADIUS = WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH;
-const TRACK_CENTER_Y = (WHEEL_Y_OFFSET - TREAD_Y_DROP) * TRACK_SQUASH_Y + TRACK_GROUP_Y;
+// Reference continuous track loop: 3 lower road wheels along the flat ground
+// contact run and 2 elevated corner wheels (front drive sprocket & rear idler),
+// wrapped by an angled-end trapezoidal track belt.
+const TRACK_SQUASH_Y = 0.66;
+const TRACK_SQUASH_Z = 0.74;
+const ROAD_WHEEL_RADIUS = 0.255;
+const CORNER_WHEEL_RADIUS = 0.260;
+const ROAD_HUB_RADIUS = ROAD_WHEEL_RADIUS * 0.48;
+const CORNER_HUB_RADIUS = CORNER_WHEEL_RADIUS * 0.48;
+const BELT_BAND_WIDTH = 0.115;
+const CORNER_WHEEL_LIFT = 0.38;
+const TRACK_RADIUS = ROAD_WHEEL_RADIUS + BELT_BAND_WIDTH;
+const TRACK_PANEL_OUTER = TRACK_RADIUS - 0.014;
 const TRACK_HALF = WHEEL_ZS[WHEEL_ZS.length - 1];
-const TRACK_X = BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET;
-const SHOE_HEIGHT = 0.055;
-const SHOE_DEPTH = 0.135;
+const TRACK_MID_HALF = WHEEL_ZS[WHEEL_ZS.length - 2];
+const TRACK_SLOPE_ANGLE = Math.atan2(CORNER_WHEEL_LIFT, TRACK_HALF - TRACK_MID_HALF);
+const TRACK_SLOPE_LEN = Math.hypot(TRACK_HALF - TRACK_MID_HALF, CORNER_WHEEL_LIFT);
+const TRACK_LO_Y = 0;
+const TRACK_HI_Y = TRACK_LO_Y + CORNER_WHEEL_LIFT;
+// Seat the flat bottom run of the belt (TRACK_LO_Y - TRACK_RADIUS) cleanly at -TANK_GROUND_Y.
+const TRACK_GROUP_Y = TRACK_RADIUS * TRACK_SQUASH_Y - TANK_GROUND_Y;
+const TRACK_SHOE_COLOR = '#48515c';
+const TRACK_SHOE_COUNT = 34;
+const TRACK_CENTER_Y = TRACK_GROUP_Y;
+const TRACK_BAND_W_VIS = 0.42;
+const TRACK_PANEL_W_VIS = 0.24;
+const TRACK_X = BODY_WIDTH * 0.44 + TRACK_BAND_W_VIS * 0.34;
+// Place slim wheel discs recessed cleanly INSIDE the outer edge of the charcoal
+// track band (embedded into the dark backing panel so no barrel side pokes out).
+const WHEEL_DISC_W = 0.11;
+const WHEEL_HUB_W = 0.135;
+const WHEEL_X = TRACK_X + 0.095;
+const SHOE_HEIGHT = 0.048;
+const SHOE_DEPTH = 0.125;
 const FLOOR_GAP = 0.006;
-const SHOE_HALF_LOOP = 2 * TRACK_HALF + Math.PI * TRACK_RADIUS;
+const TRACK_LOOP_LEN =
+  2 * Math.PI * TRACK_RADIUS + 2 * TRACK_SLOPE_LEN + 2 * TRACK_HALF + 2 * TRACK_MID_HALF;
 const _shoeBefore = new Vector3();
 const _shoeAfter = new Vector3();
+
+function wheelRestY(wheelIndex: number): number {
+  const isCorner = wheelIndex === 0 || wheelIndex === WHEEL_ZS.length - 1;
+  return isCorner ? TRACK_HI_Y : TRACK_LO_Y;
+}
 
 function suspensionTravel(offset: number): number {
   return Number.isFinite(offset) ? Math.min(0.11, Math.max(-0.06, offset)) : 0;
@@ -128,18 +156,73 @@ function beltTravel(z: number, relativeY: number, offsets: Float64Array): number
   const top = computeTrackBeltYAtZ(z, offsets, true, WHEEL_ZS, 0, 0);
   if (top >= 0 || relativeY >= 0) return top;
   const bottom = computeTrackBeltYAtZ(z, offsets, false, WHEEL_ZS, 0, 0);
-  const t = Math.min(1, -relativeY / WHEEL_CORNER_RADIUS);
+  const t = Math.min(1, -relativeY / TRACK_RADIUS);
   return top + (bottom - top) * t * t * (3 - 2 * t);
 }
 
+/** Sample a point along the closed angled-end trapezoidal track loop
+ *  (unsquashed track space) parameterized by arc length `distance`. */
+function sampleTrackLoopPoint(distance: number, r: number, out: Vector3): void {
+  const s = TRACK_SLOPE_ANGLE;
+  const l1 = r * s;
+  const l2 = TRACK_SLOPE_LEN;
+  const l3 = r * (Math.PI - s);
+  const l4 = 2 * TRACK_HALF;
+  const l5 = l3;
+  const l6 = l2;
+  const l7 = l1;
+  const l8 = 2 * TRACK_MID_HALF;
+  const total = l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8;
+  let d = ((distance % total) + total) % total;
+  let z = 0;
+  let y = 0;
+  if (d < l1) {
+    const a = -Math.PI / 2 + d / r;
+    z = TRACK_MID_HALF + r * Math.cos(a);
+    y = TRACK_LO_Y + r * Math.sin(a);
+  } else if ((d -= l1) < l2) {
+    const u = d / l2;
+    const a = -Math.PI / 2 + s;
+    const ox = r * Math.cos(a);
+    const oy = r * Math.sin(a);
+    z = TRACK_MID_HALF + (TRACK_HALF - TRACK_MID_HALF) * u + ox;
+    y = TRACK_LO_Y + CORNER_WHEEL_LIFT * u + oy;
+  } else if ((d -= l2) < l3) {
+    const a = -Math.PI / 2 + s + d / r;
+    z = TRACK_HALF + r * Math.cos(a);
+    y = TRACK_HI_Y + r * Math.sin(a);
+  } else if ((d -= l3) < l4) {
+    const u = d / l4;
+    z = TRACK_HALF - 2 * TRACK_HALF * u;
+    y = TRACK_HI_Y + r;
+  } else if ((d -= l4) < l5) {
+    const a = Math.PI / 2 + d / r;
+    z = -TRACK_HALF + r * Math.cos(a);
+    y = TRACK_HI_Y + r * Math.sin(a);
+  } else if ((d -= l5) < l6) {
+    const u = d / l6;
+    const a = 1.5 * Math.PI - s;
+    const ox = r * Math.cos(a);
+    const oy = r * Math.sin(a);
+    z = -TRACK_HALF + (TRACK_HALF - TRACK_MID_HALF) * u + ox;
+    y = TRACK_HI_Y - CORNER_WHEEL_LIFT * u + oy;
+  } else if ((d -= l6) < l7) {
+    const a = 1.5 * Math.PI - s + d / r;
+    z = -TRACK_MID_HALF + r * Math.cos(a);
+    y = TRACK_LO_Y + r * Math.sin(a);
+  } else {
+    d -= l7;
+    const u = l8 > 0 ? d / l8 : 0;
+    z = -TRACK_MID_HALF + 2 * TRACK_MID_HALF * u;
+    y = TRACK_LO_Y - r;
+  }
+  out.set(0, y, z);
+}
+
 function sampleShoe(distance: number, offsets: Float64Array, out: Vector3): void {
-  const d = (distance + 2 * SHOE_HALF_LOOP) % (2 * SHOE_HALF_LOOP);
-  const sign = d < SHOE_HALF_LOOP ? 1 : -1;
-  const u = d % SHOE_HALF_LOOP;
-  const angle = Math.max(0, u - 2 * TRACK_HALF) / TRACK_RADIUS;
-  const z = sign * (u < 2 * TRACK_HALF ? u - TRACK_HALF : TRACK_HALF + TRACK_RADIUS * Math.sin(angle));
-  const y = -sign * TRACK_RADIUS * Math.cos(angle);
-  out.set(0, WHEEL_Y_OFFSET + y + beltTravel(z, y, offsets), z);
+  sampleTrackLoopPoint(distance, TRACK_RADIUS, out);
+  const relY = out.y - (TRACK_LO_Y + CORNER_WHEEL_LIFT * 0.5);
+  out.y += beltTravel(out.z, relY, offsets);
 }
 
 // ---------------------------------------------------------------------------
@@ -227,13 +310,14 @@ export function createSlopedHullVertexData(
   const h = Math.max(0.05, height);
   const hz = Math.max(0.05, depth / 2);
   // CCW profile in (z, y) seen from +X (-Z = front nose, +Z = rear transom).
+  // Prominent sloped front glacis rising into a crisp horizontal turret deck.
   const profile: [number, number][] = [
-    [-hz * 0.88, -h * 0.32], // lower front chin
-    [hz * 0.88, -h * 0.32],  // lower rear belly
-    [hz * 0.98, h * 0.44],   // rear upper transom
-    [hz * 0.78, h * 0.58],   // rear upper deck bevel
-    [-hz * 0.36, h * 0.58],  // top of sloped glacis
-    [-hz * 1.0, h * 0.08],   // front glacis nose
+    [-hz * 0.86, -h * 0.34], // lower front chin
+    [hz * 0.86, -h * 0.34],  // lower rear belly
+    [hz * 1.0, h * 0.42],    // rear upper transom
+    [hz * 0.84, h * 0.62],   // rear upper deck bevel
+    [-hz * 0.24, h * 0.62],  // top of sloped glacis (raised deck step)
+    [-hz * 1.02, h * 0.04],  // front glacis nose (cleanly visible between fenders)
   ];
   const positions: number[] = [];
   const indices: number[] = [];
@@ -297,13 +381,13 @@ export function createFacetedTurretVertexData(
     [-hw * 0.92, hd * 0.64],  // rear-side left
     [-hw * 1.0, -hd * 0.34],  // mid-front left
   ];
-  const yBot = -h * 0.44;
-  const yMid = h * 0.36;
-  const yTop = h * 0.52;
+  const yBot = -h * 0.46;
+  const yMid = h * 0.38;
+  const yTop = h * 0.54;
   const layers: { y: number; sx: number; sz: number }[] = [
     { y: yBot, sx: 1.0, sz: 1.0 },
-    { y: yMid, sx: 0.88, sz: 0.90 },
-    { y: yTop, sx: 0.74, sz: 0.78 },
+    { y: yMid, sx: 0.92, sz: 0.93 },
+    { y: yTop, sx: 0.80, sz: 0.83 },
   ];
   const positions: number[] = [];
   const indices: number[] = [];
@@ -349,10 +433,12 @@ export function createFacetedTurretVertexData(
   return vd;
 }
 
-/** Stadium ring & backing panel wrapping the road wheels. Geometry is in
- *  tank space: shape plane = ZY (x of the stadium = tank Z, y = tank Y),
- *  extruded along tank X by `thickness`, centred on all axes. When
- *  `bandWidth >= outerRadius` the inner hole vanishes (solid panel). */
+/** Angled-end trapezoidal ring & backing panel wrapping the lower road wheels
+ *  and elevated front/rear corner wheels. Geometry is in tank space: shape
+ *  plane = ZY (x of the loop = tank Z, y = tank Y), extruded along tank X by
+ *  `thickness`. When `bandWidth >= outerRadius` the inner hole vanishes (solid
+ *  recessed backing panel). When `cornerLift === 0` this degenerates to a flat
+ *  stadium. */
 export function createTrackLoopVertexData(
   halfStraight: number,
   outerRadius: number,
@@ -360,25 +446,64 @@ export function createTrackLoopVertexData(
   thickness: number,
   curveSegments: number,
   straightSegments = 1,
+  innerHalf = TRACK_MID_HALF,
+  cornerLift = CORNER_WHEEL_LIFT,
 ): VertexData {
-  const a = halfStraight > 0 ? halfStraight : 0;
+  const zEnd = halfStraight > 0 ? halfStraight : 0;
+  const zMid = Math.max(0, Math.min(zEnd, innerHalf));
+  const lift = Math.max(0, cornerLift);
   const rOut = outerRadius > 0 ? outerRadius : 0.01;
   const thick = thickness > 0 ? thickness : 0.01;
   const rIn = rOut - bandWidth;
   const seg = Math.max(3, Math.round(curveSegments));
-  // Stadium outline points (z, y), CCW seen from +X.
+  const knuckleSeg = Math.max(2, Math.round(seg / 3));
+  const slope = lift > 1e-6 && zEnd > zMid ? Math.atan2(lift, zEnd - zMid) : 0;
+  // Convex-hull outline points (z, y), CCW seen from +X.
   const outline = (r: number): [number, number][] => {
     const pts: [number, number][] = [];
-    for (let i = 0; i <= seg; i++) {
-      const t = -Math.PI / 2 + (i / seg) * Math.PI;
-      pts.push([a + r * Math.cos(t), r * Math.sin(t)]);
+    if (slope <= 1e-6) {
+      for (let i = 0; i <= seg; i++) {
+        const t = -Math.PI / 2 + (i / seg) * Math.PI;
+        pts.push([zEnd + r * Math.cos(t), r * Math.sin(t)]);
+      }
+      for (let i = 1; i < straightSegments; i++) pts.push([zEnd * (1 - 2 * i / straightSegments), r]);
+      for (let i = 0; i <= seg; i++) {
+        const t = Math.PI / 2 + (i / seg) * Math.PI;
+        pts.push([-zEnd + r * Math.cos(t), r * Math.sin(t)]);
+      }
+      for (let i = 1; i < straightSegments; i++) pts.push([zEnd * (2 * i / straightSegments - 1), -r]);
+      return pts;
     }
-    for (let i = 1; i < straightSegments; i++) pts.push([a * (1 - 2 * i / straightSegments), r]);
-    for (let i = 0; i <= seg; i++) {
-      const t = Math.PI / 2 + (i / seg) * Math.PI;
-      pts.push([-a + r * Math.cos(t), r * Math.sin(t)]);
+    const rearTangent = -Math.PI / 2 + slope;
+    const frontTangent = 1.5 * Math.PI - slope;
+    // 1. Rear lower knuckle arc around (+zMid, 0)
+    for (let i = 0; i <= knuckleSeg; i++) {
+      const t = -Math.PI / 2 + (i / knuckleSeg) * slope;
+      pts.push([zMid + r * Math.cos(t), r * Math.sin(t)]);
     }
-    for (let i = 1; i < straightSegments; i++) pts.push([a * (2 * i / straightSegments - 1), -r]);
+    // 2. Rear elevated sprocket arc around (+zEnd, lift)
+    for (let i = 0; i <= seg; i++) {
+      const t = rearTangent + (i / seg) * (Math.PI / 2 - rearTangent);
+      pts.push([zEnd + r * Math.cos(t), lift + r * Math.sin(t)]);
+    }
+    // 3. Top straight from +zEnd to -zEnd at y = lift + r
+    for (let i = 1; i < straightSegments; i++) {
+      pts.push([zEnd * (1 - 2 * i / straightSegments), lift + r]);
+    }
+    // 4. Front elevated sprocket arc around (-zEnd, lift)
+    for (let i = 0; i <= seg; i++) {
+      const t = Math.PI / 2 + (i / seg) * (frontTangent - Math.PI / 2);
+      pts.push([-zEnd + r * Math.cos(t), lift + r * Math.sin(t)]);
+    }
+    // 5. Front lower knuckle arc around (-zMid, 0)
+    for (let i = 0; i <= knuckleSeg; i++) {
+      const t = frontTangent + (i / knuckleSeg) * slope;
+      pts.push([-zMid + r * Math.cos(t), r * Math.sin(t)]);
+    }
+    // 6. Bottom ground straight from -zMid to +zMid at y = -r
+    for (let i = 1; i < straightSegments; i++) {
+      pts.push([zMid * (2 * i / straightSegments - 1), -r]);
+    }
     return pts;
   };
   const outer = outline(rOut);
@@ -413,9 +538,10 @@ export function createTrackLoopVertexData(
       quad(outerR[i], outerR[j], innerR[j], innerR[i]);
     }
   } else {
-    // Solid stadium: end-cap fans around the centre of each straight.
+    // Solid backing panel: end-cap fans around the convex centre.
+    const centreY = lift * 0.5;
     for (const side of [-1, 1]) {
-      const centre = pushV(side * hx, 0, 0);
+      const centre = pushV(side * hx, centreY, 0);
       const ring = side < 0 ? outerL : outerR;
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
@@ -534,8 +660,8 @@ function staticWheelParts(
   for (const side of [-1, 1]) {
     WHEEL_ZS.forEach((z, wheelIndex) => {
       const isCorner = wheelIndex === 0 || wheelIndex === WHEEL_ZS.length - 1;
-      const x = side * (WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET);
-      const yRaw = WHEEL_Y_OFFSET - (isCorner ? 0 : WHEEL_CORNER_RADIUS - MIDDLE_RADIUS);
+      const x = side * WHEEL_X;
+      const yRaw = wheelRestY(wheelIndex);
       const y = yRaw * TRACK_SQUASH_Y + TRACK_GROUP_Y;
       Matrix.RotationZToRef(Math.PI / 2, _m);
       Matrix.ScalingToRef(1, TRACK_SQUASH_Y, TRACK_SQUASH_Z, _m2);
@@ -554,12 +680,12 @@ function buildTracks(scene: Scene, band?: Mesh, panel?: Mesh): Mesh {
   for (const side of [-1, 1]) {
     for (const isPanel of [false, true]) {
       const template = isPanel ? panel : band;
-      const thickness = isPanel ? TRACK_PANEL_THICKNESS : TRACK_BAND_THICKNESS;
+      const thickness = isPanel ? TRACK_PANEL_W_VIS : TRACK_BAND_W_VIS;
       const data = template ? VertexData.ExtractFromMesh(template, true, true)
-        : createTrackLoopVertexData(TRACK_HALF, isPanel ? TRACK_PANEL_RADIUS : TRACK_RADIUS,
-          isPanel ? TRACK_PANEL_RADIUS : TRACK_BAND_WIDTH, thickness, TRACK_CURVE_SEGMENTS, 16);
+        : createTrackLoopVertexData(TRACK_HALF, isPanel ? TRACK_PANEL_OUTER : TRACK_RADIUS,
+          isPanel ? TRACK_PANEL_OUTER : BELT_BAND_WIDTH, thickness, TRACK_CURVE_SEGMENTS, 16);
       Matrix.ScalingToRef(1, TRACK_SQUASH_Y, TRACK_SQUASH_Z, _m);
-      _m.setTranslationFromFloats(side * (TRACK_X - (TRACK_BAND_THICKNESS - thickness) / 2), TRACK_CENTER_Y, 0);
+      _m.setTranslationFromFloats(side * (TRACK_X - (TRACK_BAND_W_VIS - thickness) / 2), TRACK_CENTER_Y, 0);
       data.transform(_m);
       parts.push({ data });
     }
@@ -570,20 +696,22 @@ function buildTracks(scene: Scene, band?: Mesh, panel?: Mesh): Mesh {
 export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   const halfStraight = WHEEL_ZS[WHEEL_ZS.length - 1];
   const hull = meshFromVertexData('tank-hull', scene,
-    createSlopedHullVertexData(BODY_WIDTH * 1.06, BODY_HEIGHT * 1.04, BODY_DEPTH * 1.38));
-  // Wide overhanging fender deck sits cleanly ABOVE the continuous track shoes (zero upper clipping).
+    createSlopedHullVertexData(BODY_WIDTH * 0.90, BODY_HEIGHT * 1.12, BODY_DEPTH * 1.32));
+  // Left & right side fenders sit cleanly ABOVE the continuous tracks while
+  // leaving the center sloped front glacis clearly visible between them.
+  const fenderLength = BODY_DEPTH * 1.36;
   const deck = meshFromVertexData('tank-deck', scene,
-    createRoundedBoxVertexData(BODY_WIDTH * 1.66, 0.11, BODY_DEPTH * 1.46, 0.035, 2));
+    createRoundedBoxVertexData(TRACK_BAND_W_VIS + 0.14, 0.095, fenderLength, 0.03, 2));
   const fenderLip = meshFromVertexData('tank-fender-lip', scene,
-    createRoundedBoxVertexData(TRACK_BAND_THICKNESS + 0.14, 0.085, 0.28, 0.025, 2));
+    createRoundedBoxVertexData(TRACK_BAND_W_VIS + 0.14, 0.08, 0.25, 0.025, 2));
   const rearStowage = meshFromVertexData('tank-rear-stowage', scene,
-    createRoundedBoxVertexData(0.32, 0.18, 0.22, 0.04, 2));
+    createRoundedBoxVertexData(0.24, 0.18, 0.20, 0.035, 2));
   const trackBand = meshFromVertexData('tank-track-band', scene,
-    createTrackLoopVertexData(halfStraight, WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH, TRACK_BAND_WIDTH, TRACK_BAND_THICKNESS, TRACK_CURVE_SEGMENTS));
+    createTrackLoopVertexData(halfStraight, TRACK_RADIUS, BELT_BAND_WIDTH, TRACK_BAND_W_VIS, TRACK_CURVE_SEGMENTS));
   const trackPanel = meshFromVertexData('tank-track-panel', scene,
-    createTrackLoopVertexData(halfStraight, TRACK_PANEL_RADIUS, TRACK_PANEL_RADIUS, TRACK_PANEL_THICKNESS, TRACK_CURVE_SEGMENTS));
+    createTrackLoopVertexData(halfStraight, TRACK_PANEL_OUTER, TRACK_PANEL_OUTER, TRACK_PANEL_W_VIS, TRACK_CURVE_SEGMENTS));
   const turretBox = meshFromVertexData('tank-turret-box', scene,
-    createFacetedTurretVertexData(TURRET_RADIUS * TURRET_WIDTH_FACTOR * 1.62, TURRET_HEIGHT * 1.24, TURRET_RADIUS * TURRET_DEPTH_FACTOR * 1.66));
+    createFacetedTurretVertexData(TURRET_RADIUS * TURRET_WIDTH_FACTOR * 1.48, TURRET_HEIGHT * 1.54, TURRET_RADIUS * TURRET_DEPTH_FACTOR * 1.56));
   // Dome: retained in kit for interface compatibility (merged into faceted turret collar).
   const dome = meshFromVertexData('tank-dome', scene,
     CreateSphereVertexData({
@@ -595,28 +723,28 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
     cylinderVertexData(BARREL_RADIUS, BARREL_RADIUS * BARREL_END_RADIUS_FACTOR, BARREL_LENGTH + BARREL_EXTENSION - LIP_DEPTH, BARREL_SEGMENTS));
   const rim = meshFromVertexData('tank-rim', scene,
     CreateTorusVertexData({
-      diameter: LIP_RADIUS + BORE_RADIUS, thickness: LIP_RADIUS - BORE_RADIUS, tessellation: MUZZLE_RIM_SEGMENTS,
+      diameter: LIP_RADIUS + BORE_RADIUS, thickness: Math.max(0.02, LIP_RADIUS - BORE_RADIUS), tessellation: MUZZLE_RIM_SEGMENTS,
     }));
   const hatch = meshFromVertexData('tank-hatch', scene,
     cylinderVertexData(TURRET_HATCH_RADIUS, TURRET_HATCH_RADIUS, TURRET_HATCH_THICKNESS, TURRET_HATCH_SEGMENTS));
   const bore = meshFromVertexData('tank-bore', scene,
     cylinderVertexData(BORE_RADIUS, BORE_RADIUS, MUZZLE_BORE_THICKNESS, MUZZLE_BORE_SEGMENTS));
   const mantlet = meshFromVertexData('tank-mantlet', scene,
-    cylinderVertexData(MANTLET_RADIUS, MANTLET_RADIUS, MANTLET_LENGTH, MANTLET_SEGMENTS));
+    cylinderVertexData(MANTLET_RADIUS * 0.90, MANTLET_RADIUS * 0.90, MANTLET_LENGTH, MANTLET_SEGMENTS));
   const wheelMiddle = meshFromVertexData('tank-wheel', scene,
-    cylinderVertexData(MIDDLE_RADIUS, MIDDLE_RADIUS, WHEEL_THICKNESS * 0.8, WHEEL_SEGMENTS));
+    cylinderVertexData(ROAD_WHEEL_RADIUS, ROAD_WHEEL_RADIUS, WHEEL_DISC_W, WHEEL_SEGMENTS));
   const wheelCorner = meshFromVertexData('tank-wheel-corner', scene,
-    cylinderVertexData(WHEEL_CORNER_RADIUS, WHEEL_CORNER_RADIUS, WHEEL_THICKNESS * 0.8, WHEEL_SEGMENTS));
+    cylinderVertexData(CORNER_WHEEL_RADIUS, CORNER_WHEEL_RADIUS, WHEEL_DISC_W, WHEEL_SEGMENTS));
   const hubMiddle = meshFromVertexData('tank-hub', scene,
-    cylinderVertexData(WHEEL_HUB_RADIUS * 1.36, WHEEL_HUB_RADIUS * 1.36, WHEEL_HUB_THICKNESS * 0.78, WHEEL_HUB_SEGMENTS));
+    cylinderVertexData(ROAD_HUB_RADIUS, ROAD_HUB_RADIUS, WHEEL_HUB_W, WHEEL_HUB_SEGMENTS));
   const hubCorner = meshFromVertexData('tank-hub-corner', scene,
-    cylinderVertexData(WHEEL_CORNER_HUB_RADIUS, WHEEL_CORNER_HUB_RADIUS, WHEEL_HUB_THICKNESS * 0.78, WHEEL_HUB_SEGMENTS));
+    cylinderVertexData(CORNER_HUB_RADIUS, CORNER_HUB_RADIUS, WHEEL_HUB_W, WHEEL_HUB_SEGMENTS));
   const hpBarTrack = meshFromVertexData('tank-hp-track', scene,
     CreatePlaneVertexData({ width: 1, height: 1 }));
   const hpBarFill = meshFromVertexData('tank-hp-fill', scene,
     CreatePlaneVertexData({ width: 1, height: 1 }));
   const trackShoe = meshFromVertexData('tank-shoe', scene,
-    CreateBoxVertexData({ width: TRACK_BAND_THICKNESS + 0.035, height: SHOE_HEIGHT, depth: SHOE_DEPTH }));
+    CreateBoxVertexData({ width: TRACK_BAND_W_VIS + 0.03, height: SHOE_HEIGHT, depth: SHOE_DEPTH }));
 
   // Local -Z is forward. Rotate the cylinder and lip from +Y onto -Z.
   const barrelPart = (tpl: Mesh, x: number, y: number, z: number, axialScale = 1): { data: VertexData } => {
@@ -630,31 +758,33 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   };
 
   const hullParts: { data: VertexData }[] = [
-    { data: transformedData(hull, Matrix.Translation(0, 0.11, 0)) },
-    { data: transformedData(deck, Matrix.Translation(0, 0.39, 0.0)) },
+    { data: transformedData(hull, Matrix.Translation(0, 0.11, 0.02)) },
   ];
   const fenderX = TRACK_X + 0.01;
-  const fenderHalfZ = (BODY_DEPTH * 1.46) / 2;
+  const fenderY = 0.365;
+  const fenderHalfZ = fenderLength / 2;
   for (const side of [-1, 1]) {
+    // Left and right side fender strips over the tracks (leaving front glacis open).
+    hullParts.push({ data: transformedData(deck, Matrix.Translation(side * fenderX, fenderY, 0.02)) });
     // Front downward-angled mudguard lip (negative X rotation tips -Z end DOWNWARD over the track).
     Matrix.ComposeToRef(
       new Vector3(1, 1, 1),
-      Quaternion.RotationAxis(_AXIS_X, -0.58),
-      new Vector3(side * fenderX, 0.34, -fenderHalfZ - 0.09),
+      Quaternion.RotationAxis(_AXIS_X, -0.48),
+      new Vector3(side * fenderX, fenderY - 0.035, -fenderHalfZ - 0.05),
       _m,
     );
     hullParts.push({ data: transformedData(fenderLip, _m) });
     // Rear downward-angled mudguard lip (positive X rotation tips +Z end DOWNWARD over the track).
     Matrix.ComposeToRef(
       new Vector3(1, 1, 1),
-      Quaternion.RotationAxis(_AXIS_X, 0.58),
-      new Vector3(side * fenderX, 0.34, fenderHalfZ + 0.09),
+      Quaternion.RotationAxis(_AXIS_X, 0.48),
+      new Vector3(side * fenderX, fenderY - 0.035, fenderHalfZ + 0.09),
       _m,
     );
     hullParts.push({ data: transformedData(fenderLip, _m) });
     // Twin rear stowage/exhaust blocks sitting cleanly on the rear upper deck.
     hullParts.push({
-      data: transformedData(rearStowage, Matrix.Translation(side * (BODY_WIDTH * 0.34), 0.50, BODY_DEPTH * 0.62)),
+      data: transformedData(rearStowage, Matrix.Translation(side * (BODY_WIDTH * 0.32), 0.57, BODY_DEPTH * 0.56)),
     });
   }
   fenderLip.dispose(false, false);
@@ -663,13 +793,14 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   const trackAssembly = buildTracks(scene, trackBand, trackPanel);
 
   const turretAssembly = mergedMesh('tank-turret-assembly', scene, [
-    { data: transformedData(turretBox, Matrix.Translation(0, TURRET_LIFT + 0.18, 0.04)) },
-    barrelPart(mantlet, 0, GUN_HEIGHT, MANTLET_Z_OFFSET + 0.06),
+    { data: transformedData(turretBox, Matrix.Translation(0, TURRET_LIFT + 0.25, 0.04)) },
+    barrelPart(mantlet, 0, GUN_HEIGHT, MANTLET_Z_OFFSET + 0.10),
     (() => {
+      // Distinct raised cylindrical commander's cupola sitting cleanly ON TOP of the turret roof.
       Matrix.ComposeToRef(
-        new Vector3(1.85, 2.2, 1.85),
+        new Vector3(2.15, 3.6, 2.15),
         Quaternion.Identity(),
-        new Vector3(0, TURRET_HATCH_Y_OFFSET + 0.20, 0.12),
+        new Vector3(0, TURRET_LIFT + 0.25 + (TURRET_HEIGHT * 1.54) * 0.54 + 0.04, 0.06),
         _m,
       );
       return { data: transformedData(hatch, _m) };
@@ -678,7 +809,7 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
 
   const barrelAssembly = mergedMesh('tank-barrel-assembly', scene, [
     barrelPart(barrelTube, 0, GUN_HEIGHT, BARREL_Z_OFFSET - (BARREL_EXTENSION - LIP_DEPTH) / 2),
-    barrelPart(rim, 0, GUN_HEIGHT, MUZZLE_TIP + LIP_DEPTH, BARREL_SCALE_XZ * 0.82),
+    barrelPart(rim, 0, GUN_HEIGHT, MUZZLE_TIP + LIP_DEPTH, BARREL_SCALE_XZ * 0.45),
   ]);
 
   const staticWheels = mergedMesh('tank-static-wheels', scene, staticWheelParts(wheelMiddle, wheelCorner));
@@ -686,10 +817,10 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
 
   const tread = paintMaterial('tank-tread', scene, TREAD_COLOR, TREAD_METALNESS, TREAD_ROUGHNESS);
   const wheel = paintMaterial('tank-wheel', scene, WHEEL_COLOR, 0, 0.85);
-  wheel.diffuseColor.fromHexString('#94a0ae');
-  wheel.ambientColor.setAll(0.28);
+  wheel.diffuseColor.fromHexString('#838c96');
+  wheel.ambientColor.setAll(0.16);
   const hub = paintMaterial('tank-hub', scene, WHEEL_HUB_COLOR, 0, 0.85);
-  hub.diffuseColor.fromHexString('#373f4a');
+  hub.diffuseColor.fromHexString('#363d46');
   const boreMat = new StandardMaterial('tank-bore', scene);
   boreMat.diffuseColor.setAll(0);
   boreMat.specularColor.setAll(0);
@@ -918,8 +1049,8 @@ export class TankRig {
           const node = new TransformNode('tank-wheel', scene);
           node.parent = group;
           node.position.set(
-            side * (WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET),
-            WHEEL_Y_OFFSET - (isCorner ? 0 : WHEEL_CORNER_RADIUS - MIDDLE_RADIUS),
+            side * WHEEL_X,
+            wheelRestY(wheelIndex),
             z,
           );
           const disc = clone(isCorner ? kit.wheelCorner : kit.wheelMiddle, 'tank-wheel-disc', node, kit.materials.wheel);
@@ -1017,7 +1148,7 @@ export class TankRig {
   private syncTrackShoes(left: number, right: number, wheelOffsets?: readonly number[]): void {
     const mesh = this.shoeMesh;
     const buf = this.shoeMatrixBuffer;
-    const loopLen = 2 * SHOE_HALF_LOOP;
+    const loopLen = TRACK_LOOP_LEN;
     let flexed = false;
     let moved = false;
     for (let side = 0; side < 2; side++) {
@@ -1029,8 +1160,6 @@ export class TankRig {
         if (dy === offsets[j]) continue;
         offsets[j] = dy;
         changed = true;
-        // All wheels share the inner tangent, one full band width above
-        // the floor. Even maximum compression leaves 0.16 units of rubber.
         if (this.wheelNodes[i]) this.wheelNodes[i].position.y = this.wheelBaseY[i] + dy;
       }
       flexed ||= changed;
@@ -1049,7 +1178,7 @@ export class TankRig {
         // Clamp the lowest rotated corner, not just the shoe centre.
         const support = (SHOE_HEIGHT * Math.abs(Math.cos(pitch)) + SHOE_DEPTH * Math.abs(Math.sin(pitch))) / 2;
         _v.x = (side ? 1 : -1) * TRACK_X;
-        _v.y = Math.max(_v.y, WHEEL_Y_OFFSET - TRACK_RADIUS + support);
+        _v.y = Math.max(_v.y, TRACK_LO_Y - TRACK_RADIUS + support);
         Quaternion.RotationAxisToRef(_AXIS_X, pitch, _q);
         Matrix.ComposeToRef(_v2.setAll(1), _q, _v, _m);
         _m.copyToArray(buf, (side * TRACK_SHOE_COUNT + i) * 16);
@@ -1061,7 +1190,8 @@ export class TankRig {
     if (!flexed || !rest || !pos) return;
     for (let i = 0; i < rest.length; i += 3) {
       const z = rest[i + 2] / TRACK_SQUASH_Z;
-      const dy = beltTravel(z, (rest[i + 1] - TRACK_CENTER_Y) / TRACK_SQUASH_Y, this.travel[rest[i] < 0 ? 0 : 1]);
+      const relY = (rest[i + 1] - TRACK_CENTER_Y) / TRACK_SQUASH_Y - CORNER_WHEEL_LIFT * 0.5;
+      const dy = beltTravel(z, relY, this.travel[rest[i] < 0 ? 0 : 1]);
       pos[i + 1] = Math.max(-TANK_GROUND_Y, rest[i + 1] + dy * TRACK_SQUASH_Y);
     }
     this.trackMesh.updateVerticesData(VertexBuffer.PositionKind, pos, false);
@@ -1081,8 +1211,9 @@ export class TankRig {
       ? destroyedScaleAt(state.aliveChangedAt, elapsedTime, state.alive)
       : (state.alive ? 1 : 0);
     const baseScale = isLocal ? (state as LocalTankRenderState).scale : 1;
-    const squash = juice ? 1 - Math.min(IMPACT_SQUASH_MAX, Math.max(0, juice.squash)) : 1;
-    const s = Math.max(0, destroyed) * squash * (Number.isFinite(baseScale) && baseScale > 0 ? baseScale : 1);
+    // No goofy uniform size shrink on ram/hit — hits express punch through
+    // suspension pitch/roll/bob, VFX, and impact audio instead.
+    const s = Math.max(0, destroyed) * (Number.isFinite(baseScale) && baseScale > 0 ? baseScale : 1);
     // Scale around the contact plane, even when growing or shrinking.
     const airY = Math.max(0, juice?.airY ?? 0);
     this.scaleNode.position.y = TANK_GROUND_Y * s - Math.min(state.y, TANK_GROUND_Y) + FLOOR_GAP;

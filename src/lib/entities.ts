@@ -422,7 +422,7 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
 /** Hull collision radius (world units): proportional to the visual scale
  *  (AI 0.8→0.84, polygon 1→1.05, boss 2.2→2.31), approximating the tank
  *  body so the hull circle can never overlap an intact wall box. */
-function entityHullRadius(e: EntityState): number {
+export function entityHullRadius(e: EntityState): number {
   const s = clampNum(e.scale, 1);
   return s > 0 ? 1.05 * s : 1.05;
 }
@@ -483,7 +483,7 @@ function hashPairAngle(idA: string, idB: string): number {
 /** Push a hull circle fully out of any wall box it penetrates
  *  (centre-inside exits via the nearest face). A few passes so adjacent
  *  walls traded off against each other still settle clear. */
-function resolveWallOverlap(e: EntityState, walls: readonly WallBox[], bounce = false): void {
+export function resolveWallOverlap(e: EntityState, walls: readonly WallBox[], bounce = false): void {
   const r = entityHullRadius(e);
   const r2 = r * r;
   for (let pass = 0; pass < 3; pass++) {

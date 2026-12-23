@@ -7,7 +7,7 @@ import {
   HP_REGEN_PER_RANK, MAX_TANK_SCALE, MAX_TOTAL_UPGRADES, POINTS_PER_SURVIVAL_TICK,
   SHIELD_REGEN_PER_RANK, SURVIVAL_TICK_S, TANK_UPGRADE_TRACKS, UPGRADE_TRACKS,
   awardPoints, bankSurvival, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades,
-  levelProgressFromXp, totalXp, upgradePointsAvailable, upgradePointsEarned,
+  levelProgressFromXp, shieldBreakRegenDelay, totalXp, upgradePointsAvailable, upgradePointsEarned,
   initialUpgrades, resetUpgradesOnDeath, totalUpgradeCount, upgradeCost, xpRequiredForLevel,
   type UpgradeState, type UpgradeTrack,
 } from './upgrades';
@@ -586,4 +586,20 @@ it('turret turning slows smoothly as tank level grows while turret upgrades reco
   expect(d15.turretMultiplier).toBeGreaterThanOrEqual(0.48);
   const upgraded = buyUpgrade(buyUpgrade(lv15, 'turret'), 'turret');
   expect(deriveUpgrades(upgraded).turretMultiplier).toBeGreaterThan(d15.turretMultiplier);
+});
+
+it('shieldBreakRegenDelay enforces a long pause after exhaustion that shortens slightly with shield rank', () => {
+  const d1 = shieldBreakRegenDelay(1);
+  const d2 = shieldBreakRegenDelay(2);
+  const d3 = shieldBreakRegenDelay(3);
+  const d4 = shieldBreakRegenDelay(4);
+  expect(d1).toBeGreaterThanOrEqual(8);
+  expect(d2).toBeLessThan(d1);
+  expect(d3).toBeLessThan(d2);
+  expect(d4).toBeLessThan(d3);
+  expect(d4).toBeGreaterThanOrEqual(5);
+  // Fail-closed on invalid/out-of-range inputs
+  expect(shieldBreakRegenDelay(0)).toBe(d1);
+  expect(shieldBreakRegenDelay(NaN)).toBe(d1);
+  expect(shieldBreakRegenDelay(99)).toBe(d4);
 });

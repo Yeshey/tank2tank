@@ -12,6 +12,8 @@ import {
   resolveAudioContextCtor,
   sfxKindForHudTransition,
   shouldPlayFireSfx,
+  spatialGainForDistance,
+  spatialPanFromWorldOffset,
   type SfxKind,
 } from './audio';
 
@@ -168,9 +170,45 @@ describe('audio throttles', () => {
   it('every kind schedules on a running context', () => {
     let t = 0;
     const engine = createAudioEngine({ createContext: () => new FakeContext() as never, nowMs: () => t });
-    const kinds: SfxKind[] = ['fire', 'hit', 'explosion', 'ui', 'respawn'];
-    for (const k of kinds) { engine.play(k); t += 300; }
+    const kinds: SfxKind[] = [
+      'fire', 'remoteFire', 'hit', 'explosion', 'ui', 'respawn',
+      'wallHit', 'ricochet', 'polygonHit', 'polygonBreak',
+      'wallBumpSoft', 'wallSlamHard', 'ramTank', 'ramPolygon',
+      'shieldHit', 'shieldShatter', 'overdrive',
+    ];
+    for (const k of kinds) { engine.play(k); t += 400; }
     expect(engine.playCount()).toBe(kinds.length);
+  });
+
+  it('spatial distance drops out-of-range events silently and attenuates smoothly', () => {
+    expect(spatialGainForDistance(0)).toBe(1);
+    expect(spatialGainForDistance(4)).toBe(1);
+    expect(spatialGainForDistance(20)).toBeGreaterThan(0.2);
+    expect(spatialGainForDistance(20)).toBeLessThan(0.8);
+    expect(spatialGainForDistance(100)).toBe(0);
+    expect(spatialPanFromWorldOffset(22, 0)).toBeGreaterThan(0.5);
+    expect(spatialPanFromWorldOffset(-22, 0)).toBeLessThan(-0.5);
+    const t = 1000;
+    const engine = createAudioEngine({ createContext: () => new FakeContext() as never, nowMs: () => t });
+    engine.play('remoteFire', { distance: 120 });
+    expect(engine.hasContext()).toBe(false); // out-of-range doesn't even create AudioContext
+    expect(engine.playCount()).toBe(0);
+    engine.play('remoteFire', { distance: 12, pan: 0.4 });
+    expect(engine.playCount()).toBe(1);
+  });
+
+  it('updateTracks never creates context lazily and drives continuous track loops once unlocked', () => {
+    const ctx = new FakeContext();
+    const engine = createAudioEngine({ createContext: () => ctx as never, nowMs: () => 0 });
+    engine.updateTracks({ localSpeed: 12, localAirborne: false, localSkid: 0, remoteLevel: 0.5, remoteSpeed: 8, remotePan: 0.3 });
+    expect(engine.hasContext()).toBe(false);
+    engine.unlock();
+    expect(engine.hasContext()).toBe(true);
+    expect(() => engine.updateTracks({
+      localSpeed: 14, localAirborne: false, localWheelsLocked: true, localSkid: 0.8,
+      remoteLevel: 0.6, remoteSpeed: 10, remotePan: -0.4,
+    })).not.toThrow();
+    engine.dispose();
   });
 
   it('master gain is capped quiet', () => {

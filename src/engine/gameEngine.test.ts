@@ -1643,4 +1643,124 @@ describe('suspension, wall slam, shield shatter & overdrive integration', () => 
     expect(movedWhileLocked).toBe(true); // slid/drifted a bit while locked
     expect(e.getRenderState().localTank.speed).toBeLessThan(speedBefore * 0.5);
   });
+
+  it('exhausted shield waits before regenerating, and higher shield levels recover faster', async () => {
+    const e1 = await makeEngine({ dummies: false });
+    const int1 = e1 as unknown as {
+      eco: { points: number; levels: Record<string, number> };
+      shield: number;
+      shieldSplit: (dmg: number) => number;
+    };
+    int1.eco.points = 50_000;
+    expect(e1.buyUpgrade('shield')).toBe(true);
+    expect(e1.getHudSnapshot().shield).toBe(25);
+    // Exhaust Lv 1 shield (10s break delay)
+    int1.shieldSplit(40);
+    expect(e1.getHudSnapshot().shield).toBe(0);
+    run(e1, 6.0);
+    expect(e1.getHudSnapshot().shield).toBe(0); // still locked out at 6s!
+    run(e1, 5.0);
+    expect(e1.getHudSnapshot().shield).toBeGreaterThan(0); // regenerating after 10s!
+
+    // Compare with Lv 4 shield (5.5s break delay -> already regenerating at 6s!)
+    const e4 = await makeEngine({ dummies: false });
+    const int4 = e4 as unknown as {
+      eco: { points: number; levels: Record<string, number> };
+      shieldSplit: (dmg: number) => number;
+    };
+    int4.eco.points = 50_000;
+    for (let i = 0; i < 4; i++) expect(e4.buyUpgrade('shield')).toBe(true);
+    int4.shieldSplit(200);
+    expect(e4.getHudSnapshot().shield).toBe(0);
+    run(e4, 4.0);
+    expect(e4.getHudSnapshot().shield).toBe(0); // still paused at 4s
+    run(e4, 2.5);
+    expect(e4.getHudSnapshot().shield).toBeGreaterThan(0); // already recovering by 6.5s!
+  });
+
+  it('shots pass cleanly underneath an airborne polygon without hitting it', async () => {
+    const e = await makeEngine({ dummies: false });
+    e.teleportLocal(0, 3, Math.PI / 2); // facing +X
+    run(e, 0.1);
+    const internal = e as unknown as {
+      entitySims: Map<string, { entityId: string; kind: string; alive: boolean; x: number; z: number; airY?: number; airVy?: number; level: number; scale: number; hp: number; maxHp: number }>;
+    };
+    const poly = [...internal.entitySims.values()].find((en) => en.kind === 'polygon' && en.alive);
+    expect(poly).toBeDefined();
+    poly!.x = 8;
+    poly!.z = 3;
+    poly!.level = 2;
+    poly!.scale = 1;
+    poly!.hp = 100;
+    poly!.maxHp = 100;
+    poly!.airY = 2.4;
+    poly!.airVy = 6; // staying high overhead during shell flight
+    e.tick(DT, { x: 20, z: 3 });
+    expect(e.fire()).toBe(true);
+    for (let i = 0; i < 20; i++) {
+      poly!.airY = 2.4;
+      poly!.airVy = 0;
+      e.tick(DT, { x: 20, z: 3 });
+    }
+    expect(poly!.hp).toBe(100); // shell passed underneath!
+  });
+
+  it('wall ricochet resets shell lifespan to full maxLife', async () => {
+    const e = await makeEngine({ dummies: false });
+    const internal = e as unknown as {
+      eco: { points: number };
+      shells: { id: number; x: number; y: number; z: number; dirX: number; dirZ: number; speed: number; life: number; maxLife: number; owner: string; bouncesLeft?: number; round: 'standard' }[];
+      walls: { position: [number, number, number]; size: [number, number, number] }[];
+    };
+    run(e, 0.05);
+    const wall = internal.walls[0];
+    expect(wall).toBeDefined();
+    const wx = wall.position[0];
+    const wz = wall.position[2];
+    const halfW = wall.size[0] / 2;
+    // Spawn a nearly-expired bouncing shell heading straight into the wall's -X face
+    internal.shells.push({
+      id: 99999,
+      x: wx - halfW - 0.5,
+      y: 1.05,
+      z: wz,
+      dirX: 1,
+      dirZ: 0,
+      speed: 32,
+      life: 0.15,
+      maxLife: 2.2,
+      owner: 'local',
+      bouncesLeft: 2,
+      round: 'standard',
+    });
+    for (let i = 0; i < 6; i++) e.tick(DT, null);
+    const bounced = internal.shells.find((s) => s.id === 99999);
+    expect(bounced).toBeDefined();
+    expect(bounced!.bouncesLeft).toBe(1);
+    expect(bounced!.life).toBeGreaterThan(2.0); // lifespan reset to full maxLife (2.2s)!
+  });
+
+  it('driving against a grounded polygon pushes it smoothly ahead instead of stalling/dragging back', async () => {
+    const e = await makeEngine({ dummies: false });
+    e.teleportLocal(0, 3, Math.PI / 2); // facing +X
+    run(e, 0.1);
+    const internal = e as unknown as {
+      entitySims: Map<string, { entityId: string; kind: string; alive: boolean; x: number; z: number; level: number; scale: number; hp: number; maxHp: number }>;
+    };
+    const poly = [...internal.entitySims.values()].find((en) => en.kind === 'polygon' && en.alive);
+    expect(poly).toBeDefined();
+    poly!.x = 2.4;
+    poly!.z = 3;
+    poly!.level = 1;
+    poly!.scale = 1;
+    poly!.hp = 500; // high HP so it stays alive while pushed
+    poly!.maxHp = 500;
+    const polyStartX = poly!.x;
+    const tankStartX = e.getRenderState().localTank.x;
+    e.setKeys({ w: true });
+    run(e, 0.9);
+    e.setKeys({});
+    expect(poly!.x).toBeGreaterThan(polyStartX + 3.0);
+    expect(e.getRenderState().localTank.x).toBeGreaterThan(tankStartX + 3.0);
+  });
 });

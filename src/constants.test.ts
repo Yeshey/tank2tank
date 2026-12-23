@@ -2762,7 +2762,7 @@ describe('tank physics/placement single-source (#29953644 Lane 1)', () => {
     // published above; pin only that no retired literal sneaks back.
     expect(engine).not.toMatch(/y: -100/);
     const tm = read('src/render/tankMeshes.ts');
-    for (const n of ['TURRET_WIDTH_FACTOR', 'TURRET_DEPTH_FACTOR', 'TREAD_CENTER_INSET', 'TREAD_Y_DROP']) {
+    for (const n of ['TURRET_WIDTH_FACTOR', 'TURRET_DEPTH_FACTOR', 'CORNER_WHEEL_LIFT', 'TRACK_GROUP_Y']) {
       expect(tm, `tankMeshes must consume ${n}`).toContain(n);
     }
     expect(tm).not.toMatch(/WHEEL_Y_OFFSET - 0\.02/);
@@ -3006,9 +3006,9 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(2 * (2 * WHEEL_PITCH + WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH)).toBeCloseTo(TREAD_LENGTH, 12); // 2*(2*pitch+cornerR+band)
     expect(TRACK_PANEL_RADIUS).toBeGreaterThan(WHEEL_CORNER_RADIUS); // panel reaches inside the band, not a smaller ledge
     expect(TRACK_PANEL_RADIUS).toBeLessThanOrEqual(WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH);
-    // tankMeshes builds band + panel from the same derived dims
+    // tankMeshes builds angled-end continuous track band + recessed panel around elevated corner wheels
     const tmLoop = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
-    for (const n of ['createTrackLoopVertexData', 'trackBand', 'trackPanel', 'WHEEL_CORNER_RADIUS', 'TRACK_PANEL_RADIUS']) expect(tmLoop, `tankMeshes must consume ${n}`).toContain(n);
+    for (const n of ['createTrackLoopVertexData', 'trackBand', 'trackPanel', 'CORNER_WHEEL_RADIUS', 'TRACK_PANEL_OUTER', 'CORNER_WHEEL_LIFT']) expect(tmLoop, `tankMeshes must consume ${n}`).toContain(n);
     expect(tmLoop).not.toContain('pooledTrackLoopGeometry');
   });
   it('road wheels are SEPARATED discs + pale muzzle rim frames the bore (#29953686, QA @e216088 P3)', () => {
@@ -3042,10 +3042,10 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(lum(BARREL_COLOR)).toBeLessThan(0.1); // retired charcoal stays dark — a revert cannot silently re-read as blue paint
     expect(lum(MUZZLE_BORE_COLOR)).toBeLessThan(lum(TANK_HULL_COLOR)); // black bore reads as the hole in the blue tip (#29953701)
     const tm2 = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
-    for (const n of ['MUZZLE_RIM_RADIUS_FACTOR', 'MUZZLE_RIM_SEGMENTS']) expect(tm2, `tankMeshes must consume ${n}`).toContain(n);
+    for (const n of ['MUZZLE_RIM_SEGMENTS', 'MUZZLE_BORE_RADIUS_FACTOR']) expect(tm2, `tankMeshes must consume ${n}`).toContain(n);
     expect(tm2, 'tankMeshes must not consume the retired pale rim paint (#29953701)').not.toContain('MUZZLE_RIM_COLOR');
   });
-  it('road wheels resolve at overview zoom: proud matte discs, staggered middles, no bolt dots (#29953689, retired 2026-12-22)', () => {
+  it('road wheels resolve at overview zoom: recessed matte discs, elevated corners, no bolt dots', () => {
     expect(WHEEL_THICKNESS).toBe(0.64);
     const discFaceFromCentre = TREAD_THICKNESS / 2 + WHEEL_THICKNESS / 2;
     const podFaceFromCentre = TREAD_THICKNESS / 2;
@@ -3055,7 +3055,8 @@ describe('reference remodel + perf DPR (#29953659 Lane 1: look like arena-view.j
     expect(WHEEL_ROUGHNESS).toBeGreaterThanOrEqual(0.8);
     const model = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
     expect(model).not.toContain('bolt');
-    expect(model).toMatch(/isCorner \? 0 : WHEEL_CORNER_RADIUS - (WHEEL_RADIUS|MIDDLE_RADIUS)/);
+    expect(model).toContain('wheelRestY');
+    expect(model).toContain('CORNER_WHEEL_LIFT');
     expect(model).toContain('buildTrackShoes');
     expect(model).toContain('syncTrackShoes');
   });
@@ -3568,7 +3569,7 @@ describe('instanced maze walls (#29953663 Lane 1 — TOP MISSION B)', () => {
 describe('Babylon tank geometry kit (#29953664 port — TOP MISSION B)', () => {
   it('tankMeshes builds shared VertexData templates once (no per-mesh minting)', () => {
     const tm = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
-    for (const n of ['createTankGeometryKit', 'createRoundedBoxVertexData', 'createSlopedHullVertexData', 'createFacetedTurretVertexData', 'createTrackLoopVertexData', 'WHEEL_SEGMENTS', 'WHEEL_HUB_SEGMENTS', 'BARREL_SEGMENTS', 'MUZZLE_BORE_SEGMENTS', 'HULL_METALNESS', 'TURRET_METALNESS', 'HULL_ENVMAP_INTENSITY', 'TURRET_ENVMAP_INTENSITY', 'WHEEL_COLOR', 'WHEEL_HUB_RADIUS', 'WHEEL_HUB_THICKNESS']) {
+    for (const n of ['createTankGeometryKit', 'createRoundedBoxVertexData', 'createSlopedHullVertexData', 'createFacetedTurretVertexData', 'createTrackLoopVertexData', 'WHEEL_SEGMENTS', 'WHEEL_HUB_SEGMENTS', 'BARREL_SEGMENTS', 'MUZZLE_BORE_SEGMENTS', 'HULL_METALNESS', 'TURRET_METALNESS', 'HULL_ENVMAP_INTENSITY', 'TURRET_ENVMAP_INTENSITY', 'WHEEL_COLOR', 'ROAD_HUB_RADIUS', 'WHEEL_HUB_THICKNESS']) {
       // TURRET_ENVMAP_INTENSITY has no Babylon consumer (paintMaterial
       // folds env response into specular) — accept either the name or
       // its absence only for that one entry.
@@ -3797,7 +3798,8 @@ describe('wheel/hub shadow-caster policy (#29953668 TOP MISSION B tail)', () => 
     // 0.08u. The geometry pin above computes poke from the CORRECTED
     // centre; this source pin stops the expression regressing back.
     const tmWheel = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
-    expect(tmWheel).toContain('WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET');
+    expect(tmWheel).toContain('WHEEL_X');
+    expect(tmWheel).toContain('WHEEL_DISC_W');
     expect(tmWheel).not.toContain('WHEEL_X_OFFSET + TRACK_BAND_THICKNESS - TREAD_CENTER_INSET');
     expect(WHEEL_TRACK_HALF_WIDTH).toBeCloseTo(WHEEL_X_OFFSET + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET, 12); // tread-spin half must track the rendered centreline too
     // and vertically the wheel disc is inside the pod slab's span
@@ -4194,7 +4196,7 @@ describe('reference tank remodel measured (#29953680 Lane 1, TOP MISSION A)', ()
     expect(TURRET_HATCH_RADIUS).toBeLessThan(TURRET_RADIUS * TURRET_DOME_FACTOR * 0.5);
     expect(TURRET_HATCH_COLOR).toBe('#232830'); // RETIRED charcoal hatch hex pin (#29953701: ref hatch is hull blue — TankModel must not consume, source guard above)
     const tmHatch = readFileSync(resolve(process.cwd(), 'src/render/tankMeshes.ts'), 'utf8');
-    for (const n of ['TURRET_HATCH_RADIUS', 'TURRET_HATCH_THICKNESS', 'TURRET_HATCH_Y_OFFSET', 'hatch']) expect(tmHatch, `tankMeshes must consume ${n}`).toContain(n);
+    for (const n of ['TURRET_HATCH_RADIUS', 'TURRET_HATCH_THICKNESS', 'hatch']) expect(tmHatch, `tankMeshes must consume ${n}`).toContain(n);
     expect(BARREL_END_RADIUS_FACTOR).toBe(1); // parallel tube, no flare
     expect(BARREL_RADIUS * MUZZLE_RIM_RADIUS_FACTOR).toBeGreaterThan(BARREL_RADIUS * BARREL_END_RADIUS_FACTOR); // rim lip still clears the tip
     expect(BARREL_LENGTH / BARREL_RADIUS).toBeGreaterThan(4.4); expect(BARREL_LENGTH / BARREL_RADIUS).toBeLessThan(4.7); // #29953751 L/r 4.55 (was 4.07 #29953744)

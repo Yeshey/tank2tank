@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BULLET_JITTER_RAD, SPAWN_PROTECTION_SECONDS, applyBulletJitter, applyDamage, boxOf, isSpawnProtected, localSimShouldApplyShellHit, reflectDirXZ, segmentBoxHit, segmentBoxT, segmentPointT, spawnProtectionRemaining } from './combat';
+import { BULLET_JITTER_RAD, SPAWN_PROTECTION_SECONDS, applyBulletJitter, applyDamage, boxOf, isSpawnProtected, localSimShouldApplyShellHit, reflectDirXZ, segmentBoxHit, segmentBoxT, segmentPointT, shellClearsTargetVertically, spawnProtectionRemaining, targetVerticalBounds } from './combat';
 
 const a = { x: 0, y: 1, z: 0 };
 describe('shell collision', () => {
@@ -299,5 +299,27 @@ describe('applyBulletJitter (subtle ±spread helper)', () => {
       expect(Math.abs(arc(yawOf(base), yawOf(out)))).toBeLessThanOrEqual(BULLET_JITTER_RAD + 1e-12);
       expect(len(out)).toBeCloseTo(1);
     }
+  });
+});
+
+describe('vertical shell clearance (shots passing under airborne polygons & tanks)', () => {
+  it('grounded polygon and grounded tank intersect a barrel-height shell', () => {
+    const poly = targetVerticalBounds('polygon', 1, 0, 2);
+    expect(shellClearsTargetVertically(1.05, 0.16, poly.bottomY, poly.topY)).toBe(false);
+    const tank = targetVerticalBounds('remote', 1, 0);
+    expect(shellClearsTargetVertically(1.05, 0.16, tank.bottomY, tank.topY)).toBe(false);
+  });
+
+  it('shell passes cleanly underneath an airborne polygon or airborne tank', () => {
+    const flyingPoly = targetVerticalBounds('polygon', 1, 1.5, 2);
+    expect(flyingPoly.bottomY).toBeGreaterThan(1.05 + 0.16);
+    expect(shellClearsTargetVertically(1.05, 0.16, flyingPoly.bottomY, flyingPoly.topY)).toBe(true);
+    const flyingTank = targetVerticalBounds('remote', 1, 1.6);
+    expect(shellClearsTargetVertically(1.05, 0.16, flyingTank.bottomY, flyingTank.topY)).toBe(true);
+  });
+
+  it('fails safe to false (no false miss) on non-finite inputs', () => {
+    expect(shellClearsTargetVertically(NaN, 0.16, 2, 3)).toBe(false);
+    expect(shellClearsTargetVertically(1.05, 0.16, NaN, 3)).toBe(false);
   });
 });

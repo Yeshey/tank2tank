@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  computeWallSlam, createShieldChargeState, entityMassFor, resolveDynamicRamImpulse,
+  computeWallSlam, createShieldChargeState, entityMassFor, resolveDynamicRamImpulse, resolvePolygonPush,
   SHIELD_CHARGE_BUILD_S, SHIELD_CHARGE_SPEED_FRACTION, shieldShatterSpec, stepShieldCharge,
   tankMassFor, WALL_SLAM_MIN_SPEED, WALL_SLAM_MIN_FRACTION,
   RAM_KNOCKBACK_IMPULSE_SCALE,
@@ -269,5 +269,40 @@ describe('shield overdrive', () => {
       });
       expect(s).toEqual(createShieldChargeState());
     }
+  });
+});
+
+describe('resolvePolygonPush (sustained polygon bulldozing)', () => {
+  it('pushes polygons smoothly ahead of a full-throttle tank, faster for lighter tiers than heavy hexagons', () => {
+    const base = {
+      tankX: 0, tankZ: 0, tankVx: 0, tankVz: 0,
+      tankForwardX: 1, tankForwardZ: 0,
+      driveDemand: 1, maxSpeed: 18, tankMass: 1.0,
+      polyX: 2.0, polyZ: 0, contactDist: 2.1,
+    };
+    const light = resolvePolygonPush({ ...base, polyMass: entityMassFor('polygon', 1, 1) });
+    const heavy = resolvePolygonPush({ ...base, polyMass: entityMassFor('polygon', 4, 1.35) });
+    expect(light.active).toBe(true);
+    expect(heavy.active).toBe(true);
+    expect(light.polyVx).toBeGreaterThan(heavy.polyVx);
+    expect(light.tankNextVx).toBeGreaterThan(heavy.tankNextVx);
+    expect(heavy.tankNextVx).toBeGreaterThan(4); // still moves forward, never dragged backward!
+  });
+
+  it('stays inactive when stationary with zero throttle or out of contact range', () => {
+    const idle = resolvePolygonPush({
+      tankX: 0, tankZ: 0, tankVx: 0, tankVz: 0,
+      tankForwardX: 1, tankForwardZ: 0,
+      driveDemand: 0, maxSpeed: 18, tankMass: 1.0,
+      polyX: 2.0, polyZ: 0, polyMass: 0.5, contactDist: 2.1,
+    });
+    expect(idle.active).toBe(false);
+    const far = resolvePolygonPush({
+      tankX: 0, tankZ: 0, tankVx: 10, tankVz: 0,
+      tankForwardX: 1, tankForwardZ: 0,
+      driveDemand: 1, maxSpeed: 18, tankMass: 1.0,
+      polyX: 8.0, polyZ: 0, polyMass: 0.5, contactDist: 2.1,
+    });
+    expect(far.active).toBe(false);
   });
 });

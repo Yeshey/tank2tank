@@ -74,6 +74,26 @@ export const SHIELD_REGEN_PER_RANK = 1.8;
 export const SHIELD_PER_RANK = 25;
 /** Full shield pool at max shield upgrade rank — scales the HUD shield bar width. */
 export const MAX_SHIELD_CAPACITY = UPGRADE_TRACKS.shield.maxLevel * SHIELD_PER_RANK;
+/** Brief regen pause (s) when a shield absorbs a partial hit without breaking. */
+export const SHIELD_HIT_REGEN_DELAY_S = 1.5;
+/** Recharge lockout (s) after the shield is fully exhausted/shattered at Level 1.
+ *  Prevents immediate shatter-explosion spam; scales faster with higher shield ranks. */
+export const SHIELD_BREAK_REGEN_BASE_DELAY_S = 10.0;
+export const SHIELD_BREAK_REGEN_LEVEL_STEP_S = 1.5;
+export const SHIELD_BREAK_REGEN_MIN_DELAY_S = 5.5;
+
+/** Seconds before a fully exhausted shield may begin regenerating again.
+ *  Takes a substantial pause at Level 1 (10s) and gets slightly faster at each
+ *  higher shield rank (8.5s -> 7.0s -> 5.5s at max rank 4). Pure & fail-closed. */
+export function shieldBreakRegenDelay(shieldLevelRaw: number): number {
+  const rank = Number.isFinite(shieldLevelRaw) && shieldLevelRaw >= 1
+    ? Math.min(UPGRADE_TRACKS.shield.maxLevel, Math.floor(shieldLevelRaw))
+    : 1;
+  return Math.max(
+    SHIELD_BREAK_REGEN_MIN_DELAY_S,
+    SHIELD_BREAK_REGEN_BASE_DELAY_S - (rank - 1) * SHIELD_BREAK_REGEN_LEVEL_STEP_S,
+  );
+}
 
 export const POINTS_PER_SURVIVAL_TICK = 5;
 export const SURVIVAL_TICK_S = 10;

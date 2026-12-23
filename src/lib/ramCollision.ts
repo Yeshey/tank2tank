@@ -319,3 +319,93 @@ export function ramSelfDamageForTarget(
   const armor = Math.sqrt(Math.max(1, finiteOr(bodyDamageMultiplier, 1)));
   return Math.max(1, Math.round(base / armor));
 }
+
+export interface PolygonPushInput {
+  tankX: number;
+  tankZ: number;
+  tankVx: number;
+  tankVz: number;
+  tankForwardX: number;
+  tankForwardZ: number;
+  /** Signed throttle demand in [-1, 1] (+1 forward, -1 reverse). */
+  driveDemand: number;
+  /** Tank's effective max cruise speed (u/s). */
+  maxSpeed: number;
+  tankMass: number;
+  polyX: number;
+  polyZ: number;
+  polyMass: number;
+  /** Combined hull radius (tankRadius + polyRadius). */
+  contactDist: number;
+}
+
+export interface PolygonPushResult {
+  active: boolean;
+  nx: number;
+  nz: number;
+  polyVx: number;
+  polyVz: number;
+  tankNextVx: number;
+  tankNextVz: number;
+  separateDist: number;
+  massRatio: number;
+}
+
+/** Sustained pushing / bulldozing of a polygon in front of the tank when
+ *  driving against it (even without a high-speed ram). Speed scales smoothly
+ *  by `tankMass / (tankMass + polyMass * 1.15)` so small polygons glide easily
+ *  ahead of the tank while huge Lv 4 hexagons feel heavy yet still yield under
+ *  full throttle instead of dragging the tank backwards. */
+export function resolvePolygonPush(p: PolygonPushInput): PolygonPushResult {
+  const vx = finiteOr(p.tankVx, 0);
+  const vz = finiteOr(p.tankVz, 0);
+  const idle: PolygonPushResult = {
+    active: false, nx: 0, nz: 0, polyVx: 0, polyVz: 0,
+    tankNextVx: vx, tankNextVz: vz, separateDist: 0, massRatio: 0,
+  };
+  const dx = finiteOr(p.polyX, 0) - finiteOr(p.tankX, 0);
+  const dz = finiteOr(p.polyZ, 0) - finiteOr(p.tankZ, 0);
+  const dist = Math.hypot(dx, dz);
+  const contactDist = positive(p.contactDist);
+  if (!Number.isFinite(dist) || dist <= 1e-6 || dist > contactDist + 0.32) return idle;
+  const nx = dx / dist;
+  const nz = dz / dist;
+  const fx = finiteOr(p.tankForwardX, 0);
+  const fz = finiteOr(p.tankForwardZ, 0);
+  const demand = Math.max(-1, Math.min(1, finiteOr(p.driveDemand, 0)));
+  const maxSpd = Math.max(0, finiteOr(p.maxSpeed, 0));
+  const velInto = Math.max(0, vx * nx + vz * nz);
+  const driveInto = Math.max(0, demand * maxSpd * (fx * nx + fz * nz));
+  const pushSpeed = Math.max(velInto, driveInto);
+  if (pushSpeed < 0.25) return idle;
+
+  const a = positive(p.tankMass);
+  const b = positive(p.polyMass);
+  const massRatio = a / (a + b * 1.15);
+  const carrySpeed = pushSpeed * massRatio;
+  // Preserve tangential steering velocity while replacing the solver-blocked
+  // normal component with the mass-weighted bulldoze speed.
+  const currentNormal = vx * nx + vz * nz;
+  const tanVx = vx - currentNormal * nx;
+  const tanVz = vz - currentNormal * nz;
+  // Gentle lateral slide if pushing off-center so glancing pushes roll around the bow.
+  const lateralCross = fx * nz - fz * nx; // sin(angle between heading & contact normal)
+  const slideSpeed = Math.abs(lateralCross) > 0.22 ? Math.sign(lateralCross) * carrySpeed * 0.25 * Math.abs(lateralCross) : 0;
+  // Tangent perpendicular to normal: (-nz, nx)
+  const polyVx = nx * (carrySpeed * 1.06) - nz * slideSpeed + tanVx * 0.22;
+  const polyVz = nz * (carrySpeed * 1.06) + nx * slideSpeed + tanVz * 0.22;
+  const tankNextVx = tanVx + nx * Math.max(currentNormal, carrySpeed);
+  const tankNextVz = tanVz + nz * Math.max(currentNormal, carrySpeed);
+  const separateDist = Math.max(0, contactDist + 0.05 - dist);
+  return {
+    active: true,
+    nx,
+    nz,
+    polyVx,
+    polyVz,
+    tankNextVx,
+    tankNextVz,
+    separateDist,
+    massRatio,
+  };
+}

@@ -1,15 +1,21 @@
-// Progression economy (2026-12-16): points from survival + kills feed
-// capped upgrade tracks. Local-only state (never on the wire) built on
-// the sandbox economy seam (constants.ts sandboxBuyUpgrade et al.):
-// sandbox purchases keep working through the same track table — the
-// arena generalizes points sources, the sandbox pen remains a
-// zero-risk farm. Pure functions; GameScene owns the state.
+// Progression economy (2026-12-16, redesigned): XP banked from kills
+// fills a level bar; every level-up grants +1 Upgrade Point (capped at
+// MAX_TOTAL_UPGRADES = 30) spent on capped upgrade tracks. Spending a
+// point never reduces total XP, so the level bar never jumps backward.
+// Local-only state (never on the wire) built on the sandbox economy
+// seam (constants.ts sandboxBuyUpgrade et al.): sandbox purchases keep
+// working through the same track table — the arena generalizes points
+// sources, the sandbox pen remains a zero-risk farm. Pure functions;
+// GameScene owns the state.
 //
 // Balance contract (unit-pinned):
-// - First upgrade affordable in ~1-2 min of survival/kills.
-// - Every track has a HARD MAX level; costs grow geometrically.
+// - Level 1 -> 2 costs 100 XP: ~3 Triangles, 1 AI kill or 1 sandbox
+//   dummy — the first upgrade point arrives within the first minute.
+// - Every track has a HARD MAX level; the build is capped at 30 ranks.
 // - No track dominates: damage is capped well below insta-kill vs
 //   bosses; speed/shield/reload each trade against points.
+// - Death keeps half the lifetime XP (levels re-derive from it) and
+//   wipes every upgrade rank so the loadout is rebuilt on respawn.
 
 import { FIRE_COOLDOWN, MAX_HP, SHELL_DAMAGE } from '../constants';
 
@@ -73,6 +79,65 @@ export const POINTS_PER_ENTITY_KILL = 100;
 const lvl = (v: number) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
 const pts = (v: number) => (Number.isFinite(v) && v > 0 ? v : 0);
 
+/** Lifetime XP banked this life: unspent `points` plus `spentPoints`.
+ *  Single source of truth — level, level progress and earned upgrade
+ *  points all derive from it, and buying an upgrade never reduces it. */
+export function totalXp(state: UpgradeState): number {
+  return pts(state.points) + pts(state.spentPoints ?? 0);
+}
+
+/** XP needed to advance from `level` to `level + 1` (level >= 1).
+ *  Diep.io-like smooth curve: 100 XP for the fast first level-up, then
+ *  progressive growth. Invalid/non-finite levels clamp to level 1. */
+export function xpRequiredForLevel(level: number): number {
+  const l = Number.isFinite(level) && level >= 1 ? Math.floor(level) : 1;
+  return Math.round(100 + (l - 1) * 45 + Math.pow(l - 1, 1.35) * 12);
+}
+
+export interface LevelProgress {
+  level: number;
+  totalXp: number;
+  xpIntoLevel: number;
+  xpForNextLevel: number;
+  /** Fill of the current level bar in [0, 1): rises smoothly toward 1
+   *  and resets to 0 on every level-up. */
+  progress: number;
+}
+
+/** Walk the XP curve for a raw XP total: level 1 with the bar at 0 for
+ *  0 XP; each full `xpRequiredForLevel(level)` chunk advances one
+ *  level and resets the bar. Safe upper loop guard (500). */
+export function levelProgressFromXp(totalXpRaw: number): LevelProgress {
+  let remaining = pts(totalXpRaw);
+  const total = remaining;
+  let level = 1;
+  let req = xpRequiredForLevel(level);
+  while (remaining >= req && level <= 500) {
+    remaining -= req;
+    level++;
+    req = xpRequiredForLevel(level);
+  }
+  return {
+    level,
+    totalXp: total,
+    xpIntoLevel: remaining,
+    xpForNextLevel: req,
+    progress: Math.max(0, Math.min(1, remaining / req)),
+  };
+}
+
+/** Upgrade points earned from levelling: +1 per level above 1, capped
+ *  at MAX_TOTAL_UPGRADES so the 30-rank build cap can never be beaten
+ *  just by grinding XP past the curve's useful range. */
+export function upgradePointsEarned(state: UpgradeState): number {
+  return Math.min(MAX_TOTAL_UPGRADES, Math.max(0, levelProgressFromXp(totalXp(state)).level - 1));
+}
+
+/** Unspent upgrade points available right now. */
+export function upgradePointsAvailable(state: UpgradeState): number {
+  return Math.max(0, upgradePointsEarned(state) - totalUpgradeCount(state));
+}
+
 export function initialUpgrades(): UpgradeState {
   return {
     points: 0,
@@ -90,37 +155,40 @@ export function totalUpgradeCount(state: UpgradeState): number {
   );
 }
 
+/** Backwards-compatible cost label: one rank costs exactly 1 upgrade
+ *  point (earned per level-up), Infinity once the track is maxed.
+ *  The geometric XP prices in UPGRADE_TRACKS remain as tuning data;
+ *  actual purchases are gated by upgradePointsAvailable. */
 export function upgradeCost(track: UpgradeTrack, levelRaw: number): number {
   const spec = UPGRADE_TRACKS[track];
-  const level = Math.min(lvl(levelRaw), spec.maxLevel);
-  if (level >= spec.maxLevel) return Infinity;
-  return Math.round(spec.baseCost * Math.pow(spec.costGrowth, level));
+  if (!spec) return Infinity;
+  return lvl(levelRaw) >= spec.maxLevel ? Infinity : 1;
 }
 
-/** Buy one level when affordable and under the total build cap;
- *  returns the (possibly unchanged) state. */
+/** Buy one rank with 1 level-earned upgrade point. Spending never
+ *  touches `points`/`spentPoints`: total XP (and therefore the level
+ *  bar) is unchanged by purchases. Returns the (possibly unchanged)
+ *  state when the track is maxed, the 30-rank build cap is reached,
+ *  or no upgrade point is available. */
 export function buyUpgrade(state: UpgradeState, track: UpgradeTrack): UpgradeState {
   const spec = UPGRADE_TRACKS[track];
+  if (!spec) return state;
   const level = lvl(state.levels[track]);
   if (level >= spec.maxLevel) return state;
   if (totalUpgradeCount(state) >= MAX_TOTAL_UPGRADES) return state;
-  const cost = upgradeCost(track, level);
-  if (state.points < cost) return state;
+  if (upgradePointsAvailable(state) < 1) return state;
   return {
     ...state,
-    points: state.points - cost,
-    spentPoints: (state.spentPoints ?? 0) + cost,
     levels: { ...state.levels, [track]: level + 1 },
   };
 }
 
-/** Death reset: keep half (floored) of everything banked this life —
- *  unspent points plus points already spent — but wipe every upgrade
- *  level and the spent tally so the loadout is rebuilt on respawn. */
+/** Death reset: keep half (floored) of lifetime XP this life, wipe
+ *  every upgrade rank and the spent tally. Because level derives from
+ *  total XP, the player respawns at the lower level matching half
+ *  their XP with (newLevel - 1) unspent upgrade points to rebuild. */
 export function resetUpgradesOnDeath(state: UpgradeState): UpgradeState {
-  const total = Math.max(0, Number.isFinite(state.points) ? state.points : 0)
-    + Math.max(0, Number.isFinite(state.spentPoints) ? state.spentPoints : 0);
-  return { ...initialUpgrades(), points: Math.floor(total / 2) };
+  return { ...initialUpgrades(), points: Math.floor(totalXp(state) / 2) };
 }
 
 /** Bank survival time; every SURVIVAL_TICK_S alive grants tick points. */
@@ -143,7 +211,20 @@ export function awardPoints(state: UpgradeState, amountRaw: number): UpgradeStat
 
 /** Effective derived stats (pure). Feed GameScene's gun/move/shield code. */
 export interface DerivedUpgrades {
+  /** XP-driven level (1 at 0 XP; +1 per level-up along the curve). */
   level: number;
+  /** Lifetime XP this life (points + spentPoints). */
+  totalXp: number;
+  /** XP banked into the current level. */
+  xpIntoLevel: number;
+  /** XP required to reach the next level (current level's requirement). */
+  xpForNextLevel: number;
+  /** Level bar fill in [0, 1): fills up, resets to 0 on level-up. */
+  levelProgress: number;
+  /** Upgrade points earned from levels so far (capped at 30). */
+  upgradePointsEarned: number;
+  /** Unspent upgrade points available to buy ranks right now. */
+  upgradePointsAvailable: number;
   damageMultiplier: number;
   heavyMultiplier: number;
   reloadSeconds: number;
@@ -180,7 +261,8 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
   const shieldMax = lvl(l.shield) * 25;
   // Size follows the whole points total (unspent + spent this life):
   // 1.0 stock, easing toward MAX_TANK_SCALE as the tank grows.
-  const totalPts = pts(state.points) + pts(state.spentPoints ?? 0);
+  const totalPts = totalXp(state);
+  const prog = levelProgressFromXp(totalPts);
   const tankScale = 1 + Math.min(MAX_TANK_SCALE - 1, Math.sqrt(totalPts / 4000) * 0.38);
   // A bigger hull turns heavier; maneuver ranks claw turn speed back.
   // maneuver/bodyDamage/ricochet/maxHp/regen stay out of the equipment
@@ -194,7 +276,13 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
     Math.min(1, Math.max(0, (total + lvl(l.heavy) * 2) / 20)).toFixed(4),
   );
   return {
-    level: 1 + total,
+    level: prog.level,
+    totalXp: prog.totalXp,
+    xpIntoLevel: prog.xpIntoLevel,
+    xpForNextLevel: prog.xpForNextLevel,
+    levelProgress: prog.progress,
+    upgradePointsEarned: Math.min(MAX_TOTAL_UPGRADES, Math.max(0, prog.level - 1)),
+    upgradePointsAvailable: Math.max(0, Math.min(MAX_TOTAL_UPGRADES, Math.max(0, prog.level - 1)) - total),
     // sandbox curves: 1.5^damageLevel, heavy x2 (constants.ts)
     damageMultiplier: Math.pow(1.5, lvl(l.damage)),
     heavyMultiplier: lvl(l.heavy) > 0 ? 2 : 1,

@@ -7,37 +7,40 @@ import {
   HP_REGEN_PER_RANK, MAX_TANK_SCALE, MAX_TOTAL_UPGRADES, POINTS_PER_SURVIVAL_TICK,
   SHIELD_REGEN_PER_RANK, SURVIVAL_TICK_S, TANK_UPGRADE_TRACKS, UPGRADE_TRACKS,
   awardPoints, bankSurvival, buyUpgrade, deriveUpgrades, gunDamageFromUpgrades,
-  initialUpgrades, resetUpgradesOnDeath, totalUpgradeCount, upgradeCost,
+  levelProgressFromXp, totalXp, upgradePointsAvailable, upgradePointsEarned,
+  initialUpgrades, resetUpgradesOnDeath, totalUpgradeCount, upgradeCost, xpRequiredForLevel,
   type UpgradeState, type UpgradeTrack,
 } from './upgrades';
 
 describe('upgrade economy', () => {
-  it('every track has a hard max and growing costs', () => {
+  it('every track has a hard max; a rank costs exactly 1 upgrade point', () => {
     for (const [track, spec] of Object.entries(UPGRADE_TRACKS) as [UpgradeTrack, typeof UPGRADE_TRACKS.damage][]) {
       expect(spec.maxLevel).toBeGreaterThan(0);
-      const costs = [0, 1, 2].map((l) => upgradeCost(track, l));
-      expect(costs[1]).toBeGreaterThanOrEqual(costs[0]); // damage/heavy flat (sandbox curves)
+      expect(upgradeCost(track, 0)).toBe(1);
+      expect(upgradeCost(track, spec.maxLevel - 1)).toBe(1);
       expect(upgradeCost(track, spec.maxLevel)).toBe(Infinity);
     }
   });
 
-  it('first upgrade affordable in ~1-2 min of survival', () => {
+  it('first upgrade point arrives at 100 XP (level 2), reachable by pure survival', () => {
     let s = initialUpgrades();
-    const cheapest = Math.min(...Object.values(UPGRADE_TRACKS).map((t) => t.baseCost));
+    expect(upgradePointsAvailable(s)).toBe(0);
     let seconds = 0;
-    while (s.points < cheapest && seconds < 300) {
+    while (totalXp(s) < xpRequiredForLevel(1) && seconds < 300) {
       s = bankSurvival(s, 5);
       seconds += 5;
     }
-    expect(s.points).toBeGreaterThanOrEqual(cheapest);
-    expect(seconds).toBeLessThanOrEqual(600); // pure survival alone: <=10min worst track; speed(100) at 200s*... pinned below
-    // speed track baseCost 100 → 20 ticks * 10s = 200s worst case pure-survival.
-    expect(seconds).toBeLessThanOrEqual(210);
+    expect(totalXp(s)).toBeGreaterThanOrEqual(100);
+    expect(seconds).toBeLessThanOrEqual(210); // 20 survival ticks * 10s = 200s worst case
+    expect(deriveUpgrades(s).level).toBe(2);
+    expect(upgradePointsAvailable(s)).toBe(1);
+    expect(buyUpgrade(s, 'speed').levels.speed).toBe(1);
   });
 
-  it('buy respects affordability and max; unknown junk is a no-op', () => {
+  it('buy respects earned points and max; unknown junk is a no-op', () => {
     const s0 = initialUpgrades();
-    expect(buyUpgrade(s0, 'speed')).toBe(s0); // unaffordable
+    expect(buyUpgrade(s0, 'speed')).toBe(s0); // no XP -> no points -> unaffordable
+    expect(buyUpgrade(s0, 'ricochet')).toBe(s0);
     const rich = awardPoints(s0, 100000);
     let s = rich;
     for (let i = 0; i < 10; i++) s = buyUpgrade(s, 'speed');
@@ -158,27 +161,35 @@ describe('upgrade economy', () => {
     expect(shieldRegenAt(0)).toBeGreaterThan(0);
   });
 
-  it('spentPoints accumulates exactly across purchases', () => {
+  it('buying spends a level point without touching XP, points or spentPoints', () => {
     expect(initialUpgrades().spentPoints).toBe(0);
     expect(initialUpgrades().levels.maxHp).toBe(0);
     expect(initialUpgrades().levels.regen).toBe(0);
     let s = awardPoints(initialUpgrades(), 100_000);
-    const points0 = s.points;
-    let expectedSpent = 0;
+    const before = deriveUpgrades(s);
     for (const track of ['speed', 'shield', 'maxHp', 'regen', 'speed'] as UpgradeTrack[]) {
-      const cost = upgradeCost(track, s.levels[track]);
       s = buyUpgrade(s, track);
-      expectedSpent += cost;
-      expect(s.spentPoints).toBe(expectedSpent);
-      expect(s.points).toBe(points0 - expectedSpent);
+      // The XP/level bar NEVER jumps backward when spending a point.
+      expect(s.points).toBe(100_000);
+      expect(s.spentPoints).toBe(0);
+      expect(totalXp(s)).toBe(100_000);
+      expect(deriveUpgrades(s).level).toBe(before.level);
+      expect(deriveUpgrades(s).levelProgress).toBe(before.levelProgress);
     }
-    // Unaffordable / capped buys do not move the tally.
+    expect(totalUpgradeCount(s)).toBe(5);
+    expect(upgradePointsAvailable(s)).toBe(before.upgradePointsEarned - 5);
+    // No points (0 XP) -> no purchase, tallies untouched.
     const broke = { ...initialUpgrades(), points: 0 };
+    expect(buyUpgrade(broke, 'speed')).toBe(broke);
     expect(buyUpgrade(broke, 'speed').spentPoints).toBe(0);
+    // Legacy state without spentPoints still buys (totalXp treats it as 0)
+    // and keeps total XP intact.
     const legacy = { ...s } as UpgradeState;
     delete (legacy as { spentPoints?: number }).spentPoints;
     const legacyBought = buyUpgrade({ ...legacy, points: 100_000 }, 'damage');
-    expect(legacyBought.spentPoints).toBe(upgradeCost('damage', 0));
+    expect(legacyBought.levels.damage).toBe(1);
+    expect(legacyBought.spentPoints ?? 0).toBe(0);
+    expect(totalXp(legacyBought)).toBe(100_000);
   });
 
   it('resetUpgradesOnDeath halves points+spent (floored) and wipes the build', () => {
@@ -194,10 +205,18 @@ describe('upgrade economy', () => {
       expect(reset.levels[track]).toBe(0);
     }
     expect(totalUpgradeCount(reset)).toBe(0);
-    expect(deriveUpgrades(reset).level).toBe(1);
+    // Level re-derives from the halved XP (1000 XP -> 500 XP kept), so
+    // it is the matching lower level — no longer the old rank-count 1.
+    expect(deriveUpgrades(reset).level).toBe(levelProgressFromXp(reset.points).level);
     expect(deriveUpgrades(reset).upgradesRemaining).toBe(MAX_TOTAL_UPGRADES);
-    // The rebuilt slot is spendable again under the cap.
+    // Respawn level re-derives from the halved XP (500 XP -> level 4,
+    // 22 XP into it) with that level's points ready to spend again.
+    expect(deriveUpgrades(reset).level).toBe(4);
+    expect(deriveUpgrades(reset).level).toBe(levelProgressFromXp(reset.points).level);
+    expect(upgradePointsAvailable(reset)).toBe(3);
     expect(buyUpgrade({ ...reset, points: reset.points + 500 }, 'speed').levels.speed).toBe(1);
+    // Even without topping up, the respawned points are spendable now.
+    expect(buyUpgrade(reset, 'speed').levels.speed).toBe(1);
 
     // A full 30-rank build also resets to 0 ranks, refunding half of
     // the total (unspent + spent) points banked this life.
@@ -364,7 +383,10 @@ describe('maneuverability, body damage & ricochet tracks', () => {
     expect(s.levels.maneuver).toBe(1);
     expect(s.levels.bodyDamage).toBe(1);
     expect(s.levels.ricochet).toBe(1);
-    expect(s.spentPoints).toBeGreaterThan(0);
+    // Purchases spend level points, never XP: spentPoints stays 0 and
+    // lifetime XP is exactly the 5000 banked.
+    expect(s.spentPoints).toBe(0);
+    expect(totalXp(s)).toBe(5000);
     expect(deriveUpgrades(s).tankScale).toBeGreaterThan(1);
     const total = s.points + s.spentPoints;
     const reset = resetUpgradesOnDeath(s);
@@ -408,7 +430,120 @@ it('equipment adds weight while a speed upgrade still enables a shield charge', 
   expect(deriveUpgrades(state).speedMultiplier).toBeLessThan(1);
   state = buyUpgrade(state, 'speed');
   expect(deriveUpgrades(state).speedMultiplier * 12).toBeGreaterThan(12.4);
-  expect(deriveUpgrades(state).level).toBe(3);
+  // Level now derives from XP (10000 XP -> level 16), not rank count.
+  expect(deriveUpgrades(state).level).toBe(levelProgressFromXp(10000).level);
+  expect(deriveUpgrades(state).level).toBe(16);
+});
+
+describe('XP -> level -> upgrade points', () => {
+  it('xpRequiredForLevel: 100 XP first level-up, smooth Diep-like growth, junk clamps to level 1', () => {
+    expect(xpRequiredForLevel(1)).toBe(100);
+    expect(xpRequiredForLevel(0)).toBe(100);
+    expect(xpRequiredForLevel(-3)).toBe(100);
+    expect(xpRequiredForLevel(Number.NaN)).toBe(100);
+    expect(xpRequiredForLevel(Number.POSITIVE_INFINITY)).toBe(100);
+    expect(xpRequiredForLevel(2)).toBe(157);
+    let prev = 0;
+    for (let l = 1; l <= 31; l++) {
+      const req = xpRequiredForLevel(l);
+      expect(req).toBeGreaterThan(prev);
+      prev = req;
+    }
+    // Fractional levels floor before the curve is read.
+    expect(xpRequiredForLevel(2.9)).toBe(xpRequiredForLevel(2));
+  });
+
+  it('levelProgressFromXp fills 0 -> 1 and resets to 0 on every level-up', () => {
+    expect(levelProgressFromXp(0)).toEqual({ level: 1, totalXp: 0, xpIntoLevel: 0, xpForNextLevel: 100, progress: 0 });
+    expect(levelProgressFromXp(50)).toEqual({ level: 1, totalXp: 50, xpIntoLevel: 50, xpForNextLevel: 100, progress: 0.5 });
+    // Exactly 100 XP: level 2 with a freshly reset bar.
+    const at100 = levelProgressFromXp(100);
+    expect(at100.level).toBe(2);
+    expect(at100.xpIntoLevel).toBe(0);
+    expect(at100.progress).toBe(0);
+    expect(at100.xpForNextLevel).toBe(157);
+    // Mid second level, then the second reset.
+    expect(levelProgressFromXp(100 + 78).progress).toBeCloseTo(78 / 157, 6);
+    expect(levelProgressFromXp(257).level).toBe(3);
+    expect(levelProgressFromXp(257).progress).toBe(0);
+    // Progress is always in [0, 1) and xpIntoLevel + walked levels = total.
+    for (const xp of [0, 1, 99, 100, 101, 256, 478, 1000, 4037, 40000, 1000000]) {
+      const p = levelProgressFromXp(xp);
+      expect(p.progress).toBeGreaterThanOrEqual(0);
+      expect(p.progress).toBeLessThan(1);
+      expect(p.xpIntoLevel).toBeGreaterThanOrEqual(0);
+      expect(p.xpIntoLevel).toBeLessThan(p.xpForNextLevel);
+      expect(p.level).toBeGreaterThanOrEqual(1);
+    }
+    // Junk totals sanitize to a clean level-1 start.
+    expect(levelProgressFromXp(-500).level).toBe(1);
+    expect(levelProgressFromXp(Number.NaN).totalXp).toBe(0);
+    expect(levelProgressFromXp(Number.POSITIVE_INFINITY).totalXp).toBe(0);
+  });
+
+  it('each level grants +1 upgrade point; earned points cap at MAX_TOTAL_UPGRADES', () => {
+    const lp = levelProgressFromXp(257);
+    expect(lp.level).toBe(3);
+    expect(upgradePointsEarned({ ...initialUpgrades(), points: 257 })).toBe(2); // level-1
+    // totalXp pools points + spentPoints (legacy spent XP still levels).
+    const pooled = { ...initialUpgrades(), points: 100, spentPoints: 157 };
+    expect(totalXp(pooled)).toBe(257);
+    expect(upgradePointsEarned(pooled)).toBe(2);
+    // Deep XP: earned points saturate at the 30-rank build cap.
+    const deep = awardPoints(initialUpgrades(), 10_000_000);
+    expect(upgradePointsEarned(deep)).toBe(MAX_TOTAL_UPGRADES);
+    expect(upgradePointsAvailable(deep)).toBe(MAX_TOTAL_UPGRADES);
+    const d = deriveUpgrades(deep);
+    expect(d.level).toBe(levelProgressFromXp(10_000_000).level);
+    expect(d.totalXp).toBe(10_000_000);
+    expect(d.upgradePointsEarned).toBe(MAX_TOTAL_UPGRADES);
+    expect(d.upgradePointsAvailable).toBe(MAX_TOTAL_UPGRADES);
+    expect(d.levelProgress).toBe(levelProgressFromXp(10_000_000).progress);
+  });
+
+  it('spending points decrements availability but never the level bar', () => {
+    // 257 XP = level 3 = 2 points: exactly two purchases, then broke.
+    let s = awardPoints(initialUpgrades(), 257);
+    const d0 = deriveUpgrades(s);
+    expect(d0.level).toBe(3);
+    expect(d0.upgradePointsAvailable).toBe(2);
+    s = buyUpgrade(s, 'speed');
+    s = buyUpgrade(s, 'ricochet');
+    const d1 = deriveUpgrades(s);
+    expect(d1.upgradePointsAvailable).toBe(0);
+    expect(d1.level).toBe(3);
+    expect(d1.levelProgress).toBe(0);
+    expect(d1.totalXp).toBe(257);
+    expect(buyUpgrade(s, 'shield')).toBe(s); // no points left
+    // One more level (478 XP = level 4) frees exactly one more point.
+    s = awardPoints(s, 221);
+    expect(upgradePointsAvailable(s)).toBe(1);
+    expect(buyUpgrade(s, 'shield').levels.shield).toBe(1);
+  });
+
+  it('death reset: half XP respawns at the matching lower level with points to rebuild', () => {
+    // 478 XP = level 4 (3 points earned, 2 spent). Death keeps 239 XP
+    // = level 2 (100 walked, 157 needed for L3, 139 into it) with
+    // 1 point to spend rebuilding.
+    let s = awardPoints(initialUpgrades(), 478);
+    s = buyUpgrade(s, 'speed');
+    s = buyUpgrade(s, 'ricochet');
+    expect(deriveUpgrades(s).level).toBe(4);
+    const reset = resetUpgradesOnDeath(s);
+    expect(reset.points).toBe(239);
+    const d = deriveUpgrades(reset);
+    expect(d.level).toBe(2);
+    expect(d.xpIntoLevel).toBe(139);
+    expect(d.xpForNextLevel).toBe(157);
+    expect(d.upgradePointsEarned).toBe(1);
+    expect(d.upgradePointsAvailable).toBe(1);
+    expect(d.upgradesUsed).toBe(0);
+    expect(buyUpgrade(reset, 'speed').levels.speed).toBe(1);
+    // Half of nothing is a clean level-1 start with no points.
+    const broke = resetUpgradesOnDeath(initialUpgrades());
+    expect(deriveUpgrades(broke).level).toBe(1);
+    expect(deriveUpgrades(broke).upgradePointsAvailable).toBe(0);
+  });
 });
 
 it('startupHeaviness is 0 at stock and rises smoothly as upgrades accumulate', () => {

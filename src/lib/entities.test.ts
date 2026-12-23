@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  AI_RETALIATION_TTL_S, ENTITY_KIND_SPEED, chunkEntities, damageEntity, entityAnchors, entityAuthority, entityVictimId,
-  initialEntityState, retaliateEntity, stepEntity, stepEntityDeterministic,
+  AI_RETALIATION_TTL_S, ENTITY_KIND_SPEED, POLYGON_COLLISION_RADIUS_SCALE, chunkEntities, damageEntity, entityAnchors,
+  entityAuthority, entityVictimId, initialEntityState, resolvePolygonCollisions, retaliateEntity,
+  stepEntity, stepEntityDeterministic,
   type EntityPlayerPose, type EntityState,
 } from './entities';
 import { getChunkWalls, isSpawnClear, type WallBox } from './maze';
@@ -502,6 +503,190 @@ describe('chunkEntities', () => {
 
   it('pure function of (chunk, seed): different seed may differ, same seed stable', () => {
     expect(chunkEntities(3, -2, 999)).toEqual(chunkEntities(3, -2, 999));
+  });
+});
+
+describe('polygon-vs-polygon collisions', () => {
+  const poly = (entityId: string, x: number, z: number, level = 1): EntityState =>
+    initialEntityState({ entityId, kind: 'polygon', x, z, level });
+  const minDist = (a: EntityState, b: EntityState) =>
+    (a.scale + b.scale) * POLYGON_COLLISION_RADIUS_SCALE + 0.25;
+  const dist = (a: EntityState, b: EntityState) => Math.hypot(b.x - a.x, b.z - a.z);
+  const wall = (id: string, minX: number, maxX: number, minZ: number, maxZ: number): WallBox => ({
+    id,
+    position: [(minX + maxX) / 2, 1, (minZ + maxZ) / 2],
+    size: [maxX - minX, 2, maxZ - minZ],
+  });
+  // True circle-vs-AABB penetration for a hull radius at (x, z).
+  const penOf = (x: number, z: number, r: number, w: WallBox) => {
+    const cx = Math.max(w.position[0] - w.size[0] / 2, Math.min(w.position[0] + w.size[0] / 2, x));
+    const cz = Math.max(w.position[2] - w.size[2] / 2, Math.min(w.position[2] + w.size[2] / 2, z));
+    return r - Math.hypot(x - cx, z - cz);
+  };
+
+  it('collision radius scale is pinned at 1.15', () => {
+    expect(POLYGON_COLLISION_RADIUS_SCALE).toBe(1.15);
+  });
+
+  it('overlapping polygons push apart to >= minDist; separated pairs are untouched', () => {
+    const a = poly('poly-a', 0, 0, 2);
+    const b = poly('poly-b', 1, 0, 2); // 1u apart, minDist ~2.435
+    const c = poly('poly-c', 40, 0, 2); // far away: no interaction
+    const resolved = resolvePolygonCollisions([a, b, c]);
+    expect(resolved).toBeGreaterThanOrEqual(1);
+    expect(dist(a, b)).toBeGreaterThanOrEqual(minDist(a, b) - 1e-9);
+    expect(c.x).toBe(40);
+    expect(c.z).toBe(0);
+    // A second call on already-separated pairs resolves nothing.
+    expect(resolvePolygonCollisions([a, b, c])).toBe(0);
+  });
+
+  it('coincident polygons separate deterministically with zero NaN', () => {
+    const a = poly('poly-a', 10, 10, 3);
+    const b = poly('poly-b', 10, 10, 3);
+    const twinA = poly('poly-a', 10, 10, 3);
+    const twinB = poly('poly-b', 10, 10, 3);
+    resolvePolygonCollisions([a, b]);
+    resolvePolygonCollisions([twinA, twinB]);
+    for (const e of [a, b]) {
+      expect(Number.isFinite(e.x)).toBe(true);
+      expect(Number.isFinite(e.z)).toBe(true);
+      expect(Number.isFinite(e.wanderX)).toBe(true);
+      expect(Number.isFinite(e.wanderZ)).toBe(true);
+    }
+    expect(dist(a, b)).toBeGreaterThanOrEqual(minDist(a, b) - 1e-9);
+    // Identical inputs -> identical hashed separation direction.
+    expect(a.x).toBe(twinA.x);
+    expect(a.z).toBe(twinA.z);
+    expect(b.x).toBe(twinB.x);
+    expect(b.z).toBe(twinB.z);
+  });
+
+  it('heavier Alpha Crystal moves less than the lighter Triangle (inverse-mass split)', () => {
+    const alpha = poly('poly-alpha', 0, 0, 4);
+    const tri = poly('poly-tri', 0.5, 0, 1);
+    resolvePolygonCollisions([alpha, tri]);
+    const movedAlpha = Math.hypot(alpha.x - 0, alpha.z - 0);
+    const movedTri = Math.hypot(tri.x - 0.5, tri.z - 0);
+    expect(movedAlpha).toBeGreaterThan(0);
+    expect(movedTri).toBeGreaterThan(movedAlpha);
+    // Push ratio follows area mass (scale^2): tri moves ~alphaScale^2/triScale^2
+    // times farther (at least the majority of the overlap).
+    const overlap = minDist(alpha, tri) - 0.5;
+    expect(movedTri).toBeCloseTo(overlap * (alpha.scale ** 2) / (alpha.scale ** 2 + tri.scale ** 2), 6);
+    expect(movedAlpha).toBeCloseTo(overlap * (tri.scale ** 2) / (alpha.scale ** 2 + tri.scale ** 2), 6);
+    expect(dist(alpha, tri)).toBeGreaterThanOrEqual(minDist(alpha, tri) - 1e-9);
+  });
+
+  it('a cluster pair resolves without shoving a polygon into a wall', () => {
+    // Vertical wall face at x = 5; hull radius = 1.05 * scale.
+    const w = wall('w', 5, 7, -20, 20);
+    const a = poly('poly-a', 3.0, 0, 1);
+    const b = poly('poly-b', 4.2, 0, 1); // between a and the wall, overlapping a
+    // Precondition: b starts clear of the wall (hull 0.756 from 4.2 -> face at 5).
+    expect(penOf(b.x, b.z, 1.05 * b.scale, w)).toBeLessThanOrEqual(0);
+    resolvePolygonCollisions([a, b], [w]);
+    // The wall-side polygon must never end up penetrating the wall.
+    expect(penOf(a.x, a.z, 1.05 * a.scale, w)).toBeLessThanOrEqual(1e-9);
+    expect(penOf(b.x, b.z, 1.05 * b.scale, w)).toBeLessThanOrEqual(1e-9);
+    // Separation still made progress where the wall allows it.
+    expect(Math.hypot(b.x - 4.2, b.z)).toBeGreaterThan(0);
+  });
+
+  it('dead polygons and non-polygon (ai/boss) entities are untouched', () => {
+    const alive = poly('poly-a', 0, 0, 1);
+    const dead = poly('poly-dead', 0.2, 0, 1);
+    dead.alive = false;
+    const ai = initialEntityState({ entityId: 'ai-0', kind: 'ai', x: 0.1, z: 0, level: 3 });
+    const boss = initialEntityState({ entityId: 'boss-bugcub', kind: 'boss', x: -0.1, z: 0, level: 8 });
+    const before = [alive, dead, ai, boss].map((e) => [e.x, e.z]);
+    const resolved = resolvePolygonCollisions([alive, dead, ai, boss]);
+    expect(resolved).toBe(0);
+    [alive, dead, ai, boss].forEach((e, i) => {
+      expect(e.x).toBe(before[i][0]);
+      expect(e.z).toBe(before[i][1]);
+    });
+  });
+
+  it('wander targets pulling a pair together are nudged apart', () => {
+    const a = poly('poly-a', 0, 0, 2);
+    const b = poly('poly-b', 1, 0, 2);
+    // Both wander targets sit between them (each pulling its polygon
+    // into the other): without the nudge they would drift straight
+    // back into a clump next tick.
+    a.wanderX = 0.5; a.wanderZ = 0;
+    b.wanderX = 0.5; b.wanderZ = 0;
+    resolvePolygonCollisions([a, b]);
+    expect(dist(a, b)).toBeGreaterThanOrEqual(minDist(a, b) - 1e-9);
+    // Targets nudged apart along the separation axis: a's target moves
+    // west of its start, b's moves east, so they end farther apart
+    // than the shared 0.5 they started at.
+    expect(a.wanderX).toBeLessThan(0.5);
+    expect(b.wanderX).toBeGreaterThan(0.5);
+    expect(b.wanderX - a.wanderX).toBeGreaterThan(1);
+  });
+
+  it('deterministic across reversed input array order (sorted by entityId)', () => {
+    const mk = () => [
+      poly('poly-c', 0.4, 0.2, 3),
+      poly('poly-a', 0, 0, 1),
+      poly('poly-b', 0.8, -0.3, 4),
+      poly('poly-d', 5, 5, 2),
+    ];
+    const forward = mk();
+    const reversed = mk().reverse();
+    const n1 = resolvePolygonCollisions(forward);
+    const n2 = resolvePolygonCollisions(reversed);
+    expect(n1).toBe(n2);
+    expect(n1).toBeGreaterThan(0);
+    const byId = (list: EntityState[]) => new Map(list.map((e) => [e.entityId, e]));
+    const f = byId(forward), r = byId(reversed);
+    for (const id of ['poly-a', 'poly-b', 'poly-c', 'poly-d']) {
+      expect(r.get(id)!.x).toBe(f.get(id)!.x);
+      expect(r.get(id)!.z).toBe(f.get(id)!.z);
+      expect(r.get(id)!.wanderX).toBe(f.get(id)!.wanderX);
+      expect(r.get(id)!.wanderZ).toBe(f.get(id)!.wanderZ);
+    }
+    // The overlapping trio ends pairwise separated (or as separated as
+    // the iterated solver gets them in 2 passes).
+    expect(dist(f.get('poly-a')!, f.get('poly-b')!)).toBeGreaterThan(1.5);
+  });
+
+  it('iterations are clamped to [1, 4] and more iterations resolve deeper clumps', () => {
+    const clump = () => [poly('poly-a', 0, 0, 2), poly('poly-b', 0.3, 0, 2), poly('poly-c', 0.6, 0, 2)];
+    const one = clump();
+    const four = clump();
+    const n1 = resolvePolygonCollisions(one, undefined, 1);
+    const n4 = resolvePolygonCollisions(four, undefined, 4);
+    expect(n4).toBeGreaterThanOrEqual(n1);
+    // Junk iteration counts clamp instead of throwing / looping forever.
+    expect(resolvePolygonCollisions(clump(), undefined, Number.NaN)).toBeGreaterThan(0);
+    expect(resolvePolygonCollisions(clump(), undefined, 0)).toBeGreaterThan(0);
+    expect(resolvePolygonCollisions(clump(), undefined, 99)).toBeGreaterThan(0);
+  });
+
+  it('stepEntity with otherPolygons steers an overlapping polygon apart (and stays wall-safe)', () => {
+    const e = poly('poly-a', 0, 0, 2);
+    e.wanderX = 0.5; e.wanderZ = 0; // drifting into the neighbour
+    const others = [{ entityId: 'poly-b', x: 0.5, z: 0, scale: 0.95 }];
+    for (let i = 0; i < 30; i++) stepEntity(e, 1 / 60, [P('p1', 900, 900)], { otherPolygons: others });
+    const d = Math.hypot(e.x - 0.5, e.z - 0);
+    expect(d).toBeGreaterThan(1.5); // pushed well clear of the neighbour's centre
+    expect(Number.isFinite(e.x)).toBe(true);
+    // Without otherPolygons the legacy drift is unchanged (walks toward wander).
+    const lone = poly('poly-a', 0, 0, 2);
+    lone.wanderX = 6; lone.wanderZ = 0;
+    for (let i = 0; i < 30; i++) stepEntity(lone, 1 / 60, [P('p1', 900, 900)], {});
+    expect(lone.x).toBeGreaterThan(0.1);
+    // Wall-safe: separation never pushes the stepping polygon into a wall.
+    const w = wall('w', 3.5, 4.5, -10, 10);
+    const nearWall = poly('poly-a', 2.6, 0, 2);
+    nearWall.wanderX = 9; nearWall.wanderZ = 0;
+    const wallOthers = [{ entityId: 'poly-b', x: 2.2, z: 0, scale: 0.95 }]; // west neighbour shoves it east, into the wall side
+    for (let i = 0; i < 30; i++) {
+      stepEntity(nearWall, 1 / 60, [P('p1', 900, 900)], { walls: [w], otherPolygons: wallOthers });
+      expect(penOf(nearWall.x, nearWall.z, 1.05 * nearWall.scale, w)).toBeLessThanOrEqual(1e-9);
+    }
   });
 });
 

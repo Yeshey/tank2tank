@@ -176,6 +176,11 @@ export interface SimEvents {
    *  retaliation aggro (see `retaliateEntity`), the matching rival
    *  overrides player targeting within `KIND_AGGRO_R * 1.6`. */
   otherEntities?: readonly EntityPlayerPose[];
+  /** Nearby live polygons (poses only) for polygon-vs-polygon separation
+   *  during this polygon's step: the stepping polygon is pushed out of
+   *  overlap so wild polygons collide instead of bunching up. Omit to
+   *  preserve legacy wall-blind polygon stepping exactly. */
+  otherPolygons?: readonly { entityId: string; x: number; z: number; scale: number }[];
   /** authority fired a shell at `targetPeerId` from muzzle pos/dir */
   onFire?: (from: { x: number; y: number; z: number }, dir: { x: number; y: number; z: number }, targetPeerId: string) => void;
   /** entity died (authority-local kill credit handled by caller via claim) */
@@ -257,6 +262,7 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
     const tx = aggro && target ? target.x : e.wanderX;
     const tz = aggro && target ? target.z : e.wanderZ;
     e.speed = moveToward(e, tx, tz, maxSpeed * (aggro ? 1 : 0.5), dt, walls);
+    separateFromOtherPolygons(e, events?.otherPolygons, walls);
     if (!aggro && Math.hypot(e.wanderX - e.x, e.wanderZ - e.z) < 3) {
       // deterministic retarget ring around the ANCHOR (leash: no drift)
       const a = ((e.seq * 2654435761) >>> 0) / 4294967296 * Math.PI * 2;
@@ -366,6 +372,169 @@ function wallPenetration(x: number, z: number, r: number, walls: readonly WallBo
     if (p > pen) pen = p;
   }
   return pen;
+}
+
+/** Polygon collision radius multiplier: a polygon of `scale` collides
+ *  as a circle of radius POLYGON_COLLISION_RADIUS_SCALE * scale (plus a
+ *  small padding in the pair distance) so rotating meshes never clip. */
+export const POLYGON_COLLISION_RADIUS_SCALE = 1.15;
+
+function polygonScaleOf(scaleRaw: number): number {
+  const s = clampNum(scaleRaw, 1);
+  return s > 0 ? s : 1;
+}
+
+/** Deterministic unit angle from a pair of entity ids (FNV-1a hash) —
+ *  used when two polygons share exact centre coordinates so their
+ *  separation direction is stable, peer-identical, and never NaN. */
+function hashPairAngle(idA: string, idB: string): number {
+  const key = `${idA}:${idB}`;
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  h = (h ^ (h >>> 16)) >>> 0;
+  return (h / 4294967296) * Math.PI * 2;
+}
+
+/** Push a polygon's hull circle fully out of any wall box it penetrates
+ *  (centre-inside exits via the nearest face). A few passes so adjacent
+ *  walls traded off against each other still settle clear. */
+function resolvePolygonWallOverlap(e: EntityState, walls: readonly WallBox[]): void {
+  const r = entityHullRadius(e);
+  const r2 = r * r;
+  for (let pass = 0; pass < 3; pass++) {
+    let pushed = false;
+    for (const w of walls) {
+      const minX = w.position[0] - w.size[0] / 2;
+      const maxX = w.position[0] + w.size[0] / 2;
+      const minZ = w.position[2] - w.size[2] / 2;
+      const maxZ = w.position[2] + w.size[2] / 2;
+      const cx = e.x < minX ? minX : e.x > maxX ? maxX : e.x;
+      const cz = e.z < minZ ? minZ : e.z > maxZ ? maxZ : e.z;
+      const dx = e.x - cx, dz = e.z - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= r2) continue;
+      pushed = true;
+      if (d2 > 1e-12) {
+        const d = Math.sqrt(d2);
+        const push = (r - d) / d;
+        e.x += dx * push;
+        e.z += dz * push;
+      } else {
+        const left = e.x - minX, right = maxX - e.x, top = e.z - minZ, bottom = maxZ - e.z;
+        const m = Math.min(left, right, top, bottom);
+        if (m === left) e.x = minX - r;
+        else if (m === right) e.x = maxX + r;
+        else if (m === top) e.z = minZ - r;
+        else e.z = maxZ + r;
+      }
+    }
+    if (!pushed) break;
+  }
+}
+
+/** Deterministic polygon-vs-polygon collision separation. Alive
+ *  polygons are pairwise pushed out of overlap (`minDist` from their
+ *  scales), split inversely by mass (~scale²) so heavy Alpha Crystals
+ *  barely budge while light Triangles bounce away. Pair order is sorted
+ *  by entityId, so the result is identical regardless of input array /
+ *  Map insertion order on every peer. Moved polygons are immediately
+ *  resolved back out of any supplied walls, and wander targets that
+ *  were pulling a pair together are nudged apart along the separation
+ *  axis so they do not bunch back up next tick. Returns the number of
+ *  overlapping pair-resolutions performed across all iterations. */
+export function resolvePolygonCollisions(
+  entities: readonly EntityState[],
+  walls?: readonly WallBox[],
+  iterations = 2,
+): number {
+  const iters = Math.max(1, Math.min(4, Math.floor(clampNum(iterations, 2))));
+  const polys = entities.filter((e) => e.alive && e.kind === 'polygon');
+  polys.sort((a, b) => (a.entityId < b.entityId ? -1 : a.entityId > b.entityId ? 1 : 0));
+  const hasWalls = !!walls && walls.length > 0;
+  let resolved = 0;
+  for (let iter = 0; iter < iters; iter++) {
+    for (let i = 0; i < polys.length; i++) {
+      const a = polys[i];
+      const sa = polygonScaleOf(a.scale);
+      for (let j = i + 1; j < polys.length; j++) {
+        const b = polys[j];
+        const sb = polygonScaleOf(b.scale);
+        const minDist = (sa + sb) * POLYGON_COLLISION_RADIUS_SCALE + 0.25;
+        const dx = b.x - a.x, dz = b.z - a.z;
+        const distSq = dx * dx + dz * dz;
+        if (distSq >= minDist * minDist) continue;
+        let nx: number, nz: number, dist: number;
+        if (distSq < 1e-8) {
+          const ang = hashPairAngle(a.entityId, b.entityId);
+          nx = Math.cos(ang); nz = Math.sin(ang); dist = 0;
+        } else {
+          dist = Math.sqrt(distSq);
+          nx = dx / dist; nz = dz / dist;
+        }
+        const overlap = minDist - dist;
+        if (!(overlap > 0)) continue;
+        const ma = sa * sa, mb = sb * sb, mt = ma + mb;
+        const pushA = overlap * (mb / mt);
+        const pushB = overlap * (ma / mt);
+        a.x -= nx * pushA; a.z -= nz * pushA;
+        b.x += nx * pushB; b.z += nz * pushB;
+        if (hasWalls) {
+          resolvePolygonWallOverlap(a, walls);
+          resolvePolygonWallOverlap(b, walls);
+        }
+        // Nudge wander targets apart when they point into each other.
+        if ((a.wanderX - a.x) * nx + (a.wanderZ - a.z) * nz > 0) {
+          a.wanderX -= nx * pushA; a.wanderZ -= nz * pushA;
+        }
+        if ((b.wanderX - b.x) * nx + (b.wanderZ - b.z) * nz < 0) {
+          b.wanderX += nx * pushB; b.wanderZ += nz * pushB;
+        }
+        resolved++;
+      }
+    }
+  }
+  return resolved;
+}
+
+/** Per-tick separation for a stepping polygon against its nearby peers
+ *  (`SimEvents.otherPolygons`): pushes this polygon fully out of overlap
+ *  with each neighbour, wall-safe, and nudges its wander target off a
+ *  neighbour it was drifting into. No-op when omitted. */
+function separateFromOtherPolygons(
+  e: EntityState,
+  others: readonly { entityId: string; x: number; z: number; scale: number }[] | undefined,
+  walls: readonly WallBox[] | undefined,
+): void {
+  if (!others || others.length === 0) return;
+  const se = polygonScaleOf(e.scale);
+  for (const o of others) {
+    if (o.entityId === e.entityId) continue;
+    const so = polygonScaleOf(o.scale);
+    const minDist = (se + so) * POLYGON_COLLISION_RADIUS_SCALE + 0.25;
+    const dx = e.x - o.x, dz = e.z - o.z;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= minDist * minDist) continue;
+    let nx: number, nz: number, dist: number;
+    if (distSq < 1e-8) {
+      const ang = hashPairAngle(e.entityId, o.entityId);
+      nx = Math.cos(ang); nz = Math.sin(ang); dist = 0;
+    } else {
+      dist = Math.sqrt(distSq);
+      nx = dx / dist; nz = dz / dist;
+    }
+    const overlap = minDist - dist;
+    if (!(overlap > 0)) continue;
+    e.x += nx * overlap;
+    e.z += nz * overlap;
+    if (walls && walls.length > 0) resolvePolygonWallOverlap(e, walls);
+    if ((e.wanderX - e.x) * nx + (e.wanderZ - e.z) * nz < 0) {
+      e.wanderX += nx * overlap;
+      e.wanderZ += nz * overlap;
+    }
+  }
 }
 
 /** Muzzle distance along (dirX,dirZ): the nominal 2.2*scale, shortened so
@@ -492,16 +661,25 @@ export function stepEntityDeterministic(
   }));
   // Quantize rival poses to the same 0.25u grid so shadow witnesses
   // replaying retaliation targeting stay bit-identical.
-  const quantizedEvents: SimEvents | undefined = events?.otherEntities
-    ? {
-        ...events,
-        otherEntities: events.otherEntities.map((p) => ({
-          peerId: p.peerId,
-          x: Math.round(p.x * 4) / 4,
-          z: Math.round(p.z * 4) / 4,
-        })),
-      }
-    : (events as SimEvents | undefined);
+  let quantizedEvents = events as SimEvents | undefined;
+  if (events?.otherEntities || events?.otherPolygons) {
+    quantizedEvents = { ...events };
+    if (events.otherEntities) {
+      quantizedEvents.otherEntities = events.otherEntities.map((p) => ({
+        peerId: p.peerId,
+        x: Math.round(p.x * 4) / 4,
+        z: Math.round(p.z * 4) / 4,
+      }));
+    }
+    if (events.otherPolygons) {
+      quantizedEvents.otherPolygons = events.otherPolygons.map((o) => ({
+        entityId: o.entityId,
+        x: Math.round(o.x * 4) / 4,
+        z: Math.round(o.z * 4) / 4,
+        scale: o.scale,
+      }));
+    }
+  }
   stepEntity(e, tickDtS, quantized, quantizedEvents);
 }
 

@@ -251,47 +251,73 @@ describe('stash helpers', () => {
     expect(stashWeakWallBox(s, true)).toEqual([]);
   });
 
-  it('all-wall boxes cover W/N/S/E with per-wall budgets and vanish when broken', () => {
+  it('all-wall boxes divide all 4 sides into 12 normal 6u sections with zero corner overlap and per-section destruction', () => {
     const s = handStash({});
     const boxes = stashAllWallBoxes(s);
-    expect(boxes).toHaveLength(4);
-    expect(boxes.map((b) => b.id)).toEqual(['stash-weak:0,0', 'stash-n:0,0', 'stash-s:0,0', 'stash-e:0,0']);
-    expect(boxes[0].hpMax).toBe(STASH_WEAK_WALL_HP);
-    expect(boxes[0].hpMax).toBe(ARENA_WALL_HP);
-    expect(boxes[0].hpMax).toBe(2040);
-    for (const b of boxes.slice(1)) expect(b.hpMax).toBe(STASH_SIDE_WALL_HP);
+    expect(boxes).toHaveLength(12);
+    expect(boxes.map((b) => b.id)).toEqual([
+      'stash-weak:0,0:0', 'stash-n:0,0:0', 'stash-s:0,0:0', 'stash-e:0,0:0',
+      'stash-weak:0,0:1', 'stash-n:0,0:1', 'stash-s:0,0:1', 'stash-e:0,0:1',
+      'stash-weak:0,0:2', 'stash-n:0,0:2', 'stash-s:0,0:2', 'stash-e:0,0:2',
+    ]);
+    for (const b of boxes) {
+      expect(b.hpMax).toBe(ARENA_WALL_HP);
+      expect(b.hpMax).toBe(2040);
+    }
     expect(STASH_SIDE_WALL_HP).toBe(ARENA_WALL_HP);
-    // West box is the historical weak-wall box (full-height span).
-    const weak = stashWeakWallBox(s, false)[0];
-    expect(boxes[0]).toMatchObject({ id: weak.id, minX: weak.minX, maxX: weak.maxX, minZ: weak.minZ, maxZ: weak.maxZ });
-    // North/south span the full width on the min/max z lines; east
-    // spans the full height on the max x line (thickness 1.4).
+
+    // Every pair of sections has zero interior overlap (flush abutting joints only).
+    const EPS = 1e-4;
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i];
+        const b = boxes[j];
+        const overlap =
+          a.minX < b.maxX - EPS && a.maxX > b.minX + EPS &&
+          a.minZ < b.maxZ - EPS && a.maxZ > b.minZ + EPS;
+        expect(overlap, `${a.id} overlaps ${b.id}`).toBe(false);
+      }
+    }
+
+    // North/south span the full 18 + 1.4 = 19.4u width seamlessly across 3 sections;
+    // west/east run strictly between the N/S inner faces (18 - 1.4 = 16.6u across 3 sections).
     const half = STASH_WALL_THICKNESS / 2;
-    expect(boxes[1].minZ).toBeCloseTo(s.aabb.minZ - half);
-    expect(boxes[1].maxZ).toBeCloseTo(s.aabb.minZ + half);
-    expect(boxes[1].maxX - boxes[1].minX).toBeCloseTo(18 + STASH_WALL_THICKNESS);
-    expect(boxes[2].minZ).toBeCloseTo(s.aabb.maxZ - half);
-    expect(boxes[2].maxZ).toBeCloseTo(s.aabb.maxZ + half);
-    expect(boxes[2].maxX - boxes[2].minX).toBeCloseTo(18 + STASH_WALL_THICKNESS);
-    expect(boxes[3].minX).toBeCloseTo(s.aabb.maxX - half);
-    expect(boxes[3].maxX).toBeCloseTo(s.aabb.maxX + half);
-    expect(boxes[3].maxZ - boxes[3].minZ).toBeCloseTo(18 + STASH_WALL_THICKNESS);
-    // Broken walls (hp <= 0 in the shared map) drop out; damaged-but-
-    // standing walls stay collidable.
-    expect(stashAllWallBoxes(s, { 'stash-weak:0,0': 0, 'stash-n:0,0': 10 }).map((b) => b.id))
-      .toEqual(['stash-n:0,0', 'stash-s:0,0', 'stash-e:0,0']);
-    expect(stashAllWallBoxes(s, { 'stash-e:0,0': -5 }).map((b) => b.id))
-      .toEqual(['stash-weak:0,0', 'stash-n:0,0', 'stash-s:0,0']);
+    const north = boxes.filter((b) => b.id.startsWith('stash-n:'));
+    expect(north[0].minX).toBeCloseTo(s.aabb.minX - half);
+    expect(north[2].maxX).toBeCloseTo(s.aabb.maxX + half);
+    expect(north[0].maxX).toBeCloseTo(north[1].minX);
+    expect(north[1].maxX).toBeCloseTo(north[2].minX);
+
+    const west = boxes.filter((b) => b.id.startsWith('stash-weak:'));
+    expect(west[0].minZ).toBeCloseTo(s.aabb.minZ + half);
+    expect(west[2].maxZ).toBeCloseTo(s.aabb.maxZ - half);
+    expect(west[0].maxZ).toBeCloseTo(west[1].minZ);
+    expect(west[1].maxZ).toBeCloseTo(west[2].minZ);
+
+    // Breaking a single section removes ONLY that 6u section; siblings stay standing.
+    const afterOne = stashAllWallBoxes(s, { 'stash-weak:0,0:1': 0, 'stash-n:0,0:0': 10 }).map((b) => b.id);
+    expect(afterOne).toHaveLength(11);
+    expect(afterOne).not.toContain('stash-weak:0,0:1');
+    expect(afterOne).toContain('stash-weak:0,0:0');
+    expect(afterOne).toContain('stash-weak:0,0:2');
+    expect(afterOne).toContain('stash-n:0,0:0');
+
+    // Legacy unsectioned side key still hides all 3 sections on that side.
+    const afterLegacy = stashAllWallBoxes(s, { 'stash-e:0,0': 0 }).map((b) => b.id);
+    expect(afterLegacy).toHaveLength(9);
+    expect(afterLegacy.some((id) => id.startsWith('stash-e:'))).toBe(false);
+
     // Side walls take 60 stock hits (34 dmg) to break — full normal walls.
     expect(Math.ceil(STASH_SIDE_WALL_HP / 34)).toBe(60);
     expect(STASH_LOOT_POINTS).toBe(STASH_LOOT_PEAK);
   });
 
-  it('stashWallInitialHp maps every chamber wall id family, unknown reads 0', () => {
+  it('stashWallInitialHp maps every chamber wall id family (both sectioned and legacy), unknown reads 0', () => {
     expect(stashWallInitialHp('stash-weak:3,-2')).toBe(STASH_WEAK_WALL_HP);
-    expect(stashWallInitialHp('stash-n:3,-2')).toBe(STASH_SIDE_WALL_HP);
-    expect(stashWallInitialHp('stash-s:3,-2')).toBe(STASH_SIDE_WALL_HP);
-    expect(stashWallInitialHp('stash-e:3,-2')).toBe(STASH_SIDE_WALL_HP);
+    expect(stashWallInitialHp('stash-weak:3,-2:1')).toBe(STASH_WEAK_WALL_HP);
+    expect(stashWallInitialHp('stash-n:3,-2:0')).toBe(STASH_SIDE_WALL_HP);
+    expect(stashWallInitialHp('stash-s:3,-2:2')).toBe(STASH_SIDE_WALL_HP);
+    expect(stashWallInitialHp('stash-e:3,-2:1')).toBe(STASH_SIDE_WALL_HP);
     expect(stashWallInitialHp('stash:3,-2')).toBe(0);
     expect(stashWallInitialHp('maze:1,2:3')).toBe(0);
     expect(stashWallInitialHp('')).toBe(0);

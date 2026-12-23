@@ -604,6 +604,32 @@ describe('death & respawn rebuild reset', () => {
     expect(e.getHudSnapshot().hp).toBe(hpBefore + 25);
   });
 
+  it('shield upgrade scales cap per rank (Lv1=25 small bar, Lv4=100 full bar) and regen stops strictly at rank cap', async () => {
+    const e2 = await makeEngine({ dummies: true });
+    for (let round = 0; round < 2; round++) {
+      e2.teleportLocal(12, 3, Math.PI / 2);
+      run(e2, 0.3, { x: 18, z: 3 });
+      for (let k = 0; k < 5 && dummyOf(e2.getRenderState(), 'dummy-orange')?.alive; k++) {
+        if (e2.fire()) run(e2, 0.45, { x: 18, z: 3 });
+        else run(e2, 0.2, { x: 18, z: 3 });
+      }
+      run(e2, RESPAWN_DELAY + 1);
+    }
+    expect(e2.buyUpgrade('shield')).toBe(true);
+    // Lv 1 shield: max is 25 (25% of full 100), starts filled, and after damage regens ONLY back to 25.
+    expect(e2.getHudSnapshot().shieldMax).toBe(25);
+    expect(e2.getHudSnapshot().shield).toBe(25);
+    // Cancel spawn protection by firing once, then take 20 damage (drains shield from 25 -> 5).
+    e2.fire();
+    run(e2, 0.2);
+    e2.injectRemoteMessage({ kind: 'hit', victim: 'local', shooter: 'peer-s', shooterName: 'S', damage: 20 });
+    expect(e2.getHudSnapshot().shield).toBeLessThan(25);
+    // Let shield regenerate for 30s — must reach 25 and NEVER exceed 25!
+    run(e2, 30);
+    expect(e2.getHudSnapshot().shield).toBe(25);
+    expect(e2.getHudSnapshot().shieldMax).toBe(25);
+  });
+
   it('buyUpgrade refuses when unaffordable or dead', async () => {
     const e = await makeEngine();
     expect(e.getHudSnapshot().eco.points).toBe(0);
@@ -617,17 +643,19 @@ describe('death & respawn rebuild reset', () => {
 });
 
 describe('stash rooms', () => {
-  it('normal-strength wall opens chamber; crate has low HP bar and pays random [300..2000] ONLY to its destroyer', async () => {
+  it('sectioned normal-strength stash walls crack & break per 6u section; crate pays [300..2000] ONLY to destroyer', async () => {
     const e = await makeEngine({ dummies: false });
     const stash = findStashNear(-27, 21);
     expect(stash).not.toBeNull();
     const room = stash!;
-    // Stand right in front of the west wall (south half) so neither a
-    // neighbouring maze grid line nor a wandering chunk polygon crosses the line of fire.
+    const targetSecId = `${room.weakWall.id}:0`;
+    const siblingSecId = `${room.weakWall.id}:1`;
+    // Stand right in front of section :0 of the west wall (north-most 6u section).
     const aimZ = room.aabb.minZ + 3;
     e.teleportLocal(room.aabb.minX - 2.6, aimZ, Math.PI / 2);
     run(e, 0.4, { x: room.aabb.minX, z: aimZ });
     let sawBreak = false;
+    let sawScarOnTarget = false;
     for (let k = 0; k < 80; k++) {
       if (!e.fire()) {
         run(e, 0.45, { x: room.aabb.minX, z: aimZ });
@@ -635,17 +663,24 @@ describe('stash rooms', () => {
       }
       const s = run(e, 0.45, { x: room.aabb.minX, z: aimZ });
       for (const v of s.drainVfxEvents()) if (v.type === 'wallBreak') sawBreak = true;
-      const hp = s.stashes.find((x) => x.room.id === room.id)?.wallHp[room.weakWall.id];
+      if (s.scars.some((sc) => sc.wallId === targetSecId)) sawScarOnTarget = true;
+      const hp = s.stashes.find((x) => x.room.id === room.id)?.wallHp[targetSecId];
       if (hp === 0) break;
     }
-    const opened = e.getRenderState().stashes.find((x) => x.room.id === room.id);
-    expect(opened?.wallHp[room.weakWall.id]).toBe(0);
+    const afterBreak = e.getRenderState();
+    const opened = afterBreak.stashes.find((x) => x.room.id === room.id);
+    expect(sawScarOnTarget).toBe(true);
+    expect(opened?.wallHp[targetSecId]).toBe(0);
+    // Sibling section :1 on the same side stays completely intact (not broken or scarred).
+    expect(opened?.wallHp[siblingSecId]).toBeUndefined();
+    // Broken section's scars are cleared upon destruction.
+    expect(afterBreak.scars.some((sc) => sc.wallId === targetSecId)).toBe(false);
     expect(opened?.crateHp).toBe(STASH_CRATE_HP);
     expect(opened?.crateMaxHp).toBe(STASH_CRATE_HP);
     expect(STASH_WEAK_WALL_HP).toBe(ARENA_WALL_HP);
     expect(STASH_LOOT_POINTS).toBeGreaterThanOrEqual(400);
     expect(sawBreak).toBe(true);
-    expect(stashWallInitialHp(room.weakWall.id)).toBe(ARENA_WALL_HP);
+    expect(stashWallInitialHp(targetSecId)).toBe(ARENA_WALL_HP);
 
     // Simply standing inside the chamber does NOT passively loot the crate.
     const pointsInsideBefore = e.getHudSnapshot().eco.points;

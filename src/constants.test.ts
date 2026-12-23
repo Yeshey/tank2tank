@@ -3434,7 +3434,9 @@ describe('stamp-driven reload bar (#29953661 Lane 1 — zero 60Hz React churn in
     expect(hud).toContain('[scores, hp, cooldownEndsAtSeconds]');
     expect(hud).not.toContain('reloadFraction(');
     expect(hud).toContain('fraction={stats.levelProgress}');
-    expect(hud).toContain('shield > 0 && <Meter');
+    expect(hud).toContain('shieldMax > 0');
+    expect(hud).toContain('MAX_SHIELD_CAPACITY');
+    expect(hud).toContain('data-testid="shield-bar"');
     expect(hud).toContain('hp <= effectiveMaxHp * 0.25 ? STATUS_ERROR_COLOR : STATUS_OK_COLOR');
     expect(gs).toContain('shieldMax={hud.shieldMax}');
     expect(gs).toContain('stats={hud.stats}');

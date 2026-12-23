@@ -263,22 +263,9 @@ export const REGION_CLASSES = [
   { name: 'open', emitRate: 0.20, minGap: 16, braidRate: 0.88 },
   { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP, braidRate: BRAID_REMOVAL_RATE },
   { name: 'dense', emitRate: 0.65, minGap: 6, braidRate: 0.55 },
-  // Small-scale maze biome: 1 of 7 slots (was 2) — deliberately less
-  // common than the huge maze now (human directive: "make the small
-  // scale mazes a bit less common and the big scale mazes more
-  // common"). Rare enough that stashes (gated to this biome) feel like
-  // treasure finds, frequent enough that a 192u maze labyrinth still
-  // turns up within a short drive. Its corridors are rebuilt on a 2x2
-  // super-cell grid below (SMALL_MAZE_CORRIDOR_CELLS).
+  // All 5 biomes are equally likely (1 slot each = 20% each; spawn region
+  // rx===0 && rz===0 stays pinned to 'standard').
   { name: 'maze', emitRate: 1.0, minGap: 0, braidRate: 0.25 },
-  // Huge-maze biome: 3 of 7 slots (~43% of explored regions, 3x as
-  // common as small mazes) so players meet the monumental maze often.
-  // Its emitRate/minGap/braidRate fields keep the table shape uniform (and
-  // braidRate is the macro braid actually used, see GRAND_BRAID_RATE) —
-  // emission itself is governed by the macro grid (wallSectionDisposition),
-  // never the per-edge hash/thinning below.
-  { name: 'grandMaze', emitRate: 1.0, minGap: 0, braidRate: 0.24 },
-  { name: 'grandMaze', emitRate: 1.0, minGap: 0, braidRate: 0.24 },
   { name: 'grandMaze', emitRate: 1.0, minGap: 0, braidRate: 0.24 },
 ] as const;
 /** Small-maze corridor width in cells: 'maze' chunks (CHUNK_CELLS = 8)
@@ -967,6 +954,43 @@ function wallEdgeEmitted(seed: number, horizontal: boolean, line: number, from: 
  *  - any other region: standard iff wallEdgeEmitted (hash + thinning).
  *  Both branches also apply isSpawnClear (midpoint). */
 type SectionKind = 'none' | 'standard' | 'thick';
+
+/** Raw thick-wall predicate (independent of standard walls): true iff this
+ *  unit cell edge is an emitted thick grandMaze wall section. */
+function isThickWallEdge(seed: number, horizontal: boolean, line: number, from: number): boolean {
+  const midX = horizontal ? from + CELL / 2 : line;
+  const midZ = horizontal ? line : from + CELL / 2;
+  if (isSpawnClear(midX, midZ)) return false;
+  const k = Math.round(line / CELL);
+  const m = Math.round(from / CELL);
+  const [ax, az, bx, bz] = horizontal ? [m, k - 1, m, k] : [k - 1, m, k, m];
+  if (isGrandCell(ax, az, seed) || isGrandCell(bx, bz, seed)) {
+    return !isOpenBetween(ax, az, bx, bz, seed);
+  }
+  return false;
+}
+
+/** Would emitting a standard (1.4u) section on (horizontal, line, from)
+ *  clip into any neighbouring thick (4.2u) grandMaze wall (collinear cap
+ *  or perpendicular T-junction across a region border)? Pure & symmetric
+ *  so both peers and adjacent chunks agree bit-for-bit; suppressing a
+ *  conflicting standard section only opens space and never breaks connectivity. */
+function standardSectionClipsThick(seed: number, horizontal: boolean, line: number, from: number): boolean {
+  // Collinear thick neighbours on the same line (their ±2.1u end cap
+  // would overlap this section's end).
+  if (isThickWallEdge(seed, horizontal, line, from - CELL)) return true;
+  if (isThickWallEdge(seed, horizontal, line, from + CELL)) return true;
+  // Perpendicular thick walls whose centreline passes through either
+  // endpoint (`from` or `from + CELL`) and whose span covers `line`
+  // (or whose end cap reaches `line` from `line - CELL` / `line`).
+  const perpHoriz = !horizontal;
+  for (const end of [from, from + CELL]) {
+    if (isThickWallEdge(seed, perpHoriz, end, line - CELL)) return true;
+    if (isThickWallEdge(seed, perpHoriz, end, line)) return true;
+  }
+  return false;
+}
+
 function wallSectionDisposition(seed: number, horizontal: boolean, line: number, from: number): SectionKind {
   const midX = horizontal ? from + CELL / 2 : line;
   const midZ = horizontal ? line : from + CELL / 2;
@@ -980,7 +1004,11 @@ function wallSectionDisposition(seed: number, horizontal: boolean, line: number,
   if (isGrandCell(ax, az, seed) || isGrandCell(bx, bz, seed)) {
     return isOpenBetween(ax, az, bx, bz, seed) ? 'none' : 'thick';
   }
-  return wallEdgeEmitted(seed, horizontal, line, from) ? 'standard' : 'none';
+  if (!wallEdgeEmitted(seed, horizontal, line, from)) return 'none';
+  // Prevent small standard walls from clipping into adjacent thick
+  // grandMaze walls at region borders.
+  if (standardSectionClipsThick(seed, horizontal, line, from)) return 'none';
+  return 'standard';
 }
 
 /** All wall boxes for one chunk — one WallBox per 1-cell SECTION (not per

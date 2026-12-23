@@ -16,24 +16,21 @@ describe('regional density variation (2026-12-16)', () => {
     // Per-region braid: dense/maze keep their spanning-tree walls instead
     // of the old global 85% braid knocking them out.
     expect(REGION_CLASSES.find((c) => c.name === 'dense')?.braidRate).toBe(0.55);
-    // Biome rebalance (human directive): small mazes now 1 slot,
-    // huge mazes 3 slots — maze < grandMaze, specifically 1 vs 3.
-    expect(REGION_CLASSES.filter((c) => c.name === 'maze')).toHaveLength(1);
-    expect(REGION_CLASSES.filter((c) => c.name === 'grandMaze')).toHaveLength(3);
-    expect(REGION_CLASSES.filter((c) => c.name === 'maze').length)
-      .toBeLessThan(REGION_CLASSES.filter((c) => c.name === 'grandMaze').length);
+    // Biome rebalance: all 5 biome classes share equal 20% probability
+    // (1 slot each for open, standard, dense, maze, grandMaze).
+    expect(REGION_CLASSES).toHaveLength(5);
+    for (const biome of ['open', 'standard', 'dense', 'maze', 'grandMaze'] as const) {
+      expect(REGION_CLASSES.filter((c) => c.name === biome)).toHaveLength(1);
+    }
     expect(REGION_CLASSES.filter((c) => c.name === 'maze').map((c) => c.braidRate)).toEqual([0.25]);
-    // Stash gate tightened 3->2 so world stash density stays healthy
-    // even though maze regions are half as common.
+    // Stash gate tightened 3->2 so world stash density stays healthy.
     expect(MAZE_STASH_GATE_MODULO).toBe(2);
-    for (const c of REGION_CLASSES.filter((c) => c.name === 'grandMaze')) expect(c.braidRate).toBe(0.24);
-    expect(GRAND_BRAID_RATE).toBe(0.24);
     for (const c of REGION_CLASSES.filter((c) => c.name === 'grandMaze')) expect(c.braidRate).toBe(0.24);
     expect(GRAND_BRAID_RATE).toBe(0.24);
     // True connected maze biome: emitRate 1.0 + minGap 0 — every remaining
     // closed edge is emitted (no spacing thinning), so collinear walls
     // merge into continuous runs with real corners/corridors instead of
-    // isolated 7.4u slabs. 1 of 7 slots is maze (rarer treasure biome).
+    // isolated 7.4u slabs. 1 of 5 slots is maze (20% equal biome share).
     for (const c of REGION_CLASSES.filter((c) => c.name === 'maze')) {
       expect(c.emitRate).toBe(1.0);
       expect(c.minGap).toBe(0);
@@ -1161,5 +1158,62 @@ describe('grandMaze biome + thick walls + section damage', () => {
     expect(getChunkWalls(cx, cz, 42)).not.toEqual(getChunkWalls(cx, cz));
     clearMazeCachesForTests();
     expect(getChunkWalls(cx, cz)).toEqual(getChunkWalls(cx, cz));
+  });
+
+  it('zero clipping between thick (4.2u) and standard (1.4u) walls across all region borders', () => {
+    const all = new Map<string, ReturnType<typeof getChunkWalls>[number]>();
+    for (let cx = -16; cx <= 16; cx++) {
+      for (let cz = -16; cz <= 16; cz++) {
+        for (const w of getChunkWalls(cx, cz)) all.set(w.id, w);
+      }
+    }
+    const thickWalls = [...all.values()].filter((w) => w.wallType === 'thick');
+    const stdWalls = [...all.values()].filter((w) => w.wallType === 'standard');
+    expect(thickWalls.length).toBeGreaterThan(0);
+    expect(stdWalls.length).toBeGreaterThan(0);
+
+    // Spatial hash thick walls into 24u buckets so the pairwise scan stays fast.
+    const bucket = (v: number) => Math.floor(v / 24);
+    const thickGrid = new Map<string, typeof thickWalls>();
+    for (const tw of thickWalls) {
+      const x0 = bucket(tw.position[0] - tw.size[0] / 2);
+      const x1 = bucket(tw.position[0] + tw.size[0] / 2);
+      const z0 = bucket(tw.position[2] - tw.size[2] / 2);
+      const z1 = bucket(tw.position[2] + tw.size[2] / 2);
+      for (let bx = x0; bx <= x1; bx++) {
+        for (let bz = z0; bz <= z1; bz++) {
+          const k = `${bx},${bz}`;
+          const arr = thickGrid.get(k);
+          if (arr) arr.push(tw);
+          else thickGrid.set(k, [tw]);
+        }
+      }
+    }
+
+    const EPS = 1e-4;
+    for (const sw of stdWalls) {
+      const sMinX = sw.position[0] - sw.size[0] / 2;
+      const sMaxX = sw.position[0] + sw.size[0] / 2;
+      const sMinZ = sw.position[2] - sw.size[2] / 2;
+      const sMaxZ = sw.position[2] + sw.size[2] / 2;
+      for (let bx = bucket(sMinX); bx <= bucket(sMaxX); bx++) {
+        for (let bz = bucket(sMinZ); bz <= bucket(sMaxZ); bz++) {
+          const candidates = thickGrid.get(`${bx},${bz}`);
+          if (!candidates) continue;
+          for (const tw of candidates) {
+            const tMinX = tw.position[0] - tw.size[0] / 2;
+            const tMaxX = tw.position[0] + tw.size[0] / 2;
+            const tMinZ = tw.position[2] - tw.size[2] / 2;
+            const tMaxZ = tw.position[2] + tw.size[2] / 2;
+            const overlaps =
+              sMinX < tMaxX - EPS &&
+              sMaxX > tMinX + EPS &&
+              sMinZ < tMaxZ - EPS &&
+              sMaxZ > tMinZ + EPS;
+            expect(overlaps, `standard wall ${sw.id} clips thick wall ${tw.id}`).toBe(false);
+          }
+        }
+      }
+    }
   });
 });

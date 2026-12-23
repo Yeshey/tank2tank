@@ -70,6 +70,10 @@ export const HP_REGEN_PER_RANK = 1.5;
 /** Very slow passive shield regeneration whenever a shield pool exists. */
 export const BASE_SHIELD_REGEN_PER_S = 1.5;
 export const SHIELD_REGEN_PER_RANK = 1.8;
+/** Shield pool added per shield upgrade rank (25 per rank -> 100 at max rank 4). */
+export const SHIELD_PER_RANK = 25;
+/** Full shield pool at max shield upgrade rank — scales the HUD shield bar width. */
+export const MAX_SHIELD_CAPACITY = UPGRADE_TRACKS.shield.maxLevel * SHIELD_PER_RANK;
 
 export const POINTS_PER_SURVIVAL_TICK = 5;
 export const SURVIVAL_TICK_S = 10;
@@ -258,7 +262,7 @@ export function deriveUpgrades(state: UpgradeState): DerivedUpgrades {
   // Equipment adds weight, with a floor so a full build can still dodge.
   const mobility = 1 - Math.min(0.16, equipment * 0.012 + lvl(l.heavy) * 0.025);
   const total = totalUpgradeCount(state);
-  const shieldMax = lvl(l.shield) * 25;
+  const shieldMax = lvl(l.shield) * SHIELD_PER_RANK;
   // Size follows the whole points total (unspent + spent this life):
   // 1.0 stock, easing toward MAX_TANK_SCALE as the tank grows.
   const totalPts = totalXp(state);

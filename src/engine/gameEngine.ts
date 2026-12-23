@@ -983,6 +983,12 @@ export class GameEngine {
       if (cur?.alive && deltaHp > 0) {
         this.fighters[LOCAL_KEY] = { ...cur, hp: Math.min(deriveUpgrades(next).maxHp, cur.hp + deltaHp) };
       }
+    } else if (track === 'shield') {
+      const nextMax = deriveUpgrades(next).shieldMax;
+      const deltaShield = Math.max(0, nextMax - deriveUpgrades(prev).shieldMax);
+      if (deltaShield > 0) {
+        this.shield = Math.min(nextMax, this.shield + deltaShield);
+      }
     }
     this.physics.setLocalTankScale(this.stats().tankScale);
     this.notifyHudNow();
@@ -1111,6 +1117,99 @@ export class GameEngine {
     return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : ARENA_WALL_HP;
   }
 
+  private recordWallScar(
+    wallId: string,
+    wallX: number,
+    wallZ: number,
+    width: number,
+    depth: number,
+    wallMaxHp: number,
+    damage: number,
+    at: { x: number; y: number; z: number },
+  ): void {
+    // Merge into the closest crack on THIS wall section when the hit lands
+    // near it — anchored: id/x/y/z/seed NEVER move when growing.
+    let nearest: SimScar | undefined;
+    let nearestDist = Infinity;
+    for (const sc of this.scars.values()) {
+      if (sc.wallId !== wallId) continue;
+      if (Math.abs(sc.y - at.y) > 1.25) continue;
+      const d = Math.hypot(sc.x - at.x, sc.z - at.z);
+      if (d <= SCAR_MERGE_RADIUS && d < nearestDist) {
+        nearest = sc;
+        nearestDist = d;
+      }
+    }
+    if (nearest) {
+      nearest.damage = Math.min(wallMaxHp, nearest.damage + Math.max(0, damage));
+      nearest.hits += 1;
+      nearest.lastHitAt = this.elapsed;
+      nearest.opacity = 1;
+      this.scarsVersion++;
+      return;
+    }
+    let wallScars = 0;
+    let oldestOnWall: SimScar | undefined;
+    for (const sc of this.scars.values()) {
+      if (sc.wallId !== wallId) continue;
+      wallScars++;
+      if (!oldestOnWall || sc.createdAt < oldestOnWall.createdAt) oldestOnWall = sc;
+    }
+    if (wallScars >= SCAR_MAX_PER_WALL && oldestOnWall) this.scars.delete(oldestOnWall.id);
+    const seq = this.scarIdSeq++;
+    let seed = 2166136261;
+    for (let i = 0; i < wallId.length; i++) seed = Math.imul(seed ^ wallId.charCodeAt(i), 16777619);
+    seed = Math.imul(seed ^ Math.round(at.x * 100), 16777619);
+    seed = Math.imul(seed ^ Math.round(at.z * 100), 16777619);
+    seed = Math.imul(seed ^ seq, 16777619) >>> 0;
+    this.scars.set(`scar-${seq}`, {
+      id: `scar-${seq}`,
+      seed,
+      wallId,
+      x: at.x,
+      y: at.y,
+      z: at.z,
+      wallX,
+      wallZ,
+      width,
+      depth,
+      damage: Math.max(1, damage),
+      maxHp: wallMaxHp,
+      hits: 1,
+      createdAt: this.elapsed,
+      lastHitAt: this.elapsed,
+      opacity: 1,
+    });
+    while (this.scars.size > SCAR_MAX_TOTAL) {
+      let oldest: SimScar | undefined;
+      for (const sc of this.scars.values()) {
+        if (!oldest || sc.createdAt < oldest.createdAt) oldest = sc;
+      }
+      if (!oldest) break;
+      this.scars.delete(oldest.id);
+    }
+    this.scarsVersion++;
+  }
+
+  private clearScarsForWall(wallId: string): void {
+    let removed = false;
+    for (const sc of [...this.scars.values()]) {
+      if (sc.wallId === wallId) {
+        this.scars.delete(sc.id);
+        removed = true;
+      }
+    }
+    if (removed) this.scarsVersion++;
+  }
+
+  private findStashWallBox(wallId: string): { room: StashRoom; box: { id: string; minX: number; maxX: number; minZ: number; maxZ: number; hpMax: number } } | null {
+    for (const room of this.streamedStashes) {
+      const box = stashAllWallBoxes(room).find((b) => b.id === wallId);
+      if (box) return { room, box };
+    }
+    return null;
+  }
+
   private applyWallDamage(
     wallId: string,
     damage: number,
@@ -1127,68 +1226,7 @@ export class GameEngine {
     if (at && total < wallMaxHp) {
       const wb = this.wallById.get(wallId);
       if (wb) {
-        // Merge into the closest crack on THIS wall when the hit lands
-        // near it — anchored: id/x/y/z/seed NEVER move when growing.
-        let nearest: SimScar | undefined;
-        let nearestDist = Infinity;
-        for (const sc of this.scars.values()) {
-          if (sc.wallId !== wallId) continue;
-          if (Math.abs(sc.y - at.y) > 1.25) continue;
-          const d = Math.hypot(sc.x - at.x, sc.z - at.z);
-          if (d <= SCAR_MERGE_RADIUS && d < nearestDist) {
-            nearest = sc;
-            nearestDist = d;
-          }
-        }
-        if (nearest) {
-          nearest.damage = Math.min(wallMaxHp, nearest.damage + Math.max(0, damage));
-          nearest.hits += 1;
-          nearest.lastHitAt = this.elapsed;
-          nearest.opacity = 1;
-          this.scarsVersion++;
-        } else {
-          let wallScars = 0;
-          let oldestOnWall: SimScar | undefined;
-          for (const sc of this.scars.values()) {
-            if (sc.wallId !== wallId) continue;
-            wallScars++;
-            if (!oldestOnWall || sc.createdAt < oldestOnWall.createdAt) oldestOnWall = sc;
-          }
-          if (wallScars >= SCAR_MAX_PER_WALL && oldestOnWall) this.scars.delete(oldestOnWall.id);
-          const seq = this.scarIdSeq++;
-          let seed = 2166136261;
-          for (let i = 0; i < wallId.length; i++) seed = Math.imul(seed ^ wallId.charCodeAt(i), 16777619);
-          seed = Math.imul(seed ^ Math.round(at.x * 100), 16777619);
-          seed = Math.imul(seed ^ Math.round(at.z * 100), 16777619);
-          seed = Math.imul(seed ^ seq, 16777619) >>> 0;
-          this.scars.set(`scar-${seq}`, {
-            id: `scar-${seq}`,
-            seed,
-            wallId,
-            x: at.x,
-            y: at.y,
-            z: at.z,
-            wallX: wb.position[0],
-            wallZ: wb.position[2],
-            width: wb.size[0],
-            depth: wb.size[2],
-            damage: Math.max(1, damage),
-            maxHp: wallMaxHp,
-            hits: 1,
-            createdAt: this.elapsed,
-            lastHitAt: this.elapsed,
-            opacity: 1,
-          });
-          while (this.scars.size > SCAR_MAX_TOTAL) {
-            let oldest: SimScar | undefined;
-            for (const sc of this.scars.values()) {
-              if (!oldest || sc.createdAt < oldest.createdAt) oldest = sc;
-            }
-            if (!oldest) break;
-            this.scars.delete(oldest.id);
-          }
-          this.scarsVersion++;
-        }
+        this.recordWallScar(wallId, wb.position[0], wb.position[2], wb.size[0], wb.size[2], wallMaxHp, damage, at);
       }
     }
     const net = this.net;
@@ -1236,7 +1274,12 @@ export class GameEngine {
     this.notifyHudNow();
   }
 
-  private handleStashHit(wallId: string, damage: number, attackerOwner?: string): boolean {
+  private handleStashHit(
+    wallId: string,
+    damage: number,
+    attackerOwner?: string,
+    at?: { x: number; y: number; z: number },
+  ): boolean {
     if (!wallId.startsWith('stash-')) return false;
     const initialHp = stashWallInitialHp(wallId);
     if (initialHp <= 0) return false;
@@ -1246,15 +1289,30 @@ export class GameEngine {
     this.stashWallHp[wallId] = next;
     this.stashesVersion++;
     const broke = next <= 0 && base > 0;
+    const isCrate = isStashCrateId(wallId);
+    const hitSection = isCrate ? null : this.findStashWallBox(wallId);
+    if (!isCrate && !broke && at && hitSection) {
+      const { box } = hitSection;
+      this.recordWallScar(
+        wallId,
+        (box.minX + box.maxX) / 2,
+        (box.minZ + box.maxZ) / 2,
+        box.maxX - box.minX,
+        box.maxZ - box.minZ,
+        initialHp,
+        damage,
+        at,
+      );
+    }
     const net = this.net;
     const selfId = this.localPeerId;
     if (net && selfId) {
-      net.publish({ kind: 'wallHit', peerId: selfId, wallId, seq: this.seq++, t: nowMs(), damage, at: { x: 0, y: TANK_GROUND_Y, z: 0 } });
+      net.publish({ kind: 'wallHit', peerId: selfId, wallId, seq: this.seq++, t: nowMs(), damage, at: at ?? { x: 0, y: TANK_GROUND_Y, z: 0 } });
       if (broke) net.publish({ kind: 'wallDown', peerId: selfId, wallId, seq: this.seq++, t: nowMs() });
     }
     if (broke) {
-      const chamber = this.streamedStashes.find((s) => wallId.endsWith(`:${s.chunk[0]},${s.chunk[1]}`));
-      if (isStashCrateId(wallId)) {
+      if (isCrate) {
+        const chamber = this.streamedStashes.find((s) => wallId === stashCrateId(s.chunk[0], s.chunk[1]));
         if (chamber) {
           this.lootedStashes.add(chamber.id);
           this.pushBurst(chamber.center.x, TANK_GROUND_Y + 0.6, chamber.center.z, '#f5c542', 2.4, 'explosion');
@@ -1276,16 +1334,22 @@ export class GameEngine {
           this.notifyHudNow();
         }
       } else {
+        this.clearScarsForWall(wallId);
+        this.physics.removeWall(wallId);
         this.showNotice('🗝️ Stash wall blasted open!', false);
-        if (chamber) {
-          this.pushBurst(chamber.center.x, TANK_GROUND_Y + 0.6, chamber.center.z, BURST_WALL_COLOR, 2.2, 'wall');
+        const bx = hitSection ? (hitSection.box.minX + hitSection.box.maxX) / 2 : (at?.x ?? 0);
+        const bz = hitSection ? (hitSection.box.minZ + hitSection.box.maxZ) / 2 : (at?.z ?? 0);
+        const bw = hitSection ? hitSection.box.maxX - hitSection.box.minX : 6;
+        const bd = hitSection ? hitSection.box.maxZ - hitSection.box.minZ : 1.4;
+        if (hitSection || at) {
+          this.pushBurst(bx, TANK_GROUND_Y + 0.6, bz, BURST_WALL_COLOR, 2.2, 'wall');
           this.vfxQueue.push({
             type: 'wallBreak',
-            x: chamber.center.x,
+            x: bx,
             y: TANK_GROUND_Y + 0.6,
-            z: chamber.center.z,
-            width: chamber.aabb.maxX - chamber.aabb.minX,
-            depth: 1.4,
+            z: bz,
+            width: bw,
+            depth: bd,
           });
         }
       }
@@ -1701,7 +1765,7 @@ export class GameEngine {
           } else if (rayHit.kind === 'sandbox') {
             this.handleSandboxHit(rayHit.id, dmg);
           } else if (rayHit.kind === 'stash') {
-            this.handleStashHit(rayHit.id, dmg, shell.owner);
+            this.handleStashHit(rayHit.id, dmg, shell.owner, { x: hitX, y: shell.y, z: hitZ });
           }
           void broke;
         }
@@ -2651,11 +2715,31 @@ export class GameEngine {
           const next = damageStashWall(cur, msg.damage);
           this.stashWallHp[msg.wallId] = next;
           this.stashesVersion++;
-          if (next <= 0 && isStashCrateId(msg.wallId)) {
-            const chamber = this.streamedStashes.find((s) => msg.wallId.endsWith(`:${s.chunk[0]},${s.chunk[1]}`));
-            if (chamber) {
-              this.lootedStashes.add(chamber.id);
-              this.pushBurst(chamber.center.x, TANK_GROUND_Y + 0.6, chamber.center.z, '#f5c542', 2.4, 'explosion');
+          if (isStashCrateId(msg.wallId)) {
+            if (next <= 0) {
+              const chamber = this.streamedStashes.find((s) => msg.wallId === stashCrateId(s.chunk[0], s.chunk[1]));
+              if (chamber) {
+                this.lootedStashes.add(chamber.id);
+                this.pushBurst(chamber.center.x, TANK_GROUND_Y + 0.6, chamber.center.z, '#f5c542', 2.4, 'explosion');
+              }
+            }
+          } else if (next <= 0) {
+            this.clearScarsForWall(msg.wallId);
+            this.physics.removeWall(msg.wallId);
+          } else if (msg.at) {
+            const hitSection = this.findStashWallBox(msg.wallId);
+            if (hitSection) {
+              const { box } = hitSection;
+              this.recordWallScar(
+                msg.wallId,
+                (box.minX + box.maxX) / 2,
+                (box.minZ + box.maxZ) / 2,
+                box.maxX - box.minX,
+                box.maxZ - box.minZ,
+                initial,
+                msg.damage,
+                msg.at,
+              );
             }
           }
         }
@@ -2671,11 +2755,14 @@ export class GameEngine {
         this.stashWallHp[msg.wallId] = 0;
         this.stashesVersion++;
         if (isStashCrateId(msg.wallId)) {
-          const chamber = this.streamedStashes.find((s) => msg.wallId.endsWith(`:${s.chunk[0]},${s.chunk[1]}`));
+          const chamber = this.streamedStashes.find((s) => msg.wallId === stashCrateId(s.chunk[0], s.chunk[1]));
           if (chamber) {
             this.lootedStashes.add(chamber.id);
             this.pushBurst(chamber.center.x, TANK_GROUND_Y + 0.6, chamber.center.z, '#f5c542', 2.4, 'explosion');
           }
+        } else {
+          this.clearScarsForWall(msg.wallId);
+          this.physics.removeWall(msg.wallId);
         }
       }
       return;

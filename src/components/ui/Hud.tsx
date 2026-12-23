@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AMBER_COLOR, DESKTOP_P2P_TOP_PX, HUD_HINT_BACKGROUND_COLOR, HUD_HINT_TEXT_COLOR, HUD_HP_TRACK_COLOR, HUD_PILL_BACKGROUND_COLOR, HUD_PILL_BORDER_COLOR, HUD_PILL_BOX_SHADOW, HUD_PILL_TEXT_COLOR, HUD_RELOAD_TRACK_COLOR, MAX_HP, STATUS_ERROR_COLOR, STATUS_ERROR_TEXT_COLOR, STATUS_OK_COLOR, TANK_HULL_COLOR, ipfsHudSummary, p2pHudLabel, p2pHudState, killFeedNextWakeMs, killFeedOpacity, netErrorDisplayText, netErrorHintText, netErrorTouchText, TOUCH_P2P_PILL_MAX_WIDTH_VW, noticeAgeSeconds as noticeAgeFromStamp, noticeFadeStepMs, noticeOpacity, noticeOpacityAt, nowSeconds, scoreboardVisibleRows, touchLayoutCss, type KillFeedEntry, type TouchLayoutCss } from '../../constants';
 import type { NetStatus } from '../../lib/netClient';
 import { sharedAudioEngine, sfxKindForHudTransition, shouldPlayFireSfx } from '../../lib/audio';
-import type { DerivedUpgrades } from '../../lib/upgrades';
+import { MAX_SHIELD_CAPACITY, type DerivedUpgrades } from '../../lib/upgrades';
 
 export interface ScoreEntry {
   /** unique fighter identity (`local` / `dummy-*` / canonical peerId):
@@ -256,12 +256,21 @@ export function Hud({ playerName, stats, children, shieldMax, shield, hp, maxHp,
       }}>
         <div data-testid="hp-pill" style={{ ...pill, display: 'grid', gap: css.landscape ? 3 : 5, padding: css.landscape ? '5px 10px' : '9px 12px',
           borderRadius: 16, fontSize: 11, lineHeight: '13px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
-          {shield > 0 && <Meter label="Shield" fraction={shield / Math.max(1, shieldMax)} color={TANK_HULL_COLOR} height={5} />}
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <span>HP {Math.round(hp)}{effectiveMaxHp !== MAX_HP && `/${effectiveMaxHp}`}</span>
             {spawnProtectedSeconds > 0 && <span data-testid="spawn-protection-badge">SAFE {spawnProtectedSeconds}s</span>}
           </div>
-          <Meter label="Health" fraction={hp / effectiveMaxHp} color={hp <= effectiveMaxHp * 0.25 ? STATUS_ERROR_COLOR : STATUS_OK_COLOR} height={8} />
+          <div style={{ display: 'grid', gap: 2 }}>
+            {shieldMax > 0 && (
+              <div
+                data-testid="shield-bar"
+                style={{ width: `${Math.max(0, Math.min(100, (Math.max(shieldMax, shield) / MAX_SHIELD_CAPACITY) * 100))}%` }}
+              >
+                <Meter label="Shield" fraction={shield / Math.max(1, shieldMax)} color={TANK_HULL_COLOR} height={4} />
+              </div>
+            )}
+            <Meter label="Health" fraction={hp / effectiveMaxHp} color={hp <= effectiveMaxHp * 0.25 ? STATUS_ERROR_COLOR : STATUS_OK_COLOR} height={8} />
+          </div>
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <span>LV. {stats.level}</span>
             <span style={{ opacity: 0.65 }}>{stats.xpIntoLevel}/{stats.xpForNextLevel} XP</span>

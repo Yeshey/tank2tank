@@ -232,59 +232,84 @@ export function stashWeakWallBox(stash: StashRoom, opened: boolean): { id: strin
   }];
 }
 
-/** Shell-hit boxes for ALL intact walls of a stash chamber (west
- *  weak wall + N/S/E side walls). Each wall is skipped once its hp
- *  in `wallHp` (wall id -> hpLeft, absent = pristine) is <= 0, so a
- *  broken wall stops colliding exactly like it stops rendering.
- *  `hpMax` is the wall's pristine hp for crack rendering. */
+/** Shell-hit & render boxes for ALL intact 1-cell (6u) sections around a
+ *  stash chamber (STASH_CELLS=3 sections per side = 12 sections total).
+ *  Each section matches normal arena maze walls in thickness (1.4u),
+ *  energy (ARENA_WALL_HP = 2040), and per-section damage so shooting one
+ *  spot scars and breaches ONLY that 6u section — never the entire 18u
+ *  side. N/S outer corners extend by half-thickness to seal corners; E/W
+ *  end sections stop flush at minZ+half / maxZ-half so zero boxes overlap.
+ *  A section is skipped once its hp in `wallHp` is <= 0 (or if the legacy
+ *  whole-side id without `:i` is <= 0). */
 export function stashAllWallBoxes(
   stash: StashRoom,
   wallHp?: Readonly<Record<string, number>>,
 ): { id: string; minX: number; maxX: number; minZ: number; maxZ: number; hpMax: number }[] {
   const half = STASH_WALL_THICKNESS / 2;
-  const len = stash.aabb.maxZ - stash.aabb.minZ + STASH_WALL_THICKNESS;
-  const lenX = stash.aabb.maxX - stash.aabb.minX + STASH_WALL_THICKNESS;
-  const cx = stash.center.x;
-  const cz = stash.center.z;
   const [chunkX, chunkZ] = stash.chunk;
-  const all = [
-    {
-      id: stash.weakWall.id,
+  const all: { id: string; sideId: string; minX: number; maxX: number; minZ: number; maxZ: number; hpMax: number }[] = [];
+
+  for (let i = 0; i < STASH_CELLS; i++) {
+    const xFrom = stash.aabb.minX + i * CELL;
+    const xTo = xFrom + CELL;
+    const xStart = i === 0 ? xFrom - half : xFrom;
+    const xEnd = i === STASH_CELLS - 1 ? xTo + half : xTo;
+
+    const zFrom = stash.aabb.minZ + i * CELL;
+    const zTo = zFrom + CELL;
+    const zStart = i === 0 ? zFrom + half : zFrom;
+    const zEnd = i === STASH_CELLS - 1 ? zTo - half : zTo;
+
+    // West side (3 sections, keeping `stash-weak:` prefix for compat)
+    all.push({
+      id: `${stash.weakWall.id}:${i}`,
+      sideId: stash.weakWall.id,
       minX: stash.weakWall.x - half,
       maxX: stash.weakWall.x + half,
-      minZ: stash.weakWall.z - len / 2,
-      maxZ: stash.weakWall.z + len / 2,
+      minZ: zStart,
+      maxZ: zEnd,
       hpMax: stash.weakWallHp,
-    },
-    {
-      id: `stash-n:${chunkX},${chunkZ}`,
-      minX: cx - lenX / 2,
-      maxX: cx + lenX / 2,
+    });
+    // North side (3 sections)
+    all.push({
+      id: `stash-n:${chunkX},${chunkZ}:${i}`,
+      sideId: `stash-n:${chunkX},${chunkZ}`,
+      minX: xStart,
+      maxX: xEnd,
       minZ: stash.aabb.minZ - half,
       maxZ: stash.aabb.minZ + half,
       hpMax: STASH_SIDE_WALL_HP,
-    },
-    {
-      id: `stash-s:${chunkX},${chunkZ}`,
-      minX: cx - lenX / 2,
-      maxX: cx + lenX / 2,
+    });
+    // South side (3 sections)
+    all.push({
+      id: `stash-s:${chunkX},${chunkZ}:${i}`,
+      sideId: `stash-s:${chunkX},${chunkZ}`,
+      minX: xStart,
+      maxX: xEnd,
       minZ: stash.aabb.maxZ - half,
       maxZ: stash.aabb.maxZ + half,
       hpMax: STASH_SIDE_WALL_HP,
-    },
-    {
-      id: `stash-e:${chunkX},${chunkZ}`,
+    });
+    // East side (3 sections)
+    all.push({
+      id: `stash-e:${chunkX},${chunkZ}:${i}`,
+      sideId: `stash-e:${chunkX},${chunkZ}`,
       minX: stash.aabb.maxX - half,
       maxX: stash.aabb.maxX + half,
-      minZ: cz - len / 2,
-      maxZ: cz + len / 2,
+      minZ: zStart,
+      maxZ: zEnd,
       hpMax: STASH_SIDE_WALL_HP,
-    },
-  ];
-  return all.filter((b) => {
-    const hp = wallHp?.[b.id];
-    return hp === undefined || hp > 0;
-  });
+    });
+  }
+
+  return all
+    .filter((b) => {
+      const hp = wallHp?.[b.id];
+      const legacySideHp = wallHp?.[b.sideId];
+      if (legacySideHp !== undefined && legacySideHp <= 0) return false;
+      return hp === undefined || hp > 0;
+    })
+    .map(({ id, minX, maxX, minZ, maxZ, hpMax }) => ({ id, minX, maxX, minZ, maxZ, hpMax }));
 }
 
 /** Collider / shell-hit box for a stash's destructible loot crate.

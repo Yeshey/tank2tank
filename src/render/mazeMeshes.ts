@@ -33,8 +33,8 @@ import {
   hpBarView, sandboxCrackLevel, wallCornerRadius, wallGeometryBucketKey, wallPresentationSize,
   wallPresentationSegmentLengths,
 } from '../constants';
-import { STASH_CELLS, STASH_SIDE_WALL_HP, STASH_WALL_THICKNESS } from '../lib/worldEvents';
-import { CELL, WALL_HEIGHT } from '../lib/maze';
+import { stashAllWallBoxes } from '../lib/worldEvents';
+import { WALL_HEIGHT } from '../lib/maze';
 import type { RenderFrameState, SimScar } from '../engine/types';
 
 // ---------------------------------------------------------------------------
@@ -513,42 +513,20 @@ export class MazeRenderer {
       }
     }
 
-    // Stash rooms.
+    // Stash rooms: render directly from stashAllWallBoxes (the exact same
+    // 6u per-section geometry used by physics/shells — normal arena walls,
+    // damaged/scarred/breached one 6u section at a time via frame.scars).
     for (const stash of frame.stashes) {
       const room = stash.room;
-      const t = STASH_WALL_THICKNESS;
-      const span = STASH_CELLS * CELL;
-      const len = span + t;
-      const cx = room.center.x; const cz = room.center.z;
-      const [chunkX, chunkZ] = room.chunk;
-      const hpFor = (id: string, fallback: number) => {
-        const v = stash.wallHp[id];
-        return v === undefined ? fallback : v;
-      };
-      const slab = (x: number, z: number, axis: 'x' | 'z', id: string) => {
-        const hpLeft = hpFor(id, STASH_SIDE_WALL_HP);
-        if (hpLeft <= 0) return;
-        const size: [number, number, number] = axis === 'x'
-          ? [len, WALL_HEIGHT, t]
-          : [t, WALL_HEIGHT, len];
-        const crack = sandboxCrackLevel(hpLeft, STASH_SIDE_WALL_HP);
-        pushSlab(x, z, size, 'wall', crack);
-      };
-      slab(cx, room.aabb.minZ, 'x', `stash-n:${chunkX},${chunkZ}`);
-      slab(cx, room.aabb.maxZ, 'x', `stash-s:${chunkX},${chunkZ}`);
-      slab(room.aabb.maxX, cz, 'z', `stash-e:${chunkX},${chunkZ}`);
-      const weakHp = hpFor(room.weakWall.id, room.weakWallHp);
-      if (weakHp > 0) {
-        const weakLen = room.aabb.maxZ - room.aabb.minZ + t;
-        const size: [number, number, number] = [t, WALL_HEIGHT, weakLen];
-        const crack = sandboxCrackLevel(weakHp, room.weakWallHp);
-        // Normal wall material: the stash entry wall is a full-strength
-        // normal arena wall now (same thickness/energy as every other
-        // chamber wall), so it renders like one — no dark 'weak' tint.
-        pushSlab(room.weakWall.x, room.weakWall.z, size, 'wall', crack);
+      for (const box of stashAllWallBoxes(room, stash.wallHp)) {
+        const w = box.maxX - box.minX;
+        const d = box.maxZ - box.minZ;
+        const bx = (box.minX + box.maxX) / 2;
+        const bz = (box.minZ + box.maxZ) / 2;
+        pushSlab(bx, bz, [w, WALL_HEIGHT, d], 'wall', 0);
       }
       if (!stash.looted && stash.crateHp > 0) {
-        crates.push({ id: room.id, x: cx, z: cz, hp: stash.crateHp, maxHp: stash.crateMaxHp });
+        crates.push({ id: room.id, x: room.center.x, z: room.center.z, hp: stash.crateHp, maxHp: stash.crateMaxHp });
       }
     }
 

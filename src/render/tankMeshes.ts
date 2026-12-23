@@ -14,6 +14,7 @@ import { CreateCylinderVertexData } from '@babylonjs/core/Meshes/Builders/cylind
 import { CreatePlaneVertexData } from '@babylonjs/core/Meshes/Builders/planeBuilder';
 import { CreateTorusVertexData } from '@babylonjs/core/Meshes/Builders/torusBuilder';
 import { CreateSphereVertexData } from '@babylonjs/core/Meshes/Builders/sphereBuilder';
+import { VertexBuffer } from '@babylonjs/core/Buffers/buffer';
 import { Mesh } from '@babylonjs/core/Meshes/mesh';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData';
 import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
@@ -88,8 +89,58 @@ const TRACK_SQUASH_Y = 0.74;
 const TRACK_SQUASH_Z = 0.79;
 const TRACK_GROUP_Y = (WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH - WHEEL_Y_OFFSET) * TRACK_SQUASH_Y - TANK_GROUND_Y;
 const MIDDLE_RADIUS = WHEEL_RADIUS * 1.36;
-const TRACK_SHOE_COUNT = 32;
 const TRACK_SHOE_COLOR = '#48515c';
+const TRACK_SHOE_COUNT = 32;
+const TRACK_RADIUS = WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH;
+const TRACK_CENTER_Y = (WHEEL_Y_OFFSET - TREAD_Y_DROP) * TRACK_SQUASH_Y + TRACK_GROUP_Y;
+const TRACK_HALF = WHEEL_ZS[WHEEL_ZS.length - 1];
+const TRACK_X = BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET;
+const SHOE_HEIGHT = 0.065;
+const SHOE_DEPTH = 0.135;
+const FLOOR_GAP = 0.006;
+const SHOE_HALF_LOOP = 2 * TRACK_HALF + Math.PI * TRACK_RADIUS;
+const _shoeBefore = new Vector3();
+const _shoeAfter = new Vector3();
+
+function suspensionTravel(offset: number): number {
+  return Number.isFinite(offset) ? Math.min(0.16, Math.max(-0.06, offset)) : 0;
+}
+
+/** C1 interpolation through the wheel centres, constant beyond the end axles.
+ * All lengths are in the unsquashed track group's local coordinates. */
+export function computeTrackBeltYAtZ(
+  z: number, wheelOffsetsSide: ArrayLike<number>, isTopRun: boolean,
+  wheelZs: ArrayLike<number>, restBottomY: number, restTopY: number,
+): number {
+  let i = 0;
+  while (i + 1 < wheelZs.length && z >= wheelZs[i + 1]) i++;
+  let offset = suspensionTravel(wheelOffsetsSide[i]);
+  if (i + 1 < wheelZs.length && z > wheelZs[i]) {
+    const t = (z - wheelZs[i]) / (wheelZs[i + 1] - wheelZs[i]);
+    offset += (suspensionTravel(wheelOffsetsSide[i + 1]) - offset) * t * t * (3 - 2 * t);
+  }
+  return isTopRun ? restTopY + offset : restBottomY + Math.max(0, offset);
+}
+
+// Blend compression around each end instead of stepping at the axle line.
+// Positive travel lifts the entire section, including the contact patch.
+function beltTravel(z: number, relativeY: number, offsets: Float64Array): number {
+  const top = computeTrackBeltYAtZ(z, offsets, true, WHEEL_ZS, 0, 0);
+  if (top >= 0 || relativeY >= 0) return top;
+  const bottom = computeTrackBeltYAtZ(z, offsets, false, WHEEL_ZS, 0, 0);
+  const t = Math.min(1, -relativeY / WHEEL_CORNER_RADIUS);
+  return top + (bottom - top) * t * t * (3 - 2 * t);
+}
+
+function sampleShoe(distance: number, offsets: Float64Array, out: Vector3): void {
+  const d = (distance + 2 * SHOE_HALF_LOOP) % (2 * SHOE_HALF_LOOP);
+  const sign = d < SHOE_HALF_LOOP ? 1 : -1;
+  const u = d % SHOE_HALF_LOOP;
+  const angle = Math.max(0, u - 2 * TRACK_HALF) / TRACK_RADIUS;
+  const z = sign * (u < 2 * TRACK_HALF ? u - TRACK_HALF : TRACK_HALF + TRACK_RADIUS * Math.sin(angle));
+  const y = -sign * TRACK_RADIUS * Math.cos(angle);
+  out.set(0, WHEEL_Y_OFFSET + y + beltTravel(z, y, offsets), z);
+}
 
 // ---------------------------------------------------------------------------
 // Procedural geometry builders
@@ -174,6 +225,7 @@ export function createTrackLoopVertexData(
   bandWidth: number,
   thickness: number,
   curveSegments: number,
+  straightSegments = 1,
 ): VertexData {
   const a = halfStraight > 0 ? halfStraight : 0;
   const rOut = outerRadius > 0 ? outerRadius : 0.01;
@@ -187,10 +239,12 @@ export function createTrackLoopVertexData(
       const t = -Math.PI / 2 + (i / seg) * Math.PI;
       pts.push([a + r * Math.cos(t), r * Math.sin(t)]);
     }
+    for (let i = 1; i < straightSegments; i++) pts.push([a * (1 - 2 * i / straightSegments), r]);
     for (let i = 0; i <= seg; i++) {
       const t = Math.PI / 2 + (i / seg) * Math.PI;
       pts.push([-a + r * Math.cos(t), r * Math.sin(t)]);
     }
+    for (let i = 1; i < straightSegments; i++) pts.push([a * (2 * i / straightSegments - 1), -r]);
     return pts;
   };
   const outer = outline(rOut);
@@ -359,6 +413,26 @@ function staticWheelParts(
   return parts;
 }
 
+/** Keep the low-poly kit for instancing. Only the player needs intermediate
+ * samples along both straights. Merge both sides into a single draw. */
+function buildTracks(scene: Scene, band?: Mesh, panel?: Mesh): Mesh {
+  const parts: { data: VertexData }[] = [];
+  for (const side of [-1, 1]) {
+    for (const isPanel of [false, true]) {
+      const template = isPanel ? panel : band;
+      const thickness = isPanel ? TRACK_PANEL_THICKNESS : TRACK_BAND_THICKNESS;
+      const data = template ? VertexData.ExtractFromMesh(template, true, true)
+        : createTrackLoopVertexData(TRACK_HALF, isPanel ? TRACK_PANEL_RADIUS : TRACK_RADIUS,
+          isPanel ? TRACK_PANEL_RADIUS : TRACK_BAND_WIDTH, thickness, TRACK_CURVE_SEGMENTS, 16);
+      Matrix.ScalingToRef(1, TRACK_SQUASH_Y, TRACK_SQUASH_Z, _m);
+      _m.setTranslationFromFloats(side * (TRACK_X - (TRACK_BAND_THICKNESS - thickness) / 2), TRACK_CENTER_Y, 0);
+      data.transform(_m);
+      parts.push({ data });
+    }
+  }
+  return mergedMesh('tank-tracks-assembly', scene, parts);
+}
+
 export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   const halfStraight = WHEEL_ZS[WHEEL_ZS.length - 1];
   const hull = meshFromVertexData('tank-hull', scene,
@@ -403,7 +477,7 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
   const hpBarFill = meshFromVertexData('tank-hp-fill', scene,
     CreatePlaneVertexData({ width: 1, height: 1 }));
   const trackShoe = meshFromVertexData('tank-shoe', scene,
-    CreateBoxVertexData({ width: TRACK_BAND_THICKNESS + 0.035, height: 0.065, depth: 0.135 }));
+    CreateBoxVertexData({ width: TRACK_BAND_THICKNESS + 0.035, height: SHOE_HEIGHT, depth: SHOE_DEPTH }));
 
   // Local -Z is forward. Rotate the cylinder and lip from +Y onto -Z.
   const barrelPart = (tpl: Mesh, x: number, y: number, z: number, axialScale = 1): { data: VertexData } => {
@@ -420,27 +494,7 @@ export function createTankGeometryKit(scene: Scene): TankGeometryKit {
     { data: transformedData(hull, Matrix.Identity()) },
     { data: transformedData(deck, Matrix.Translation(0, 0.347, 0)) },
   ]);
-  const trackParts: { data: VertexData }[] = [];
-  for (const side of [-1, 1]) {
-    const xBand = side * (BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET);
-    const yBand = (WHEEL_Y_OFFSET - TREAD_Y_DROP) * TRACK_SQUASH_Y + TRACK_GROUP_Y;
-    Matrix.ComposeToRef(
-      new Vector3(1, TRACK_SQUASH_Y, TRACK_SQUASH_Z),
-      Quaternion.Identity(),
-      new Vector3(xBand, yBand, 0),
-      _m,
-    );
-    trackParts.push({ data: transformedData(trackBand, _m) });
-    const xPanel = side * (BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET - (TRACK_BAND_THICKNESS - TRACK_PANEL_THICKNESS) / 2);
-    Matrix.ComposeToRef(
-      new Vector3(1, TRACK_SQUASH_Y, TRACK_SQUASH_Z),
-      Quaternion.Identity(),
-      new Vector3(xPanel, yBand, 0),
-      _m,
-    );
-    trackParts.push({ data: transformedData(trackPanel, _m) });
-  }
-  const trackAssembly = mergedMesh('tank-tracks-assembly', scene, trackParts);
+  const trackAssembly = buildTracks(scene, trackBand, trackPanel);
 
   const turretAssembly = mergedMesh('tank-turret-assembly', scene, [
     (() => {
@@ -578,6 +632,25 @@ export function createNameTag(scene: Scene, name: string, parent?: TransformNode
 // TankRig — full articulated tank (local player + dummies)
 // ---------------------------------------------------------------------------
 
+// The shared hpBarView helper returns a fresh object. Retain its result
+// across render frames until the underlying health or visibility changes.
+export class HealthBarCache {
+  private hp = NaN;
+  private maxHp = NaN;
+  private always = false;
+  private view = hpBarView(0);
+
+  read(hp: number, maxHp: number, always: boolean) {
+    if (hp !== this.hp || maxHp !== this.maxHp || always !== this.always) {
+      this.hp = hp;
+      this.maxHp = maxHp;
+      this.always = always;
+      this.view = hpBarView(hp, maxHp, always);
+    }
+    return this.view;
+  }
+}
+
 export interface TankRigOptions {
   color: string;
   name?: string;
@@ -593,6 +666,7 @@ export interface TankRigOptions {
 export class TankRig {
   readonly root: TransformNode;
   readonly scaleNode: TransformNode;
+  readonly undercarriageNode: TransformNode;
   readonly juiceNode: TransformNode;
   readonly turretNode: TransformNode;
   readonly barrelNode: TransformNode;
@@ -618,8 +692,13 @@ export class TankRig {
   private readonly hpFillMat: StandardMaterial;
   private readonly spinningWheels: boolean;
   private readonly showHpBarAlways: boolean;
-  private wheelNodes: TransformNode[] = [];
+  private readonly wheelNodes: TransformNode[] = [];
+  private readonly wheelBaseY: number[] = [];
+  private readonly travel = [new Float64Array(WHEEL_ZS.length), new Float64Array(WHEEL_ZS.length)];
+  private readonly trackRest: Float32Array | null = null;
+  private readonly trackPositions: Float32Array | null = null;
   private lastHpColor = '';
+  private readonly health = new HealthBarCache();
   private nameTagVisible = true;
   private nameTagChangedAt: number | null = null;
   private lastShoesPhaseL = NaN;
@@ -636,6 +715,8 @@ export class TankRig {
     this.root = new TransformNode('tank-root', scene);
     this.scaleNode = new TransformNode('tank-scale', scene);
     this.scaleNode.parent = this.root;
+    this.undercarriageNode = new TransformNode('tank-undercarriage', scene);
+    this.undercarriageNode.parent = this.scaleNode;
     this.juiceNode = new TransformNode('tank-juice', scene);
     this.juiceNode.parent = this.scaleNode;
 
@@ -660,12 +741,17 @@ export class TankRig {
     };
 
     this.hullMesh = clone(kit.hullAssembly, 'tank-hull', this.juiceNode, this.hullMat);
-    this.trackMesh = clone(kit.trackAssembly, 'tank-tracks', this.juiceNode, kit.materials.tread);
-
     if (this.spinningWheels) {
+      this.trackMesh = buildTracks(scene);
+      this.trackMesh.parent = this.undercarriageNode;
+      this.trackMesh.material = kit.materials.tread;
+      this.trackMesh.isVisible = this.trackMesh.receiveShadows = true;
+      this.trackRest = new Float32Array(this.trackMesh.getVerticesData(VertexBuffer.PositionKind)!);
+      this.trackPositions = this.trackRest.slice();
+      this.trackMesh.setVerticesData(VertexBuffer.PositionKind, this.trackPositions, true);
       for (const side of [-1, 1]) {
         const group = new TransformNode('tank-wheel-group', scene);
-        group.parent = this.juiceNode;
+        group.parent = this.undercarriageNode;
         group.scaling.set(1, TRACK_SQUASH_Y, TRACK_SQUASH_Z);
         group.position.set(0, TRACK_GROUP_Y, 0);
         WHEEL_ZS.forEach((z, wheelIndex) => {
@@ -684,11 +770,13 @@ export class TankRig {
           hub.receiveShadows = false;
           hub.rotation.z = Math.PI / 2;
           this.wheelNodes.push(node);
+          this.wheelBaseY.push(node.position.y);
         });
       }
     } else {
-      clone(kit.staticWheels, 'tank-static-wheels', this.juiceNode, kit.materials.wheel);
-      clone(kit.staticHubs, 'tank-static-hubs', this.juiceNode, kit.materials.hub);
+      this.trackMesh = clone(kit.trackAssembly, 'tank-tracks', this.undercarriageNode, kit.materials.tread);
+      clone(kit.staticWheels, 'tank-static-wheels', this.undercarriageNode, kit.materials.wheel);
+      clone(kit.staticHubs, 'tank-static-hubs', this.undercarriageNode, kit.materials.hub);
     }
 
     if (options.animatedShoes) this.buildTrackShoes();
@@ -747,14 +835,15 @@ export class TankRig {
   }
 
   private buildTrackShoes(): void {
-    const shoe = this.kit.trackShoe.clone('tank-shoes', this.juiceNode) as Mesh;
+    const shoe = this.kit.trackShoe.clone('tank-shoes', this.undercarriageNode) as Mesh;
+    shoe.makeGeometryUnique();
     shoe.isVisible = true;
     shoe.material = this.kit.materials.shoe;
     shoe.isPickable = false;
     shoe.receiveShadows = false;
     // Share the same flattened stadium as the road wheels and band.
     const squash = new TransformNode('tank-shoe-squash', this.scene);
-    squash.parent = this.juiceNode;
+    squash.parent = this.undercarriageNode;
     squash.scaling.set(1, TRACK_SQUASH_Y, TRACK_SQUASH_Z);
     squash.position.set(0, TRACK_GROUP_Y, 0);
     shoe.parent = squash;
@@ -766,36 +855,57 @@ export class TankRig {
     this.shoeMesh = shoe;
   }
 
-  /** Animated track-shoe belt (local tank). Mirrors TrackShoes.tsx:
-   *  phase from the differential wheel angles, shoes walk the stadium. */
-  private syncTrackShoes(wheelAngleLeft: number, wheelAngleRight: number): void {
+  private syncTrackShoes(left: number, right: number, wheelOffsets?: readonly number[]): void {
     const mesh = this.shoeMesh;
     const buf = this.shoeMatrixBuffer;
-    if (!mesh || !buf) return;
-    const half = WHEEL_ZS[WHEEL_ZS.length - 1];
-    const radius = WHEEL_CORNER_RADIUS + TRACK_BAND_WIDTH;
-    const halfLoop = 2 * half + Math.PI * radius;
-    const loopLen = 2 * halfLoop;
+    const loopLen = 2 * SHOE_HALF_LOOP;
+    let flexed = false;
+    let moved = false;
     for (let side = 0; side < 2; side++) {
-      const phase = (side ? wheelAngleRight : wheelAngleLeft) * WHEEL_RADIUS / TRACK_SQUASH_Z;
-      if (side === 0 ? phase === this.lastShoesPhaseL : phase === this.lastShoesPhaseR) continue;
+      const offsets = this.travel[side];
+      let changed = false;
+      for (let j = 0; j < WHEEL_ZS.length; j++) {
+        const i = side * WHEEL_ZS.length + j;
+        const dy = suspensionTravel(wheelOffsets?.[i] ?? 0);
+        if (dy === offsets[j]) continue;
+        offsets[j] = dy;
+        changed = true;
+        // All wheels share the inner tangent, one full band width above
+        // the floor. Even maximum compression leaves 0.16 units of rubber.
+        if (this.wheelNodes[i]) this.wheelNodes[i].position.y = this.wheelBaseY[i] + dy;
+      }
+      flexed ||= changed;
+      if (!mesh || !buf) continue;
+      const phase = (side ? right : left) * WHEEL_RADIUS / TRACK_SQUASH_Z;
+      if (!changed && phase === (side ? this.lastShoesPhaseR : this.lastShoesPhaseL)) continue;
       if (side === 0) this.lastShoesPhaseL = phase; else this.lastShoesPhaseR = phase;
-      const x = (side ? 1 : -1) * (BODY_WIDTH / 2 + TRACK_BAND_THICKNESS / 2 - TREAD_CENTER_INSET);
+      moved = true;
       const wrapped = ((phase % loopLen) + loopLen) % loopLen;
       for (let i = 0; i < TRACK_SHOE_COUNT; i++) {
-        const d = (i * loopLen / TRACK_SHOE_COUNT + wrapped) % loopLen;
-        const sign = d < halfLoop ? 1 : -1;
-        const u = d % halfLoop;
-        const angle = Math.max(0, u - 2 * half) / radius;
-        const z = u < 2 * half ? u - half : half + radius * Math.sin(angle);
-        Quaternion.RotationAxisToRef(_AXIS_X, -angle, _q);
-        _v.set(x, WHEEL_Y_OFFSET - sign * radius * Math.cos(angle), sign * z);
-        _v2.set(1, 1, 1);
-        Matrix.ComposeToRef(_v2, _q, _v, _m);
+        const d = i * loopLen / TRACK_SHOE_COUNT + wrapped;
+        sampleShoe(d, offsets, _v);
+        sampleShoe(d - 0.002, offsets, _shoeBefore);
+        sampleShoe(d + 0.002, offsets, _shoeAfter);
+        const pitch = -Math.atan2(_shoeAfter.y - _shoeBefore.y, _shoeAfter.z - _shoeBefore.z);
+        // Clamp the lowest rotated corner, not just the shoe centre.
+        const support = (SHOE_HEIGHT * Math.abs(Math.cos(pitch)) + SHOE_DEPTH * Math.abs(Math.sin(pitch))) / 2;
+        _v.x = (side ? 1 : -1) * TRACK_X;
+        _v.y = Math.max(_v.y, WHEEL_Y_OFFSET - TRACK_RADIUS + support);
+        Quaternion.RotationAxisToRef(_AXIS_X, pitch, _q);
+        Matrix.ComposeToRef(_v2.setAll(1), _q, _v, _m);
         _m.copyToArray(buf, (side * TRACK_SHOE_COUNT + i) * 16);
       }
     }
-    mesh.thinInstanceBufferUpdated('matrix');
+    if (moved && mesh) mesh.thinInstanceBufferUpdated('matrix');
+    const rest = this.trackRest;
+    const pos = this.trackPositions;
+    if (!flexed || !rest || !pos) return;
+    for (let i = 0; i < rest.length; i += 3) {
+      const z = rest[i + 2] / TRACK_SQUASH_Z;
+      const dy = beltTravel(z, (rest[i + 1] - TRACK_CENTER_Y) / TRACK_SQUASH_Y, this.travel[rest[i] < 0 ? 0 : 1]);
+      pos[i + 1] = Math.max(-TANK_GROUND_Y, rest[i + 1] + dy * TRACK_SQUASH_Y);
+    }
+    this.trackMesh.updateVerticesData(VertexBuffer.PositionKind, pos, false);
   }
 
   sync(state: LocalTankRenderState | DummyRenderState, elapsedTime: number): void {
@@ -814,13 +924,32 @@ export class TankRig {
     const baseScale = isLocal ? (state as LocalTankRenderState).scale : 1;
     const squash = juice ? 1 - Math.min(IMPACT_SQUASH_MAX, Math.max(0, juice.squash)) : 1;
     const s = Math.max(0, destroyed) * squash * (Number.isFinite(baseScale) && baseScale > 0 ? baseScale : 1);
+    // Scale around the contact plane, even when growing or shrinking.
+    const airY = Math.max(0, juice?.airY ?? 0);
+    this.scaleNode.position.y = TANK_GROUND_Y * s - Math.min(state.y, TANK_GROUND_Y) + FLOOR_GAP;
     this.scaleNode.scaling.setAll(s);
+    const lift = s > 0 ? airY / s : 0;
+    this.undercarriageNode.position.y = lift;
+    let pitch = 0;
+    let roll = 0;
+    if (juice && airY > 0.02) {
+      pitch = Math.max(-0.14, Math.min(0.14, juice.pitch * 0.35));
+      roll = Math.max(-0.14, Math.min(0.14, juice.roll * 0.35));
+      // Bound the vertical drop of every corner by its horizontal reach
+      // times the rotation (|sin a| <= |a|), including the longest shoe.
+      const drop = Math.abs(pitch) * (TRACK_HALF + TRACK_RADIUS + SHOE_DEPTH) * TRACK_SQUASH_Z
+        + Math.abs(roll) * (TRACK_X + WHEEL_HUB_THICKNESS / 2);
+      const limit = drop > lift ? lift / drop : 1;
+      pitch *= limit;
+      roll *= limit;
+    }
+    this.undercarriageNode.rotation.set(pitch, 0, roll);
     this.scaleNode.isVisible = s > 0;
     this.root.isVisible = s > 0;
 
     if (juice) {
       this.juiceNode.rotation.set(juice.pitch, 0, juice.roll);
-      this.juiceNode.position.set(0, juice.bob, 0);
+      this.juiceNode.position.set(0, lift + juice.bob + Math.min(0, juice.squat ?? 0), 0);
       this.barrelNode.rotation.x = juice.recoil;
       this.barrelNode.position.z = Math.max(0, juice.recoil) * 0.85;
     } else {
@@ -835,13 +964,13 @@ export class TankRig {
         const a = juice.wheelAngles[i];
         if (a !== undefined) this.wheelNodes[i].rotation.x = -a;
       }
-      if (this.shoeMesh) this.syncTrackShoes(juice.wheelAngleLeft, juice.wheelAngleRight);
-    } else if (this.shoeMesh && juice) {
-      this.syncTrackShoes(juice.wheelAngleLeft, juice.wheelAngleRight);
+    }
+    if (juice && (this.spinningWheels || this.shoeMesh)) {
+      this.syncTrackShoes(juice.wheelAngleLeft, juice.wheelAngleRight, juice.wheelOffsets);
     }
 
     // HP bar (billboard planes handle facing; fill is left-anchored).
-    const view = hpBarView(state.hp, state.maxHp, this.showHpBarAlways || !isLocal);
+    const view = this.health.read(state.hp, state.maxHp, this.showHpBarAlways || !isLocal);
     const hpVisible = view.visible && state.alive && s > 0;
     this.hpBarTrackMesh.isVisible = hpVisible;
     this.hpBarFillMesh.isVisible = hpVisible;
@@ -894,6 +1023,7 @@ export class TankRig {
 
 const REMOTE_MAX = 512;
 const TAG_POOL_MAX = 32;
+const PAINTED_PARTS = [0, 4, 5];
 
 interface TagSlot {
   handle: NameTagHandle;
@@ -902,6 +1032,8 @@ interface TagSlot {
   hpFillMat: StandardMaterial;
   peerId: string;
   lastHpColor: string;
+  health: HealthBarCache;
+  active: boolean;
 }
 
 const _rotQ = new Quaternion(0, 0, 0, 1);
@@ -922,7 +1054,6 @@ export class RemoteTankPool {
   private readonly chainM = new Matrix();
   private readonly turretChainM = new Matrix();
   private readonly barrelChainM = new Matrix();
-  private readonly activeTags = new Set<string>();
   private disposed = false;
 
   constructor(scene: Scene, kit: TankGeometryKit, onShadowMesh?: (mesh: Mesh) => void) {
@@ -1001,16 +1132,16 @@ export class RemoteTankPool {
     hpFill.alphaIndex = 1;
     hpFill.isPickable = false;
     hpFill.renderingGroupId = 3;
-    const slot: TagSlot = { handle, hpTrack, hpFill, hpFillMat, peerId, lastHpColor: '' };
+    const slot: TagSlot = { handle, hpTrack, hpFill, hpFillMat, peerId, lastHpColor: '', health: new HealthBarCache(), active: true };
     this.tagSlots.push(slot);
     this.tagByPeer.set(peerId, slot);
     return slot;
   }
 
-  private releaseTagsNotIn(active: Set<string>): void {
+  private releaseInactiveTags(): void {
     for (let i = this.tagSlots.length - 1; i >= 0; i--) {
       const slot = this.tagSlots[i];
-      if (!active.has(slot.peerId)) {
+      if (!slot.active) {
         slot.handle.dispose();
         slot.hpFillMat.dispose();
         slot.hpTrack.dispose(false, false);
@@ -1035,8 +1166,7 @@ export class RemoteTankPool {
     if (this.disposed) return false;
     let anyActive = false;
     let count = 0;
-    const activeTags = this.activeTags;
-    activeTags.clear();
+    for (const slot of this.tagSlots) slot.active = false;
     const turretGroupM = this.turretGroupM;
     const squashM = this.squashM;
     const boreLocalM = this.boreLocalM;
@@ -1058,7 +1188,7 @@ export class RemoteTankPool {
 
       const hullYawLocal = r.hullYaw - Math.PI;
       const turretYawLocal = angleDelta(r.hullYaw, r.turretYaw);
-      const y = r.y;
+      const y = Math.max(0, r.y - TANK_GROUND_Y) + TANK_GROUND_Y * scale + FLOOR_GAP + Math.max(0, r.juice?.airY ?? 0);
 
       // Hull-space base matrix.
       Quaternion.RotationAxisToRef(_AXIS_Y, hullYawLocal, _rotQ);
@@ -1070,20 +1200,8 @@ export class RemoteTankPool {
       if (juice && (Math.abs(juice.pitch) > 0.002 || Math.abs(juice.roll) > 0.002 || Math.abs(juice.bob) > 0.002)) anyActive = true;
       if (r.moving || Math.abs(r.speed) > 0.01) anyActive = true;
 
-      const writePart = (partIdx: number, local: Matrix | null) => {
-        const part = this.parts[partIdx];
-        if (local) {
-          local.multiplyToRef(_m, _m2);
-          _m2.copyToArray(part.matrices, count * 16);
-        } else {
-          _m.copyToArray(part.matrices, count * 16);
-        }
-      };
-
-      writePart(0, null); // hull
-      writePart(1, null); // tracks
-      writePart(2, null); // wheels
-      writePart(3, null); // hubs
+      // Hull, tracks, wheels and hubs share the grounded chassis transform.
+      for (let part = 0; part < 4; part++) _m.copyToArray(this.parts[part].matrices, count * 16);
 
       // Turret chain: T(group) * Ry(turretYaw) * S(1,SY,1), then the
       // barrel node on top (Rx recoil + Z kick), then the bore offset.
@@ -1091,20 +1209,21 @@ export class RemoteTankPool {
       Matrix.ComposeToRef(_v2.set(1, 1, 1), _q2, _ZERO_V, turretChain);
       turretChain.multiplyToRef(turretGroupM, turretChain);
       squashM.multiplyToRef(turretChain, turretChain);
-      writePart(4, turretChain); // turret
+      turretChain.multiplyToRef(_m, turretChain);
+      turretChain.copyToArray(this.parts[4].matrices, count * 16);
 
       const recoil = juice ? juice.recoil : 0;
       Quaternion.RotationAxisToRef(_AXIS_X, recoil, _q2);
       _v.set(0, 0, Math.max(0, recoil) * 0.85);
       Matrix.ComposeToRef(_v2.set(1, 1, 1), _q2, _v, _m2);
       _m2.multiplyToRef(turretChain, barrelChain);
-      writePart(5, barrelChain); // barrel
+      barrelChain.copyToArray(this.parts[5].matrices, count * 16);
       boreLocalM.multiplyToRef(barrelChain, chain);
-      writePart(6, chain); // bore
+      chain.copyToArray(this.parts[6].matrices, count * 16);
 
       // Per-instance hull colour (hull/turret/barrel templates).
       _color.fromHexString(tankPaint(r.color));
-      for (const pi of [0, 4, 5]) {
+      for (const pi of PAINTED_PARTS) {
         const part = this.parts[pi];
         if (part.colors) {
           part.colors[count * 4] = _color.r;
@@ -1118,11 +1237,11 @@ export class RemoteTankPool {
       if (lod === 'near' || lod === 'detail') {
         const slot = this.acquireTag(r.peerId, r.name);
         if (slot) {
-          activeTags.add(r.peerId);
+          slot.active = true;
           const rootNode = slot.handle.mesh.parent as TransformNode;
           rootNode.position.set(r.x, y, r.z);
 
-          const view = hpBarView(r.hp, r.maxHp, true);
+          const view = slot.health.read(r.hp, r.maxHp, true);
           const showBar = view.visible && r.alive && scale > 0;
           slot.hpTrack.isVisible = showBar;
           slot.hpFill.isVisible = showBar;
@@ -1144,7 +1263,7 @@ export class RemoteTankPool {
       count++;
     }
 
-    this.releaseTagsNotIn(activeTags);
+    this.releaseInactiveTags();
 
     for (const part of this.parts) {
       part.mesh.isVisible = count > 0;

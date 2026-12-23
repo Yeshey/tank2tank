@@ -44,6 +44,7 @@ import {
   MAX_ANGULAR_VELOCITY,
   hullYawFromQuaternion,
   hullYawQuaternion,
+  screenRelativeDriveAxes,
 } from '../constants';
 
 const DT = PHYSICS_FIXED_DT;
@@ -426,87 +427,101 @@ describe('playful high-speed drift', () => {
     r.vx * Math.cos(r.hullYaw) - r.vz * Math.sin(r.hullYaw);
 
   it('drift tuning helpers: threshold, carve floor taper, intensity and brake rates', () => {
-    expect(DRIFT_SPEED_THRESHOLD).toBeCloseTo(BASE_MAX * 0.28, 6);
+    expect(DRIFT_SPEED_THRESHOLD).toBeCloseTo(6.48, 6);
     expect(driftSpeedThresholdFor(BASE_MAX)).toBeCloseTo(DRIFT_SPEED_THRESHOLD, 6);
     expect(driftSpeedThresholdFor(BASE_MAX * 2)).toBeCloseTo(DRIFT_SPEED_THRESHOLD * 2, 6);
     expect(LATERAL_GRIP_RATE).toBeGreaterThan(DRIFT_LATERAL_GRIP_RATE);
 
     // Carve floor: full through 120°, tapering to the hairpin floor.
-    expect(driftCarvingFloor(0)).toBe(0.65);
-    expect(driftCarvingFloor(Math.PI / 2)).toBe(0.65);
-    expect(driftCarvingFloor((2 * Math.PI) / 3)).toBeCloseTo(0.65, 6);
-    expect(driftCarvingFloor((5 * Math.PI) / 6)).toBeCloseTo(0.5, 6);
-    expect(driftCarvingFloor(Math.PI)).toBe(0.35);
-    expect(driftCarvingFloor(-Math.PI)).toBe(0.35);
-    expect(driftCarvingFloor(NaN)).toBe(0.65);
+    expect(driftCarvingFloor(0)).toBe(0.9);
+    expect(driftCarvingFloor(Math.PI / 2)).toBe(0.9);
+    expect(driftCarvingFloor((2 * Math.PI) / 3)).toBeCloseTo(0.9, 6);
+    expect(driftCarvingFloor((5 * Math.PI) / 6)).toBeCloseTo(0.725, 6);
+    expect(driftCarvingFloor(Math.PI)).toBe(0.55);
+    expect(driftCarvingFloor(-Math.PI)).toBe(0.55);
+    expect(driftCarvingFloor(NaN)).toBe(0.9);
 
     // Intensity: 0 when slow or driving straight; 1 when fast + turning.
     const base = { baseMaxSpeed: BASE_MAX };
     expect(driftIntensity({ ...base, speed0: BASE_MAX, touchActive: true, touchMag: 1, touchTurn: 1, touchAngleDelta: Math.PI / 2 })).toBe(1);
     expect(driftIntensity({ ...base, speed0: BASE_MAX, touchActive: false, keyTurn: 0 })).toBe(0);
     expect(driftIntensity({ ...base, speed0: 2, touchActive: true, touchMag: 1, touchTurn: 1, touchAngleDelta: Math.PI / 2 })).toBe(0);
-    expect(driftIntensity({ ...base, speed0: BASE_MAX, braking: true })).toBeGreaterThan(0.9);
-    expect(driftIntensity({ ...base, speed0: BASE_MAX, touchActive: true, touchMag: 0.1, touchTurn: 1 })).toBe(0);
-
-    // Brake rates: crisp low, playful glide high.
-    expect(driftStopBrakeRate(3, false)).toBeCloseTo(0.3 * 14, 6);
+    expect(driftIntensity({ ...base, speed0: BASE_MAX, touchActive: true, touchMag: 0.1, touchAngleDelta: 1.6 })).toBe(0);
+    expect(driftIntensity({ ...base, speed0: DRIFT_SPEED_THRESHOLD, keyTurn: 1 })).toBe(0);
+    expect(driftIntensity({ ...base, speed0: BASE_MAX, keyTurn: 0.2 })).toBe(0);
+    expect(driftIntensity({ ...base, speed0: BASE_MAX, keyTurn: 1 })).toBe(1);
+    expect(driftStopBrakeRate(3, false)).toBe(15);
     expect(driftStopBrakeRate(3, true)).toBe(15);
-    expect(driftStopBrakeRate(18, false)).toBeCloseTo(3.2, 6);
-    expect(driftStopBrakeRate(18, true)).toBeCloseTo(6.0, 6);
-    expect(driftStopBrakeRate(8, false)).toBeGreaterThan(3.2);
-    expect(driftStopBrakeRate(8, false)).toBeLessThan(0.3 * 14);
+    expect(driftStopBrakeRate(18, false)).toBeCloseTo(4.8, 6);
+    expect(driftStopBrakeRate(18, true)).toBeCloseTo(6, 6);
+    expect(driftStopBrakeRate(6, false)).toBeGreaterThan(4.8);
+    expect(driftStopBrakeRate(6, false)).toBeLessThan(15);
   });
 
-  it('mobile 90° stick direction change at speed: keeps speed, builds real drift slip, rotates toward new heading', async () => {
-    const w = await make(0, 0, 0);
-    runFor(w, drive({ demand: 1 }), 2.5); // cruise ~18 u/s along +Z
-    const pre = w.getLocalPose();
-    expect(pre.speed).toBeGreaterThan(15);
-    // Stick hard to the LEFT at 90° (desired direction = +90° from hull).
-    const turn = drive({
-      touchActive: true, touchTurn: 1, demand: 0,
-      touchMagnitude: 1, touchAngleDelta: Math.PI / 2,
+  function stickAt(target: number, yaw: number) {
+    const axes = screenRelativeDriveAxes(
+      { x: Math.sin(target), y: -Math.cos(target) },
+      { x: Math.sin(yaw), z: Math.cos(yaw) },
+      { right: [1, 0], screenUp: [0, 1] },
+    );
+    return drive({
+      touchActive: true, touchMagnitude: 1, touchTurn: axes.turn,
+      demand: axes.throttle, touchAngleDelta: wrapAngleToPi(target - yaw),
     });
-    let last = w.step(turn, 0);
-    let maxSlip = 0;
-    let doorYaw = 0;
-    for (let i = 0; i < 45; i++) {
-      last = w.step(turn, DT);
-      maxSlip = Math.max(maxSlip, Math.abs(slipOf(last)));
-      if (i === 14) doorYaw = last.hullYaw; // 0.25s in: initial turn
+  }
+
+  it.each([0, 3])('locks yaw immediately when releasing a turn at %i u/s', async (speed) => {
+    const w = await make(0, 0, 0);
+    const turning = runFor(w, drive({ keyTurn: 1 }), 0.6).last;
+    expect(turning.angVel).toBeGreaterThan(1);
+    w.setLocalVelocity(speed * Math.sin(turning.hullYaw), speed * Math.cos(turning.hullYaw));
+    for (let i = 0; i < 9; i++) {
+      const pose = w.step(IDLE, DT);
+      expect(Math.abs(pose.angVel)).toBe(0);
+      expect(pose.hullYaw).toBeCloseTo(turning.hullYaw, 6);
     }
-    // The old cosine cap + hard brake snapped this to ~0 in one substep;
-    // the carve must keep well over half the pre-turn speed through the
-    // initial turn...
-    expect(doorYaw).toBeGreaterThan(0.2);
-    expect(last.speed).toBeGreaterThan(pre.speed * 0.5);
-    // ...while the hull yaws ahead of the velocity vector (real slip).
-    expect(maxSlip).toBeGreaterThan(2);
-    // Heading rotated substantially toward the new direction.
-    expect(last.hullYaw).toBeGreaterThan(0.8);
-    expect(last.hullYaw).toBeLessThan(Math.PI / 2 + 0.6);
-    expect(Math.abs(wrapAngleToPi(last.hullYaw - Math.PI / 2))).toBeLessThan(0.9);
   });
 
-  it('mobile 135° stick direction change at speed: carves a fast arc instead of braking to a pivot', async () => {
+  it('keeps small thumb corrections planted and settles without weaving across the target', async () => {
     const w = await make(0, 0, 0);
-    runFor(w, drive({ demand: 1 }), 2.5);
-    const pre = w.getLocalPose();
-    expect(pre.speed).toBeGreaterThan(15);
-    const turn = drive({
-      touchActive: true, touchTurn: 1, demand: -0.7071,
-      touchMagnitude: 1, touchAngleDelta: (3 * Math.PI) / 4,
-    });
-    let last = w.step(turn, 0);
-    let maxSlip = 0;
-    for (let i = 0; i < 45; i++) {
-      last = w.step(turn, DT);
-      maxSlip = Math.max(maxSlip, Math.abs(slipOf(last)));
+    let pose = runFor(w, drive({ demand: 1 }), 3).last;
+    for (const degrees of [3, -3, 5, -12, 8, 0]) {
+      const target = degrees * Math.PI / 180;
+      const start = pose.hullYaw;
+      const sign = Math.sign(target - start);
+      for (let i = 0; i < 30; i++) {
+        const input = stickAt(target, pose.hullYaw);
+        expect(driftIntensity({ ...input, speed0: pose.speed, baseMaxSpeed: BASE_MAX, touchMag: 1 })).toBe(0);
+        const prev = pose;
+        pose = w.step(input, 2 * DT);
+        expect(sign * (pose.hullYaw - prev.hullYaw)).toBeGreaterThanOrEqual(-1e-6);
+        expect(sign * (target - pose.hullYaw)).toBeGreaterThanOrEqual(-1e-6);
+      }
+      if (Math.abs(degrees) === 3) expect(Math.abs(pose.hullYaw)).toBe(0);
+      else expect(Math.abs(target - pose.hullYaw)).toBeLessThan(0.02);
+      expect(Math.abs(pose.angVel)).toBeLessThan(0.001);
+      expect(Math.abs(slipOf(pose))).toBeLessThan(0.05);
     }
-    expect(last.speed).toBeGreaterThan(pre.speed * 0.5);
-    expect(maxSlip).toBeGreaterThan(2);
-    expect(last.hullYaw).toBeGreaterThan(0.8);
-    expect(Math.abs(wrapAngleToPi(last.hullYaw - Math.PI / 2))).toBeLessThan(1.1);
+  });
+
+  it.each([90, -135])('carves through a %i° mobile corner and regains grip on exit', async (degrees) => {
+    const w = await make(0, 0, 0);
+    let pose = runFor(w, drive({ demand: 1 }), 4).last;
+    const target = degrees * Math.PI / 180;
+    const preSpeed = pose.speed;
+    expect(preSpeed).toBeGreaterThan(BASE_MAX);
+    let maxSlip = 0;
+    for (let i = 0; i < 120; i++) {
+      const previousError = Math.abs(target - pose.hullYaw);
+      pose = w.step(stickAt(target, pose.hullYaw), DT);
+      maxSlip = Math.max(maxSlip, Math.abs(slipOf(pose)));
+      expect(pose.speed).toBeGreaterThan(preSpeed * 0.5);
+      expect(Math.abs(target - pose.hullYaw)).toBeLessThanOrEqual(previousError + 1e-6);
+    }
+    expect(maxSlip).toBeGreaterThan(1.5);
+    expect(Math.abs(target - pose.hullYaw)).toBeLessThan(0.02);
+    expect(Math.abs(pose.angVel)).toBeLessThan(0.001);
+    expect(Math.abs(slipOf(pose))).toBeLessThan(0.05);
   });
 
   it('mobile sideways stick at LOW speed still turns crisply without phantom thrust', async () => {
@@ -527,21 +542,34 @@ describe('playful high-speed drift', () => {
     expect(after.angVel).toBeGreaterThan(0.8);
   });
 
-  it('stopping from high speed glides playfully, flicks the tail (bounded), and settles cleanly', async () => {
+  it('arrests steering on release while existing sideways momentum glides out', async () => {
     const w = await make(0, 0, 0);
-    runFor(w, drive({ demand: 1 }), 2.5);
-    const pre = w.getLocalPose();
-    expect(pre.speed).toBeGreaterThan(15);
-    const yaw0 = pre.hullYaw;
-    // Release the throttle: must NOT slam to a stop.
-    const after015 = runFor(w, drive(), 0.15).last;
-    expect(after015.speed).toBeGreaterThan(pre.speed * 0.35);
-    expect(after015.speed).toBeGreaterThan(3);
-    // ...but must settle to ~0 within ~1.5s with a bounded playful yaw swing.
-    const after15 = runFor(w, drive(), 1.35).last;
-    expect(after15.speed).toBeLessThan(0.3);
-    // Peak yaw excursion over the whole stop stayed playful (< 45°) yet real.
-    expect(Math.abs(wrapAngleToPi(after15.hullYaw - yaw0))).toBeLessThan(0.8);
+    runFor(w, drive({ demand: 1 }), 4);
+    const turning = runFor(w, drive({ demand: 1, keyTurn: 1 }), 0.4).last;
+    expect(Math.abs(slipOf(turning))).toBeGreaterThan(1.5);
+    const first = w.step(IDLE, DT);
+    expect(Math.abs(slipOf(first))).toBeGreaterThan(Math.abs(slipOf(turning)) * 0.7);
+    expect(first.angVel).toBeLessThan(turning.angVel);
+    const settled = runFor(w, IDLE, 0.2).last;
+    expect(Math.abs(settled.angVel)).toBeLessThan(0.03);
+    expect(Math.abs(settled.hullYaw - turning.hullYaw)).toBeLessThan(0.14);
+  });
+
+  it('glides to a stop from overdrive without inventing yaw', async () => {
+    const w = await make(0, 0, 0.7);
+    const pre = runFor(w, drive({ demand: 1 }), 4).last;
+    expect(pre.speed).toBeGreaterThan(BASE_MAX);
+    let pose = pre;
+    for (let i = 1; i <= 30; i++) {
+      const previousSpeed = pose.speed;
+      pose = w.step(IDLE, DT);
+      expect(pose.speed).toBeLessThanOrEqual(previousSpeed + 1e-5);
+      expect(Math.abs(pose.hullYaw - pre.hullYaw)).toBeLessThan(0.05);
+      expect(Math.abs(pose.angVel)).toBeLessThan(0.001);
+      if (i === 9) expect(pose.speed).toBeGreaterThan(pre.speed * 0.35);
+      if (i === 20) expect(pose.speed).toBeGreaterThan(0.3);
+    }
+    expect(pose.speed).toBeLessThan(0.3);
   });
 
   it('setLocalVelocity sets exact velocity and rejects NaN / parked / disposed', async () => {

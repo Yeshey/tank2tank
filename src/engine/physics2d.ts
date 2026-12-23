@@ -42,10 +42,8 @@
 //     stale proxy still resolves) — covered by the same gate.
 import {
   MOVE_FORCE,
-  BRAKE_FORCE_MULTIPLIER,
   MAX_LINEAR_VELOCITY,
   TURN_TORQUE,
-  BRAKE_TORQUE_MULTIPLIER,
   MAX_ANGULAR_VELOCITY,
   BODY_WIDTH,
   BODY_DEPTH,
@@ -96,11 +94,11 @@ const HEAVY_ACCEL_SCALE = 0.78;
 export const LATERAL_GRIP_RATE = 6.8;
 /** Lateral grip rate while fully drifting: the hull yaws ahead of the
  *  velocity vector and the tank power-slides instead of planting. */
-export const DRIFT_LATERAL_GRIP_RATE = 1.65;
+export const DRIFT_LATERAL_GRIP_RATE = 2.3;
 /** Fraction of base cruise speed above which drift physics engages
- *  (~5.04 u/s at stock speedMultiplier = 1). Below it, low-speed
+ *  (~6.48 u/s at stock speedMultiplier = 1). Below it, low-speed
  *  turning/reversing stays crisp and controllable. */
-export const DRIFT_SPEED_FRACTION = 0.28;
+export const DRIFT_SPEED_FRACTION = 0.36;
 export const DRIFT_SPEED_THRESHOLD =
   MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE * DRIFT_SPEED_FRACTION;
 /** Minimum raw stick push for mobile drift carving to engage. */
@@ -109,17 +107,12 @@ export const DRIFT_TOUCH_MAGNITUDE_MIN = 0.25;
 export const DRIFT_TURN_BOOST = 1.55;
 /** Angular-velocity cap multiplier at full drift. */
 export const DRIFT_ANGVEL_BOOST = 1.3;
-/** Longitudinal decay rates while stopping from high speed: a coast-stop
- *  glides (3.2/s); an active reverse-brake bites harder (6.0/s) yet still
- *  slides instead of stopping dead. Below ~5.5 u/s the crisp rates return. */
-export const DRIFT_BRAKE_COAST_RATE = 3.2;
+export const DRIFT_BRAKE_COAST_RATE = 4.8;
 export const DRIFT_BRAKE_REVERSE_RATE = 6.0;
-/** Speed above which releasing the throttle/reversing triggers the
- *  playful handbrake tail-flick yaw kick. */
-export const DRIFT_HANDBRAKE_SPEED = 8.5;
-/** Bounded tail-flick yaw-velocity kick (rad/s of Δω): swings the hull
- *  roughly 12–25° and decays with angular damping — never a spin-out. */
-export const HANDBRAKE_FLICK_MAX_ANGVEL = 0.35;
+const DRIFT_START_ANGLE = 0.58;
+const TOUCH_DEADBAND = 0.06;
+const TOUCH_RESPONSE = 16;
+const ANGULAR_STOP_RATE = 22;
 const MOMENTUM_BUILD_SECONDS = 2.6;
 const MOMENTUM_GENTLE_TURN_DECAY = 0.22;
 const MOMENTUM_SHARP_TURN_DECAY = 0.9;
@@ -266,15 +259,15 @@ export function driftSpeedThresholdFor(baseMaxSpeed: number): number {
 }
 
 /** Forward carve floor while power-sliding through a fast stick direction
- *  change: full floor (0.65 of the stick push) through 120°, tapering
- *  smoothly to 0.35 on a 180° hairpin so the tank carves a fast arc
+ *  change: full floor (0.9 of the stick push) through 120°, tapering
+ *  smoothly to 0.55 on a 180° hairpin so the tank carves a fast arc
  *  instead of slamming its brakes to zero mid-turn. */
 export function driftCarvingFloor(touchAngleDelta: number): number {
   const a = Math.abs(Number.isFinite(touchAngleDelta) ? touchAngleDelta : 0);
   const taperStart = (Math.PI * 2) / 3; // 120°
-  if (a <= taperStart) return 0.65;
-  if (a >= Math.PI) return 0.35;
-  return lerp(0.65, 0.35, (a - taperStart) / (Math.PI - taperStart));
+  if (a <= taperStart) return 0.9;
+  if (a >= Math.PI) return 0.55;
+  return lerp(0.9, 0.55, (a - taperStart) / (Math.PI - taperStart));
 }
 
 export interface DriftIntensityParams {
@@ -285,44 +278,28 @@ export interface DriftIntensityParams {
   touchTurn?: number;
   touchAngleDelta?: number;
   keyTurn?: number;
-  /** True when the hull is not applying drive force (coast-stop or
-   *  counter-thrust reverse-braking against forward motion). */
-  braking?: boolean;
 }
 
-/** Smooth drift intensity in [0, 1]: rises with speed above the drift
- *  threshold while turning sharply (touch direction change or keyboard
- *  turn) OR while braking/stopping from speed. Drives the lateral-grip
- *  blend (6.8 → 1.65), the turn-torque boost and the angular cap. */
+function sharpTouchTurn(angle: number, fullAngle: number): number {
+  return Number.isFinite(angle) ? smooth01((Math.abs(angle) - DRIFT_START_ANGLE) / (fullAngle - DRIFT_START_ANGLE)) : 0;
+}
+
+/** Only deliberate steering at speed can loosen lateral grip. */
 export function driftIntensity(p: DriftIntensityParams): number {
-  const base = positiveOr(p.baseMaxSpeed, MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE);
-  const speed = Math.max(0, Number.isFinite(p.speed0) ? p.speed0 : 0);
-  const threshold = base * DRIFT_SPEED_FRACTION;
-  const speedFactor = smooth01((speed - threshold) / Math.max(1, base * DRIFT_SPEED_FRACTION));
-  if (speedFactor <= 0) return 0;
-  let turnRaw = Math.abs(clampUnit(p.keyTurn ?? 0));
-  if (p.touchActive) {
-    const mag = clamp01(p.touchMag ?? 0);
-    if (mag > DRIFT_TOUCH_MAGNITUDE_MIN) {
-      const angleTurn = Math.min(1, Math.abs(Number.isFinite(p.touchAngleDelta) ? (p.touchAngleDelta as number) : 0) / (Math.PI / 2));
-      turnRaw = Math.max(turnRaw, Math.abs(clampUnit(p.touchTurn ?? 0)), angleTurn);
-    }
-  }
-  const turnFactor = smooth01((turnRaw - 0.2) / 0.6);
-  const brakeFactor = p.braking ? smooth01((speed - 5.5) / 3.5) : 0;
-  return clamp01(speedFactor * Math.max(turnFactor, brakeFactor));
+  const threshold = driftSpeedThresholdFor(p.baseMaxSpeed);
+  if (!Number.isFinite(p.speed0) || p.speed0 <= threshold) return 0;
+  const speedFactor = smooth01((p.speed0 - threshold) / threshold);
+  const keyboard = smooth01((Math.abs(clampUnit(p.keyTurn ?? 0)) - 0.2) / 0.6);
+  const touch = p.touchActive && clamp01(p.touchMag ?? 0) > DRIFT_TOUCH_MAGNITUDE_MIN
+    ? sharpTouchTurn(p.touchAngleDelta ?? 0, 1.48) : 0;
+  return speedFactor * Math.max(keyboard, touch);
 }
 
-/** Longitudinal brake rate (1/s) for a stop: crisp stock rates at low
- *  speed, blending to the playful glide rates at high speed so a fast
- *  stop slides ~0.45–0.75s before settling cleanly. */
+/** Ease into firmer braking as the glide slows, with full bite below 4.5 u/s. */
 export function driftStopBrakeRate(speedAbs: number, reverseBraking: boolean): number {
-  const crisp = reverseBraking ? 15 : BRAKE_FORCE_MULTIPLIER * 14;
-  const s = Math.max(0, Number.isFinite(speedAbs) ? speedAbs : 0);
-  if (s <= 5.5) return crisp;
-  const t = smooth01((s - 5.5) / 3.5);
-  const driftRate = reverseBraking ? DRIFT_BRAKE_REVERSE_RATE : DRIFT_BRAKE_COAST_RATE;
-  return lerp(crisp, driftRate, t);
+  const s = Number.isFinite(speedAbs) ? speedAbs : 0;
+  const glide = reverseBraking ? DRIFT_BRAKE_REVERSE_RATE : DRIFT_BRAKE_COAST_RATE;
+  return lerp(15, glide, smooth01((s - 4.5) / 2.5));
 }
 
 export class PhysicsWorld2D {
@@ -334,10 +311,6 @@ export class PhysicsWorld2D {
   private readonly localHandle: number;
   private throttle = 0;
   private straightMomentum = 0;
-  /** Playful handbrake tail-flick: armed while a high-speed stop is a
-   *  single continuous event, consumed so the kick fires once. */
-  private handbrakeArmed = false;
-  private handbrakeDirection = 1;
   private accumulator = 0;
   private parked = false;
   private disposed = false;
@@ -618,11 +591,15 @@ export class PhysicsWorld2D {
 
     const clampedDt = Number.isFinite(dt) ? Math.max(0, Math.min(dt, 0.1)) : 0;
     this.accumulator += clampedDt;
+    // One render frame can span several physics steps. Keep the requested
+    // world heading fixed while the hull rotates underneath the stick.
+    const targetYaw = input?.touchActive && Number.isFinite(input.touchAngleDelta)
+      ? -body.rotation() + (input.touchAngleDelta as number) : undefined;
     let guard = 0;
     while (this.accumulator + 1e-9 >= PHYSICS_FIXED_DT && guard < 16) {
       this.accumulator -= PHYSICS_FIXED_DT;
       guard += 1;
-      this.substep(input, PHYSICS_FIXED_DT, ramContacts, ramSeen);
+      this.substep(input, targetYaw, PHYSICS_FIXED_DT, ramContacts, ramSeen);
     }
     if (guard >= 16) this.accumulator = 0;
 
@@ -651,6 +628,7 @@ export class PhysicsWorld2D {
 
   private substep(
     input: TankDriveInput,
+    targetYaw: number | undefined,
     stepDt: number,
     ramContacts: RamContactEvent[],
     ramSeen: Set<string>,
@@ -691,26 +669,26 @@ export class PhysicsWorld2D {
               : Math.max(Math.abs(demand), Math.abs(touchTurn)),
           )
         : 0;
-      const touchAngleDelta = touchActive && Number.isFinite(input?.touchAngleDelta)
-        ? (input.touchAngleDelta as number)
-        : 0;
-      const turnCmd = Math.max(Math.abs(keyTurn), Math.abs(touchTurn));
+      const error = targetYaw === undefined ? 0 : targetYaw - hullYaw;
+      const touchAngleDelta = Math.atan2(Math.sin(error), Math.cos(error));
+      // Ignore thumb jitter at rest, but let a turn already underway
+      // settle closer to the requested heading before locking straight.
+      const approaching = hullAngVel0 * touchAngleDelta > 0 && Math.abs(hullAngVel0) > 0.08;
+      const aligned = targetYaw !== undefined &&
+        Math.abs(touchAngleDelta) < (approaching ? 0.01 : TOUCH_DEADBAND);
+      const turnCmd = Math.max(Math.abs(keyTurn), aligned ? 0 : Math.abs(touchTurn));
       const longitudinal = vx0 * fx + vz0 * fz;
       const speed0 = Math.hypot(vx0, vz0);
 
       const baseMaxSpeed = MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE * speedMultiplier;
       const driftThreshold = driftSpeedThresholdFor(baseMaxSpeed);
 
-      // Mobile high-speed direction change: keep carving forward thrust
-      // alive through 90°–180° stick deflections so the tank power-
-      // slides instead of braking to a pivot. Smooth in both the stick
-      // angle (carve floor tapers) and the engagement speed (fade in
-      // just above the threshold, full by ~45% of base cruise).
-      const changingDirection =
-        Math.abs(touchTurn) > 0.25 || Math.abs(touchAngleDelta) > 0.45;
+      // Preserve forward thrust through sharp sweeps, even at 90° where
+      // the stick's projected throttle vanishes.
       const carveEngage =
-        touchActive && touchMag > DRIFT_TOUCH_MAGNITUDE_MIN && speed0 > driftThreshold && changingDirection
-          ? smooth01((speed0 - driftThreshold) / Math.max(1, baseMaxSpeed * 0.17))
+        touchActive && touchMag > DRIFT_TOUCH_MAGNITUDE_MIN && speed0 > driftThreshold
+          ? sharpTouchTurn(touchAngleDelta, 1) *
+            smooth01((speed0 - driftThreshold) / (baseMaxSpeed * 0.17))
           : 0;
       const carveDemand = touchMag * driftCarvingFloor(touchAngleDelta);
       const effectiveDemand =
@@ -718,27 +696,13 @@ export class PhysicsWorld2D {
           ? lerp(demand, Math.max(demand, carveDemand), carveEngage)
           : demand;
 
-      // Is this substep a stop? No drive thrust while moving (coast-stop
-      // or counter-thrust reverse-brake) — feeds both the drift grip
-      // blend and the playful glide braking below.
-      const forwardMoving = longitudinal > 0.5;
-      const stoppingFromSpeed =
-        speed0 > driftThreshold &&
-        forwardMoving &&
-        !(effectiveDemand > 0.001 && effectiveDemand * longitudinal >= -0.05);
-
-      // Dynamic lateral grip: crisp 6.8 planted when driving straight,
-      // easing down to DRIFT_LATERAL_GRIP_RATE through a hard fast turn
-      // or a fast stop so real sideways slip builds and the tank drifts.
       const drift = driftIntensity({
         speed0,
         baseMaxSpeed,
         touchActive,
         touchMag,
-        touchTurn,
         touchAngleDelta,
         keyTurn,
-        braking: stoppingFromSpeed,
       });
       const gripRate = lerp(LATERAL_GRIP_RATE, DRIFT_LATERAL_GRIP_RATE, drift);
       const slip = vx0 * fz - vz0 * fx;
@@ -826,13 +790,13 @@ export class PhysicsWorld2D {
         this.throttle = 0;
       }
 
-      // Touch steering: proportional turn with angular damping opposing
-      // the current yaw rate so the hull settles instead of oscillating.
-      // Hull-space torque is negated for Rapier (rapierAngle = -hullYaw).
-      if (touchActive && Math.abs(touchTurn) > 0.001) {
-        const damp = Math.max(-1, Math.min(1, hullAngVel0 / maxAngVel)) * 0.4;
-        const hullTorqueImpulse = turnTorque * stepDt * (touchTurn - damp);
-        body.applyTorqueImpulse(-hullTorqueImpulse, true);
+      // Critically damped heading control in hull space. Command angular
+      // acceleration directly so collider inertia cannot change the response.
+      if (touchActive && !aligned && Math.abs(touchTurn) > 0.001) {
+        const omega = TOUCH_RESPONSE * Math.sqrt(effectiveTurn);
+        const angle = targetYaw === undefined ? touchTurn : touchAngleDelta;
+        const acceleration = omega * omega * angle - 2 * omega * hullAngVel0;
+        body.setAngvel(-(hullAngVel0 + acceleration * stepDt), true);
         applyingTorque = true;
       }
 
@@ -842,35 +806,13 @@ export class PhysicsWorld2D {
         applyingTorque = true;
       }
 
-      // Playful handbrake tail-flick: the FIRST substep of a high-speed
-      // stop gets one bounded yaw kick. With steering/yaw already
-      // present it amplifies that swing slightly (capped); dead-straight
-      // it introduces a subtle deterministic alternating flick so a
-      // hard stop from overdrive swings the tail ~12–25° like a rally
-      // handbrake — bounded, never a spin-out.
-      if (!applyingForce && speed0 > DRIFT_HANDBRAKE_SPEED && forwardMoving) {
-        if (!this.handbrakeArmed) {
-          const steer = keyTurn !== 0 ? keyTurn : touchTurn;
-          let dir = Math.sign(hullAngVel0) || Math.sign(steer);
-          if (dir === 0) {
-            dir = this.handbrakeDirection;
-            this.handbrakeDirection = -dir;
-          }
-          const kick = Math.min(
-            0.22 + Math.abs(hullAngVel0) * 0.12,
-            HANDBRAKE_FLICK_MAX_ANGVEL,
-          );
-          body.setAngvel(-(hullAngVel0 + dir * kick), true);
-          this.handbrakeArmed = true;
-          applyingTorque = true;
-        }
-      } else if (applyingForce || speed0 <= 4) {
-        this.handbrakeArmed = false;
+      // Lock a pivot immediately. At speed, settle any remaining yaw
+      // independently of linear braking, without adding rotation.
+      if (!applyingTorque && hullAngVel0 !== 0) {
+        const yawRate = speed0 <= driftThreshold ? 0 : hullAngVel0 * Math.exp(-ANGULAR_STOP_RATE * stepDt);
+        body.setAngvel(Math.abs(yawRate) < 0.03 ? 0 : -yawRate, true);
       }
 
-      // Brakes (only when not driving/turning through the same axis):
-      // crisp stock rates below ~5.5 u/s, blending to the playful glide
-      // rates at high speed so the tank slides to a stop over ~0.5–0.75s.
       if (!applyingForce && Math.abs(longitudinal) > 0.001) {
         const reverseBraking = Math.abs(effectiveDemand) > 0.001;
         const rate = driftStopBrakeRate(Math.abs(longitudinal), reverseBraking);
@@ -880,11 +822,6 @@ export class PhysicsWorld2D {
         );
         const impulse = -Math.sign(longitudinal) * brake * mass;
         body.applyImpulse({ x: fx * impulse, y: fz * impulse }, true);
-      }
-      if (!applyingTorque && Math.abs(hullAngVel0) > 0.01) {
-        const hullTorqueImpulse =
-          -hullAngVel0 * BRAKE_TORQUE_MULTIPLIER * Math.min(1, stepDt * 10);
-        body.applyTorqueImpulse(-hullTorqueImpulse, true);
       }
 
       // Post-impulse velocity clamps (respecting partial-demand cruise cap so
@@ -952,7 +889,6 @@ export class PhysicsWorld2D {
     if (this.disposed || this.parked) return;
     this.throttle = 0;
     this.straightMomentum = 0;
-    this.handbrakeArmed = false;
     this.localBody.setLinvel({ x: 0, y: 0 }, true);
     this.localBody.setAngvel(0, true);
     this.localCollider.setCollisionGroups(0);
@@ -980,7 +916,6 @@ export class PhysicsWorld2D {
     this.localBody.setAngvel(0, true);
     this.throttle = 0;
     this.straightMomentum = 0;
-    this.handbrakeArmed = false;
     this.accumulator = 0;
     this.world.propagateModifiedBodyPositionsToColliders();
     this.lastPose = this.getLocalPose();

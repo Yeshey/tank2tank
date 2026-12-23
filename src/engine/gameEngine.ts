@@ -79,6 +79,7 @@ import {
   pushKillFeedEntry,
   sandboxDamageWall,
   sandboxWalls,
+  cameraPanBasis,
   screenRelativeDriveAxes,
   shouldDropTread,
   spawnClearHeading,
@@ -924,6 +925,7 @@ export class GameEngine {
       maxHp: stats.maxHp,
       alive: me?.alive ?? true,
       shield: Math.round(this.shield),
+      shieldMax: stats.shieldMax,
       level: stats.level,
       speedMultiplier: stats.speedMultiplier,
       cooldownEndsAtSeconds: this.cooldownEndsAt > 0 ? this.cooldownEndsAtWall : 0,
@@ -1092,6 +1094,15 @@ export class GameEngine {
   // Walls / sandbox / stash damage
   // ------------------------------------------------------------------
 
+  /** Per-wall HP ceiling: maze.ts may stamp thicker slabs with their
+   *  own `maxHp`; anything missing/invalid falls back to the shared
+   *  ARENA_WALL_HP so every wall still breaks after the same number of
+   *  hits unless a generator explicitly toughens it. */
+  private wallMaxHpFor(wallId: string): number {
+    const raw = (this.wallById.get(wallId) as { maxHp?: number } | undefined)?.maxHp;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : ARENA_WALL_HP;
+  }
+
   private applyWallDamage(
     wallId: string,
     damage: number,
@@ -1101,10 +1112,11 @@ export class GameEngine {
     earnPoints = false,
   ): boolean {
     if (this.destroyedWalls.has(wallId)) return false;
+    const wallMaxHp = this.wallMaxHpFor(wallId);
     const total = (this.wallDamage.get(wallId) ?? 0) + Math.max(0, damage);
     this.wallDamage.set(wallId, total);
     this.wallLastHitAt.set(wallId, this.elapsed);
-    if (at && total < ARENA_WALL_HP) {
+    if (at && total < wallMaxHp) {
       const wb = this.wallById.get(wallId);
       if (wb) {
         // Merge into the closest crack on THIS wall when the hit lands
@@ -1121,7 +1133,7 @@ export class GameEngine {
           }
         }
         if (nearest) {
-          nearest.damage = Math.min(ARENA_WALL_HP, nearest.damage + Math.max(0, damage));
+          nearest.damage = Math.min(wallMaxHp, nearest.damage + Math.max(0, damage));
           nearest.hits += 1;
           nearest.lastHitAt = this.elapsed;
           nearest.opacity = 1;
@@ -1153,7 +1165,7 @@ export class GameEngine {
             width: wb.size[0],
             depth: wb.size[2],
             damage: Math.max(1, damage),
-            maxHp: ARENA_WALL_HP,
+            maxHp: wallMaxHp,
             hits: 1,
             createdAt: this.elapsed,
             lastHitAt: this.elapsed,
@@ -1176,7 +1188,7 @@ export class GameEngine {
     if (broadcast && net && selfId && at) {
       net.publish({ kind: 'wallHit', peerId: selfId, wallId, seq: shellSeq ?? 0, t: nowMs(), damage, at });
     }
-    if (total >= ARENA_WALL_HP) {
+    if (total >= wallMaxHp) {
       this.destroyedWalls.add(wallId);
       for (const sc of [...this.scars.values()]) {
         if (sc.wallId === wallId) this.scars.delete(sc.id);
@@ -1191,8 +1203,12 @@ export class GameEngine {
       }
       if (earnPoints) this.award(SANDBOX_POINTS_PER_WALL_BREAK);
       if (at) {
+        const wb = this.wallById.get(wallId);
         this.pushBurst(at.x, at.y, at.z, BURST_WALL_COLOR, 2.2, 'wall');
-        this.vfxQueue.push({ type: 'wallBreak', x: at.x, y: at.y, z: at.z, width: 6, depth: 1.4 });
+        this.vfxQueue.push({
+          type: 'wallBreak', x: at.x, y: at.y, z: at.z,
+          width: wb?.size[0] ?? 6, depth: wb?.size[2] ?? 1.4,
+        });
       }
       this.notifyHudNow();
       return true;
@@ -1805,7 +1821,6 @@ export class GameEngine {
       const damage = Math.round((charged || claim.damage) * stats.bodyDamageMultiplier);
       if (charged) this.shieldSplit(CHARGE_COST);
       const kb = computeRamKnockback(normal, closing);
-      if (!charged) this.physics.applyLocalImpulse(-kb.x, -kb.z);
       springKickInto(this.localJuice.squash, this.localJuice.squash, 4);
       const midX = (this.pose.x + contact.otherX) / 2;
       const midZ = (this.pose.z + contact.otherZ) / 2;
@@ -1832,43 +1847,64 @@ export class GameEngine {
         kind: isPolygon ? 'polygon' : 'tank',
         polygonLevel,
       };
+      // --- resolve damage FIRST, then recoil (zero-slowdown kill) ---
+      // Whether the ram kills decides the recoil: a destroyed target
+      // launches away and the attacker keeps its full pre-impact
+      // speed (no backward knockback, solver velocity restored,
+      // victim collider removed NOW); a survivor keeps the normal
+      // recoil impulse.
+      let killed = false;
+      let publishedClaim = false;
       if (isDummy && victimKey) {
-        const died = this.applyHitToFighter(victimKey, LOCAL_KEY, damage);
-        if (died) {
-          this.launchWreck(wreck);
-          this.handleKillFighter(victimKey);
-        }
-        continue;
-      }
-      if (isEntity && localSimTarget && victimKey) {
+        killed = this.applyHitToFighter(victimKey, LOCAL_KEY, damage);
+        if (killed) this.handleKillFighter(victimKey);
+      } else if (isEntity && localSimTarget && victimKey) {
         const sim = this.entitySims.get(contact.otherId);
         if (sim) {
-          const died = damageEntity(sim, damage);
-          if (died) {
-            this.launchWreck(wreck);
-            this.handleKillEntity(sim);
+          killed = damageEntity(sim, damage);
+          if (killed) this.handleKillEntity(sim);
+        }
+      } else {
+        // Remote / non-authority entity: predicted kill from the last
+        // known hp so even non-authority kills don't stall the tank.
+        // The wreck itself still waits for victim/authority
+        // confirmation (confirmRam) — killed only waives the recoil
+        // and drops the collider; the claim below still publishes.
+        const knownHp = isEntity
+          ? this.entityWorld.get(contact.otherId)?.hp
+          : this.remoteWorld.get(victimKey)?.hp;
+        killed = typeof knownHp === 'number' && Number.isFinite(knownHp) && knownHp > 0 && knownHp <= damage;
+        this.recentRams.set(victimKey, wreck);
+        if (this.net && this.localPeerId) {
+          publishedClaim = true;
+          if (isEntity) {
+            this.net.publish({ kind: 'hit', victim: victimKey, shooter: this.localPeerId, shooterName: this.playerName, damage, seq: this.shellIdSeq++ });
+          } else {
+            this.net.publish({
+              kind: 'ram',
+              victim: victimKey,
+              attacker: this.localPeerId,
+              attackerName: this.playerName,
+              damage,
+              relativeSpeed: claim.relativeSpeed,
+              seq: this.ramSeq++,
+              t: nowMs(),
+            });
           }
         }
-        continue;
       }
-      // Remote (or non-authority entity): wreck only on victim/authority
-      // confirmation (confirmRam); publish the claim now.
-      this.recentRams.set(victimKey, wreck);
-      if (this.net && this.localPeerId) {
-        if (isEntity) {
-          this.net.publish({ kind: 'hit', victim: victimKey, shooter: this.localPeerId, shooterName: this.playerName, damage, seq: this.shellIdSeq++ });
-        } else {
-          this.net.publish({
-            kind: 'ram',
-            victim: victimKey,
-            attacker: this.localPeerId,
-            attackerName: this.playerName,
-            damage,
-            relativeSpeed: claim.relativeSpeed,
-            seq: this.ramSeq++,
-            t: nowMs(),
-          });
-        }
+      if (killed) {
+        // Zero slowdown: skip the backward knockback entirely, remove
+        // the victim's kinematic collider synchronously, and restore
+        // the full pre-impact approach velocity the solver ate.
+        this.physics.removeKinematic(contact.otherId);
+        this.physics.setLocalVelocity(approachVx, approachVz);
+        this.pose.vx = approachVx;
+        this.pose.vz = approachVz;
+        this.pose.speed = Math.hypot(approachVx, approachVz);
+        if (!publishedClaim) this.launchWreck(wreck);
+      } else if (!charged) {
+        this.physics.applyLocalImpulse(-kb.x, -kb.z);
       }
     }
   }
@@ -2768,12 +2804,37 @@ export class GameEngine {
       const keysAxis = Number(!!(keys.w || keys.arrowup)) - Number(!!(keys.s || keys.arrowdown));
       const keyTurn = (keys.a || keys.q || keys.arrowleft ? 1 : 0) - (keys.d || keys.arrowright ? 1 : 0);
       const demand = alive ? keysAxis || (touchInput.drive.active ? stick.throttle : 0) : 0;
+      // Raw stick push + signed angle from hull forward to the desired
+      // world stick direction, so physics2d can cap/drift by push
+      // strength and deflection angle instead of the cosine demand.
+      let touchMagnitude = 0;
+      let touchAngleDelta = 0;
+      if (alive && touchInput.drive.active) {
+        touchMagnitude = Math.max(0, Math.min(1, Math.hypot(touchInput.drive.x, touchInput.drive.y)));
+        if (touchMagnitude > 0.001) {
+          const basis = cameraPanBasis();
+          const sx = touchInput.drive.x;
+          const up = -touchInput.drive.y;
+          const wx = sx * basis.right[0] + up * basis.screenUp[0];
+          const wz = sx * basis.right[1] + up * basis.screenUp[1];
+          const wLen = Math.hypot(wx, wz);
+          if (wLen > 1e-9) {
+            const ux = wx / wLen;
+            const uz = wz / wLen;
+            const crossY = fwdZ * ux - fwdX * uz;
+            const dot = fwdX * ux + fwdZ * uz;
+            touchAngleDelta = Math.atan2(crossY, dot);
+          }
+        }
+      }
       const stats = this.stats();
       const input: TankDriveInput = {
         demand,
         keyTurn: alive ? keyTurn : 0,
         touchActive: alive && touchInput.drive.active,
         touchTurn: stick.turn,
+        touchMagnitude,
+        touchAngleDelta,
         speedMultiplier: stats.speedMultiplier,
         turnMultiplier: stats.turnMultiplier,
         heaviness: stats.startupHeaviness,

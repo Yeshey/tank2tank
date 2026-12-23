@@ -383,6 +383,141 @@ describe('ram collisions', () => {
   });
 });
 
+describe('zero-slowdown ram-destroy & per-wall maxHp', () => {
+  /** Weaken the range dummy with exactly `shots` shells from (12,3). */
+  const weakenDummy = (e: GameEngine, shots: number) => {
+    e.teleportLocal(12, 3, Math.PI / 2);
+    run(e, 0.3, { x: 18, z: 3 });
+    for (let k = 0; k < shots; k++) {
+      if (e.fire()) run(e, 0.45, { x: 18, z: 3 });
+      else run(e, 0.45, { x: 18, z: 3 });
+    }
+  };
+  /** Ram the dummy at (18,3) from (6,3) heading +X; capture the first
+   *  shieldRam frame (pre-impact speed = speed right before the tick). */
+  const ramDummyFullSpeed = (e: GameEngine) => {
+    e.teleportLocal(6, 3, Math.PI / 2);
+    run(e, 0.2);
+    e.setKeys({ w: true });
+    let impact: { preSpeed: number; postSpeed: number; hp: number; alive: boolean } | null = null;
+    let sawWreck = false;
+    let state = e.getRenderState();
+    for (let i = 0; i < 360; i++) {
+      const before = state.localTank;
+      state = e.tick(DT, null);
+      if (!impact) {
+        for (const v of state.drainVfxEvents()) {
+          if (v.type === 'shieldRam') {
+            const d = dummyOf(state, 'dummy-orange');
+            impact = { preSpeed: before.speed, postSpeed: state.localTank.speed, hp: d?.hp ?? -1, alive: d?.alive === true };
+            break;
+          }
+        }
+      }
+      if (state.wrecks.length > 0) sawWreck = true;
+      if (impact && sawWreck) break;
+    }
+    e.setKeys({});
+    return { impact, sawWreck, state };
+  };
+
+  it('ramming and DESTROYING a target preserves pre-impact speed (zero slowdown) and launches the wreck', async () => {
+    const e = await makeEngine();
+    // Max ram damage is RAM_MAX_DAMAGE (30); two shells leave the dummy
+    // at 32hp, so the killing ram needs a prior softening tap: first
+    // ram leaves it at ~2hp (survivor knockback), second full-speed
+    // ram (after the 1s claim cooldown) destroys it.
+    weakenDummy(e, 2);
+    const hpBefore = dummyOf(e.getRenderState(), 'dummy-orange')?.hp ?? 100;
+    expect(hpBefore).toBeGreaterThan(30);
+    const first = ramDummyFullSpeed(e);
+    expect(first.impact).not.toBeNull();
+    expect(first.impact!.alive).toBe(true);
+    expect(first.impact!.hp).toBeLessThanOrEqual(30);
+    expect(first.impact!.hp).toBeGreaterThan(0);
+    // Back off, wait out the ram-claim cooldown, then the killing ram.
+    e.setKeys({ s: true });
+    run(e, 0.5);
+    e.setKeys({});
+    run(e, 0.8);
+    expect(dummyOf(e.getRenderState(), 'dummy-orange')?.alive).toBe(true);
+    const { impact, sawWreck } = ramDummyFullSpeed(e);
+    expect(impact).not.toBeNull();
+    const hit = impact!;
+    expect(hit.preSpeed).toBeGreaterThan(12); // genuine full-speed approach
+    expect(hit.alive).toBe(false);
+    expect(hit.hp).toBe(0);
+    // Zero slowdown: the solver-ate velocity is restored wholesale.
+    expect(hit.postSpeed).toBeGreaterThanOrEqual(hit.preSpeed * 0.95);
+    expect(sawWreck).toBe(true); // wreck launched into the air
+    // Kinematic removed: the tank keeps driving through the corpse line.
+    const after = run(e, 0.3);
+    expect(after.localTank.x).toBeGreaterThan(16);
+  });
+
+  it('ramming a high-HP target that SURVIVES still applies normal knockback', async () => {
+    const e = await makeEngine();
+    // Fresh dummy at full 100hp: one max ram (30) cannot kill it.
+    const { impact, sawWreck } = ramDummyFullSpeed(e);
+    expect(impact).not.toBeNull();
+    const hit = impact!;
+    expect(hit.preSpeed).toBeGreaterThan(12);
+    expect(hit.alive).toBe(true);
+    expect(hit.hp).toBeGreaterThan(0);
+    expect(hit.hp).toBeLessThan(100);
+    // Normal recoil: post-impact speed is well below approach speed
+    // (solver stop + backward knockback impulse both apply).
+    expect(hit.postSpeed).toBeLessThan(hit.preSpeed * 0.5);
+    expect(sawWreck).toBe(false); // no wreck launch for a survivor
+  });
+
+  it('applyWallDamage respects per-wall maxHp (thick wall survives ARENA_WALL_HP, breaks at its own maxHp)', async () => {
+    const e = await makeEngine();
+    const target = e.getRenderState().walls.find((w) => Math.abs(w.position[2] + 15) < 1 && Math.abs(w.position[0]) < 20);
+    expect(target).toBeDefined();
+    const wallId = target!.id;
+    const at = { x: target!.position[0], y: 1, z: target!.position[2] };
+    const thickHp = ARENA_WALL_HP * 2;
+    // Stamp the thick maxHp exactly as a maze generator would. NOTE:
+    // getChunkWalls may hand out shared cached WallBox objects, so the
+    // stamp MUST be removed afterwards or it poisons later engines.
+    const stamped = target as unknown as { maxHp?: number };
+    stamped.maxHp = thickHp;
+    try {
+      // ARENA_WALL_HP of damage: a standard wall would break; this one stands.
+      e.injectRemoteMessage({ kind: 'wallHit', peerId: 'peer-t', wallId, seq: 1, t: 10, damage: ARENA_WALL_HP, at });
+      let s = run(e, 0.1);
+      expect(s.walls.some((w) => w.id === wallId)).toBe(true);
+      const scar = s.scars.find((sc) => sc.wallId === wallId);
+      expect(scar).toBeDefined();
+      expect(scar!.maxHp).toBe(thickHp);
+      // The remaining half breaks it, with a wallBreak VFX sized by the wall.
+      let sawBreak = false;
+      e.injectRemoteMessage({ kind: 'wallHit', peerId: 'peer-t', wallId, seq: 2, t: 11, damage: ARENA_WALL_HP, at });
+      s = run(e, 0.1);
+      for (const v of s.drainVfxEvents()) {
+        if (v.type === 'wallBreak') {
+          sawBreak = true;
+          expect(v.width).toBe(target!.size[0]);
+          expect(v.depth).toBe(target!.size[2]);
+        }
+      }
+      expect(sawBreak).toBe(true);
+      expect(s.walls.some((w) => w.id === wallId)).toBe(false);
+    } finally {
+      delete stamped.maxHp;
+    }
+  });
+
+  it('HUD snapshot carries shieldMax from derived stats', async () => {
+    const e = await makeEngine();
+    const snap = e.getHudSnapshot();
+    expect(snap.shieldMax).toBe(snap.stats.shieldMax);
+    expect(snap.shield).toBeGreaterThanOrEqual(0);
+    expect(snap.shield).toBeLessThanOrEqual(Math.max(0, snap.shieldMax));
+  });
+});
+
 describe('spawn protection', () => {
   it('ignores hit claims for 15s, then the first live shot clears it immediately', async () => {
     const e = await makeEngine();

@@ -50,6 +50,16 @@ export interface TankDriveInput {
   touchActive: boolean;
   /** Touch stick proportional turn in [-1, 1] (screen-relative). */
   touchTurn: number;
+  /** Raw touch-stick push strength in [0, 1] (e.g. hypot of the stick
+   *  vector). Physics uses this — NOT the cosine-projected demand — for
+   *  the touch speed cap, so sweeping the stick sideways at speed can
+   *  never snap-clamp the hull to a crawl. Defaults to
+   *  max(|demand|, |touchTurn|) when omitted. */
+  touchMagnitude?: number;
+  /** Signed angle in [-PI, PI] from hull forward to the desired world
+   *  stick direction (0 = straight ahead, ±PI/2 = sideways, ±PI = behind).
+   *  Drives the high-speed drift carve (floor taper) in physics2d. */
+  touchAngleDelta?: number;
   speedMultiplier: number;
   turnMultiplier: number;
   /** Normalized [0, 1] upgrade-driven startup inertia: 0 = brand-new stock
@@ -284,6 +294,7 @@ export interface HudSnapshot {
   maxHp: number;
   alive: boolean;
   shield: number;
+  shieldMax: number;
   level: number;
   speedMultiplier: number;
   cooldownEndsAtSeconds: number;

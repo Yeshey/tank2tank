@@ -1331,6 +1331,30 @@ const _scaleV = new Vector3(1, 1, 1);
 const _transV = new Vector3(0, 0, 0);
 const _ZERO_V = new Vector3(0, 0, 0);
 
+/** Effective visual scale for a remote tank: the destroyed/respawn
+ *  ease (`destroyed`, 0..1) folded with the synced `syncedScale`
+ *  (parent adds `scale?: number` to RemoteTankRenderState for bigger
+ *  upgraded/AI tanks; missing/invalid reads as 1). Pure. */
+export function remoteTankVisualScale(destroyed: number, syncedScale?: number): number {
+  const baseScale = typeof syncedScale === 'number' && Number.isFinite(syncedScale) && syncedScale > 0
+    ? syncedScale
+    : 1;
+  const d = Number.isFinite(destroyed) ? destroyed : 0;
+  return Math.max(0, d) * baseScale;
+}
+
+/** Label heights (unscaled tank space) for a remote tank of the given
+ *  visual scale: HP bar centred at `hpY = HP_BAR_Y_OFFSET`, name tag
+ *  centred strictly ABOVE the bar's top edge (`nameY > hpY +
+ *  HP_BAR_TRACK_HEIGHT`) at every scale, lifting with the taller
+ *  turret of bigger tanks (`(scale - 1) * 1.15` mirrors the root Y
+ *  adjustment in RemoteTankPool.sync). Pure. */
+export function remoteLabelHeights(scale: number): { hpY: number; nameY: number } {
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const hpY = HP_BAR_Y_OFFSET;
+  return { hpY, nameY: hpY + HP_BAR_TRACK_HEIGHT / 2 + NAME_TAG_HEIGHT * 0.62 + (s - 1) * 1.15 };
+}
+
 export class RemoteTankPool {
   private readonly scene: Scene;
   private readonly kit: TankGeometryKit;
@@ -1403,10 +1427,11 @@ export class RemoteTankPool {
     const handle = createNameTag(this.scene, name, parent);
     handle.mesh.billboardMode = Mesh.BILLBOARDMODE_NONE;
     handle.mesh.renderingGroupId = 2;
+    const { hpY, nameY } = remoteLabelHeights(1);
     const hpTrack = this.kit.hpBarTrack.clone('remote-hp-track', parent) as Mesh;
     hpTrack.material = this.kit.materials.hpTrack;
     hpTrack.scaling.set(HP_BAR_WIDTH, HP_BAR_TRACK_HEIGHT, 1);
-    hpTrack.position.set(0, HP_BAR_Y_OFFSET, 0);
+    hpTrack.position.set(0, hpY, 0);
     parent.billboardMode = Mesh.BILLBOARDMODE_ALL;
     hpTrack.isPickable = false;
     hpTrack.renderingGroupId = 3;
@@ -1418,7 +1443,10 @@ export class RemoteTankPool {
     const hpFill = this.kit.hpBarFill.clone('remote-hp-fill', parent) as Mesh;
     hpFill.material = hpFillMat;
     hpFill.scaling.set(HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, 1);
-    hpFill.position.set(0, HP_BAR_Y_OFFSET, 0);
+    hpFill.position.set(0, hpY, 0);
+    // Name tag ABOVE the HP bar (it used to sit at NAME_TAG_Y_OFFSET,
+    // which is BELOW HP_BAR_Y_OFFSET, so names rendered under the bar).
+    handle.mesh.position.set(0, nameY, 0);
     hpFill.alphaIndex = 1;
     hpFill.isPickable = false;
     hpFill.renderingGroupId = 3;
@@ -1473,7 +1501,9 @@ export class RemoteTankPool {
       const destroyed = r.aliveChangedAt !== null
         ? destroyedScaleAt(r.aliveChangedAt, elapsedTime, r.alive)
         : (r.alive ? 1 : 0);
-      const scale = Math.max(0, destroyed);
+      const remoteScale = (r as { scale?: number }).scale;
+      const baseScale = typeof remoteScale === 'number' && Number.isFinite(remoteScale) && remoteScale > 0 ? remoteScale : 1;
+      const scale = Math.max(0, destroyed) * baseScale;
       if (scale <= 0.001 && !r.alive) continue;
 
       const hullYawLocal = r.hullYaw - Math.PI;
@@ -1529,7 +1559,13 @@ export class RemoteTankPool {
         if (slot) {
           slot.active = true;
           const rootNode = slot.handle.mesh.parent as TransformNode;
-          rootNode.position.set(r.x, y, r.z);
+          // Lift the whole tag/HP root with the tank's synced size so
+          // bigger tanks' labels clear the taller turret cleanly.
+          rootNode.position.set(r.x, y + (baseScale - 1) * 1.15, r.z);
+          const labelHeights = remoteLabelHeights(baseScale);
+          slot.hpTrack.position.y = labelHeights.hpY;
+          slot.hpFill.position.y = labelHeights.hpY;
+          slot.handle.mesh.position.y = labelHeights.nameY;
 
           const view = slot.health.read(r.hp, r.maxHp, true);
           const showBar = view.visible && r.alive && scale > 0;
@@ -1543,9 +1579,9 @@ export class RemoteTankPool {
               slot.hpFillMat.emissiveColor.fromHexString(view.color);
             }
           }
-          const nameVisible = !r.moving && r.alive;
-          const base = nameVisible ? 1 : 0;
-          slot.handle.setOpacity(nameTagSpriteOpacity(base, NAME_TAG_MOVING_OPACITY) * NAME_TAG_MAX_OPACITY);
+          // Enemy names stay fully legible above the HP bar even while
+          // moving (no moving fade-out for remote players).
+          slot.handle.setOpacity(r.alive ? NAME_TAG_MAX_OPACITY : 0);
           slot.handle.setName(r.name);
         }
       }

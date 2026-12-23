@@ -9,6 +9,34 @@ export interface RadarBlip {
   color: string;
   sizePx?: number;
   dead?: boolean;
+  /** Remote players: always shown — clamped onto the radar rim (with
+   *  a directional edge chevron) when beyond radar range, so distant
+   *  players stay unmistakably visible no matter how far away. */
+  alwaysShowOnEdge?: boolean;
+}
+
+/** Radar point for a relative offset (rx, rz) on a `cssSizePx` radar
+ *  with range `rangeRadius`. Inside range: linear `(r/R) * c`
+ *  placement, `clamped: false`. Beyond range: clamped onto the rim
+ *  circle at radius `max(4, c - insetPx)` along the offset direction
+ *  (never NaN for zero/invalid offsets), `clamped: true`, with the
+ *  direction `angle = atan2(rz, rx)` for edge indicator drawing.
+ *  Pure. */
+export function clampMinimapEdgePoint(
+  rx: number, rz: number, cssSizePx: number, rangeRadius: number, insetPx: number,
+): { x: number; y: number; clamped: boolean; angle: number } {
+  const c = cssSizePx / 2;
+  const angle = Math.atan2(rz, rx);
+  if (!Number.isFinite(rx) || !Number.isFinite(rz) || !Number.isFinite(rangeRadius) || rangeRadius <= 0) {
+    return { x: c, y: c, clamped: false, angle };
+  }
+  const dist = Math.hypot(rx, rz);
+  if (dist <= rangeRadius) {
+    return { x: c + (rx / rangeRadius) * c, y: c + (rz / rangeRadius) * c, clamped: false, angle };
+  }
+  const rim = Math.max(4, c - insetPx);
+  if (dist <= 0) return { x: c, y: c, clamped: false, angle };
+  return { x: c + (rx / dist) * rim, y: c + (rz / dist) * rim, clamped: true, angle };
 }
 
 export interface MiniMapPose {
@@ -100,9 +128,42 @@ export function MiniMap({ getLocalPose, walls, blipsRef, compact = false, radarS
       for (const b of blipsRef.current ?? []) {
         const rx = b.x - px;
         const rz = b.z - pz;
-        const { x: mx, y: mz } = minimapPoint(rx, rz, S, R);
         const s = b.sizePx ?? 7;
-        ctx.fillStyle = b.dead ? (dark ? theme.minimapDeadBlip : MINIMAP_DEAD_BLIP_COLOR) : b.color;
+        const blipColor = b.dead ? (dark ? theme.minimapDeadBlip : MINIMAP_DEAD_BLIP_COLOR) : b.color;
+        if (b.alwaysShowOnEdge === true) {
+          // Remote players are ALWAYS on the radar: beyond range they
+          // clamp onto the rim with a crisp outward chevron so a
+          // player 500u (or 50,000u) away is still unmistakable.
+          const edge = clampMinimapEdgePoint(rx, rz, S, R, Math.max(6, s * 0.85));
+          ctx.fillStyle = blipColor;
+          ctx.beginPath();
+          ctx.arc(edge.x, edge.y, s / 2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = dark ? theme.minimapBlipStroke : MINIMAP_BLIP_STROKE_COLOR;
+          ctx.stroke();
+          if (edge.clamped) {
+            const ux = Math.cos(edge.angle);
+            const uz = Math.sin(edge.angle);
+            const pxn = -uz;
+            const pzn = ux;
+            const tip = Math.max(4, s * 0.75);
+            const back = tip * 0.9;
+            const wide = tip * 0.65;
+            ctx.fillStyle = blipColor;
+            ctx.strokeStyle = dark ? theme.minimapBlipStroke : MINIMAP_BLIP_STROKE_COLOR;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(edge.x + ux * tip, edge.y + uz * tip);
+            ctx.lineTo(edge.x - ux * back + pxn * wide, edge.y - uz * back + pzn * wide);
+            ctx.lineTo(edge.x - ux * back - pxn * wide, edge.y - uz * back - pzn * wide);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          }
+          continue;
+        }
+        const { x: mx, y: mz } = minimapPoint(rx, rz, S, R);
+        ctx.fillStyle = blipColor;
         ctx.beginPath();
         ctx.arc(mx, mz, s / 2, 0, Math.PI * 2);
         ctx.fill();

@@ -138,16 +138,22 @@ export function Hud({ playerName, level, speedMultiplier, shield, hp, maxHp, coo
     }
     prevLocalRef.current = next;
   }, [scores, hp, cooldownEndsAtSeconds]);
-  // First-gesture unlock: pointerdown/keydown anywhere (incl. the
-  // mute button itself) creates+resumes the context so the first shot
-  // cue is not lost. Listener is removed after it fires once; a
-  // muted engine makes unlock() a no-op anyway.
+  // First-gesture unlock: pointerdown/touchstart/keydown anywhere
+  // creates+resumes the AudioContext and starts the ambient studio loop
+  // (re-checked on gestures until the context is running so iOS Safari
+  // and unmute-after-tap flows always unlock cleanly).
   useEffect(() => {
-    const unlock = () => sharedAudioEngine().unlock();
-    window.addEventListener('pointerdown', unlock, { once: true });
-    window.addEventListener('keydown', unlock, { once: true });
+    const unlock = () => {
+      const engine = sharedAudioEngine();
+      if (engine.isRunning() && (engine.isMuted() || engine.isMusicMuted() || engine.isMusicPlaying())) return;
+      engine.unlock();
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('touchstart', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
     return () => {
       window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchstart', unlock);
       window.removeEventListener('keydown', unlock);
     };
   }, []);

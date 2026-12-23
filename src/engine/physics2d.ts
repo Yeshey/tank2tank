@@ -76,6 +76,24 @@ export const PHYSICS_FIXED_DT = 1 / 60;
 /** Shared id reported for the local tank in shell-ray hits. */
 export const LOCAL_TANK_ID = 'local';
 
+/** Tuned tank mobility envelope layered over MAX_LINEAR_VELOCITY / MOVE_FORCE:
+ *  - Base cruise speed is brisk (1.5x MAX_LINEAR_VELOCITY = 18 u/s) so maze
+ *    corridors feel fluid rather than sluggish.
+ *  - Sustained straight-line driving with minimal turning builds smooth
+ *    momentum up to +40% overdrive (25.2 u/s * speedMultiplier).
+ *  - Acceleration is responsive off the line (immediate launch floor) yet
+ *    non-instantaneous (progressive throttle ramp + smooth target approach). */
+export const BASE_CRUISE_SPEED_SCALE = 1.5;
+export const STRAIGHT_MOMENTUM_MAX_BONUS = 0.4;
+export const DRIVE_ACCEL_FORCE_SCALE = 3.2;
+const THROTTLE_LAUNCH_FLOOR = 0.22;
+const THROTTLE_RAMP_RATE = 4.0;
+const LATERAL_GRIP_RATE = 6.8;
+const MOMENTUM_BUILD_SECONDS = 2.6;
+const MOMENTUM_GENTLE_TURN_DECAY = 0.22;
+const MOMENTUM_SHARP_TURN_DECAY = 0.9;
+const MOMENTUM_STOP_DECAY = 1.75;
+
 // 32-bit InteractionGroups: (membership << 16) | filter.
 //   local tank: member of LOCAL, collides with STATIC walls + KINEMATIC
 //   static wall: member of STATIC, collides with LOCAL only
@@ -193,6 +211,7 @@ export class PhysicsWorld2D {
   private readonly localCollider: RapierCollider;
   private readonly localHandle: number;
   private throttle = 0;
+  private straightMomentum = 0;
   private accumulator = 0;
   private parked = false;
   private disposed = false;
@@ -530,43 +549,111 @@ export class PhysicsWorld2D {
       let applyingForce = false;
       let applyingTorque = false;
 
-      // Lateral track grip: exponential cancellation of crosswise slip.
+      // Lateral track grip: smooth exponential cancellation of crosswise slip
+      // so fast cornering feels planted without feeling twitchy or icy.
       const slip = vx0 * fz - vz0 * fx;
       if (Math.abs(slip) > 0.01) {
-        const grip = slip * (1 - Math.exp(-5 * stepDt)) * mass;
+        const grip = slip * (1 - Math.exp(-LATERAL_GRIP_RATE * stepDt)) * mass;
         body.applyImpulse({ x: -fz * grip, y: fx * grip }, true);
       }
 
       const demand = clampUnit(input?.demand ?? 0);
       const speedMultiplier = positiveOr(input?.speedMultiplier ?? 1, 1);
+      const effectiveTurn = positiveOr(input?.turnMultiplier ?? 1, 1);
+      const turnTorque = TURN_TORQUE * effectiveTurn;
+      const maxAngVel = MAX_ANGULAR_VELOCITY * effectiveTurn;
+      const keyTurn = clampUnit(input?.keyTurn ?? 0);
+      const touchTurn = input?.touchActive ? clampUnit(input.touchTurn) : 0;
+      const turnCmd = Math.max(Math.abs(keyTurn), Math.abs(touchTurn));
       const longitudinal = vx0 * fx + vz0 * fz;
+
+      const baseMaxSpeed = MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE * speedMultiplier;
+
+      // Straight-line momentum: builds smoothly while driving forward with
+      // minimal turning, holds through micro-corrections, and bleeds smoothly
+      // on sharp turns, braking, reversing, or wall impacts.
+      const drivingForward = demand > 0.35 && longitudinal > baseMaxSpeed * 0.35;
+      if (drivingForward) {
+        const absAng = Math.abs(hullAngVel0);
+        if (absAng < 0.45 && turnCmd < 0.2) {
+          this.straightMomentum = Math.min(
+            1,
+            this.straightMomentum + stepDt / MOMENTUM_BUILD_SECONDS,
+          );
+        } else if (absAng < 1.0 && turnCmd < 0.55) {
+          this.straightMomentum = Math.max(
+            0,
+            this.straightMomentum - MOMENTUM_GENTLE_TURN_DECAY * stepDt,
+          );
+        } else {
+          this.straightMomentum = Math.max(
+            0,
+            this.straightMomentum - MOMENTUM_SHARP_TURN_DECAY * stepDt,
+          );
+        }
+      } else {
+        this.straightMomentum = Math.max(
+          0,
+          this.straightMomentum - MOMENTUM_STOP_DECAY * stepDt,
+        );
+      }
+
+      // Smooth ease-in-out curve on momentum so straight-line overdrive
+      // surges progressively rather than snapping.
+      const m = this.straightMomentum;
+      const momentumCurve = m * m * (3 - 2 * m);
+      const overdriveScale = 1 + STRAIGHT_MOMENTUM_MAX_BONUS * momentumCurve;
+      const maxSpeed = baseMaxSpeed * overdriveScale;
+
       if (Math.abs(demand) > 0.001 && demand * longitudinal >= -0.05) {
-        // Progressive throttle ramp + brake-before-reverse gate: counter
-        // throttle only loads after the hull has (nearly) stopped.
-        this.throttle += (demand - this.throttle) * (1 - Math.exp(-10 * stepDt));
-        const impulse = MOVE_FORCE * speedMultiplier * this.throttle * stepDt;
+        // Responsive yet non-instantaneous acceleration: prime a modest
+        // launch floor on initial input so movement starts immediately, then
+        // ramp throttle smoothly up toward full demand.
+        const demandSign = Math.sign(demand);
+        const launchFloor = THROTTLE_LAUNCH_FLOOR * Math.abs(demand);
+        if (this.throttle * demandSign < launchFloor) {
+          this.throttle = demandSign * launchFloor;
+        }
+        this.throttle += (demand - this.throttle) * (1 - Math.exp(-THROTTLE_RAMP_RATE * stepDt));
+
+        // Partial stick targets a proportional speed; full stick smoothly
+        // accelerates toward base cruise and then into straight-line overdrive.
+        const targetSpeed =
+          demand > 0
+            ? maxSpeed * Math.abs(demand)
+            : baseMaxSpeed * 0.78 * Math.abs(demand);
+        const absLong = Math.abs(longitudinal);
+        const approachRatio =
+          targetSpeed > 0.01 ? Math.max(0, Math.min(1, (targetSpeed - absLong) / (targetSpeed * 0.28))) : 0;
+        // Maintain enough thrust near targetSpeed to counter linear damping
+        // cleanly without slamming into the speed ceiling.
+        const driveGain = 0.55 + 0.45 * approachRatio;
+        const momentumThrust = demand > 0 ? 1 + 0.35 * momentumCurve : 1;
+        const impulse =
+          MOVE_FORCE *
+          DRIVE_ACCEL_FORCE_SCALE *
+          speedMultiplier *
+          momentumThrust *
+          driveGain *
+          this.throttle *
+          stepDt;
         body.applyImpulse({ x: fx * impulse, y: fz * impulse }, true);
         applyingForce = true;
       } else {
         this.throttle = 0;
       }
 
-      const effectiveTurn = positiveOr(input?.turnMultiplier ?? 1, 1);
-      const turnTorque = TURN_TORQUE * effectiveTurn;
-      const maxAngVel = MAX_ANGULAR_VELOCITY * effectiveTurn;
-
       // Touch steering: proportional turn with angular damping opposing
       // the current yaw rate so the hull settles instead of oscillating.
       // Hull-space torque is negated for Rapier (rapierAngle = -hullYaw).
-      if (input?.touchActive && Math.abs(input.touchTurn) > 0.001) {
+      if (input?.touchActive && Math.abs(touchTurn) > 0.001) {
         const damp = Math.max(-1, Math.min(1, hullAngVel0 / maxAngVel)) * 0.4;
-        const hullTorqueImpulse = turnTorque * stepDt * (clampUnit(input.touchTurn) - damp);
+        const hullTorqueImpulse = turnTorque * stepDt * (touchTurn - damp);
         body.applyTorqueImpulse(-hullTorqueImpulse, true);
         applyingTorque = true;
       }
 
       // Keyboard steering (+1 = left/A = hullYaw increasing).
-      const keyTurn = clampUnit(input?.keyTurn ?? 0);
       if (Math.abs(keyTurn) > 0.001) {
         body.applyTorqueImpulse(-keyTurn * turnTorque * stepDt, true);
         applyingTorque = true;
@@ -588,12 +675,19 @@ export class PhysicsWorld2D {
         body.applyTorqueImpulse(-hullTorqueImpulse, true);
       }
 
-      // Post-impulse velocity clamps (fresh reads, as in the original).
+      // Post-impulse velocity clamps (respecting partial-demand cruise cap so
+      // analog sticks hold steady intermediate speeds cleanly).
       const vel1 = body.linvel();
-      const maxSpeed = MAX_LINEAR_VELOCITY * speedMultiplier;
+      const activeMaxSpeed =
+        applyingForce && Math.abs(demand) < 0.999
+          ? Math.min(
+              maxSpeed,
+              (demand > 0 ? maxSpeed : baseMaxSpeed * 0.78) * Math.abs(demand),
+            )
+          : maxSpeed;
       const speed1 = Math.hypot(vel1.x, vel1.y);
-      if (speed1 > maxSpeed && speed1 > 0) {
-        const s = maxSpeed / speed1;
+      if (speed1 > activeMaxSpeed && speed1 > 0) {
+        const s = activeMaxSpeed / speed1;
         body.setLinvel({ x: vel1.x * s, y: vel1.y * s }, true);
       }
       const hullAngVel1 = -body.angvel();
@@ -638,6 +732,7 @@ export class PhysicsWorld2D {
   parkLocalTank(): void {
     if (this.disposed || this.parked) return;
     this.throttle = 0;
+    this.straightMomentum = 0;
     this.localBody.setLinvel({ x: 0, y: 0 }, true);
     this.localBody.setAngvel(0, true);
     this.localCollider.setCollisionGroups(0);
@@ -664,9 +759,16 @@ export class PhysicsWorld2D {
     this.localBody.setLinvel({ x: 0, y: 0 }, true);
     this.localBody.setAngvel(0, true);
     this.throttle = 0;
+    this.straightMomentum = 0;
     this.accumulator = 0;
     this.world.propagateModifiedBodyPositionsToColliders();
     this.lastPose = this.getLocalPose();
+  }
+
+  /** Normalized [0, 1] straight-line overdrive momentum built while cruising
+   *  forward without sharp turns. */
+  getStraightMomentum(): number {
+    return this.straightMomentum;
   }
 
   applyLocalImpulse(ix: number, iz: number): void {

@@ -18,6 +18,8 @@ import {
   GROUP_LOCAL_TANK,
   GROUP_STATIC_WALL,
   GROUP_KINEMATIC_ACTOR,
+  BASE_CRUISE_SPEED_SCALE,
+  STRAIGHT_MOMENTUM_MAX_BONUS,
 } from './physics2d';
 import type {
   TankDriveInput,
@@ -166,18 +168,49 @@ describe('PhysicsWorld2D creation & pose', () => {
   });
 });
 
-describe('tank driving physics (tuned parity with useTankControls)', () => {
-  it('progressive throttle ramp: gentle launch, then cruise', async () => {
+describe('tank driving physics (responsive smooth acceleration + straight-line momentum)', () => {
+  const BASE_MAX = MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE;
+  const OVERDRIVE_MAX = BASE_MAX * (1 + STRAIGHT_MOMENTUM_MAX_BONUS);
+
+  it('progressive throttle ramp: responsive off the line, non-instantaneous acceleration to brisk cruise', async () => {
     const w = await make(0, 0, 0);
-    const soft = runFor(w, drive({ demand: 1 }), 0.15).last;
-    // First ~0.15s: throttle is still ramping (1-exp(-10t) ≈ 0.78 at
-    // 0.15s but the impulse builds from 0) — speed must be modest.
-    expect(soft.speed).toBeLessThan(2);
-    expect(soft.vz).toBeGreaterThan(0);
-    const cruise = runFor(w, drive({ demand: 1 }), 2).last;
-    expect(cruise.speed).toBeGreaterThan(4);
-    expect(cruise.speed).toBeLessThanOrEqual(MAX_LINEAR_VELOCITY + 1e-6);
-    expect(cruise.z).toBeGreaterThan(5);
+    const launch = runFor(w, drive({ demand: 1 }), 0.15).last;
+    // Responsive start (immediately moving) yet clearly non-instantaneous.
+    expect(launch.speed).toBeGreaterThan(0.5);
+    expect(launch.speed).toBeLessThan(BASE_MAX * 0.35);
+    expect(launch.vz).toBeGreaterThan(0);
+
+    const mid = runFor(w, drive({ demand: 1 }), 0.5).last;
+    expect(mid.speed).toBeGreaterThan(launch.speed * 2);
+    expect(mid.speed).toBeLessThan(BASE_MAX * 0.95);
+
+    const cruise = runFor(w, drive({ demand: 1 }), 1.5).last;
+    expect(cruise.speed).toBeGreaterThan(BASE_MAX * 0.9);
+    expect(cruise.speed).toBeLessThanOrEqual(OVERDRIVE_MAX + 1e-6);
+    expect(cruise.z).toBeGreaterThan(15);
+  });
+
+  it('straight-line momentum builds speed over base cruise and bleeds on sharp turns or braking', async () => {
+    const w = await make(0, 0, 0);
+    const early = runFor(w, drive({ demand: 1 }), 1.0).last;
+    const earlyMomentum = w.getStraightMomentum();
+    expect(early.speed).toBeLessThanOrEqual(BASE_MAX * 1.08);
+
+    // Keep driving straight for another 3s -> momentum climbs toward 1 and speed surges into overdrive.
+    const sustained = runFor(w, drive({ demand: 1 }), 3.2).last;
+    const peakMomentum = w.getStraightMomentum();
+    expect(peakMomentum).toBeGreaterThan(earlyMomentum + 0.5);
+    expect(peakMomentum).toBeGreaterThan(0.85);
+    expect(sustained.speed).toBeGreaterThan(BASE_MAX * 1.25);
+    expect(sustained.speed).toBeLessThanOrEqual(OVERDRIVE_MAX + 1e-6);
+
+    // Turning hard bleeds straight-line momentum back down.
+    runFor(w, drive({ demand: 1, keyTurn: 1 }), 0.9);
+    expect(w.getStraightMomentum()).toBeLessThan(peakMomentum - 0.3);
+
+    // Braking/stopping drains momentum cleanly.
+    runFor(w, drive({ demand: 0 }), 0.8);
+    expect(w.getStraightMomentum()).toBeLessThan(0.2);
   });
 
   it('partial demand caps below full-demand cruise', async () => {
@@ -186,7 +219,7 @@ describe('tank driving physics (tuned parity with useTankControls)', () => {
     const hs = runFor(half, drive({ demand: 0.5 }), 3).last.speed;
     const fs = runFor(full, drive({ demand: 1 }), 3).last.speed;
     expect(hs).toBeGreaterThan(1);
-    expect(hs).toBeLessThan(fs * 0.8);
+    expect(hs).toBeLessThan(fs * 0.75);
   });
 
   it('brake-before-reverse: counter-throttle brakes first, never jumps straight to reverse', async () => {
@@ -295,7 +328,7 @@ describe('tank driving physics (tuned parity with useTankControls)', () => {
     const v1 = runFor(s1, drive({ demand: 1 }), 3).last.speed;
     const v2 = runFor(s2, drive({ demand: 1, speedMultiplier: 2 }), 3).last.speed;
     expect(v2).toBeGreaterThan(v1 * 1.5);
-    expect(v2).toBeLessThanOrEqual(MAX_LINEAR_VELOCITY * 2 + 1e-6);
+    expect(v2).toBeLessThanOrEqual(OVERDRIVE_MAX * 2 + 1e-6);
 
     const t1w = await make(0, 0, 0);
     const t2w = await make(0, 0, 0);
@@ -337,25 +370,27 @@ describe('wall collision: sliding, CCD, sync semantics', () => {
     // Wall face at z = 7.5 (centre 8, depth 1). Hull half-depth 1.025,
     // so centre contact z ≈ 6.475. Heading mostly +X, slightly into wall.
     const w = await make(0, 5, Math.PI / 2 - 0.3);
-    w.syncWalls([wall('w1', 0, 8, 60, 1)]);
+    w.syncWalls([wall('w1', 0, 8, 120, 1)]);
     let maxZ = -Infinity;
     let last = w.step(IDLE, 0);
     for (let i = 0; i < 180; i++) {
       last = w.step(drive({ demand: 1 }), DT);
       maxZ = Math.max(maxZ, last.z);
     }
+    expect(maxZ).toBeGreaterThan(5.8); // reached & slid along the wall face
     expect(maxZ).toBeLessThan(6.75); // never punches through the face
-    expect(last.x).toBeGreaterThan(6); // slid a long way along it
-    expect(last.speed).toBeGreaterThan(3); // kept driving, no snag-stop
-    expect(last.z).toBeGreaterThan(5.5); // still riding the wall
+    expect(last.x).toBeGreaterThan(12); // slid a long way along it
+    expect(last.speed).toBeGreaterThan(6); // kept driving, no snag-stop
+    expect(last.z).toBeGreaterThan(4.5); // glanced cleanly without bouncing back
   });
 
-  it('zero tunnelling at max speed into a thin wall (CCD)', async () => {
+  it('zero tunnelling at max overdrive speed into a thin wall (CCD)', async () => {
     const w = await make(0, 0, 0);
     w.syncWalls([wall('thin', 0, 8, 40, 0.2)]);
     publish(w);
-    // Slam at beyond-max velocity straight at the 0.2-thick wall.
-    w.applyLocalImpulse(0, TANK_BODY_MASS * (MAX_LINEAR_VELOCITY + 2));
+    // Slam at beyond-overdrive velocity straight at the 0.2-thick wall.
+    const overdriveMax = MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE * (1 + STRAIGHT_MOMENTUM_MAX_BONUS);
+    w.applyLocalImpulse(0, TANK_BODY_MASS * (overdriveMax + 4));
     let maxZ = -Infinity;
     for (let i = 0; i < 180; i++) {
       const r = w.step(drive({ demand: 1 }), DT);

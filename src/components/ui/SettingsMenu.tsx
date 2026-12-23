@@ -21,13 +21,26 @@ import { sharedAudioEngine } from '../../lib/audio';
 export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean }) {
   const engine = sharedAudioEngine();
   const [muted, setMuted] = useState(() => engine.isMuted());
+  const [musicMuted, setMusicMuted] = useState(() => engine.isMusicMuted());
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
     const w = window as unknown as {
-      __tank2tankAudio?: () => { muted: boolean; playCount: number; hasContext: boolean } | null;
+      __tank2tankAudio?: () => {
+        muted: boolean;
+        playCount: number;
+        hasContext: boolean;
+        musicMuted: boolean;
+        musicPlaying: boolean;
+      } | null;
     };
-    w.__tank2tankAudio = () => ({ muted: engine.isMuted(), playCount: engine.playCount(), hasContext: engine.hasContext() });
+    w.__tank2tankAudio = () => ({
+      muted: engine.isMuted(),
+      playCount: engine.playCount(),
+      hasContext: engine.hasContext(),
+      musicMuted: engine.isMusicMuted(),
+      musicPlaying: engine.isMusicPlaying(),
+    });
     return () => { delete w.__tank2tankAudio; };
   }, [engine]);
 
@@ -50,7 +63,20 @@ export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean })
     engine.unlock();
     const now = engine.toggleMuted();
     setMuted(now);
-    if (!now) engine.play('ui');
+    if (!now) {
+      engine.unlock();
+      engine.play('ui');
+    }
+  };
+
+  const onToggleMusic = () => {
+    engine.unlock();
+    const now = engine.toggleMusicMuted();
+    setMusicMuted(now);
+    if (!now && !engine.isMuted()) {
+      engine.unlock();
+      engine.play('ui');
+    }
   };
 
   const pillButton: React.CSSProperties = {
@@ -163,31 +189,60 @@ export function SettingsMenu({ touchLayout = false }: { touchLayout?: boolean })
               </button>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <span style={{ fontSize: 15, fontWeight: 600 }}>Sound Effects</span>
-              <button
-                type="button"
-                data-testid="audio-mute-toggle"
-                aria-pressed={muted}
-                aria-label={muted ? 'Unmute sound effects' : 'Mute sound effects'}
-                title={muted ? 'Sound effects off — click to unmute' : 'Sound effects on — click to mute'}
-                onClick={onToggleSound}
-                onPointerDown={stop}
-                onMouseDown={stop}
-                onTouchStart={stop}
-                style={{
-                  ...pillButton,
-                  minHeight: 40,
-                  minWidth: 96,
-                  borderRadius: 999,
-                  padding: '8px 16px',
-                  fontSize: 15,
-                  fontWeight: 700,
-                  opacity: muted ? 0.7 : 1,
-                }}
-              >
-                {muted ? '🔇 Off' : '🔊 On'}
-              </button>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <span style={{ fontSize: 15, fontWeight: 600 }}>Sound Effects</span>
+                <button
+                  type="button"
+                  data-testid="audio-mute-toggle"
+                  aria-pressed={muted}
+                  aria-label={muted ? 'Unmute sound effects' : 'Mute sound effects'}
+                  title={muted ? 'Sound effects off — click to unmute' : 'Sound effects on — click to mute'}
+                  onClick={onToggleSound}
+                  onPointerDown={stop}
+                  onMouseDown={stop}
+                  onTouchStart={stop}
+                  style={{
+                    ...pillButton,
+                    minHeight: 40,
+                    minWidth: 96,
+                    borderRadius: 999,
+                    padding: '8px 16px',
+                    fontSize: 15,
+                    fontWeight: 700,
+                    opacity: muted ? 0.7 : 1,
+                  }}
+                >
+                  {muted ? '🔇 Off' : '🔊 On'}
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <span style={{ fontSize: 15, fontWeight: 600 }}>Music</span>
+                <button
+                  type="button"
+                  data-testid="music-mute-toggle"
+                  aria-pressed={musicMuted || muted}
+                  aria-label={musicMuted ? 'Unmute music' : 'Mute music'}
+                  title={musicMuted ? 'Music off — click to turn on' : 'Music on — click to turn off'}
+                  onClick={onToggleMusic}
+                  onPointerDown={stop}
+                  onMouseDown={stop}
+                  onTouchStart={stop}
+                  style={{
+                    ...pillButton,
+                    minHeight: 40,
+                    minWidth: 96,
+                    borderRadius: 999,
+                    padding: '8px 16px',
+                    fontSize: 15,
+                    fontWeight: 700,
+                    opacity: musicMuted || muted ? 0.7 : 1,
+                  }}
+                >
+                  {musicMuted || muted ? '🔇 Off' : '🎵 On'}
+                </button>
+              </div>
             </div>
           </div>
         </>

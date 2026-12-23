@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   AUDIO_GLOBAL_THROTTLE_MS,
   AUDIO_MASTER_GAIN,
+  AUDIO_MUSIC_GAIN,
+  AUDIO_MUSIC_MUTE_STORAGE_KEY,
   AUDIO_MUTE_STORAGE_KEY,
   AUDIO_PER_KIND_THROTTLE_MS,
   createAudioEngine,
+  readPersistedMusicMuted,
   readPersistedMuted,
   resolveAudioContextCtor,
   sfxKindForHudTransition,
@@ -204,6 +207,58 @@ describe('shouldPlayFireSfx (multi-shot monotonic cooldown)', () => {
     expect(shouldPlayFireSfx(18.05, 18.05)).toBe(false);
     expect(shouldPlayFireSfx(18.05, 0)).toBe(false);
     expect(shouldPlayFireSfx(0, NaN)).toBe(false);
+    // Sub-millisecond float jitter must not trigger phantom shots.
+    expect(shouldPlayFireSfx(12.38, 12.38005)).toBe(false);
+    expect(shouldPlayFireSfx(12.38, 12.381)).toBe(true);
+  });
+});
+
+describe('procedural ambient studio music', () => {
+  it('persists music mute separately under tank2tank.musicMuted and starts on unlock', () => {
+    const st = storageWith(null);
+    const ctx = new FakeContext();
+    const engine = createAudioEngine({ createContext: () => ctx as never, storage: st, nowMs: () => 0 });
+    expect(AUDIO_MUSIC_GAIN).toBeGreaterThan(0);
+    expect(AUDIO_MUSIC_GAIN).toBeLessThanOrEqual(AUDIO_MASTER_GAIN);
+    expect(engine.isMusicMuted()).toBe(false);
+    expect(engine.isMusicPlaying()).toBe(false);
+
+    engine.unlock();
+    expect(engine.isMusicPlaying()).toBe(true);
+    expect(ctx.oscillators).toBeGreaterThan(0);
+
+    // Muting music stops the loop and persists '1', while SFX remain unmuted.
+    expect(engine.toggleMusicMuted()).toBe(true);
+    expect(engine.isMusicPlaying()).toBe(false);
+    expect(engine.isMuted()).toBe(false);
+    expect(st.map.get(AUDIO_MUSIC_MUTE_STORAGE_KEY)).toBe('1');
+    expect(readPersistedMusicMuted(st)).toBe(true);
+
+    // Turning music back on resumes playback.
+    expect(engine.toggleMusicMuted()).toBe(false);
+    expect(engine.isMusicPlaying()).toBe(true);
+    expect(st.map.get(AUDIO_MUSIC_MUTE_STORAGE_KEY)).toBe('0');
+
+    // Master mute silences music too; unmuting restores it.
+    engine.setMuted(true);
+    expect(engine.isMusicPlaying()).toBe(false);
+    engine.setMuted(false);
+    expect(engine.isMusicPlaying()).toBe(true);
+
+    engine.dispose();
+    expect(engine.isMusicPlaying()).toBe(false);
+  });
+
+  it('respects persisted musicMuted=1 on unlock without starting the scheduler', () => {
+    const st = storageWith(null);
+    st.setItem(AUDIO_MUSIC_MUTE_STORAGE_KEY, '1');
+    const ctx = new FakeContext();
+    const engine = createAudioEngine({ createContext: () => ctx as never, storage: st, nowMs: () => 0 });
+    expect(engine.isMusicMuted()).toBe(true);
+    engine.unlock();
+    expect(engine.isMusicPlaying()).toBe(false);
+    expect(ctx.oscillators).toBe(0);
+    engine.dispose();
   });
 });
 

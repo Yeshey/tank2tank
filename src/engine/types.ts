@@ -133,6 +133,12 @@ export interface SimWreck {
 }
 
 export interface SimScar {
+  /** Unique stable crack id (`scar-${seq}`); the engine keys scars by
+   *  this id so several independent cracks can live on one wall. */
+  id: string;
+  /** Stable deterministic crack-shape seed (never changes as the
+   *  crack grows — the renderer branches outward from the same seed). */
+  seed: number;
   wallId: string;
   x: number;
   y: number;
@@ -143,6 +149,15 @@ export interface SimScar {
   depth: number;
   damage: number;
   maxHp: number;
+  /** Number of hits merged into this crack (starts at 1). */
+  hits: number;
+  /** Sim elapsed seconds when this crack was created. */
+  createdAt: number;
+  /** Sim elapsed seconds of the most recent hit merged into it. */
+  lastHitAt: number;
+  /** Fade multiplier in [0, 1], driven purely by crack age — strictly
+   *  independent of wall HP/regeneration. */
+  opacity: number;
 }
 
 export interface TankJuiceState {

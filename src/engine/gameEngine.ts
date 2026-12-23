@@ -209,6 +209,21 @@ const LOCAL_KEY = 'local';
  *  before a real peer id exists (headless solo authority). */
 const HEADLESS_SELF_ID = 'local';
 const COLLIDER_RANGE = 80; // task parity: kinematic sync radius (world units)
+const WITNESS_RANGE_SQ = 72 * 72; // loaded 3x3 chunks cover ~72u — peer-witness gate
+/** A new wall hit within this XZ distance (and |dy| <= 1.25) of an
+ *  existing crack on the SAME wall grows that crack in place; farther
+ *  hits anchor a SECOND independent crack on the same wall. */
+export const SCAR_MERGE_RADIUS = 1.75;
+export const SCAR_MAX_PER_WALL = 8;
+export const SCAR_MAX_TOTAL = 128;
+/** Cracks live this long from their last hit, fading over the final
+ *  SCAR_FADE_S seconds — independent of wall HP (see tick). */
+export const SCAR_LIFETIME_S = 24;
+export const SCAR_FADE_S = 6;
+/** Very slow wall HP regeneration, starting WALL_REGEN_DELAY_S after a
+ *  wall's last hit: a 680 HP wall takes ~3.8 min to fully recover. */
+export const WALL_REGEN_DELAY_S = 8;
+export const WALL_REGEN_HP_PER_S = 3;
 const SHELL_Y = TANK_GROUND_Y + 0.55;
 const MUZZLE_FORWARD = 2.4; // turret offset + barrel tip, along turret dir
 const HUD_SNAPSHOT_INTERVAL_S = 0.1; // <=10 Hz throttled HUD notifications
@@ -360,6 +375,10 @@ export class GameEngine {
   private hpRegenAcc = 0;
   private cooldownLeft = 0;
   private cooldownEndsAt = 0;
+  /** Wall-clock (`nowSeconds`) stamp of the same shot, stamped ONCE in
+   *  fire() and strictly monotonic per shot — the HUD snapshot returns
+   *  this verbatim instead of re-deriving a drifting wallDelta. */
+  private cooldownEndsAtWall = 0;
   private cooldownDuration = FIRE_COOLDOWN;
   private spawnProtectedUntil = 0;
   private localAlivePrev = true;
@@ -390,7 +409,12 @@ export class GameEngine {
   private lastStreamKey = '';
   private readonly destroyedWalls = new Set<string>();
   private readonly wallDamage = new Map<string, number>();
+  /** Keyed by scar.id (NOT wallId): several anchored cracks may live
+   *  on one wall; each fades on its own clock. */
   private readonly scars = new Map<string, SimScar>();
+  private scarIdSeq = 1;
+  /** wallId -> sim elapsed of its most recent damage (drives regen). */
+  private readonly wallLastHitAt = new Map<string, number>();
   private scarsVersion = 0;
   private readonly sandboxWallHp: Record<string, number> = {};
   private readonly sandboxDefs = sandboxWalls();
@@ -417,10 +441,15 @@ export class GameEngine {
   private lastImpact: LastImpact | null = null;
 
   // --- HUD ---
-  private feed: KillFeedEntry[] = [];
+  /** Internal entries carry a wall-clock `bornAtWall` stamp beside the
+   *  sim-domain `bornAt` so HUD fade timers never drift (see fire()). */
+  private feed: Array<KillFeedEntry & { bornAtWall?: number }> = [];
   private feedIdSeq = 1;
   private notice: string | null = null;
   private noticeRaisedAt: number | null = null;
+  /** Wall-clock stamp paired with noticeRaisedAt (stamped once in
+   *  showNotice; null whenever the notice clears). */
+  private noticeRaisedAtWall: number | null = null;
   private noticeDestroyed = false;
   private blips: RadarBlip[] = [];
   private blipAcc = 0;
@@ -438,6 +467,19 @@ export class GameEngine {
   private readonly entityLastNetPub = new Map<string, { at: number; hp: number; alive: boolean }>();
   private lastRemoteSample: RemoteSample[] = [];
   private witnessClips = 0;
+  private witnessBlockedHits = 0;
+
+  /** Peer-witness telemetry: wall-clipped claimed moves seen within
+   *  witness range (diagnostics only — never drops gameplay). */
+  getWitnessClips(): number {
+    return this.witnessClips;
+  }
+
+  /** Peer-witness telemetry: hit claims whose shooter->victim segment
+   *  crosses an intact wall, both endpoints within witness range. */
+  getWitnessBlockedHits(): number {
+    return this.witnessBlockedHits;
+  }
 
   // --- networking / join gate ---
   private net: NetClient | null = null;
@@ -798,10 +840,11 @@ export class GameEngine {
     this.notice = text;
     this.noticeDestroyed = destroyed;
     this.noticeRaisedAt = this.elapsed;
+    this.noticeRaisedAtWall = nowSeconds();
     this.notifyHudNow();
   }
   private pushFeed(text: string): void {
-    this.feed = pushKillFeedEntry(this.feed, { id: this.feedIdSeq++, text, bornAt: this.elapsed });
+    this.feed = pushKillFeedEntry(this.feed, { id: this.feedIdSeq++, text, bornAt: this.elapsed, bornAtWall: nowSeconds() } as Array<KillFeedEntry & { bornAtWall?: number }>[number]);
     this.notifyHudNow();
   }
 
@@ -873,7 +916,7 @@ export class GameEngine {
     const feedWall: KillFeedEntry[] = this.feed.map((e) => ({
       id: e.id,
       text: e.text,
-      bornAt: e.bornAt + wallDelta,
+      bornAt: e.bornAtWall ?? e.bornAt + wallDelta,
     }));
     return {
       playerName: this.playerName,
@@ -883,12 +926,12 @@ export class GameEngine {
       shield: Math.round(this.shield),
       level: stats.level,
       speedMultiplier: stats.speedMultiplier,
-      cooldownEndsAtSeconds: this.cooldownEndsAt > 0 ? this.cooldownEndsAt + wallDelta : 0,
+      cooldownEndsAtSeconds: this.cooldownEndsAt > 0 ? this.cooldownEndsAtWall : 0,
       cooldownDurationSeconds: this.cooldownDuration,
       scores,
       feed: feedWall,
       notice: this.notice,
-      noticeRaisedAtSeconds: this.noticeRaisedAt !== null ? this.noticeRaisedAt + wallDelta : null,
+      noticeRaisedAtSeconds: this.noticeRaisedAt !== null ? (this.noticeRaisedAtWall ?? this.noticeRaisedAt + wallDelta) : null,
       noticeLifeSeconds: noticeLifeFor(this.noticeDestroyed),
       spawnProtectedSeconds: Math.ceil(
         spawnProtectionRemaining(this.spawnProtectedUntil || null, this.elapsed),
@@ -1060,27 +1103,72 @@ export class GameEngine {
     if (this.destroyedWalls.has(wallId)) return false;
     const total = (this.wallDamage.get(wallId) ?? 0) + Math.max(0, damage);
     this.wallDamage.set(wallId, total);
+    this.wallLastHitAt.set(wallId, this.elapsed);
     if (at && total < ARENA_WALL_HP) {
       const wb = this.wallById.get(wallId);
       if (wb) {
-        this.scars.delete(wallId);
-        this.scars.set(wallId, {
-          wallId,
-          x: at.x,
-          y: at.y,
-          z: at.z,
-          wallX: wb.position[0],
-          wallZ: wb.position[2],
-          width: wb.size[0],
-          depth: wb.size[2],
-          damage: total,
-          maxHp: ARENA_WALL_HP,
-        });
-        if (this.scars.size > 96) {
-          const first = this.scars.keys().next();
-          if (!first.done) this.scars.delete(first.value);
+        // Merge into the closest crack on THIS wall when the hit lands
+        // near it — anchored: id/x/y/z/seed NEVER move when growing.
+        let nearest: SimScar | undefined;
+        let nearestDist = Infinity;
+        for (const sc of this.scars.values()) {
+          if (sc.wallId !== wallId) continue;
+          if (Math.abs(sc.y - at.y) > 1.25) continue;
+          const d = Math.hypot(sc.x - at.x, sc.z - at.z);
+          if (d <= SCAR_MERGE_RADIUS && d < nearestDist) {
+            nearest = sc;
+            nearestDist = d;
+          }
         }
-        this.scarsVersion++;
+        if (nearest) {
+          nearest.damage = Math.min(ARENA_WALL_HP, nearest.damage + Math.max(0, damage));
+          nearest.hits += 1;
+          nearest.lastHitAt = this.elapsed;
+          nearest.opacity = 1;
+          this.scarsVersion++;
+        } else {
+          let wallScars = 0;
+          let oldestOnWall: SimScar | undefined;
+          for (const sc of this.scars.values()) {
+            if (sc.wallId !== wallId) continue;
+            wallScars++;
+            if (!oldestOnWall || sc.createdAt < oldestOnWall.createdAt) oldestOnWall = sc;
+          }
+          if (wallScars >= SCAR_MAX_PER_WALL && oldestOnWall) this.scars.delete(oldestOnWall.id);
+          const seq = this.scarIdSeq++;
+          let seed = 2166136261;
+          for (let i = 0; i < wallId.length; i++) seed = Math.imul(seed ^ wallId.charCodeAt(i), 16777619);
+          seed = Math.imul(seed ^ Math.round(at.x * 100), 16777619);
+          seed = Math.imul(seed ^ Math.round(at.z * 100), 16777619);
+          seed = Math.imul(seed ^ seq, 16777619) >>> 0;
+          this.scars.set(`scar-${seq}`, {
+            id: `scar-${seq}`,
+            seed,
+            wallId,
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            wallX: wb.position[0],
+            wallZ: wb.position[2],
+            width: wb.size[0],
+            depth: wb.size[2],
+            damage: Math.max(1, damage),
+            maxHp: ARENA_WALL_HP,
+            hits: 1,
+            createdAt: this.elapsed,
+            lastHitAt: this.elapsed,
+            opacity: 1,
+          });
+          while (this.scars.size > SCAR_MAX_TOTAL) {
+            let oldest: SimScar | undefined;
+            for (const sc of this.scars.values()) {
+              if (!oldest || sc.createdAt < oldest.createdAt) oldest = sc;
+            }
+            if (!oldest) break;
+            this.scars.delete(oldest.id);
+          }
+          this.scarsVersion++;
+        }
       }
     }
     const net = this.net;
@@ -1090,7 +1178,10 @@ export class GameEngine {
     }
     if (total >= ARENA_WALL_HP) {
       this.destroyedWalls.add(wallId);
-      this.scars.delete(wallId);
+      for (const sc of [...this.scars.values()]) {
+        if (sc.wallId === wallId) this.scars.delete(sc.id);
+      }
+      this.wallLastHitAt.delete(wallId);
       this.scarsVersion++;
       this.wallDamage.delete(wallId);
       this.physics.removeWall(wallId);
@@ -1311,6 +1402,9 @@ export class GameEngine {
     }
     for (const sim of this.entitySims.values()) {
       if (!sim.alive) continue;
+      const edx = sim.x - localX;
+      const edz = sim.z - localZ;
+      if (edx * edx + edz * edz > COLLIDER_RANGE * COLLIDER_RANGE) continue;
       kins.push({
         id: sim.entityId,
         kind: 'entity',
@@ -1323,6 +1417,9 @@ export class GameEngine {
     }
     for (const e of this.entityWorld.list()) {
       if (!e.alive || this.entitySims.has(e.entityId)) continue;
+      const ex = e.x - localX;
+      const ez = e.z - localZ;
+      if (ex * ex + ez * ez > COLLIDER_RANGE * COLLIDER_RANGE) continue;
       kins.push({
         id: e.entityId,
         kind: 'entity',
@@ -1337,6 +1434,9 @@ export class GameEngine {
       const f = this.fighters[sim.def.key];
       if (!f?.alive) continue;
       if (sim.sandboxOnly && !this.sandboxActive) continue;
+      const ddx = sim.def.x - localX;
+      const ddz = sim.def.z - localZ;
+      if (ddx * ddx + ddz * ddz > COLLIDER_RANGE * COLLIDER_RANGE) continue;
       kins.push({
         id: sim.def.key,
         kind: 'dummy',
@@ -1368,6 +1468,7 @@ export class GameEngine {
     this.cooldownLeft = effectiveCooldown;
     this.cooldownDuration = effectiveCooldown;
     this.cooldownEndsAt = this.elapsed + effectiveCooldown;
+    this.cooldownEndsAtWall = Math.max(this.cooldownEndsAtWall + 0.001, nowSeconds() + effectiveCooldown);
     const dirX = Math.sin(this.turretYaw);
     const dirZ = Math.cos(this.turretYaw);
     const jittered = applyBulletJitter({ x: dirX, y: 0, z: dirZ });
@@ -2159,12 +2260,18 @@ export class GameEngine {
         },
       });
       // Optional peer-witness check (logged/tracked, never drops locally):
-      // our own authority step must never clip a wall we synced.
+      // our own authority step must never clip a wall we synced. Gated to
+      // witness range: beyond ~72u our streamed walls are not loaded,
+      // so a verdict there would be meaningless (audit #2).
       if (committee.witnesses.includes(selfId) || committee.committee.length > 0) {
-        const halfW = (BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD) * sim.scale;
-        const halfD = (BODY_DEPTH / 2) * sim.scale;
-        const verdict = this.physics.verifyPeerMove(prevX, prevZ, sim.x, sim.z, halfW, halfD, sim.hullYaw);
-        if (verdict.clipped) this.witnessClips++;
+        const wdx = sim.x - this.pose.x;
+        const wdz = sim.z - this.pose.z;
+        if (wdx * wdx + wdz * wdz <= WITNESS_RANGE_SQ) {
+          const halfW = (BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD) * sim.scale;
+          const halfD = (BODY_DEPTH / 2) * sim.scale;
+          const verdict = this.physics.verifyPeerMove(prevX, prevZ, sim.x, sim.z, halfW, halfD, sim.hullYaw);
+          if (verdict.clipped) this.witnessClips++;
+        }
       }
       if (wasAlive && !sim.alive && this.net && this.localPeerId) {
         const stateHash = hashEntityState({ entityId: sim.entityId, tick: sim.seq, x: sim.x, z: sim.z, hp: sim.hp, maxHp: sim.maxHp, alive: sim.alive });
@@ -2312,18 +2419,24 @@ export class GameEngine {
       const isNewPeer = !this.remoteWorld.get(msg.peerId);
       this.remoteWorld.applyState(msg);
       if (isNewPeer) this.publishLocalStateNow();
-      // Optional peer-witness wall-clip check on the sender's claimed move.
+      // Optional peer-witness wall-clip check on the sender's claimed
+      // move — only within witness range of us (audit #2): beyond the
+      // streamed 3x3 chunks we hold no walls to witness against.
       if (prevLatest && msg.alive) {
-        const verdict = this.physics.verifyPeerMove(
-          prevLatest.x,
-          prevLatest.z,
-          msg.x,
-          msg.z,
-          BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD,
-          BODY_DEPTH / 2,
-          msg.hullYaw,
-        );
-        if (verdict.clipped) this.witnessClips++;
+        const wdx = msg.x - this.pose.x;
+        const wdz = msg.z - this.pose.z;
+        if (wdx * wdx + wdz * wdz <= WITNESS_RANGE_SQ) {
+          const verdict = this.physics.verifyPeerMove(
+            prevLatest.x,
+            prevLatest.z,
+            msg.x,
+            msg.z,
+            BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD,
+            BODY_DEPTH / 2,
+            msg.hullYaw,
+          );
+          if (verdict.clipped) this.witnessClips++;
+        }
       }
       if (!msg.alive && !this.remoteWorld.get(msg.peerId)?.alive) this.confirmRam(canonicalPeerId(msg.peerId));
       this.refreshRoster();
@@ -2437,7 +2550,10 @@ export class GameEngine {
     if (msg.kind === 'wallDown') {
       if (!this.destroyedWalls.has(msg.wallId)) {
         this.destroyedWalls.add(msg.wallId);
-        this.scars.delete(msg.wallId);
+        for (const sc of [...this.scars.values()]) {
+          if (sc.wallId === msg.wallId) this.scars.delete(sc.id);
+        }
+        this.wallLastHitAt.delete(msg.wallId);
         this.scarsVersion++;
         this.wallDamage.delete(msg.wallId);
         this.physics.removeWall(msg.wallId);
@@ -2449,6 +2565,24 @@ export class GameEngine {
       const entityId = msg.victim.slice('entity:'.length);
       const sim = this.entitySims.get(entityId);
       if (!sim) return;
+      // Witness telemetry only (never drops the claim — ricochets and
+      // E2E synthetic hits stay legitimate): count claims whose
+      // shooter->entity segment crosses an intact wall while both the
+      // shooter's known pose and the entity sit within witness range.
+      {
+        const shooterPose = this.remoteWorld.get(msg.shooter)?.buffer.latest
+          ?? this.lastRemoteSample.find((r) => canonicalPeerId(r.tank.peerId) === canonicalPeerId(msg.shooter))?.pose;
+        if (shooterPose) {
+          const sdx = shooterPose.x - this.pose.x;
+          const sdz = shooterPose.z - this.pose.z;
+          const vdx = sim.x - this.pose.x;
+          const vdz = sim.z - this.pose.z;
+          if (sdx * sdx + sdz * sdz <= WITNESS_RANGE_SQ && vdx * vdx + vdz * vdz <= WITNESS_RANGE_SQ) {
+            const verdict = this.physics.verifyPeerHit(shooterPose.x, shooterPose.z, sim.x, sim.z);
+            if (!verdict.clear) this.witnessBlockedHits++;
+          }
+        }
+      }
       const died = damageEntity(sim, msg.damage);
       if (died) {
         this.kills[msg.shooter] = (this.kills[msg.shooter] ?? 0) + 1;
@@ -2459,6 +2593,21 @@ export class GameEngine {
     if (msg.kind === 'hit') {
       if (canonicalPeerId(msg.victim) !== canonicalPeerId(this.effectiveSelfId())) return;
       if (isSpawnProtected(this.spawnProtectedUntil || null, this.elapsed)) return;
+      // Witness telemetry only (never drops the claim): count hit claims
+      // whose shooter->victim segment crosses an intact wall while both
+      // the shooter's known pose and this tank sit within witness range.
+      {
+        const shooterPose = this.remoteWorld.get(msg.shooter)?.buffer.latest
+          ?? this.lastRemoteSample.find((r) => canonicalPeerId(r.tank.peerId) === canonicalPeerId(msg.shooter))?.pose;
+        if (shooterPose) {
+          const sdx = shooterPose.x - this.pose.x;
+          const sdz = shooterPose.z - this.pose.z;
+          if (sdx * sdx + sdz * sdz <= WITNESS_RANGE_SQ) {
+            const verdict = this.physics.verifyPeerHit(shooterPose.x, shooterPose.z, this.pose.x, this.pose.z);
+            if (!verdict.clear) this.witnessBlockedHits++;
+          }
+        }
+      }
       this.damageLocalFighter(msg.damage, { attackerId: msg.shooter, attackerName: msg.shooterName, kind: 'hit' });
       return;
     }
@@ -2644,11 +2793,17 @@ export class GameEngine {
       // Regen (FrameDriver parity).
       this.stepRegen(dt);
 
+      // Wall cracks fade/expire + very slow wall HP regen. The two are
+      // STRICTLY independent: crack fade never heals a wall, and wall
+      // regen never removes or shortens a crack.
+      this.stepWallScarsAndRegen(dt);
+
       // Notice / feed expiry.
       if (this.noticeRaisedAt !== null) {
         const age = Math.max(0, this.elapsed - this.noticeRaisedAt);
         if (isNoticeExpired(age, noticeLifeFor(this.noticeDestroyed))) {
           this.noticeRaisedAt = null;
+          this.noticeRaisedAtWall = null;
           this.notice = null;
         }
       }
@@ -2739,6 +2894,34 @@ export class GameEngine {
       }
     }
     return this.getRenderState();
+  }
+
+  /** Per-tick scar fade/expiry + slow wall HP regeneration (independent). */
+  private stepWallScarsAndRegen(dt: number): void {
+    for (const scar of this.scars.values()) {
+      const age = this.elapsed - scar.lastHitAt;
+      if (age >= SCAR_LIFETIME_S) {
+        this.scars.delete(scar.id);
+        this.scarsVersion++;
+      } else if (age > SCAR_LIFETIME_S - SCAR_FADE_S) {
+        scar.opacity = Math.max(0, Math.min(1, (SCAR_LIFETIME_S - age) / SCAR_FADE_S));
+      } else {
+        scar.opacity = 1;
+      }
+    }
+    for (const [wallId, dmg] of this.wallDamage) {
+      if (this.destroyedWalls.has(wallId)) continue;
+      const lastHit = this.wallLastHitAt.get(wallId) ?? 0;
+      if (this.elapsed - lastHit >= WALL_REGEN_DELAY_S) {
+        const next = dmg - WALL_REGEN_HP_PER_S * dt;
+        if (next <= 0) {
+          this.wallDamage.delete(wallId);
+          this.wallLastHitAt.delete(wallId);
+        } else {
+          this.wallDamage.set(wallId, next);
+        }
+      }
+    }
   }
 
   private stepRegen(dt: number): void {
@@ -3151,6 +3334,15 @@ export class GameEngine {
         return { key: d.key, name: d.name, x: d.x, z: d.z, hp: f?.hp ?? 0, alive: f?.alive ?? false };
       });
     w.__tank2tankKeys = this.keys;
+    // Callable like every other diagnostic hook, and carrying live
+    // `clips` / `blockedHits` properties for direct reads.
+    const witnessStats = (() => ({
+      clips: this.witnessClips,
+      blockedHits: this.witnessBlockedHits,
+    })) as (() => { clips: number; blockedHits: number }) & { clips: number; blockedHits: number };
+    Object.defineProperty(witnessStats, 'clips', { enumerable: true, get: () => this.witnessClips });
+    Object.defineProperty(witnessStats, 'blockedHits', { enumerable: true, get: () => this.witnessBlockedHits });
+    w.__tank2tankWitnessStats = witnessStats;
   }
 
   private unregisterWindowDiagnostics(): void {
@@ -3183,6 +3375,7 @@ export class GameEngine {
       '__tank2tankSandboxHit',
       '__tank2tankSandboxBuy',
       '__tank2tankSandboxTargets',
+      '__tank2tankWitnessStats',
     ];
     for (const name of names) delete w[name];
   }

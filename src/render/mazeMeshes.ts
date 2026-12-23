@@ -194,11 +194,18 @@ function contactShadowMaterial(scene: Scene): ShaderMaterial {
 interface FractureMesh {
   mesh: Mesh;
   key: string;
+  /** Null for whole-wall (sandbox/stash) cracks keyed by placement. */
+  scarId: string | null;
+  /** Growth stage (1..6 for scars) the mesh was built at; a scar mesh
+   *  is rebuilt only when its stage changes, around the same anchor
+   *  and seed. */
+  stage: number;
 }
 
 function buildFractureVertexData(
   x: number, z: number, width: number, depth: number,
   severity: number, hit?: { x: number; y: number; z: number },
+  seedOverride?: number,
 ): VertexData {
   const height = WALL_PRESENTATION_HEIGHT;
   const vertices: number[] = [];
@@ -212,7 +219,10 @@ function buildFractureVertexData(
   const u = clamp(alongX ? dx : dz, half - 0.19);
   const v = Math.max(0.25, Math.min(height - 0.25, hit?.y ?? height * 0.48));
   const side = (alongX ? dz : dx) < 0 ? -1 : 1;
-  let seed = (Math.imul(Math.round(x * 13), 1973) ^ Math.imul(Math.round(z * 13), 9277)) >>> 0;
+  let seed = seedOverride !== undefined && Number.isFinite(seedOverride)
+    ? (seedOverride >>> 0)
+    : (Math.imul(Math.round(x * 13), 1973) ^ Math.imul(Math.round(z * 13), 9277)) >>> 0;
+  if (seed === 0) seed = 1;
   const random = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 4294967296;
@@ -287,6 +297,12 @@ interface SlabPlacement {
   crack: number; // 0..3, severity = crack/3
   hit?: { x: number; y: number; z: number };
   contactW: number; contactD: number;
+  /** Set for anchored per-scar cracks (null = whole-wall crack). */
+  scarId?: string | null;
+  scarSeed?: number;
+  /** Growth stage 1..6 for scar cracks. */
+  stage?: number;
+  opacity?: number;
 }
 
 export interface MazeRendererOptions {
@@ -500,15 +516,23 @@ export class MazeRenderer {
       if (!stash.looted) crates.push({ x: cx, z: cz });
     }
 
-    // Scar cracks on maze walls (damage fraction -> severity 0..1).
+    // Anchored scar cracks on maze walls: each scar is an independent
+    // crack with its own anchor + seed. Severity combines LOCAL scar
+    // damage (60% of wall HP reads as a fully-grown crack) clamped to
+    // [0.18, 1]; the growth stage quantises it to 6 rebuild steps so
+    // repeated hits visibly grow branches from the same anchor point.
     for (const scar of frame.scars) {
-      const severity = scar.maxHp > 0 ? Math.max(0, Math.min(1, scar.damage / scar.maxHp)) : 0;
-      if (severity <= 0) continue;
+      if (!(scar.opacity > 0)) continue;
+      const local = scar.maxHp > 0 ? scar.damage / (scar.maxHp * 0.6) : 0;
+      const severity = Math.max(0.18, Math.min(1, local));
+      const stage = Math.max(1, Math.min(6, Math.round(severity * 6)));
       cracks.push({
         x: scar.wallX, z: scar.wallZ, width: scar.width, depth: scar.depth,
-        matKind: 'wall', crack: Math.max(1, Math.round(severity * 3)),
+        matKind: 'wall', crack: stage,
         hit: { x: scar.x, y: scar.y, z: scar.z },
         contactW: scar.width, contactD: scar.depth,
+        scarId: scar.id, scarSeed: scar.seed, stage,
+        opacity: scar.opacity,
       });
     }
 
@@ -575,13 +599,35 @@ export class MazeRenderer {
     if (n > 0) mesh.thinInstanceBufferUpdated('matrix');
   }
 
+  /** Scar cracks are keyed by scar.id: an existing mesh at the same
+   *  growth stage is reused untouched; a stage increase rebuilds ONLY
+   *  that mesh, around the SAME anchor point and scar.seed (never a
+   *  jump). Whole-wall cracks (sandbox/stash) keep placement keys. */
   private syncFractures(cracks: SlabPlacement[]): void {
     const wanted = new Set<string>();
     for (const c of cracks) {
-      const key = `${c.x.toFixed(2)},${c.z.toFixed(2)},${c.crack},${c.hit ? c.hit.x.toFixed(2) : ''}`;
+      const scarId = c.scarId ?? null;
+      const stage = c.stage ?? c.crack;
+      const key = scarId
+        ? `scar:${scarId}`
+        : `${c.x.toFixed(2)},${c.z.toFixed(2)},${c.crack},${c.hit ? c.hit.x.toFixed(2) : ''}`;
       wanted.add(key);
-      if (this.fractures.some((f) => f.key === key)) continue;
-      const vd = buildFractureVertexData(c.x, c.z, c.width, c.depth, c.crack / 3, c.hit);
+      const existing = this.fractures.find((f) => f.key === key);
+      if (existing && existing.stage === stage) {
+        existing.mesh.visibility = c.opacity ?? 1;
+        continue;
+      }
+      if (existing && scarId) {
+        const vd = buildFractureVertexData(c.x, c.z, c.width, c.depth, stage / 6, c.hit, c.scarSeed);
+        vd.applyToMesh(existing.mesh);
+        existing.stage = stage;
+        existing.mesh.visibility = c.opacity ?? 1;
+        continue;
+      }
+      if (existing) continue;
+      const vd = scarId
+        ? buildFractureVertexData(c.x, c.z, c.width, c.depth, stage / 6, c.hit, c.scarSeed)
+        : buildFractureVertexData(c.x, c.z, c.width, c.depth, c.crack / 3, c.hit);
       const mesh = new Mesh(`fracture-${key}`, this.scene);
       vd.applyToMesh(mesh);
       mesh.material = this.fractureMat;
@@ -589,7 +635,8 @@ export class MazeRenderer {
       mesh.position.set(c.x, 0, c.z);
       mesh.isPickable = false;
       mesh.isVisible = true;
-      this.fractures.push({ mesh, key });
+      mesh.visibility = c.opacity ?? 1;
+      this.fractures.push({ mesh, key, scarId, stage });
     }
     for (let i = this.fractures.length - 1; i >= 0; i--) {
       if (!wanted.has(this.fractures[i].key)) {
@@ -599,28 +646,51 @@ export class MazeRenderer {
     }
   }
 
+  /** Every-frame scar fade: O(active scars), zero allocations. Babylon
+   *  8's default shader multiplies alpha by per-mesh `visibility` and
+   *  enables blending when it drops below 1, so the shared fracture
+   *  material fades each crack independently and cleanly. */
+  private applyScarFade(frame: RenderFrameState): void {
+    if (this.fractures.length === 0 || frame.scars.length === 0) return;
+    for (let i = 0; i < frame.scars.length; i++) {
+      const scar = frame.scars[i];
+      for (let j = 0; j < this.fractures.length; j++) {
+        const f = this.fractures[j];
+        if (f.scarId === scar.id) f.mesh.visibility = scar.opacity;
+      }
+    }
+  }
+
   sync(frame: RenderFrameState): void {
     if (this.disposed) return;
-    const dirty =
+    // Decoupled: wall/contact/crate ThinInstance buffers rebuild ONLY
+    // on walls/sandbox/stash changes; scar fracture meshes rebuild on
+    // scarsVersion (or walls changed, which drops scars wholesale);
+    // scar fade is applied every frame below at O(active scars).
+    const wallsDirty =
       frame.wallsVersion !== this.lastWallsVersion ||
       frame.sandboxVersion !== this.lastSandboxVersion ||
       frame.sandboxActive !== this.lastSandboxActive ||
-      frame.stashesVersion !== this.lastStashesVersion ||
-      frame.scarsVersion !== this.lastScarsVersion;
-    if (!dirty) return;
-    const collected = this.collectPlacements(frame);
-    this.writeBuckets(collected);
-    this.writeContacts(collected.contacts);
-    this.writeCrates(collected.crates);
-    this.syncFractures(collected.cracks);
-    this.lastWallsVersion = frame.wallsVersion;
-    this.lastSandboxVersion = frame.sandboxVersion;
-    this.lastStashesVersion = frame.stashesVersion;
-    this.lastScarsVersion = frame.scarsVersion;
-    this.lastSandboxActive = frame.sandboxActive;
-    if (typeof window !== 'undefined') {
-      (window as unknown as { __tank2tankWallInstances?: number }).__tank2tankWallInstances = collected.totalInstances;
+      frame.stashesVersion !== this.lastStashesVersion;
+    const scarsDirty = wallsDirty || frame.scarsVersion !== this.lastScarsVersion;
+    if (wallsDirty || scarsDirty) {
+      const collected = this.collectPlacements(frame);
+      if (wallsDirty) {
+        this.writeBuckets(collected);
+        this.writeContacts(collected.contacts);
+        this.writeCrates(collected.crates);
+      }
+      this.syncFractures(collected.cracks);
+      this.lastWallsVersion = frame.wallsVersion;
+      this.lastSandboxVersion = frame.sandboxVersion;
+      this.lastStashesVersion = frame.stashesVersion;
+      this.lastScarsVersion = frame.scarsVersion;
+      this.lastSandboxActive = frame.sandboxActive;
+      if (wallsDirty && typeof window !== 'undefined') {
+        (window as unknown as { __tank2tankWallInstances?: number }).__tank2tankWallInstances = collected.totalInstances;
+      }
     }
+    this.applyScarFade(frame);
   }
 
   private lastSandboxActive = false;

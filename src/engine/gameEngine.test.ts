@@ -13,7 +13,9 @@
 // world-event generators the engine streams (never hard-coded wall
 // ids), so the tests survive generator retunes.
 import { describe, it, expect, afterEach } from 'vitest';
-import { GameEngine } from './gameEngine';
+import {
+  GameEngine, SCAR_LIFETIME_S, SCAR_FADE_S, WALL_REGEN_DELAY_S, WALL_REGEN_HP_PER_S,
+} from './gameEngine';
 import type { RenderFrameState, VfxEvent } from './types';
 import {
   ARENA_WALL_HP,
@@ -94,7 +96,7 @@ describe('GameEngine creation & driving', () => {
     const e = await makeEngine();
     const start = e.getRenderState().localTank;
     e.setKeys({ w: true });
-    const driven = run(e, 1.2);
+    const driven = run(e, 0.8);
     expect(driven.localTank.alive).toBe(true);
     const travel = Math.hypot(driven.localTank.x - start.x, driven.localTank.z - start.z);
     expect(travel).toBeGreaterThan(1.5);
@@ -103,7 +105,7 @@ describe('GameEngine creation & driving', () => {
     expect(driven.localTank.x).toBeLessThan(start.x);
     expect(driven.localTank.z).toBeGreaterThan(start.z);
     e.setKeys({ s: true });
-    const reversed = run(e, 2.5);
+    const reversed = run(e, 1.0);
     expect(reversed.localTank.speed).toBeGreaterThan(0.5);
     // Sustained reverse demand brakes then drives back toward spawn:
     // displacement from the forward extreme shrinks back toward start.
@@ -300,6 +302,10 @@ describe('ricochet & destructible walls', () => {
     const wallId = scar.wallId;
     expect(scar.damage).toBe(SHELL_DAMAGE);
     expect(scar.maxHp).toBe(ARENA_WALL_HP);
+    expect(scar.id).toMatch(/^scar-\d+$/);
+    expect(scar.hits).toBe(1);
+    expect(scar.opacity).toBe(1);
+    expect(Number.isInteger(scar.seed)).toBe(true);
     const pointsAfterFirst = e.getHudSnapshot().eco.points;
     // Keep firing until destroyed (20 stock hits).
     let sawBreak = false;
@@ -856,6 +862,224 @@ describe('wrecks, treads & bursts', () => {
     // Dummy ram wrecks only launch on death; repeated ramming may or may
     // not kill within the window — at minimum the contact pipeline ran.
     expect(wreckSeen || explosion || (dummyOf(e.getRenderState(), 'dummy-orange')?.hp ?? 100) < 100).toBe(true);
+  });
+});
+
+describe('anchored multi-crack wall fractures', () => {
+  /** A real long wall near the origin used by every scar test. */
+  const pickWall = (state: RenderFrameState) => {
+    const wall = state.walls.find(
+      (w) => Math.abs(w.position[2] + 15) < 1 && Math.abs(w.position[0]) < 20 && Math.abs(w.position[2]) < 20,
+    );
+    expect(wall).toBeDefined();
+    return wall!;
+  };
+
+  it('repeated hits near the same spot keep the same crack id/anchor/seed and grow damage+hits', async () => {
+    const e = await makeEngine();
+    const wall = pickWall(e.getRenderState());
+    const at = { x: wall.position[0], y: 1, z: wall.position[2] };
+    e.injectRemoteMessage({ kind: 'wallHit', peerId: 'peer-s', wallId: wall.id, seq: 1, t: 10, damage: SHELL_DAMAGE, at });
+    let s = run(e, 0.1);
+    let scars = s.scars.filter((sc) => sc.wallId === wall.id);
+    expect(scars).toHaveLength(1);
+    const first = { ...scars[0] };
+    // Second hit 0.5u away — inside the merge radius: same crack grows.
+    e.injectRemoteMessage({
+      kind: 'wallHit', peerId: 'peer-s', wallId: wall.id, seq: 2, t: 11,
+      damage: SHELL_DAMAGE, at: { x: at.x + 0.5, y: at.y, z: at.z },
+    });
+    s = run(e, 0.1);
+    scars = s.scars.filter((sc) => sc.wallId === wall.id);
+    expect(scars).toHaveLength(1);
+    const grown = scars[0];
+    expect(grown.id).toBe(first.id);
+    expect(grown.x).toBe(first.x);
+    expect(grown.y).toBe(first.y);
+    expect(grown.z).toBe(first.z);
+    expect(grown.seed).toBe(first.seed);
+    expect(grown.hits).toBe(2);
+    expect(grown.damage).toBe(first.damage + SHELL_DAMAGE);
+    expect(grown.opacity).toBe(1);
+    expect(grown.lastHitAt).toBeGreaterThanOrEqual(first.lastHitAt);
+  });
+
+  it('a hit far from an existing crack spawns a SECOND crack without moving or removing the first', async () => {
+    const e = await makeEngine();
+    const wall = pickWall(e.getRenderState());
+    const at = { x: wall.position[0], y: 1, z: wall.position[2] };
+    e.injectRemoteMessage({ kind: 'wallHit', peerId: 'peer-s', wallId: wall.id, seq: 1, t: 10, damage: SHELL_DAMAGE, at });
+    let s = run(e, 0.1);
+    const first = { ...s.scars.find((sc) => sc.wallId === wall.id)! };
+    expect(first).toBeDefined();
+    // 6u along the wall — well outside the 1.75u merge radius.
+    const farAt = { x: at.x, y: at.y, z: at.z + 6 };
+    e.injectRemoteMessage({ kind: 'wallHit', peerId: 'peer-s', wallId: wall.id, seq: 2, t: 11, damage: SHELL_DAMAGE, at: farAt });
+    s = run(e, 0.1);
+    const scars = s.scars.filter((sc) => sc.wallId === wall.id);
+    expect(scars).toHaveLength(2);
+    const survivor = scars.find((sc) => sc.id === first.id)!;
+    expect(survivor).toBeDefined();
+    expect(survivor.x).toBe(first.x);
+    expect(survivor.z).toBe(first.z);
+    expect(survivor.seed).toBe(first.seed);
+    expect(survivor.hits).toBe(1);
+    const second = scars.find((sc) => sc.id !== first.id)!;
+    expect(second.x).toBeCloseTo(farAt.x, 6);
+    expect(second.z).toBeCloseTo(farAt.z, 6);
+    expect(second.id).not.toBe(first.id);
+    expect(second.seed).not.toBe(first.seed);
+  });
+
+  it('cracks fade and expire after SCAR_LIFETIME_S independently while the wall retains damage', async () => {
+    const e = await makeEngine();
+    const wall = pickWall(e.getRenderState());
+    const at = { x: wall.position[0], y: 1, z: wall.position[2] };
+    e.injectRemoteMessage({ kind: 'wallHit', peerId: 'peer-s', wallId: wall.id, seq: 1, t: 10, damage: SHELL_DAMAGE * 2, at });
+    let s = run(e, 0.1);
+    const scar0 = s.scars.find((sc) => sc.wallId === wall.id)!;
+    expect(scar0).toBeDefined();
+    expect(scar0.opacity).toBe(1);
+    // Into the fade window (last SCAR_FADE_S before expiry): still
+    // present, opacity strictly between 0 and 1.
+    s = run(e, SCAR_LIFETIME_S - SCAR_FADE_S + 1);
+    let scar = s.scars.find((sc) => sc.wallId === wall.id);
+    expect(scar).toBeDefined();
+    expect(scar!.opacity).toBeLessThan(1);
+    expect(scar!.opacity).toBeGreaterThan(0);
+    expect(scar!.damage).toBe(SHELL_DAMAGE * 2);
+    // Past the lifetime the crack is gone…
+    s = run(e, SCAR_FADE_S + 1);
+    scar = s.scars.find((sc) => sc.wallId === wall.id);
+    expect(scar).toBeUndefined();
+    // …but the wall still carries its damage — proven by breaking it
+    // with FEWER than ARENA_WALL_HP of fresh hits (the pre-fade damage
+    // counts; regen during the fade/expire waits ate only a little).
+    const remaining = ARENA_WALL_HP - SHELL_DAMAGE * 2 + WALL_REGEN_HP_PER_S * 40;
+    const hitsLeft = Math.ceil(remaining / SHELL_DAMAGE);
+    let broke = false;
+    for (let i = 0; i < hitsLeft && !broke; i++) {
+      e.injectRemoteMessage({ kind: 'wallHit', peerId: 'peer-s', wallId: wall.id, seq: 10 + i, t: 20 + i, damage: SHELL_DAMAGE, at });
+      s = run(e, 0.1);
+      broke = !s.walls.some((w) => w.id === wall.id);
+    }
+    expect(broke).toBe(true);
+  });
+
+  it('standing damaged walls slowly regenerate HP after WALL_REGEN_DELAY_S and clear cleanly', async () => {
+    const e = await makeEngine();
+    const wall = pickWall(e.getRenderState());
+    const at = { x: wall.position[0], y: 1, z: wall.position[2] };
+    // Leave only 10 HP on the wall so any regen beyond 10 HP is directly
+    // observable without running idle for minutes while AI tanks roam.
+    const dmg = ARENA_WALL_HP - 10;
+    e.injectRemoteMessage({ kind: 'wallHit', peerId: 'peer-s', wallId: wall.id, seq: 1, t: 10, damage: dmg, at });
+    let s = run(e, 0.1);
+    // Inside the regen delay the damage (and crack) is untouched.
+    s = run(e, WALL_REGEN_DELAY_S - 1);
+    const scar = s.scars.find((sc) => sc.wallId === wall.id);
+    expect(scar).toBeDefined();
+    expect(scar!.damage).toBe(dmg);
+    // Past the delay, regeneration heals WALL HP (~3 HP/s * 6s = ~18 HP ->
+    // wall now has ~28 HP left), while the crack's own local visual damage
+    // is never shortened by regen.
+    s = run(e, 7);
+    const crackBeforeHit = s.scars.find((sc) => sc.wallId === wall.id);
+    expect(crackBeforeHit).toBeDefined();
+    // A 15-dmg hit would have destroyed the wall (670 + 15 >= 680) without
+    // regen, but succeeds in leaving the healed wall standing and grows the crack.
+    e.injectRemoteMessage({ kind: 'wallHit', peerId: 'peer-s', wallId: wall.id, seq: 2, t: 15, damage: 15, at });
+    s = run(e, 0.1);
+    expect(s.walls.some((w) => w.id === wall.id)).toBe(true);
+    const merged = s.scars.find((sc) => sc.id === crackBeforeHit!.id);
+    expect(merged).toBeDefined();
+    expect(merged!.hits).toBe(2);
+    expect(merged!.damage).toBe(Math.min(ARENA_WALL_HP, dmg + 15));
+  });
+});
+
+describe('cooldown wall-clock stamp (drift fix)', () => {
+  it('cooldownEndsAtSeconds stays constant across ticks/snapshots and advances once per shot', async () => {
+    const e = await makeEngine({ dummies: false });
+    run(e, 0.2);
+    expect(e.fire()).toBe(true);
+    const c1 = e.getHudSnapshot().cooldownEndsAtSeconds;
+    expect(c1).toBeGreaterThan(0);
+    run(e, 0.3);
+    const c2 = e.getHudSnapshot().cooldownEndsAtSeconds;
+    run(e, 0.3);
+    const c3 = e.getHudSnapshot().cooldownEndsAtSeconds;
+    expect(c2).toBe(c1);
+    expect(c3).toBe(c1);
+    // Wait out the cooldown, fire again: the stamp advances exactly once.
+    runUntil(e, () => e.fire(), 3);
+    const c4 = e.getHudSnapshot().cooldownEndsAtSeconds;
+    expect(c4).toBeGreaterThan(c1);
+    run(e, 0.3);
+    expect(e.getHudSnapshot().cooldownEndsAtSeconds).toBe(c4);
+  });
+});
+
+describe('audit fixes: collider culling & peer witness', () => {
+  it('syncPhysicsColliders culls entities beyond 80u (far dummy gets no collider)', async () => {
+    const e = await makeEngine();
+    const pose = e.getLocalPose();
+    // Move the local tank far away from both range dummies (>80u).
+    e.teleportLocal(pose.x + 200, pose.z + 200, 0);
+    run(e, 0.3);
+    // The dummy hitbox is gone from physics queries…
+    expect(e.physics.castShellRay(18, -3, 0, 1, 12)).toBeNull();
+    // …and driving back within 80u restores it as a raycast target.
+    e.teleportLocal(18, 3, 0);
+    run(e, 0.3);
+    const hit = e.physics.castShellRay(18, -3, 0, 1, 12);
+    expect(hit?.kind).toBe('dummy');
+  });
+
+  it('verifyPeerMove ignores remote peers beyond 72u but still runs nearby', async () => {
+    const e = await makeEngine({ dummies: false });
+    e.teleportLocal(0, 0, 0);
+    run(e, 0.2);
+    const state = (peerId: string, seq: number, x: number, z: number) => ({
+      kind: 'state' as const, peerId, seq, t: 1000 + seq, name: peerId, color: '#888',
+      x, z, hullYaw: 0, turretYaw: 0, speed: 0, hp: 100, alive: true,
+    });
+    // Far peer stepping across the spawn-area walls (>72u from us): the
+    // witness check is gated off entirely, so no clip is recorded.
+    e.injectRemoteMessage(state('peer-far', 1, 195, 0));
+    e.injectRemoteMessage(state('peer-far', 2, 205, 0));
+    run(e, 0.2);
+    expect(e.getWitnessClips()).toBe(0);
+    // Nearby peer: teleport-claims across a real wall near the origin
+    // (the local tank stands at 0,0; the wall run sits ~15u north).
+    e.injectRemoteMessage(state('peer-near', 1, 0, -20));
+    e.injectRemoteMessage(state('peer-near', 2, 0, -10));
+    run(e, 0.2);
+    expect(e.getWitnessClips()).toBeGreaterThan(0);
+  });
+
+  it('verifyPeerHit increments getWitnessBlockedHits() for a nearby shooter claiming a hit through an intact wall', async () => {
+    const e = await makeEngine({ dummies: false });
+    // Stand just south of the long wall run at z ~ -15.
+    e.teleportLocal(0, -8, 0);
+    run(e, 0.2);
+    const p = e.getRenderState().localTank;
+    expect(e.getHudSnapshot().hp).toBe(100);
+    // Shooter known pose NORTH of the wall, victim (us) south of it:
+    // the segment crosses the intact wall.
+    e.injectRemoteMessage({
+      kind: 'state', peerId: 'peer-shooter', seq: 1, t: 1000, name: 'Shooter', color: '#f00',
+      x: p.x, z: -22, hullYaw: Math.PI, turretYaw: Math.PI, speed: 0, hp: 100, alive: true,
+    });
+    run(e, 0.2);
+    e.fire(); // clear spawn protection so the claim lands
+    const before = e.getWitnessBlockedHits();
+    e.injectRemoteMessage({
+      kind: 'hit', victim: 'local', shooter: 'peer-shooter', shooterName: 'Shooter', damage: SHELL_DAMAGE,
+    });
+    expect(e.getWitnessBlockedHits()).toBe(before + 1);
+    // Damage still applies (telemetry-only; ricochets/E2E stay legal).
+    expect(e.getHudSnapshot().hp).toBeLessThan(100);
   });
 });
 

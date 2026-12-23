@@ -29,7 +29,7 @@ import {
 } from '../constants';
 import { SPAWN_PROTECTION_SECONDS } from '../lib/combat';
 import { damageEntity, initialEntityState, retaliateEntity, stepEntityDeterministic, chunkEntities } from '../lib/entities';
-import { findStashNear, stashWallInitialHp, STASH_LOOT_POINTS, STASH_WEAK_WALL_HP } from '../lib/worldEvents';
+import { findStashNear, stashCrateId, stashWallInitialHp, STASH_CRATE_HP, STASH_LOOT_MAX, STASH_LOOT_MIN, STASH_LOOT_POINTS, STASH_WEAK_WALL_HP } from '../lib/worldEvents';
 import { getChunksAround, getChunkWalls } from '../lib/maze';
 
 const DT = 1 / 60;
@@ -617,7 +617,7 @@ describe('death & respawn rebuild reset', () => {
 });
 
 describe('stash rooms', () => {
-  it('normal-strength stash wall blast (ARENA_WALL_HP) opens the chamber and entry pays >=400 STASH_LOOT_POINTS', async () => {
+  it('normal-strength wall opens chamber; crate has low HP bar and pays random [300..2000] ONLY to its destroyer', async () => {
     const e = await makeEngine({ dummies: false });
     const stash = findStashNear(-27, 21);
     expect(stash).not.toBeNull();
@@ -640,24 +640,60 @@ describe('stash rooms', () => {
     }
     const opened = e.getRenderState().stashes.find((x) => x.room.id === room.id);
     expect(opened?.wallHp[room.weakWall.id]).toBe(0);
+    expect(opened?.crateHp).toBe(STASH_CRATE_HP);
+    expect(opened?.crateMaxHp).toBe(STASH_CRATE_HP);
     expect(STASH_WEAK_WALL_HP).toBe(ARENA_WALL_HP);
     expect(STASH_LOOT_POINTS).toBeGreaterThanOrEqual(400);
     expect(sawBreak).toBe(true);
     expect(stashWallInitialHp(room.weakWall.id)).toBe(ARENA_WALL_HP);
-    // Enter through the blown west wall and loot.
-    const pointsBeforeLoot = e.getHudSnapshot().eco.points;
-    e.teleportLocal(room.center.x, room.center.z);
-    const s = run(e, 0.3);
-    expect(s.stashes.find((x) => x.room.id === room.id)?.looted).toBe(true);
-    expect(e.getHudSnapshot().eco.points).toBe(pointsBeforeLoot + STASH_LOOT_POINTS);
-    expect(e.getHudSnapshot().notice).toContain('Stash looted');
-    // Re-entry is quiet (paid once).
-    const pts = e.getHudSnapshot().eco.points;
-    e.teleportLocal(room.aabb.minX - 4, room.center.z);
+
+    // Simply standing inside the chamber does NOT passively loot the crate.
+    const pointsInsideBefore = e.getHudSnapshot().eco.points;
+    e.teleportLocal(room.center.x - 4, room.center.z, Math.PI / 2);
+    const sPassive = run(e, 0.3, { x: room.center.x, z: room.center.z });
+    expect(sPassive.stashes.find((x) => x.room.id === room.id)?.looted).toBe(false);
+    expect(e.getHudSnapshot().eco.points).toBe(pointsInsideBefore);
+
+    // Shooting the low-HP crate chips its HP bar and awards [300..2000] on the killing blow.
+    const pointsBeforeDestroy = e.getHudSnapshot().eco.points;
+    let damagedCrate = false;
+    for (let k = 0; k < 6; k++) {
+      if (!e.fire()) {
+        run(e, 0.45, { x: room.center.x, z: room.center.z });
+        continue;
+      }
+      const s = run(e, 0.45, { x: room.center.x, z: room.center.z });
+      const st = s.stashes.find((x) => x.room.id === room.id);
+      if (st && st.crateHp > 0 && st.crateHp < STASH_CRATE_HP) damagedCrate = true;
+      if (st?.looted) break;
+    }
+    expect(damagedCrate).toBe(true);
+    const after = e.getRenderState().stashes.find((x) => x.room.id === room.id);
+    expect(after?.looted).toBe(true);
+    expect(after?.crateHp).toBe(0);
+    const earned = e.getHudSnapshot().eco.points - pointsBeforeDestroy;
+    expect(earned).toBeGreaterThanOrEqual(STASH_LOOT_MIN);
+    expect(earned).toBeLessThanOrEqual(STASH_LOOT_MAX);
+    expect(e.getHudSnapshot().notice).toContain('Stash destroyed');
+  });
+
+  it('when a remote peer destroys a stash crate, local sees it vanish and earns 0 points', async () => {
+    const e = await makeEngine({ dummies: false });
+    const stash = findStashNear(-27, 21);
+    expect(stash).not.toBeNull();
+    const room = stash!;
+    e.teleportLocal(room.center.x - 4, room.center.z, Math.PI / 2);
     run(e, 0.2);
-    e.teleportLocal(room.center.x, room.center.z);
-    run(e, 0.2);
-    expect(e.getHudSnapshot().eco.points).toBe(pts);
+    const pointsBefore = e.getHudSnapshot().eco.points;
+    const crateId = stashCrateId(room.chunk[0], room.chunk[1]);
+    e.injectRemoteMessage({
+      kind: 'wallDown', peerId: 'peer-rival-looter', wallId: crateId, seq: 1, t: Date.now(),
+    });
+    const s = run(e, 0.1);
+    const st = s.stashes.find((x) => x.room.id === room.id);
+    expect(st?.looted).toBe(true);
+    expect(st?.crateHp).toBe(0);
+    expect(e.getHudSnapshot().eco.points).toBe(pointsBefore);
   });
 });
 

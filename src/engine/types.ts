@@ -277,6 +277,8 @@ export interface StashRenderState {
   room: StashRoom;
   wallHp: Readonly<Record<string, number>>;
   looted: boolean;
+  crateHp: number;
+  crateMaxHp: number;
 }
 
 export type VfxEvent =

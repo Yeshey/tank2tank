@@ -54,10 +54,45 @@ export const STASH_WEAK_WALL_HP = ARENA_WALL_HP;
 /** Side-wall (N/S/E) hit points: also ARENA_WALL_HP — every chamber
  *  wall is a full-strength normal wall, breakable from any side. */
 export const STASH_SIDE_WALL_HP = ARENA_WALL_HP;
-/** Points awarded once when the local tank enters a sealed chamber
- *  and loots the crate. 450 (>= the requested 400) rewards breaking
- *  through a full-strength normal wall and clearing the maze. */
-export const STASH_LOOT_POINTS = 450;
+/** Random stash reward bounds (triangular distribution: 300..2000, peak 1000). */
+export const STASH_LOOT_MIN = 300;
+export const STASH_LOOT_PEAK = 1000;
+export const STASH_LOOT_MAX = 2000;
+/** Legacy alias matching the distribution peak (1000). */
+export const STASH_LOOT_POINTS = STASH_LOOT_PEAK;
+/** Destructible stash crate hit points: low health (~3 stock 34-dmg hits
+ *  or one solid ram) so breaching the chamber is the main barrier and
+ *  breaking the crate awards whoever deals the killing blow. */
+export const STASH_CRATE_HP = 100;
+/** Half-extent (XZ) of the golden stash crate collider (1.7u x 1.7u). */
+export const STASH_CRATE_HALF = 0.85;
+
+/** Sample a random stash reward in [STASH_LOOT_MIN, STASH_LOOT_MAX] using
+ *  a triangular distribution whose probability density peaks at STASH_LOOT_PEAK
+ *  (300..2000, mode at 1000). Pure & NaN-safe for unit testing. */
+export function rollStashReward(rng: () => number = Math.random): number {
+  const raw = rng();
+  const u = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0.5;
+  const min = STASH_LOOT_MIN;
+  const mode = STASH_LOOT_PEAK;
+  const max = STASH_LOOT_MAX;
+  const fc = (mode - min) / (max - min);
+  const value =
+    u < fc
+      ? min + Math.sqrt(u * (max - min) * (mode - min))
+      : max - Math.sqrt((1 - u) * (max - min) * (max - mode));
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+/** Deterministic wire/collider id for a chunk's destructible stash crate. */
+export function stashCrateId(chunkX: number, chunkZ: number): string {
+  return `stash-crate:${chunkX},${chunkZ}`;
+}
+
+/** True when `wallId` identifies a destructible stash crate (not a chamber wall). */
+export function isStashCrateId(wallId: string): boolean {
+  return typeof wallId === 'string' && wallId.startsWith('stash-crate:');
+}
 /** Maze-chunk gate: hash % STASH_GATE_MODULO === 0 admits the chunk
  *  (~1/3 of 'maze' chunks, before the spawn-disc reject). Kept in
  *  lockstep with maze.ts MAZE_STASH_GATE_MODULO — the courtyard carve
@@ -252,10 +287,30 @@ export function stashAllWallBoxes(
   });
 }
 
-/** Pristine hp for any stash wall id (`stash-weak:` -> the weak-wall
- *  budget, `stash-n:/stash-s:/stash-e:` -> the side-wall budget).
- *  Unknown ids read 0 (not a stash wall; never damageable). */
+/** Collider / shell-hit box for a stash's destructible loot crate.
+ *  Returns null once the crate's HP in `wallHp` has reached <= 0. */
+export function stashCrateBox(
+  stash: StashRoom,
+  wallHp?: Readonly<Record<string, number>>,
+): { id: string; minX: number; maxX: number; minZ: number; maxZ: number; hpMax: number } | null {
+  const id = stashCrateId(stash.chunk[0], stash.chunk[1]);
+  const hp = wallHp?.[id];
+  if (hp !== undefined && hp <= 0) return null;
+  return {
+    id,
+    minX: stash.center.x - STASH_CRATE_HALF,
+    maxX: stash.center.x + STASH_CRATE_HALF,
+    minZ: stash.center.z - STASH_CRATE_HALF,
+    maxZ: stash.center.z + STASH_CRATE_HALF,
+    hpMax: STASH_CRATE_HP,
+  };
+}
+
+/** Pristine hp for any stash wall or crate id (`stash-crate:` ->
+ *  STASH_CRATE_HP, `stash-weak:` / `stash-n:/stash-s:/stash-e:` ->
+ *  normal ARENA_WALL_HP). Unknown ids read 0 (never damageable). */
 export function stashWallInitialHp(wallId: string): number {
+  if (isStashCrateId(wallId)) return STASH_CRATE_HP;
   if (wallId.startsWith('stash-weak:')) return STASH_WEAK_WALL_HP;
   if (wallId.startsWith('stash-n:') || wallId.startsWith('stash-s:') || wallId.startsWith('stash-e:')) {
     return STASH_SIDE_WALL_HP;

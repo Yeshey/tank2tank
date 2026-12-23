@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ARENA_WALL_HP, CELL, CHUNK_CELLS, REGION_CHUNKS, SPAWN_CLEAR_RADIUS, WALL_THICKNESS, WORLD_SEED, getChunkWalls, isMazeStashChunk, regionDensityForChunk } from './maze';
 import {
-  STASH_CELLS, STASH_CLEARANCE, STASH_GATE_MODULO, STASH_LOOT_POINTS, STASH_SIDE_WALL_HP, STASH_SPAWN_MARGIN, STASH_WEAK_WALL_HP, STASH_WALL_THICKNESS,
-  damageStashWall, findStashNear, stashAllWallBoxes, stashContainsPoint, stashForChunk, stashWallHitsToBreak, stashWallInitialHp, stashWeakWallBox, stashesAround,
+  STASH_CELLS, STASH_CLEARANCE, STASH_CRATE_HP, STASH_GATE_MODULO, STASH_LOOT_MAX, STASH_LOOT_MIN, STASH_LOOT_PEAK, STASH_LOOT_POINTS, STASH_SIDE_WALL_HP, STASH_SPAWN_MARGIN, STASH_WEAK_WALL_HP, STASH_WALL_THICKNESS,
+  damageStashWall, findStashNear, isStashCrateId, rollStashReward, stashAllWallBoxes, stashContainsPoint, stashCrateBox, stashCrateId, stashForChunk, stashWallHitsToBreak, stashWallInitialHp, stashWeakWallBox, stashesAround,
   type StashRoom,
 } from './worldEvents';
 
@@ -28,15 +28,56 @@ describe('stash placement (seeded, deterministic)', () => {
     expect(diff).toBeGreaterThan(0);
   });
 
-  it('stash walls are NORMAL arena walls: same thickness, same energy, loot >= 400', () => {
+  it('stash walls are NORMAL arena walls and crate reward is triangular 300..2000 peaking at 1000', () => {
     expect(STASH_WALL_THICKNESS).toBe(WALL_THICKNESS);
     expect(STASH_WALL_THICKNESS).toBe(1.4);
     expect(STASH_WEAK_WALL_HP).toBe(ARENA_WALL_HP);
     expect(STASH_WEAK_WALL_HP).toBe(2040);
     expect(STASH_SIDE_WALL_HP).toBe(ARENA_WALL_HP);
     expect(STASH_SIDE_WALL_HP).toBe(2040);
-    expect(STASH_LOOT_POINTS).toBeGreaterThanOrEqual(400);
-    expect(STASH_LOOT_POINTS).toBe(450);
+    expect(STASH_LOOT_MIN).toBe(300);
+    expect(STASH_LOOT_PEAK).toBe(1000);
+    expect(STASH_LOOT_MAX).toBe(2000);
+    expect(STASH_LOOT_POINTS).toBe(1000);
+    expect(STASH_CRATE_HP).toBe(100);
+
+    // Exact inverse-CDF endpoints & mode + NaN/out-of-range guards.
+    expect(rollStashReward(() => 0)).toBe(300);
+    expect(rollStashReward(() => 1)).toBe(2000);
+    expect(rollStashReward(() => (1000 - 300) / (2000 - 300))).toBe(1000);
+    expect(rollStashReward(() => NaN)).toBeGreaterThanOrEqual(300);
+    expect(rollStashReward(() => -5)).toBe(300);
+    expect(rollStashReward(() => 5)).toBe(2000);
+
+    // 10,000-sample histogram confirms strict [300, 2000] bounds and mode at 1000.
+    let s = 0x12345678;
+    const rng = () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    const bins = new Array(17).fill(0); // 100-wide bins: [300..400), ..., [1900..2000]
+    for (let i = 0; i < 10_000; i++) {
+      const v = rollStashReward(rng);
+      expect(v).toBeGreaterThanOrEqual(300);
+      expect(v).toBeLessThanOrEqual(2000);
+      const bi = Math.min(16, Math.floor((v - 300) / 100));
+      bins[bi]++;
+    }
+    const peakBin = bins.indexOf(Math.max(...bins));
+    // Bins 6 ([900..1000)) and 7 ([1000..1100)) straddle 1000.
+    expect(peakBin === 6 || peakBin === 7).toBe(true);
+    expect(bins[peakBin]).toBeGreaterThan(bins[0] * 4);
+    expect(bins[peakBin]).toBeGreaterThan(bins[16] * 4);
+
+    // Crate id, collider box, and initial HP lookup.
+    const room = handStash({ chunk: [2, -3] });
+    const cid = stashCrateId(2, -3);
+    expect(cid).toBe('stash-crate:2,-3');
+    expect(isStashCrateId(cid)).toBe(true);
+    expect(isStashCrateId(room.weakWall.id)).toBe(false);
+    expect(stashWallInitialHp(cid)).toBe(STASH_CRATE_HP);
+    expect(stashCrateBox(room)).not.toBeNull();
+    expect(stashCrateBox(room, { [cid]: 0 })).toBeNull();
   });
 
   it('finds stashes in a seeded sweep, all with sane geometry', () => {
@@ -243,7 +284,7 @@ describe('stash helpers', () => {
       .toEqual(['stash-weak:0,0', 'stash-n:0,0', 'stash-s:0,0']);
     // Side walls take 60 stock hits (34 dmg) to break — full normal walls.
     expect(Math.ceil(STASH_SIDE_WALL_HP / 34)).toBe(60);
-    expect(STASH_LOOT_POINTS).toBe(450);
+    expect(STASH_LOOT_POINTS).toBe(STASH_LOOT_PEAK);
   });
 
   it('stashWallInitialHp maps every chamber wall id family, unknown reads 0', () => {

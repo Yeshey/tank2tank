@@ -12,7 +12,9 @@
 // ThinInstance matrix buffers are rewritten ONLY when a version stamp
 // changes (wallsVersion / sandboxVersion / stashesVersion / scarsVersion).
 
+import { CreatePlaneVertexData } from '@babylonjs/core/Meshes/Builders/planeBuilder';
 import { Mesh } from '@babylonjs/core/Meshes/mesh';
+import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData';
 import '@babylonjs/core/Meshes/thinInstanceMesh';
 import '@babylonjs/core/Shaders/default.vertex';
@@ -24,10 +26,11 @@ import { Matrix, Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector';
 import type { Scene } from '@babylonjs/core/scene';
 import type { ShadowGenerator } from '@babylonjs/core/Lights/Shadows/shadowGenerator';
 import {
+  HP_BAR_FILL_HEIGHT, HP_BAR_OPACITY, HP_BAR_TRACK_COLOR, HP_BAR_TRACK_HEIGHT, HP_BAR_WIDTH,
   SANDBOX_WALL_THICKNESS, WALL_BEVEL_SEGMENTS, WALL_BEVEL_SIZE, WALL_CAP_CURVE_SEGMENTS,
   WALL_PRESENTATION_HEIGHT,
   WALL_PRESENTATION_SEGMENT_GAP, WALL_PRESENTATION_SEGMENT_LENGTH, WALL_PRESENTATION_THICKNESS, WALL_ROUGHNESS,
-  sandboxCrackLevel, wallCornerRadius, wallGeometryBucketKey, wallPresentationSize,
+  hpBarView, sandboxCrackLevel, wallCornerRadius, wallGeometryBucketKey, wallPresentationSize,
   wallPresentationSegmentLengths,
 } from '../constants';
 import { STASH_CELLS, STASH_SIDE_WALL_HP, STASH_WALL_THICKNESS } from '../lib/worldEvents';
@@ -310,6 +313,15 @@ export interface MazeRendererOptions {
   addShadowCaster?: (mesh: Mesh) => void;
 }
 
+interface CrateHpSlot {
+  id: string;
+  root: TransformNode;
+  track: Mesh;
+  fill: Mesh;
+  fillMat: StandardMaterial;
+  lastColor: string;
+}
+
 export class MazeRenderer {
   private readonly scene: Scene;
   private readonly addShadowCaster: ((mesh: Mesh) => void) | null;
@@ -317,6 +329,7 @@ export class MazeRenderer {
   private readonly thickMat: StandardMaterial;
   private readonly weakMat: StandardMaterial;
   private readonly crateMat: StandardMaterial;
+  private readonly crateHpTrackMat: StandardMaterial;
   private readonly fractureMat: StandardMaterial;
   private readonly buckets = new Map<string, Bucket>();
   private readonly bucketsByMat = new Map<string, Bucket>();
@@ -324,6 +337,7 @@ export class MazeRenderer {
   private contactMatrices: Float32Array = new Float32Array(0);
   private crateMesh: Mesh | null = null;
   private crateMatrices: Float32Array = new Float32Array(0);
+  private readonly crateHpSlots = new Map<string, CrateHpSlot>();
   private fractures: FractureMesh[] = [];
   private lastWallsVersion = NaN;
   private lastSandboxVersion = NaN;
@@ -342,6 +356,11 @@ export class MazeRenderer {
     this.crateMat.diffuseColor = Color3.FromHexString(LOOT_CRATE_COLOR);
     this.crateMat.specularColor.setAll(0.18);
     this.crateMat.roughness = 0.7;
+    this.crateHpTrackMat = new StandardMaterial('stash-crate-hp-track', scene);
+    this.crateHpTrackMat.emissiveColor = Color3.FromHexString(HP_BAR_TRACK_COLOR);
+    this.crateHpTrackMat.disableLighting = true;
+    this.crateHpTrackMat.alpha = HP_BAR_OPACITY;
+    this.crateHpTrackMat.backFaceCulling = false;
     this.fractureMat = new StandardMaterial('wall-fractures', scene);
     this.fractureMat.disableLighting = true;
     this.fractureMat.emissiveColor.setAll(1);
@@ -424,13 +443,13 @@ export class MazeRenderer {
   private collectPlacements(frame: RenderFrameState): {
     byBucket: Map<string, { bucket: Bucket; mats: Matrix[] }>;
     contacts: { x: number; z: number; w: number; d: number }[];
-    crates: { x: number; z: number }[];
+    crates: { id: string; x: number; z: number; hp: number; maxHp: number }[];
     cracks: SlabPlacement[];
     totalInstances: number;
   } {
     const byBucket = new Map<string, { bucket: Bucket; mats: Matrix[] }>();
     const contacts: { x: number; z: number; w: number; d: number }[] = [];
-    const crates: { x: number; z: number }[] = [];
+    const crates: { id: string; x: number; z: number; hp: number; maxHp: number }[] = [];
     const cracks: SlabPlacement[] = [];
     let totalInstances = 0;
 
@@ -528,7 +547,9 @@ export class MazeRenderer {
         // chamber wall), so it renders like one — no dark 'weak' tint.
         pushSlab(room.weakWall.x, room.weakWall.z, size, 'wall', crack);
       }
-      if (!stash.looted) crates.push({ x: cx, z: cz });
+      if (!stash.looted && stash.crateHp > 0) {
+        crates.push({ id: room.id, x: cx, z: cz, hp: stash.crateHp, maxHp: stash.crateMaxHp });
+      }
     }
 
     // Anchored scar cracks on maze walls: each scar is an independent
@@ -601,13 +622,70 @@ export class MazeRenderer {
     if (n > 0) mesh.thinInstanceBufferUpdated('matrix');
   }
 
-  private writeCrates(crates: { x: number; z: number }[]): void {
+  private acquireCrateHpSlot(id: string): CrateHpSlot {
+    const existing = this.crateHpSlots.get(id);
+    if (existing) return existing;
+    const root = new TransformNode(`stash-hp-root-${id}`, this.scene);
+    root.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    const track = new Mesh(`stash-hp-track-${id}`, this.scene);
+    CreatePlaneVertexData({ width: 1, height: 1 }).applyToMesh(track);
+    track.parent = root;
+    track.material = this.crateHpTrackMat;
+    track.scaling.set(HP_BAR_WIDTH, HP_BAR_TRACK_HEIGHT, 1);
+    track.alphaIndex = 0;
+    track.isPickable = false;
+    track.renderingGroupId = 3;
+    const fillMat = new StandardMaterial(`stash-hp-fill-${id}`, this.scene);
+    fillMat.disableLighting = true;
+    fillMat.alpha = HP_BAR_OPACITY;
+    fillMat.backFaceCulling = false;
+    const fill = new Mesh(`stash-hp-fill-${id}`, this.scene);
+    CreatePlaneVertexData({ width: 1, height: 1 }).applyToMesh(fill);
+    fill.parent = root;
+    fill.material = fillMat;
+    fill.scaling.set(HP_BAR_WIDTH, HP_BAR_FILL_HEIGHT, 1);
+    fill.alphaIndex = 1;
+    fill.isPickable = false;
+    fill.renderingGroupId = 3;
+    const slot: CrateHpSlot = { id, root, track, fill, fillMat, lastColor: '' };
+    this.crateHpSlots.set(id, slot);
+    return slot;
+  }
+
+  private writeCrates(crates: { id: string; x: number; z: number; hp: number; maxHp: number }[]): void {
     this.ensureCrateMesh();
     const mesh = this.crateMesh!;
     const n = Math.min(crates.length, this.crateMatrices.length / 16);
+    const activeIds = new Set<string>();
     for (let i = 0; i < n; i++) {
-      Matrix.ComposeToRef(_one, _identityQ, _pos.set(crates[i].x, 0, crates[i].z), _m);
+      const c = crates[i];
+      Matrix.ComposeToRef(_one, _identityQ, _pos.set(c.x, 0, c.z), _m);
       _m.copyToArray(this.crateMatrices, i * 16);
+      activeIds.add(c.id);
+      const slot = this.acquireCrateHpSlot(c.id);
+      slot.root.position.set(c.x, 2.05, c.z);
+      const view = hpBarView(c.hp, c.maxHp, false);
+      const show = view.visible && c.hp > 0;
+      slot.track.isVisible = show;
+      slot.fill.isVisible = show;
+      if (show) {
+        slot.track.scaling.set(HP_BAR_WIDTH, HP_BAR_TRACK_HEIGHT, 1);
+        slot.fill.scaling.set(HP_BAR_WIDTH * view.fraction, HP_BAR_FILL_HEIGHT, 1);
+        slot.fill.position.x = -(HP_BAR_WIDTH * (1 - view.fraction)) / 2;
+        if (slot.lastColor !== view.color) {
+          slot.lastColor = view.color;
+          slot.fillMat.emissiveColor = Color3.FromHexString(view.color);
+        }
+      }
+    }
+    for (const [id, slot] of this.crateHpSlots) {
+      if (!activeIds.has(id)) {
+        slot.fillMat.dispose();
+        slot.track.dispose(false, false);
+        slot.fill.dispose(false, false);
+        slot.root.dispose();
+        this.crateHpSlots.delete(id);
+      }
     }
     mesh.isVisible = n > 0;
     mesh.thinInstanceCount = n;
@@ -718,12 +796,20 @@ export class MazeRenderer {
     this.bucketsByMat.clear();
     this.contactMesh?.dispose(false, false);
     this.crateMesh?.dispose(false, false);
+    for (const slot of this.crateHpSlots.values()) {
+      slot.fillMat.dispose();
+      slot.track.dispose(false, false);
+      slot.fill.dispose(false, false);
+      slot.root.dispose();
+    }
+    this.crateHpSlots.clear();
     for (const f of this.fractures) f.mesh.dispose(false, false);
     this.fractures.length = 0;
     this.wallMat.dispose();
     this.thickMat.dispose();
     this.weakMat.dispose();
     this.crateMat.dispose();
+    this.crateHpTrackMat.dispose();
     this.fractureMat.dispose();
     this.contactMesh?.material?.dispose();
   }

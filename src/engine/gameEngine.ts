@@ -144,11 +144,14 @@ import { SpatialBoxGrid } from '../lib/spatialGrid';
 import {
   damageStashWall,
   findStashNear,
+  isStashCrateId,
+  rollStashReward,
   stashAllWallBoxes,
-  stashContainsPoint,
+  stashCrateBox,
+  stashCrateId,
   stashWallInitialHp,
   stashesAround,
-  STASH_LOOT_POINTS,
+  STASH_CRATE_HP,
   type StashRoom,
 } from '../lib/worldEvents';
 import {
@@ -1233,12 +1236,12 @@ export class GameEngine {
     this.notifyHudNow();
   }
 
-  private handleStashHit(wallId: string, damage: number): void {
-    if (!wallId.startsWith('stash-')) return;
+  private handleStashHit(wallId: string, damage: number, attackerOwner?: string): boolean {
+    if (!wallId.startsWith('stash-')) return false;
     const initialHp = stashWallInitialHp(wallId);
-    if (initialHp <= 0) return;
+    if (initialHp <= 0) return false;
     const base = this.stashWallHp[wallId] ?? initialHp;
-    if (base <= 0) return;
+    if (base <= 0) return false;
     const next = damageStashWall(base, damage);
     this.stashWallHp[wallId] = next;
     this.stashesVersion++;
@@ -1250,20 +1253,44 @@ export class GameEngine {
       if (broke) net.publish({ kind: 'wallDown', peerId: selfId, wallId, seq: this.seq++, t: nowMs() });
     }
     if (broke) {
-      this.showNotice('🗝️ Stash wall blasted open!', false);
-      const chamber = this.streamedStashes.find((s) => wallId.endsWith(`${s.chunk[0]},${s.chunk[1]}`));
-      if (chamber) {
-        this.pushBurst(chamber.center.x, TANK_GROUND_Y + 0.6, chamber.center.z, BURST_WALL_COLOR, 2.2, 'wall');
-        this.vfxQueue.push({
-          type: 'wallBreak',
-          x: chamber.center.x,
-          y: TANK_GROUND_Y + 0.6,
-          z: chamber.center.z,
-          width: chamber.aabb.maxX - chamber.aabb.minX,
-          depth: 0.9,
-        });
+      const chamber = this.streamedStashes.find((s) => wallId.endsWith(`:${s.chunk[0]},${s.chunk[1]}`));
+      if (isStashCrateId(wallId)) {
+        if (chamber) {
+          this.lootedStashes.add(chamber.id);
+          this.pushBurst(chamber.center.x, TANK_GROUND_Y + 0.6, chamber.center.z, '#f5c542', 2.4, 'explosion');
+          this.vfxQueue.push({
+            type: 'explosion',
+            x: chamber.center.x,
+            y: TANK_GROUND_Y + 0.6,
+            z: chamber.center.z,
+            color: '#f5c542',
+            scale: 1.25,
+          });
+        }
+        // Only the player who deals the destroying blow collects the stash!
+        if (attackerOwner === LOCAL_KEY) {
+          const reward = rollStashReward();
+          this.award(reward);
+          this.showNotice(`🎁 Stash destroyed! +${reward} pts`, false);
+          this.pushFeed(`🎁 ${this.playerName} cracked a stash (+${reward} pts)`);
+          this.notifyHudNow();
+        }
+      } else {
+        this.showNotice('🗝️ Stash wall blasted open!', false);
+        if (chamber) {
+          this.pushBurst(chamber.center.x, TANK_GROUND_Y + 0.6, chamber.center.z, BURST_WALL_COLOR, 2.2, 'wall');
+          this.vfxQueue.push({
+            type: 'wallBreak',
+            x: chamber.center.x,
+            y: TANK_GROUND_Y + 0.6,
+            z: chamber.center.z,
+            width: chamber.aabb.maxX - chamber.aabb.minX,
+            depth: 1.4,
+          });
+        }
       }
     }
+    return broke;
   }
 
   // ------------------------------------------------------------------
@@ -1396,6 +1423,19 @@ export class GameEngine {
           depth: b.maxZ - b.minZ,
           kind: 'stash',
         });
+      }
+      if (!this.lootedStashes.has(room.id)) {
+        const crate = stashCrateBox(room, this.stashWallHp);
+        if (crate) {
+          defs.push({
+            id: crate.id,
+            x: (crate.minX + crate.maxX) / 2,
+            z: (crate.minZ + crate.maxZ) / 2,
+            width: crate.maxX - crate.minX,
+            depth: crate.maxZ - crate.minZ,
+            kind: 'stash',
+          });
+        }
       }
     }
     return defs;
@@ -1661,7 +1701,7 @@ export class GameEngine {
           } else if (rayHit.kind === 'sandbox') {
             this.handleSandboxHit(rayHit.id, dmg);
           } else if (rayHit.kind === 'stash') {
-            this.handleStashHit(rayHit.id, dmg);
+            this.handleStashHit(rayHit.id, dmg, shell.owner);
           }
           void broke;
         }
@@ -2608,8 +2648,16 @@ export class GameEngine {
       if (initial > 0) {
         const cur = this.stashWallHp[msg.wallId] ?? initial;
         if (cur > 0) {
-          this.stashWallHp[msg.wallId] = damageStashWall(cur, msg.damage);
+          const next = damageStashWall(cur, msg.damage);
+          this.stashWallHp[msg.wallId] = next;
           this.stashesVersion++;
+          if (next <= 0 && isStashCrateId(msg.wallId)) {
+            const chamber = this.streamedStashes.find((s) => msg.wallId.endsWith(`:${s.chunk[0]},${s.chunk[1]}`));
+            if (chamber) {
+              this.lootedStashes.add(chamber.id);
+              this.pushBurst(chamber.center.x, TANK_GROUND_Y + 0.6, chamber.center.z, '#f5c542', 2.4, 'explosion');
+            }
+          }
         }
       }
       return;
@@ -2622,6 +2670,13 @@ export class GameEngine {
       if ((this.stashWallHp[msg.wallId] ?? stashWallInitialHp(msg.wallId)) > 0) {
         this.stashWallHp[msg.wallId] = 0;
         this.stashesVersion++;
+        if (isStashCrateId(msg.wallId)) {
+          const chamber = this.streamedStashes.find((s) => msg.wallId.endsWith(`:${s.chunk[0]},${s.chunk[1]}`));
+          if (chamber) {
+            this.lootedStashes.add(chamber.id);
+            this.pushBurst(chamber.center.x, TANK_GROUND_Y + 0.6, chamber.center.z, '#f5c542', 2.4, 'explosion');
+          }
+        }
       }
       return;
     }
@@ -2935,15 +2990,38 @@ export class GameEngine {
       this.bursts = pruneBursts(this.bursts, this.elapsed);
       this.stepWrecks();
 
-      // Stash entry loot.
+      // Ram-smashing a stash crate: high-speed contact damages the crate
+      // (only the destroyer collects it; passively driving in does not loot).
       if (this.localFighter()?.alive) {
-        for (const room of this.streamedStashes) {
-          if (!this.lootedStashes.has(room.id) && stashContainsPoint(room, this.pose.x, this.pose.z)) {
-            this.lootedStashes.add(room.id);
-            this.stashesVersion++;
-            this.award(STASH_LOOT_POINTS);
-            this.showNotice(`🎁 Stash looted! +${STASH_LOOT_POINTS} pts`, false);
-            break;
+        const approachSpeed = Math.hypot(step.approachVx, step.approachVz);
+        if (approachSpeed >= 6) {
+          const reach = 2.4 * stats.tankScale;
+          for (const room of this.streamedStashes) {
+            if (this.lootedStashes.has(room.id)) continue;
+            const crateId = stashCrateId(room.chunk[0], room.chunk[1]);
+            const crateHp = this.stashWallHp[crateId] ?? STASH_CRATE_HP;
+            if (crateHp <= 0) continue;
+            const dx = room.center.x - this.pose.x;
+            const dz = room.center.z - this.pose.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist <= reach) {
+              const closing = closingSpeed({ x: step.approachVx, z: step.approachVz }, { x: 0, z: 0 }, { x: dx, z: dz });
+              if (closing >= 5) {
+                const lastAt = this.ramLastClaim.get(crateId) ?? -Infinity;
+                if (this.elapsed - lastAt >= 0.35) {
+                  this.ramLastClaim.set(crateId, this.elapsed);
+                  const ramDmg = Math.round(Math.max(40, closing * 5) * stats.bodyDamageMultiplier);
+                  const broke = this.handleStashHit(crateId, ramDmg, LOCAL_KEY);
+                  if (broke) {
+                    this.physics.removeWall(crateId);
+                    this.physics.setLocalVelocity(step.approachVx, step.approachVz);
+                    this.pose.vx = step.approachVx;
+                    this.pose.vz = step.approachVz;
+                    this.pose.speed = approachSpeed;
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -3225,11 +3303,18 @@ export class GameEngine {
           .filter((d) => (this.sandboxWallHp[d.id] ?? d.hp) > 0)
           .map((d) => ({ id: d.id, x: d.x, z: d.z, axis: d.axis, len: d.len, hpLeft: this.sandboxWallHp[d.id] ?? d.hp, hpMax: d.hp }))
       : [];
-    const stashes: StashRenderState[] = this.streamedStashes.map((room) => ({
-      room,
-      wallHp: { ...this.stashWallHp },
-      looted: this.lootedStashes.has(room.id),
-    }));
+    const stashes: StashRenderState[] = this.streamedStashes.map((room) => {
+      const crateId = stashCrateId(room.chunk[0], room.chunk[1]);
+      const looted = this.lootedStashes.has(room.id);
+      const crateHp = looted ? 0 : (this.stashWallHp[crateId] ?? STASH_CRATE_HP);
+      return {
+        room,
+        wallHp: { ...this.stashWallHp },
+        looted: looted || crateHp <= 0,
+        crateHp: Math.max(0, crateHp),
+        crateMaxHp: STASH_CRATE_HP,
+      };
+    });
     const queue = this.vfxQueue;
     return {
       elapsedTime: this.elapsed,

@@ -174,11 +174,36 @@
 // walls; scan radius R derives from lim, so both peers compute
 // identical geometry with zero state; spanning-tree connectivity,
 // >=3 symmetric boundary openings and spawn overrides preserved.
+//
+// Huge-maze biome + section damage (human directive): a new 'grandMaze'
+// region class builds 24u-wide open plains (4x4-cell macro-cells, 8x8 per
+// 192u region) partitioned by LONG continuous turning walls — a seeded
+// macro spanning tree + 0.24 braid whose CLOSED macro-edges become the
+// walls, emitted as 4.2u-thick double-HP sections (THICK_WALL_THICKNESS /
+// THICK_WALL_HP in constants.ts). Cross-region macro openings (>=2 per
+// region side) come from a shared boundary id, so neighbours always agree.
+// And EVERY continuous wall (maze, grandMaze, ...) now emits one WallBox
+// per 1-cell section with a canonical world-space id (`w:h:<line>:<from>`)
+// — abutting sections meet flush (zero overlap/gap) with thickness/2 caps
+// only at run ends, so applyWallDamage scars/breaches ONLY the struck 6u
+// section, never the whole run; the visual footprint is unchanged.
 export const WORLD_SEED = 1337;
 export const CELL = 6; // world units per maze cell (#29953731: 12->6 — small cells + WALL_EMIT_RATE scatter short isolated slabs; was 9->12 in #29953730, voids+bars)
 export const CHUNK_CELLS = 8; // cells per chunk/block (chunk = 48 units; was 5x12u=60u, #29953731)
 export const WALL_HEIGHT = 2.2;
 export const WALL_THICKNESS = 1.4;
+/** Thick-wall thickness for the grandMaze biome: exactly 3x a normal wall
+ *  (4.2u). Paired with THICK_WALL_HP (constants.ts, 2x ARENA_WALL_HP). */
+export const THICK_WALL_THICKNESS = WALL_THICKNESS * 3;
+/** Thick-wall HP mirror (constants.ts THICK_WALL_HP = ARENA_WALL_HP * 2 =
+ *  4080). Literal here so maze.ts stays dependency-free (constants.ts
+ *  imports maze.ts — importing back would cycle); the unit tests pin
+ *  maze.THICK_WALL_HP === constants.THICK_WALL_HP. */
+export const THICK_WALL_HP = 4080;
+/** Normal arena wall HP mirror (constants.ts ARENA_WALL_HP = 2040 = 60
+ *  stock hits at 34 dmg; literal for the same no-cycle reason, pinned
+ *  equal by unit test). */
+export const ARENA_WALL_HP = 2040;
 export const SPAWN_CLEAR_RADIUS = 12; // #29953736: 20->12 — at the pulled-back (26,22,26) camera the R20 field left the TRUE spawn frame empty (pose-verified spawn shot: 0 slabs in frame, nearest centre 23.4u); R12 keeps a clear foreground disc while the gap16 field's nearer slabs re-enter the frame (~6 isolated slabs like the reference). Thinning (WALL_MIN_GAP 16) unchanged — spacing guarantee untouched.
 /** Braid: fraction of remaining internal walls knocked out after the spanning
  *  tree (#29953727: 0.22->0.60; #29953729: 0.60->0.85; #29953731: stays 0.85 —
@@ -240,7 +265,23 @@ export const REGION_CLASSES = [
   { name: 'dense', emitRate: 0.65, minGap: 6, braidRate: 0.55 },
   { name: 'maze', emitRate: 1.0, minGap: 0, braidRate: 0.22 },
   { name: 'maze', emitRate: 1.0, minGap: 0, braidRate: 0.28 },
+  // Huge-maze biome: 2 of 7 slots so players meet it regularly. Its
+  // emitRate/minGap/braidRate fields keep the table shape uniform (and
+  // braidRate is the macro braid actually used, see GRAND_BRAID_RATE) —
+  // emission itself is governed by the macro grid (wallSectionDisposition),
+  // never the per-edge hash/thinning below.
+  { name: 'grandMaze', emitRate: 1.0, minGap: 0, braidRate: 0.24 },
+  { name: 'grandMaze', emitRate: 1.0, minGap: 0, braidRate: 0.24 },
 ] as const;
+/** Grand-maze macro-grid: one macro-cell spans 4x4 ordinary cells (24u of
+ *  open plains). A 4x4-chunk region (32x32 cells) is thus an 8x8 macro
+ *  grid whose closed macro-edges become long thick turning walls. */
+export const MACRO_CELL_STEP = 4;
+export const MACRO_CELLS_PER_REGION_SIDE = (REGION_CHUNKS * CHUNK_CELLS) / MACRO_CELL_STEP; // 8
+export const GRAND_BRAID_RATE = 0.24;
+/** Minimum macro openings on every grandMaze region side (shared boundary
+ *  id — both neighbouring regions agree; mirrors BOUNDARY_OPENINGS_MIN). */
+export const GRAND_BOUNDARY_OPENINGS_MIN = 2;
 /** Stash-chunk gate inside 'maze' chunks (~1 in 3): isMazeStashChunk is
  *  the single predicate worldEvents and the courtyard carve in genBlock
  *  share, so a gated chunk ALWAYS spawns its 4-walled stash room in a
@@ -287,6 +328,13 @@ export interface WallBox {
   id: string;
   position: [number, number, number]; // centre, y = WALL_HEIGHT/2
   size: [number, number, number]; // sx, WALL_HEIGHT, sz
+  /** 'thick' = grandMaze monumental walls (4.2u, double HP); 'standard' =
+   *  normal 1.4u arena walls. Optional so hand-built boxes (stash, pen,
+   *  tests) stay compatible — emitters always set it. */
+  wallType?: 'standard' | 'thick';
+  /** Max HP of THIS section (one 6u cell of a run) — section damage
+   *  scars/breaches only the struck section. Optional for compat. */
+  maxHp?: number;
 }
 
 function hash32(seed: number, a: number, b: number, c: number): number {
@@ -364,6 +412,7 @@ function evictOldestUntilRoom<V>(map: Map<string, V>, cap: number): void {
 export function clearMazeCachesForTests(): void {
   blockCache.clear();
   chunkWallsCache.clear();
+  grandCache.clear();
 }
 
 function genBlock(bx: number, bz: number, seed: number): BlockMaze {
@@ -469,6 +518,12 @@ function genBlock(bx: number, bz: number, seed: number): BlockMaze {
       carveRoom(ox, oz, w, h);
     }
   }
+  // Grand-maze regions never take the small-cell tree/braid/courtyard path:
+  // genBlock still runs it (isOpenBetween keeps reporting the tree inside
+  // grand cells — harmless, the emitter below ignores it there), but the
+  // macro grid owns openness for grand cells via isOpenBetween's grand
+  // branch. Skipping only the maze-courtyard carve is automatic (region
+  // name is 'grandMaze', not 'maze').
   const maze: BlockMaze = { open };
   // FIFO oldest-entry eviction (was: full `.clear()` past 512 — a sudden
   // cache-miss frame spike when a long drive crossed chunk 513).
@@ -485,6 +540,127 @@ function boundaryOpenings(boundaryIndex: number, alongBlock: number, seed: numbe
   return [...picks].sort((a, b) => a - b);
 }
 
+/** Is an (x,z) cell pair inside a grandMaze region? Pure region roll. */
+function isGrandCell(cx: number, cz: number, seed: number): boolean {
+  return regionDensityForChunk(Math.floor(cx / CHUNK_CELLS), Math.floor(cz / CHUNK_CELLS), seed).name === 'grandMaze';
+}
+
+/** Deterministic grand-maze macro maze for one region (blocks rx,rz):
+ *  recursive-backtracker spanning tree over the 8x8 macro-grid + light
+ *  braid (GRAND_BRAID_RATE). Returns the set of OPEN macro-edges keyed
+ *  "mx,mz,E|S" in GLOBAL macro coords (mx = cellX / MACRO_CELL_STEP).
+ *  Pure in (seed, rx, rz) — both peers, and every chunk in the region,
+ *  read the identical grid from this one function (no per-chunk state). */
+interface GrandMazeGrid { open: Set<string> }
+const grandCache = new Map<string, GrandMazeGrid>();
+export const MAX_GRAND_CACHE = 128;
+function genGrandMaze(rx: number, rz: number, seed: number): GrandMazeGrid {
+  const cacheKey = `${seed}:${rx},${rz}`;
+  const hit = grandCache.get(cacheKey);
+  if (hit) return hit;
+  const rng = mulberry32(hash32(seed, rx, rz, 707));
+  const n = MACRO_CELLS_PER_REGION_SIDE;
+  const visited = new Set<string>();
+  const open = new Set<string>();
+  const stack: [number, number][] = [[0, 0]];
+  visited.add('0,0');
+  const dirs: [number, number, string][] = [
+    [1, 0, 'E'], [-1, 0, 'W'], [0, 1, 'S'], [0, -1, 'N'],
+  ];
+  while (stack.length) {
+    const [lx, lz] = stack[stack.length - 1];
+    const options = dirs.filter(([dx, dz]) => {
+      const nx = lx + dx;
+      const nz = lz + dz;
+      return nx >= 0 && nz >= 0 && nx < n && nz < n && !visited.has(`${nx},${nz}`);
+    });
+    if (!options.length) { stack.pop(); continue; }
+    const [dx, dz] = options[Math.floor(rng() * options.length)];
+    const gx = rx * n + lx;
+    const gz = rz * n + lz;
+    if (dx === 1) open.add(`${gx},${gz},E`);
+    else if (dx === -1) open.add(`${gx - 1},${gz},E`);
+    else if (dz === 1) open.add(`${gx},${gz},S`);
+    else open.add(`${gx},${gz - 1},S`);
+    visited.add(`${lx + dx},${lz + dz}`);
+    stack.push([lx + dx, lz + dz]);
+  }
+  // Light braid: knock out ~24% of remaining macro walls — wide plains get
+  // a few extra crossings, but most closed macro-edges survive as the long
+  // monumental turning walls. (Draws consumed identically at any rate.)
+  for (let lz = 0; lz < n; lz++)
+    for (let lx = 0; lx < n; lx++) {
+      if (lx < n - 1) {
+        const k = `${rx * n + lx},${rz * n + lz},E`;
+        if (!open.has(k) && rng() < GRAND_BRAID_RATE) open.add(k);
+      }
+      if (lz < n - 1) {
+        const k = `${rx * n + lx},${rz * n + lz},S`;
+        if (!open.has(k) && rng() < GRAND_BRAID_RATE) open.add(k);
+      }
+    }
+  const grid: GrandMazeGrid = { open };
+  evictOldestUntilRoom(grandCache, MAX_GRAND_CACHE);
+  grandCache.set(cacheKey, grid);
+  return grid;
+}
+
+/** Macro indices (0..7) where a grandMaze REGION boundary is open.
+ *  >= GRAND_BOUNDARY_OPENINGS_MIN picks from the shared boundary id
+ *  (kind 303/404, salted apart from boundaryOpenings) — both neighbour
+ *  regions read the identical list, so every region side connects. */
+function grandBoundaryOpenings(boundaryIndex: number, alongRegion: number, seed: number, kind: number): number[] {
+  const rng = mulberry32(hash32(seed, boundaryIndex, alongRegion, kind));
+  const picks = new Set<number>();
+  while (picks.size < GRAND_BOUNDARY_OPENINGS_MIN) picks.add(Math.floor(rng() * MACRO_CELLS_PER_REGION_SIDE));
+  return [...picks].sort((a, b) => a - b);
+}
+
+/** Openness of an edge between two orthogonally adjacent cells when at
+ *  least one sits in a grandMaze region. Grand side governs: cells inside
+ *  a macro-cell (4x4 ordinary cells) are always open — 24u plains with NO
+ *  small walls. Edges on a macro grid line (cell boundary x%4===0 /
+ *  z%4===0) defer to the macro spanning tree when both cells share the
+ *  grand region, else to the shared grand region-boundary openings
+ *  (>= GRAND_BOUNDARY_OPENINGS_MIN per side, both neighbours agree). */
+function grandOpenBetween(ax: number, az: number, bx: number, bz: number, seed: number): boolean {
+  const regionCells = REGION_CHUNKS * CHUNK_CELLS; // 32 ordinary cells per region side
+  if (bx - ax !== 0) {
+    const ex = Math.max(ax, bx);
+    if (((ex % MACRO_CELL_STEP) + MACRO_CELL_STEP) % MACRO_CELL_STEP !== 0) return true;
+    const arx = Math.floor(ax / regionCells);
+    const brx = Math.floor(bx / regionCells);
+    const mzi = Math.floor(az / MACRO_CELL_STEP);
+    if (arx === brx) {
+      // Internal macro edge: E-opening of the western macro-cell.
+      const mx = Math.min(Math.floor(ax / MACRO_CELL_STEP), Math.floor(bx / MACRO_CELL_STEP));
+      const arz = Math.floor(az / regionCells);
+      return genGrandMaze(arx, arz, seed).open.has(`${mx},${mzi},E`);
+    }
+    // Cross-region macro edge on the shared vertical region boundary.
+    const boundary = Math.max(arx, brx);
+    const along = Math.floor(az / regionCells);
+    const picks = grandBoundaryOpenings(boundary, along, seed, 303);
+    const localMacro = ((mzi % MACRO_CELLS_PER_REGION_SIDE) + MACRO_CELLS_PER_REGION_SIDE) % MACRO_CELLS_PER_REGION_SIDE;
+    return picks.includes(localMacro);
+  }
+  const ez = Math.max(az, bz);
+  if (((ez % MACRO_CELL_STEP) + MACRO_CELL_STEP) % MACRO_CELL_STEP !== 0) return true;
+  const arz = Math.floor(az / regionCells);
+  const brz = Math.floor(bz / regionCells);
+  const mxi = Math.floor(ax / MACRO_CELL_STEP);
+  if (arz === brz) {
+    const mz = Math.min(Math.floor(az / MACRO_CELL_STEP), Math.floor(bz / MACRO_CELL_STEP));
+    const arx = Math.floor(ax / regionCells);
+    return genGrandMaze(arx, arz, seed).open.has(`${mxi},${mz},S`);
+  }
+  const boundary = Math.max(arz, brz);
+  const along = Math.floor(ax / regionCells);
+  const picks = grandBoundaryOpenings(boundary, along, seed, 404);
+  const localMacro = ((mxi % MACRO_CELLS_PER_REGION_SIDE) + MACRO_CELLS_PER_REGION_SIDE) % MACRO_CELLS_PER_REGION_SIDE;
+  return picks.includes(localMacro);
+}
+
 /** Is the shared edge between two orthogonally adjacent cells open? */
 export function isOpenBetween(
   ax: number, az: number, bx: number, bz: number, seed = WORLD_SEED,
@@ -496,6 +672,11 @@ export function isOpenBetween(
   const [acx, acz] = cellCenter(ax, az);
   const [bcx, bcz] = cellCenter(bx, bz);
   if (isSpawnClear((acx + bcx) / 2, (acz + bcz) / 2)) return true;
+  // Grand-maze macro grid governs whenever either cell is grand (region of
+  // the edge's own cells — symmetric, peers agree bit-for-bit).
+  if (isGrandCell(ax, az, seed) || isGrandCell(bx, bz, seed)) {
+    return grandOpenBetween(ax, az, bx, bz, seed);
+  }
   const abx = Math.floor(ax / CHUNK_CELLS);
   const abz = Math.floor(az / CHUNK_CELLS);
   const bbx = Math.floor(bx / CHUNK_CELLS);
@@ -630,11 +811,40 @@ function wallEdgeEmitted(seed: number, horizontal: boolean, line: number, from: 
   return true;
 }
 
-/** All wall boxes (merged collinear runs) for one chunk. Deterministic.
- *  Only edges passing wallEdgeEmitted are collected (#29953731) — a
- *  suppressed edge has no box, so no collider/radar/shell sees it on any
- *  peer; tank motion between its cells is open (matches isOpenBetween
- *  plus the extra removals, connectivity only improves). */
+/** Per-section emission disposition for one unit wall edge, keyed purely
+ *  by (seed, orientation, world line, world from) + the edge midpoint's
+ *  region — so both peers and both chunks sharing the edge agree:
+ *  - grand midpoint region: thick iff the macro edge is CLOSED
+ *    (!isOpenBetween); no hash/thinning, no small clutter walls.
+ *  - any other region: standard iff wallEdgeEmitted (hash + thinning).
+ *  Both branches also apply isSpawnClear (midpoint). */
+type SectionKind = 'none' | 'standard' | 'thick';
+function wallSectionDisposition(seed: number, horizontal: boolean, line: number, from: number): SectionKind {
+  const midX = horizontal ? from + CELL / 2 : line;
+  const midZ = horizontal ? line : from + CELL / 2;
+  if (isSpawnClear(midX, midZ)) return 'none';
+  const k = Math.round(line / CELL);
+  const m = Math.round(from / CELL);
+  const [ax, az, bx, bz] = horizontal ? [m, k - 1, m, k] : [k - 1, m, k, m];
+  // Grand side governs (either adjacent cell grand — same rule as
+  // isOpenBetween): border sections on a grand region's rim are thick
+  // too, never thin standard slabs leaking into the biome.
+  if (isGrandCell(ax, az, seed) || isGrandCell(bx, bz, seed)) {
+    return isOpenBetween(ax, az, bx, bz, seed) ? 'none' : 'thick';
+  }
+  return wallEdgeEmitted(seed, horizontal, line, from) ? 'standard' : 'none';
+}
+
+/** All wall boxes for one chunk — one WallBox per 1-cell SECTION (not per
+ *  merged run), so wall damage scars/breaches only the struck section.
+ *  Sections of a collinear run abut flush (shared cell-boundary face, zero
+ *  overlap/gap); run ends extend by thickness/2 ONLY where no same-kind
+ *  collinear neighbour exists (the pure disposition predicate, evaluated
+ *  across chunk borders too), closing L-corners exactly. An isolated
+ *  standard section measures CELL+thickness (7.4u) — identical footprint
+ *  to the old merged runs. IDs are canonical world coords
+ *  (`w:h:<line>:<from>`), so the two chunks sharing a boundary edge emit
+ *  the IDENTICAL box. A suppressed/open edge has no box on any peer. */
 export function getChunkWalls(chunkX: number, chunkZ: number, seed = WORLD_SEED): WallBox[] {
   // Round-2 cache: `blockCache` alone still left the per-call geometry
   // (spacing scans, run merging, WallBox allocation) uncached although
@@ -645,60 +855,52 @@ export function getChunkWalls(chunkX: number, chunkZ: number, seed = WORLD_SEED)
   const cacheKey = `${seed}:${chunkX},${chunkZ}`;
   const cached = chunkWallsCache.get(cacheKey);
   if (cached) return cached.slice();
-  type Seg = { line: number; from: number; to: number }; // world coords along the run
+  type Seg = { line: number; from: number; to: number; kind: 'standard' | 'thick' }; // world coords, one cell
   const horiz: Seg[] = [];
   const vert: Seg[] = [];
   const x0 = chunkX * CHUNK_CELLS;
   const z0 = chunkZ * CHUNK_CELLS;
   const pushH = (line: number, from: number, to: number) => {
-    if (wallEdgeEmitted(seed, true, line, from)) horiz.push({ line, from, to });
+    const kind = wallSectionDisposition(seed, true, line, from);
+    if (kind !== 'none') horiz.push({ line, from, to, kind });
   };
   const pushV = (line: number, from: number, to: number) => {
-    if (wallEdgeEmitted(seed, false, line, from)) vert.push({ line, from, to });
+    const kind = wallSectionDisposition(seed, false, line, from);
+    if (kind !== 'none') vert.push({ line, from, to, kind });
   };
   for (let lz = 0; lz < CHUNK_CELLS; lz++)
     for (let lx = 0; lx < CHUNK_CELLS; lx++) {
       const cx = x0 + lx;
       const cz = z0 + lz;
       const [ccx, ccz] = cellCenter(cx, cz);
-      // North edge (toward cz-1) and West edge (toward cx-1); plus far E/S edges.
-      if (!isOpenBetween(cx, cz, cx, cz - 1, seed))
-        pushH(ccz - CELL / 2, ccx - CELL / 2, ccx + CELL / 2);
-      if (!isOpenBetween(cx, cz, cx - 1, cz, seed))
-        pushV(ccx - CELL / 2, ccz - CELL / 2, ccz + CELL / 2);
-      if (lx === CHUNK_CELLS - 1 && !isOpenBetween(cx, cz, cx + 1, cz, seed))
-        pushV(ccx + CELL / 2, ccz - CELL / 2, ccz + CELL / 2);
-      if (lz === CHUNK_CELLS - 1 && !isOpenBetween(cx, cz, cx, cz + 1, seed))
-        pushH(ccz + CELL / 2, ccx - CELL / 2, ccx + CELL / 2);
+      // North edge (toward cz-1) and West edge (toward cx-1); plus far E/S
+      // edges at the chunk rim. EVERY unit edge goes to the disposition
+      // predicate (closed-ness + emit/macro verdict lives inside it).
+      pushH(ccz - CELL / 2, ccx - CELL / 2, ccx + CELL / 2);
+      pushV(ccx - CELL / 2, ccz - CELL / 2, ccz + CELL / 2);
+      if (lx === CHUNK_CELLS - 1) pushV(ccx + CELL / 2, ccz - CELL / 2, ccz + CELL / 2);
+      if (lz === CHUNK_CELLS - 1) pushH(ccz + CELL / 2, ccx - CELL / 2, ccx + CELL / 2);
     }
   const walls: WallBox[] = [];
   const emit = (segs: Seg[], horizontal: boolean) => {
-    const byLine = new Map<number, Seg[]>();
     for (const s of segs) {
-      const arr = byLine.get(s.line) ?? [];
-      arr.push(s);
-      byLine.set(s.line, arr);
-    }
-    for (const [line, arr] of byLine) {
-      arr.sort((a, b) => a.from - b.from);
-      let cur = { ...arr[0] };
-      const flush = () => {
-        const len = cur.to - cur.from + WALL_THICKNESS;
-        const mid = (cur.from + cur.to) / 2;
-        walls.push(
-          horizontal
-            ? { id: `w:${chunkX},${chunkZ}:h:${line}:${cur.from}`, position: [mid, WALL_HEIGHT / 2, line], size: [len, WALL_HEIGHT, WALL_THICKNESS] }
-            : { id: `w:${chunkX},${chunkZ}:v:${line}:${cur.from}`, position: [line, WALL_HEIGHT / 2, mid], size: [WALL_THICKNESS, WALL_HEIGHT, len] },
-        );
-      };
-      for (let i = 1; i < arr.length; i++) {
-        if (Math.abs(arr[i].from - cur.to) < 0.01) cur.to = arr[i].to;
-        else {
-          flush();
-          cur = { ...arr[i] };
-        }
-      }
-      flush();
+      const thickness = s.kind === 'thick' ? THICK_WALL_THICKNESS : WALL_THICKNESS;
+      const maxHp = s.kind === 'thick' ? THICK_WALL_HP : ARENA_WALL_HP;
+      // Flush joints: a same-kind collinear neighbour (any chunk) shares
+      // the cell-boundary face exactly; only a free run end extends by
+      // thickness/2 — closing an L-corner square, never overlapping the
+      // neighbouring section.
+      const hasPrev = wallSectionDisposition(seed, horizontal, s.line, s.from - CELL) === s.kind;
+      const hasNext = wallSectionDisposition(seed, horizontal, s.line, s.from + CELL) === s.kind;
+      const start = hasPrev ? s.from : s.from - thickness / 2;
+      const end = hasNext ? s.to : s.to + thickness / 2;
+      const len = end - start;
+      const mid = (start + end) / 2;
+      walls.push(
+        horizontal
+          ? { id: `w:h:${s.line}:${s.from}`, position: [mid, WALL_HEIGHT / 2, s.line], size: [len, WALL_HEIGHT, thickness], wallType: s.kind, maxHp }
+          : { id: `w:v:${s.line}:${s.from}`, position: [s.line, WALL_HEIGHT / 2, mid], size: [thickness, WALL_HEIGHT, len], wallType: s.kind, maxHp },
+      );
     }
   };
   emit(horiz, true);

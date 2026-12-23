@@ -2129,13 +2129,16 @@ export const WALL_CAP_CURVE_SEGMENTS = 6;
 export const WALL_BEVEL_SIZE = 0.115;
 export const WALL_BEVEL_SEGMENTS = 3;
 
-/** Preserve thinner pen and stash walls and the length of every run. */
+/** Preserve thinner pen and stash walls and the length of every run.
+ *  The thin axis is preserved EXACTLY (0.5 stash / 0.9 pen / 1.4 maze /
+ *  4.2 grandMaze thick walls) — the old clamp squashed any wall thicker
+ *  than WALL_PRESENTATION_THICKNESS down to 1.4u. Only non-finite /
+ *  non-positive axes fall back to WALL_PRESENTATION_THICKNESS. */
 export function wallPresentationSize(size: readonly [number, number, number]): [number, number, number] {
   const [sx, , sz] = size;
   const safeSx = Number.isFinite(sx) && sx > 0 ? sx : WALL_PRESENTATION_THICKNESS;
   const safeSz = Number.isFinite(sz) && sz > 0 ? sz : WALL_PRESENTATION_THICKNESS;
-  if (safeSx <= safeSz) return [Math.min(safeSx, WALL_PRESENTATION_THICKNESS), WALL_PRESENTATION_HEIGHT, safeSz];
-  return [safeSx, WALL_PRESENTATION_HEIGHT, Math.min(safeSz, WALL_PRESENTATION_THICKNESS)];
+  return [safeSx, WALL_PRESENTATION_HEIGHT, safeSz];
 }
 
 /** Effective RoundedBox radius for a wall of `size` [sx, sy, sz]: the cap
@@ -3148,12 +3151,17 @@ export const SANDBOX_WALL_THICKNESS = 0.9;
  *  (damage level 1, 51) takes 4 — breakout is a deliberate grind,
  *  telegraphed by cracks, not a one-shot. */
 export const SANDBOX_WALL_HP = 204;
-/** Arena maze wall HP (destructible walls, 2026-12-16): 20 stock hits
- *  (34 dmg) — ~3.3x tougher than the old 204 (6 hits) so maze walls
- *  feel substantial and hold up during tank duels, while sustained
+/** Arena maze wall HP (destructible walls, 2026-12-16): 60 stock hits
+ *  (34 dmg) — 3x tougher than the old 680 (20 hits) so normal arena
+ *  walls feel substantial and hold up during tank duels, while sustained
  *  fire or an upgraded heavy/piercing gun still breaks them. Synced
- *  via wallHit/wallDown. */
-export const ARENA_WALL_HP = 680;
+ *  via wallHit/wallDown. Per-CELL section damage (maze.ts): a hit scars
+ *  only the 6u section struck, never the whole continuous run. */
+export const ARENA_WALL_HP = 2040;
+/** Grand-maze thick wall HP: always exactly 2x a normal arena wall
+ *  (4080 = 120 stock hits at 34 dmg). Thick walls are 3x as thick
+ *  (maze.ts THICK_WALL_THICKNESS 4.2u vs WALL_THICKNESS 1.4u). */
+export const THICK_WALL_HP = ARENA_WALL_HP * 2;
 export const SANDBOX_WALL_DAMAGE_PER_HIT = SHELL_DAMAGE;
 /** Points earned per sandbox kill / per wall hit / per wall break
  *  (wallHit/wallDown are LOCAL economy here — sandbox-scoped knock-

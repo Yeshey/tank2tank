@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CELL, CHUNK_CELLS, REGION_CHUNKS, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls, isMazeStashChunk, regionDensityForChunk } from './maze';
+import { ARENA_WALL_HP, CELL, CHUNK_CELLS, REGION_CHUNKS, SPAWN_CLEAR_RADIUS, WALL_THICKNESS, WORLD_SEED, getChunkWalls, isMazeStashChunk, regionDensityForChunk } from './maze';
 import {
   STASH_CELLS, STASH_CLEARANCE, STASH_GATE_MODULO, STASH_LOOT_POINTS, STASH_SIDE_WALL_HP, STASH_SPAWN_MARGIN, STASH_WEAK_WALL_HP, STASH_WALL_THICKNESS,
   damageStashWall, findStashNear, stashAllWallBoxes, stashContainsPoint, stashForChunk, stashWallHitsToBreak, stashWallInitialHp, stashWeakWallBox, stashesAround,
@@ -28,6 +28,17 @@ describe('stash placement (seeded, deterministic)', () => {
     expect(diff).toBeGreaterThan(0);
   });
 
+  it('stash walls are NORMAL arena walls: same thickness, same energy, loot >= 400', () => {
+    expect(STASH_WALL_THICKNESS).toBe(WALL_THICKNESS);
+    expect(STASH_WALL_THICKNESS).toBe(1.4);
+    expect(STASH_WEAK_WALL_HP).toBe(ARENA_WALL_HP);
+    expect(STASH_WEAK_WALL_HP).toBe(2040);
+    expect(STASH_SIDE_WALL_HP).toBe(ARENA_WALL_HP);
+    expect(STASH_SIDE_WALL_HP).toBe(2040);
+    expect(STASH_LOOT_POINTS).toBeGreaterThanOrEqual(400);
+    expect(STASH_LOOT_POINTS).toBe(450);
+  });
+
   it('finds stashes in a seeded sweep, all with sane geometry', () => {
     const found: StashRoom[] = [];
     for (let cx = -8; cx <= 8; cx++)
@@ -49,7 +60,7 @@ describe('stash placement (seeded, deterministic)', () => {
   });
 
   it('stashes spawn ONLY inside maze biomes (null for every non-maze chunk; valid + wall-clear inside maze)', () => {
-    expect(STASH_GATE_MODULO).toBe(3); // ~1 in 3 maze chunks keeps stashes discoverable
+    expect(STASH_GATE_MODULO).toBe(2); // ~1 in 2 maze chunks (maze biome now 1 slot — keeps world stash density healthy)
     // Biome size doubled (REGION_CHUNKS 2->4): a maze biome is now a
     // contiguous 4x4-chunk (192u x 192u) block, so the scan window is
     // widened to -24..24 chunks (regions rx/rz -6..6) to still observe
@@ -167,21 +178,21 @@ describe('stash placement (seeded, deterministic)', () => {
   });
 });
 
-describe('weak wall economy', () => {
-  it('breaks in exactly 4 stock hits (SHELL_DAMAGE 34)', () => {
-    expect(stashWallHitsToBreak(34)).toBe(4);
+describe('stash wall economy (full-strength normal walls)', () => {
+  it('breaks in exactly 60 stock hits (SHELL_DAMAGE 34 × 60 = 2040 = ARENA_WALL_HP)', () => {
+    expect(stashWallHitsToBreak(34)).toBe(60);
     expect(stashWallHitsToBreak(0)).toBe(Infinity);
     expect(stashWallHitsToBreak(NaN)).toBe(Infinity);
     let hp = STASH_WEAK_WALL_HP;
-    for (let i = 0; i < 3; i++) hp = damageStashWall(hp, 34);
+    for (let i = 0; i < 59; i++) hp = damageStashWall(hp, 34);
     expect(hp).toBeGreaterThan(0);
     expect(damageStashWall(hp, 34)).toBe(0);
   });
 
   it('damage sanitizes like the sandbox wall (never heals, never NaN)', () => {
-    expect(damageStashWall(120, 34)).toBe(86);
-    expect(damageStashWall(120, -50)).toBe(120);
-    expect(damageStashWall(120, NaN)).toBe(120);
+    expect(damageStashWall(STASH_WEAK_WALL_HP, 34)).toBe(STASH_WEAK_WALL_HP - 34);
+    expect(damageStashWall(STASH_WEAK_WALL_HP, -50)).toBe(STASH_WEAK_WALL_HP);
+    expect(damageStashWall(STASH_WEAK_WALL_HP, NaN)).toBe(STASH_WEAK_WALL_HP);
     expect(damageStashWall(NaN, 34)).toBe(0);
     expect(damageStashWall(10, 999)).toBe(0);
   });
@@ -193,9 +204,9 @@ describe('stash helpers', () => {
     const boxes = stashWeakWallBox(s, false);
     expect(boxes).toHaveLength(1);
     expect(boxes[0].id).toBe('stash-weak:0,0');
-    expect(boxes[0].minX).toBeCloseTo(-9.45);
-    expect(boxes[0].maxX).toBeCloseTo(-8.55);
-    expect(boxes[0].maxZ - boxes[0].minZ).toBeCloseTo(18 + 0.9);
+    expect(boxes[0].minX).toBeCloseTo(-9.7); // half-thickness 0.7 (WALL_THICKNESS 1.4)
+    expect(boxes[0].maxX).toBeCloseTo(-8.3);
+    expect(boxes[0].maxZ - boxes[0].minZ).toBeCloseTo(18 + 1.4);
     expect(stashWeakWallBox(s, true)).toEqual([]);
   });
 
@@ -205,14 +216,15 @@ describe('stash helpers', () => {
     expect(boxes).toHaveLength(4);
     expect(boxes.map((b) => b.id)).toEqual(['stash-weak:0,0', 'stash-n:0,0', 'stash-s:0,0', 'stash-e:0,0']);
     expect(boxes[0].hpMax).toBe(STASH_WEAK_WALL_HP);
-    expect(boxes[0].hpMax).toBe(120);
+    expect(boxes[0].hpMax).toBe(ARENA_WALL_HP);
+    expect(boxes[0].hpMax).toBe(2040);
     for (const b of boxes.slice(1)) expect(b.hpMax).toBe(STASH_SIDE_WALL_HP);
-    expect(STASH_SIDE_WALL_HP).toBe(340);
+    expect(STASH_SIDE_WALL_HP).toBe(ARENA_WALL_HP);
     // West box is the historical weak-wall box (full-height span).
     const weak = stashWeakWallBox(s, false)[0];
     expect(boxes[0]).toMatchObject({ id: weak.id, minX: weak.minX, maxX: weak.maxX, minZ: weak.minZ, maxZ: weak.maxZ });
     // North/south span the full width on the min/max z lines; east
-    // spans the full height on the max x line (thickness 0.9).
+    // spans the full height on the max x line (thickness 1.4).
     const half = STASH_WALL_THICKNESS / 2;
     expect(boxes[1].minZ).toBeCloseTo(s.aabb.minZ - half);
     expect(boxes[1].maxZ).toBeCloseTo(s.aabb.minZ + half);
@@ -229,9 +241,9 @@ describe('stash helpers', () => {
       .toEqual(['stash-n:0,0', 'stash-s:0,0', 'stash-e:0,0']);
     expect(stashAllWallBoxes(s, { 'stash-e:0,0': -5 }).map((b) => b.id))
       .toEqual(['stash-weak:0,0', 'stash-n:0,0', 'stash-s:0,0']);
-    // Side walls take 10 stock hits (34 dmg) to break.
-    expect(Math.ceil(STASH_SIDE_WALL_HP / 34)).toBe(10);
-    expect(STASH_LOOT_POINTS).toBe(200);
+    // Side walls take 60 stock hits (34 dmg) to break — full normal walls.
+    expect(Math.ceil(STASH_SIDE_WALL_HP / 34)).toBe(60);
+    expect(STASH_LOOT_POINTS).toBe(450);
   });
 
   it('stashWallInitialHp maps every chamber wall id family, unknown reads 0', () => {
@@ -270,9 +282,9 @@ describe('stash helpers', () => {
   });
 
   it('gate admits roughly 1 in STASH_GATE_MODULO *maze* chunks before rejects', () => {
-    // Wide sweep over both signs: placement is maze-only (~40% of chunks
-    // are maze biomes, ~1/3 of those gated), so the overall rate stays
-    // positive but well under a quarter of all chunks.
+    // Wide sweep over both signs: placement is maze-only (~1/7 of
+    // regions are maze biomes now, ~1/2 of those gated), so the overall
+    // rate stays positive but well under a quarter of all chunks.
     let placed = 0;
     let total = 0;
     let mazePlaced = 0;

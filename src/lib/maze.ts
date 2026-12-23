@@ -263,16 +263,40 @@ export const REGION_CLASSES = [
   { name: 'open', emitRate: 0.20, minGap: 16, braidRate: 0.88 },
   { name: 'standard', emitRate: WALL_EMIT_RATE, minGap: WALL_MIN_GAP, braidRate: BRAID_REMOVAL_RATE },
   { name: 'dense', emitRate: 0.65, minGap: 6, braidRate: 0.55 },
-  { name: 'maze', emitRate: 1.0, minGap: 0, braidRate: 0.22 },
-  { name: 'maze', emitRate: 1.0, minGap: 0, braidRate: 0.28 },
-  // Huge-maze biome: 2 of 7 slots so players meet it regularly. Its
-  // emitRate/minGap/braidRate fields keep the table shape uniform (and
+  // Small-scale maze biome: 1 of 7 slots (was 2) — deliberately less
+  // common than the huge maze now (human directive: "make the small
+  // scale mazes a bit less common and the big scale mazes more
+  // common"). Rare enough that stashes (gated to this biome) feel like
+  // treasure finds, frequent enough that a 192u maze labyrinth still
+  // turns up within a short drive. Its corridors are rebuilt on a 2x2
+  // super-cell grid below (SMALL_MAZE_CORRIDOR_CELLS).
+  { name: 'maze', emitRate: 1.0, minGap: 0, braidRate: 0.25 },
+  // Huge-maze biome: 3 of 7 slots (~43% of explored regions, 3x as
+  // common as small mazes) so players meet the monumental maze often.
+  // Its emitRate/minGap/braidRate fields keep the table shape uniform (and
   // braidRate is the macro braid actually used, see GRAND_BRAID_RATE) —
   // emission itself is governed by the macro grid (wallSectionDisposition),
   // never the per-edge hash/thinning below.
   { name: 'grandMaze', emitRate: 1.0, minGap: 0, braidRate: 0.24 },
   { name: 'grandMaze', emitRate: 1.0, minGap: 0, braidRate: 0.24 },
+  { name: 'grandMaze', emitRate: 1.0, minGap: 0, braidRate: 0.24 },
 ] as const;
+/** Small-maze corridor width in cells: 'maze' chunks (CHUNK_CELLS = 8)
+ *  are built on a 4x4 grid of 2x2 super-cells (see genBlock), so open
+ *  passages between super-cells are TWO wall lengths wide (2 cells =
+ *  12u at CELL 6) most of the time — room to drive, not a 1-cell
+ *  squeeze. Occasional seeded narrowings (SMALL_MAZE_NARROW_RATE of
+ *  super-cells) close ONE internal edge of a 2x2 block's 4-cycle,
+ *  which can never disconnect any cell (a 4-cycle minus one edge is
+ *  still a spanning tree of the block) but creates an authentic
+ *  1-wall-length (6u) chicane inside a handful of blocks. */
+export const SMALL_MAZE_CORRIDOR_CELLS = 2;
+/** Fraction of 2x2 super-cells in a non-stash 'maze' chunk that get a
+ *  single-edge narrowing (~1 in 5 blocks; ~95% of internal edges stay
+ *  open, so 2-wall-length corridors dominate everywhere). */
+export const SMALL_MAZE_NARROW_RATE = 0.2;
+/** Super-cells per chunk side in 'maze' chunks (CHUNK_CELLS / 2 = 4). */
+export const SMALL_MAZE_SUPER_PER_CHUNK = CHUNK_CELLS / SMALL_MAZE_CORRIDOR_CELLS;
 /** Grand-maze macro-grid: one macro-cell spans 4x4 ordinary cells (24u of
  *  open plains). A 4x4-chunk region (32x32 cells) is thus an 8x8 macro
  *  grid whose closed macro-edges become long thick turning walls. */
@@ -282,11 +306,14 @@ export const GRAND_BRAID_RATE = 0.24;
 /** Minimum macro openings on every grandMaze region side (shared boundary
  *  id — both neighbouring regions agree; mirrors BOUNDARY_OPENINGS_MIN). */
 export const GRAND_BOUNDARY_OPENINGS_MIN = 2;
-/** Stash-chunk gate inside 'maze' chunks (~1 in 3): isMazeStashChunk is
+/** Stash-chunk gate inside 'maze' chunks (~1 in 2): isMazeStashChunk is
  *  the single predicate worldEvents and the courtyard carve in genBlock
  *  share, so a gated chunk ALWAYS spawns its 4-walled stash room in a
- *  carved clearing with zero stray maze walls (see genBlock). */
-export const MAZE_STASH_GATE_MODULO = 3;
+ *  carved clearing with zero stray maze walls (see genBlock). Raised
+ *  from 3 to 2 because 'maze' regions are now 1 slot instead of 2 —
+ *  keeps the overall world stash density healthy (a gated 4x4 maze
+ *  region still hosts ~8 stash chambers). */
+export const MAZE_STASH_GATE_MODULO = 2;
 export type RegionDensityName = (typeof REGION_CLASSES)[number]['name'];
 /** Seeded density params for a chunk coord (pure). The spawn region
  *  (containing world origin) is pinned to `standard` so the judged
@@ -415,6 +442,93 @@ export function clearMazeCachesForTests(): void {
   grandCache.clear();
 }
 
+/** Small-maze ('maze' biome) corridor builder: the chunk is a 4x4 grid
+ *  of 2x2 super-cells (SMALL_MAZE_CORRIDOR_CELLS=2 => n2 = 4). A seeded
+ *  recursive-backtracker spanning tree links the 16 super-cells, plus a
+ *  light braid (the region braidRate, 0.25) opening extra super-edges;
+ *  EVERY opened super-edge opens BOTH of its 1-cell edges, so passages
+ *  between super-cells are a full 2 wall lengths (2 cells = 12u) wide.
+ *  Inside every 2x2 super-cell all 4 internal edges open by default
+ *  (clean 12u-wide blocks). Then, on non-stash chunks only
+ *  (SMALL_MAZE_NARROW_RATE of blocks), ONE internal edge of a block is
+ *  closed — a 4-cycle minus one edge is still a spanning tree of the
+ *  block's 4 cells, so connectivity is mathematically guaranteed while
+ *  the block gains an authentic 1-wall-length (6u) narrow chicane.
+ *  ~80% of blocks (and ~95% of internal edges) stay fully open, so
+ *  2-wall-length corridors dominate; the stash courtyard carve in
+ *  genBlock runs afterwards on top of this and re-opens its room, so
+ *  stash chunks never get narrowings. Boundary openings for maze
+ *  chunks are handled symmetrically in boundaryOpenings/isOpenBetween
+ *  (aligned 2-cell-wide openings whenever either side is 'maze').
+ *  Pure in (seed, bx, bz) — both peers agree bit-for-bit. */
+function buildSmallMazeCorridors(bx: number, bz: number, seed: number, braidRate: number, open: Set<string>): void {
+  const s = SMALL_MAZE_CORRIDOR_CELLS;
+  const sn = SMALL_MAZE_SUPER_PER_CHUNK;
+  const rng = mulberry32(hash32(seed, bx, bz, 31));
+  const gx0 = bx * CHUNK_CELLS;
+  const gz0 = bz * CHUNK_CELLS;
+  const addE = (lx: number, lz: number) => open.add(`${gx0 + lx},${gz0 + lz},E`);
+  const addS = (lx: number, lz: number) => open.add(`${gx0 + lx},${gz0 + lz},S`);
+  const hasE = (lx: number, lz: number) => open.has(`${gx0 + lx},${gz0 + lz},E`);
+  const hasS = (lx: number, lz: number) => open.has(`${gx0 + lx},${gz0 + lz},S`);
+  // 1. Spanning tree over the sn x sn super-cell grid.
+  const visited = new Set<string>(['0,0']);
+  const stack: [number, number][] = [[0, 0]];
+  const dirs: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  while (stack.length) {
+    const [sx, sz] = stack[stack.length - 1];
+    const options = dirs.filter(([dx, dz]) => {
+      const nx = sx + dx;
+      const nz = sz + dz;
+      return nx >= 0 && nz >= 0 && nx < sn && nz < sn && !visited.has(`${nx},${nz}`);
+    });
+    if (!options.length) { stack.pop(); continue; }
+    const [dx, dz] = options[Math.floor(rng() * options.length)];
+    if (dx === 1) for (let d = 0; d < s; d++) addE(sx * s + s - 1, sz * s + d);
+    else if (dx === -1) for (let d = 0; d < s; d++) addE((sx - 1) * s + s - 1, sz * s + d);
+    else if (dz === 1) for (let d = 0; d < s; d++) addS(sx * s + d, sz * s + s - 1);
+    else for (let d = 0; d < s; d++) addS(sx * s + d, (sz - 1) * s + s - 1);
+    visited.add(`${sx + dx},${sz + dz}`);
+    stack.push([sx + dx, sz + dz]);
+  }
+  // 2. Braid: knock out a fraction of the remaining super-edges (both
+  //    1-cell edges of the passage open together). Removals only ADD
+  //    openings on top of the tree — connectivity can never break.
+  for (let sz = 0; sz < sn; sz++)
+    for (let sx = 0; sx < sn; sx++) {
+      if (sx < sn - 1 && !hasE(sx * s + s - 1, sz * s) && rng() < braidRate)
+        for (let d = 0; d < s; d++) addE(sx * s + s - 1, sz * s + d);
+      if (sz < sn - 1 && !hasS(sx * s, sz * s + s - 1) && rng() < braidRate)
+        for (let d = 0; d < s; d++) addS(sx * s + d, sz * s + s - 1);
+    }
+  // 3. Inside every 2x2 super-cell: open all 4 internal edges (the
+  //    12u-wide blocks). A cell can always reach its 3 block-mates.
+  for (let sz = 0; sz < sn; sz++)
+    for (let sx = 0; sx < sn; sx++) {
+      addE(sx * s, sz * s);
+      addE(sx * s, sz * s + 1);
+      addS(sx * s, sz * s);
+      addS(sx * s + 1, sz * s);
+    }
+  // 4. Occasional 1-wall-length narrowings (non-stash chunks only):
+  //    close exactly ONE internal edge of the 2x2 4-cycle in ~20% of
+  //    blocks. The remaining 3 edges still connect all 4 cells (100%
+  //    connectivity by construction); the closed edge is a 6u spur /
+  //    chicane inside an otherwise 12u-wide maze.
+  if (!isMazeStashChunk(bx, bz, seed)) {
+    const nrng = mulberry32(hash32(seed, bx, bz, 37));
+    for (let sz = 0; sz < sn; sz++)
+      for (let sx = 0; sx < sn; sx++) {
+        if (!(nrng() < SMALL_MAZE_NARROW_RATE)) continue;
+        const pick = Math.floor(nrng() * 4);
+        if (pick === 0) open.delete(`${gx0 + sx * s},${gz0 + sz * s},E`);
+        else if (pick === 1) open.delete(`${gx0 + sx * s},${gz0 + sz * s + 1},E`);
+        else if (pick === 2) open.delete(`${gx0 + sx * s},${gz0 + sz * s},S`);
+        else open.delete(`${gx0 + sx * s + 1},${gz0 + sz * s},S`);
+      }
+  }
+}
+
 function genBlock(bx: number, bz: number, seed: number): BlockMaze {
   const cacheKey = `${seed}:${bx},${bz}`;
   const hit = blockCache.get(cacheKey);
@@ -460,17 +574,26 @@ function genBlock(bx: number, bz: number, seed: number): BlockMaze {
   // same rng draws regardless of rate, keeping generation deterministic.
   const region = regionDensityForChunk(bx, bz, seed);
   const braidRate = region.braidRate;
-  for (let lz = 0; lz < n; lz++)
-    for (let lx = 0; lx < n; lx++) {
-      if (lx < n - 1) {
-        const k = `${bx * n + lx},${bz * n + lz},E`;
-        if (!open.has(k) && rng() < braidRate) open.add(k);
+  if (region.name === 'maze') {
+    // Small-maze chunks discard the 1-cell tree above: the 2x2
+    // super-cell grid (buildSmallMazeCorridors) owns openness, giving
+    // 12u-wide corridors with occasional 6u narrowings. The stash /
+    // ordinary courtyard carves below run on top and re-open edges.
+    open.clear();
+    buildSmallMazeCorridors(bx, bz, seed, braidRate, open);
+  } else {
+    for (let lz = 0; lz < n; lz++)
+      for (let lx = 0; lx < n; lx++) {
+        if (lx < n - 1) {
+          const k = `${bx * n + lx},${bz * n + lz},E`;
+          if (!open.has(k) && rng() < braidRate) open.add(k);
+        }
+        if (lz < n - 1) {
+          const k = `${bx * n + lx},${bz * n + lz},S`;
+          if (!open.has(k) && rng() < braidRate) open.add(k);
+        }
       }
-      if (lz < n - 1) {
-        const k = `${bx * n + lx},${bz * n + lz},S`;
-        if (!open.has(k) && rng() < braidRate) open.add(k);
-      }
-    }
+  }
   // Maze-biome open rooms (only in 'maze' chunks): carve a clearing by
   // ADDING internal open edges. Internal edges only — every opened edge
   // is strictly inside the block (lx, lz in [1..n-2] territory, never a
@@ -532,11 +655,26 @@ function genBlock(bx: number, bz: number, seed: number): BlockMaze {
   return maze;
 }
 
-/** Local cell indices (0..CHUNK_CELLS-1) where a block boundary is open. >=BOUNDARY_OPENINGS_MIN. */
-function boundaryOpenings(boundaryIndex: number, alongBlock: number, seed: number, kind: number): number[] {
-  const rng = mulberry32(hash32(seed, boundaryIndex, alongBlock, kind));
+/** Local cell indices (0..CHUNK_CELLS-1) where a block boundary is open. >=BOUNDARY_OPENINGS_MIN.
+ *  `wide` (either neighbouring chunk is a 'maze' chunk — decided
+ *  symmetrically by the caller from BOTH sides' region rolls, so both
+ *  neighbours compute the identical list): openings come in aligned
+ *  2-cell pairs ({2s, 2s+1}) — >=2 super-cell indices in 0..3, giving
+ *  >=4 openings that are each 2 wall lengths (12u) wide, matching the
+ *  small-maze super-grid inside. The salt offset keeps wide picks
+ *  independent of the narrow 1-cell picks on other boundaries. */
+function boundaryOpenings(boundaryIndex: number, alongBlock: number, seed: number, kind: number, wide: boolean): number[] {
+  const rng = mulberry32(hash32(seed, boundaryIndex, alongBlock, wide ? kind + 5000 : kind));
   const picks = new Set<number>();
-  while (picks.size < BOUNDARY_OPENINGS_MIN) picks.add(Math.floor(rng() * CHUNK_CELLS));
+  if (wide) {
+    const sn = SMALL_MAZE_SUPER_PER_CHUNK;
+    const superPicks = new Set<number>();
+    while (superPicks.size < 2) superPicks.add(Math.floor(rng() * sn));
+    for (const sp of superPicks)
+      for (let d = 0; d < SMALL_MAZE_CORRIDOR_CELLS; d++) picks.add(sp * SMALL_MAZE_CORRIDOR_CELLS + d);
+  } else {
+    while (picks.size < BOUNDARY_OPENINGS_MIN) picks.add(Math.floor(rng() * CHUNK_CELLS));
+  }
   return [...picks].sort((a, b) => a - b);
 }
 
@@ -686,12 +824,22 @@ export function isOpenBetween(
     return genBlock(abx, abz, seed).open.has(key);
   }
   // Cross-block edge: openings from shared boundary id (both sides agree).
+  // Wide (2-cell-aligned) whenever EITHER neighbouring chunk is a
+  // 'maze' chunk — the check reads both sides' regions symmetrically,
+  // so a maze<->standard (or maze<->dense/open) border opens in aligned
+  // 2-cell pairs that match the maze side's super-grid, and both peers
+  // (approaching from either chunk) compute the identical bit.
+  // Grand-involved edges already returned above, so neither side here
+  // is grandMaze; the explicit exclusions keep that obvious.
+  const aName = regionDensityForChunk(abx, abz, seed).name;
+  const bName = regionDensityForChunk(bbx, bbz, seed).name;
+  const wide = (aName === 'maze' || bName === 'maze') && aName !== 'grandMaze' && bName !== 'grandMaze';
   if (dx !== 0) {
     const boundary = Math.max(abx, bbx); // boundary between boundary-1 and boundary
-    return boundaryOpenings(boundary, abz, seed, 101).includes(((az % CHUNK_CELLS) + CHUNK_CELLS) % CHUNK_CELLS);
+    return boundaryOpenings(boundary, abz, seed, 101, wide).includes(((az % CHUNK_CELLS) + CHUNK_CELLS) % CHUNK_CELLS);
   }
   const boundary = Math.max(abz, bbz);
-  return boundaryOpenings(boundary, abx, seed, 202).includes(((ax % CHUNK_CELLS) + CHUNK_CELLS) % CHUNK_CELLS);
+  return boundaryOpenings(boundary, abx, seed, 202, wide).includes(((ax % CHUNK_CELLS) + CHUNK_CELLS) % CHUNK_CELLS);
 }
 
 /** Per-edge emit hash (#29953731): pure function of (seed, orientation,

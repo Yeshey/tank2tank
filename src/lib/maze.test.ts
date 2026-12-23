@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ARENA_WALL_HP as MAZE_ARENA_WALL_HP, BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, GRAND_BOUNDARY_OPENINGS_MIN, GRAND_BRAID_RATE, MACRO_CELL_STEP, MACRO_CELLS_PER_REGION_SIDE, MAX_BLOCK_CACHE, MAX_CHUNK_WALLS_CACHE, REGION_CHUNKS, REGION_CLASSES, SPAWN_CLEAR_RADIUS, THICK_WALL_HP as MAZE_THICK_WALL_HP, THICK_WALL_THICKNESS, WALL_EMIT_RATE, WALL_HEIGHT, WALL_MIN_GAP, WALL_THICKNESS, WORLD_SEED, cellCenter, clearMazeCachesForTests, getChunkWalls, getChunksAround, isMazeStashChunk, isOpenBetween, isSpawnClear, regionDensityForChunk,
+  ARENA_WALL_HP as MAZE_ARENA_WALL_HP, BOUNDARY_OPENINGS_MIN, BRAID_REMOVAL_RATE, CELL, CHUNK_CELLS, GRAND_BOUNDARY_OPENINGS_MIN, GRAND_BRAID_RATE, MACRO_CELL_STEP, MACRO_CELLS_PER_REGION_SIDE, MAZE_STASH_GATE_MODULO, MAX_BLOCK_CACHE, MAX_CHUNK_WALLS_CACHE, REGION_CHUNKS, REGION_CLASSES, SMALL_MAZE_CORRIDOR_CELLS, SMALL_MAZE_NARROW_RATE, SMALL_MAZE_SUPER_PER_CHUNK, SPAWN_CLEAR_RADIUS, THICK_WALL_HP as MAZE_THICK_WALL_HP, THICK_WALL_THICKNESS, WALL_EMIT_RATE, WALL_HEIGHT, WALL_MIN_GAP, WALL_THICKNESS, WORLD_SEED, cellCenter, clearMazeCachesForTests, getChunkWalls, getChunksAround, isMazeStashChunk, isOpenBetween, isSpawnClear, regionDensityForChunk,
 } from './maze';
 import { ARENA_WALL_HP, THICK_WALL_HP, wallPresentationSize } from '../constants';
 
@@ -16,15 +16,24 @@ describe('regional density variation (2026-12-16)', () => {
     // Per-region braid: dense/maze keep their spanning-tree walls instead
     // of the old global 85% braid knocking them out.
     expect(REGION_CLASSES.find((c) => c.name === 'dense')?.braidRate).toBe(0.55);
-    expect(REGION_CLASSES.filter((c) => c.name === 'maze').map((c) => c.braidRate)).toEqual([0.22, 0.28]);
-    // Huge-maze biome: 2 slots (players meet it regularly), braid 0.24.
-    expect(REGION_CLASSES.filter((c) => c.name === 'grandMaze')).toHaveLength(2);
+    // Biome rebalance (human directive): small mazes now 1 slot,
+    // huge mazes 3 slots — maze < grandMaze, specifically 1 vs 3.
+    expect(REGION_CLASSES.filter((c) => c.name === 'maze')).toHaveLength(1);
+    expect(REGION_CLASSES.filter((c) => c.name === 'grandMaze')).toHaveLength(3);
+    expect(REGION_CLASSES.filter((c) => c.name === 'maze').length)
+      .toBeLessThan(REGION_CLASSES.filter((c) => c.name === 'grandMaze').length);
+    expect(REGION_CLASSES.filter((c) => c.name === 'maze').map((c) => c.braidRate)).toEqual([0.25]);
+    // Stash gate tightened 3->2 so world stash density stays healthy
+    // even though maze regions are half as common.
+    expect(MAZE_STASH_GATE_MODULO).toBe(2);
+    for (const c of REGION_CLASSES.filter((c) => c.name === 'grandMaze')) expect(c.braidRate).toBe(0.24);
+    expect(GRAND_BRAID_RATE).toBe(0.24);
     for (const c of REGION_CLASSES.filter((c) => c.name === 'grandMaze')) expect(c.braidRate).toBe(0.24);
     expect(GRAND_BRAID_RATE).toBe(0.24);
     // True connected maze biome: emitRate 1.0 + minGap 0 — every remaining
-    // closed edge is emitted (no spacing thinning), so collinear runs
-    // MERGE into continuous walls with real corners/corridors instead of
-    // isolated 7.4u slabs. 2 of 5 regions are maze so players meet them often.
+    // closed edge is emitted (no spacing thinning), so collinear walls
+    // merge into continuous runs with real corners/corridors instead of
+    // isolated 7.4u slabs. 1 of 7 slots is maze (rarer treasure biome).
     for (const c of REGION_CLASSES.filter((c) => c.name === 'maze')) {
       expect(c.emitRate).toBe(1.0);
       expect(c.minGap).toBe(0);
@@ -161,7 +170,7 @@ describe('regional density variation (2026-12-16)', () => {
     }
   });
   it('maze stash chunks carve a clean courtyard: no wall touches the stash AABB (pad 1), room reachable', () => {
-    // isMazeStashChunk gate: only maze chunks, ~1 in 3 of them.
+    // isMazeStashChunk gate: only maze chunks, ~1 in 2 of them (modulo 2).
     let mazeTotal = 0;
     let stashChunks = 0;
     // Window widened for REGION_CHUNKS=4 (see merged-runs test): -16..16
@@ -294,7 +303,11 @@ describe('deterministic maze', () => {
         if (grand) grandEdges++;
         else if (open) openings++;
       }
-      if (grandEdges === 0) expect(openings).toBeGreaterThanOrEqual(BOUNDARY_OPENINGS_MIN);
+      // Maze-involved boundaries open WIDE (aligned 2-cell pairs, >=4
+      // openings); other boundaries keep >= BOUNDARY_OPENINGS_MIN.
+      const mazeSide = regionDensityForChunk(bx, bz).name === 'maze'
+        || regionDensityForChunk(bx + 1, bz).name === 'maze';
+      if (grandEdges === 0) expect(openings).toBeGreaterThanOrEqual(mazeSide ? Math.max(BOUNDARY_OPENINGS_MIN, 4) : BOUNDARY_OPENINGS_MIN);
     }
   });
   it('cell centres are sane', () => {
@@ -529,6 +542,207 @@ describe('deterministic maze', () => {
     // scatters differently (the hash actually consumes the seed).
     expect(getChunkWalls(0, 0)).toEqual(getChunkWalls(0, 0));
     expect(getChunkWalls(0, 0, 42)).not.toEqual(getChunkWalls(0, 0, WORLD_SEED));
+  });
+});
+
+describe('small-maze corridor spacing: mostly 2 wall lengths (12u), occasionally 1 (6u)', () => {
+  it('pins the corridor constants: 2-cell (12u) primary, ~20% narrowings, chute gate 2', () => {
+    expect(SMALL_MAZE_CORRIDOR_CELLS).toBe(2);
+    expect(SMALL_MAZE_CORRIDOR_CELLS * CELL).toBe(12); // 2 wall lengths = 12u
+    expect(SMALL_MAZE_NARROW_RATE).toBe(0.2);
+    expect(SMALL_MAZE_SUPER_PER_CHUNK).toBe(4); // 4x4 grid of 2x2 super-cells per 48u chunk
+    expect(SMALL_MAZE_SUPER_PER_CHUNK * SMALL_MAZE_CORRIDOR_CELLS).toBe(CHUNK_CELLS);
+    expect(MAZE_STASH_GATE_MODULO).toBe(2);
+  });
+
+  // Deterministic search for 'maze' chunks (non-stash + stash) in a wide
+  // window — maze is now only 1 of 7 slots, so scan far enough.
+  const findMazeChunks = (wantStash: boolean, count: number): [number, number][] => {
+    const out: [number, number][] = [];
+    outer: for (let cx = -32; cx <= 32; cx++)
+      for (let cz = -32; cz <= 32; cz++) {
+        if (regionDensityForChunk(cx, cz).name !== 'maze') continue;
+        if (isMazeStashChunk(cx, cz) !== wantStash) continue;
+        out.push([cx, cz]);
+        if (out.length >= count) break outer;
+      }
+    return out;
+  };
+
+  it('2-cell (12u) open spans dominate; 1-cell (6u) narrowings exist but are strictly rarer', () => {
+    const s = SMALL_MAZE_CORRIDOR_CELLS;
+    const sn = SMALL_MAZE_SUPER_PER_CHUNK;
+    const chunks = findMazeChunks(false, 12); // non-stash chunks only (narrowings live there)
+    expect(chunks.length).toBeGreaterThanOrEqual(6);
+    let widePassages = 0; // super-edges whose BOTH 1-cell edges are open (12u)
+    let widePairsTotal = 0; // all super-edge pairs in non-stash maze chunks
+    let widePassagesWidePairs = 0;
+    let narrowBlocks = 0; // 2x2 blocks with exactly 1 closed internal edge
+    let fullyOpenBlocks = 0;
+    let internalEdgesTotal = 0;
+    let internalEdgesClosed = 0;
+    let blocksTotal = 0;
+    for (const [cx, cz] of chunks) {
+      const x0 = cx * CHUNK_CELLS;
+      const z0 = cz * CHUNK_CELLS;
+      const eOpen = (lx: number, lz: number) => isOpenBetween(x0 + lx, z0 + lz, x0 + lx + 1, z0 + lz);
+      const sOpen = (lx: number, lz: number) => isOpenBetween(x0 + lx, z0 + lz, x0 + lx, z0 + lz + 1);
+      // Super-edges between adjacent 2x2 blocks (both rows/cols of the pair).
+      for (let sz = 0; sz < sn; sz++)
+        for (let sx = 0; sx < sn; sx++) {
+          if (sx < sn - 1) {
+            widePairsTotal++;
+            if (eOpen(sx * s + s - 1, sz * s) && eOpen(sx * s + s - 1, sz * s + 1)) widePassages++;
+          }
+          if (sz < sn - 1) {
+            widePairsTotal++;
+            if (sOpen(sx * s, sz * s + s - 1) && sOpen(sx * s + 1, sz * s + s - 1)) widePassages++;
+          }
+        }
+      // Internal edges of each 2x2 block: the 4-cycle.
+      for (let sz = 0; sz < sn; sz++)
+        for (let sx = 0; sx < sn; sx++) {
+          blocksTotal++;
+          const edges = [
+            eOpen(sx * s, sz * s), // top row horizontal
+            eOpen(sx * s, sz * s + 1), // bottom row horizontal
+            sOpen(sx * s, sz * s), // left column vertical
+            sOpen(sx * s + 1, sz * s), // right column vertical
+          ];
+          const closed = edges.filter((o) => !o).length;
+          internalEdgesTotal += 4;
+          internalEdgesClosed += closed;
+          // A 2x2 block is NEVER disconnected: at most 1 edge closed
+          // (a 4-cycle minus one edge still spans all 4 cells).
+          expect(closed).toBeLessThanOrEqual(1);
+          if (closed === 1) narrowBlocks++;
+          if (closed === 0) fullyOpenBlocks++;
+        }
+    }
+    expect(blocksTotal).toBeGreaterThan(0);
+    expect(widePairsTotal).toBeGreaterThan(0);
+    // Majority 12u: most super-edge passages open BOTH cells (the
+    // spanning tree alone guarantees >= 15/24 per chunk; braid adds more).
+    expect(widePassages / widePairsTotal).toBeGreaterThan(0.5);
+    widePassagesWidePairs = widePassages;
+    void widePassagesWidePairs;
+    // Occasional 6u narrowings exist but are strictly less common than
+    // fully-open blocks AND than wide passages.
+    expect(narrowBlocks).toBeGreaterThan(0);
+    expect(narrowBlocks).toBeLessThan(fullyOpenBlocks);
+    expect(narrowBlocks / blocksTotal).toBeLessThan(0.5);
+    expect(internalEdgesClosed).toBeGreaterThan(0);
+    expect(internalEdgesClosed / internalEdgesTotal).toBeLessThan(0.15); // ~5% of internal edges
+    expect(narrowBlocks).toBeLessThan(widePassages);
+  });
+
+  it('connectivity: full BFS over maze chunks reaches every cell (internal + neighbouring chunk)', () => {
+    const chunks = findMazeChunks(false, 3);
+    expect(chunks.length).toBeGreaterThan(0);
+    for (const [cx, cz] of chunks) {
+      const x0 = cx * CHUNK_CELLS;
+      const z0 = cz * CHUNK_CELLS;
+      const seen = new Set<string>([`${x0},${z0}`]);
+      const q: [number, number][] = [[x0, z0]];
+      while (q.length) {
+        const [x, z] = q.pop()!;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+          const nx = x + dx;
+          const nz = z + dz;
+          // roam one chunk past every side so boundary openings connect too
+          if (nx < x0 - CHUNK_CELLS || nz < z0 - CHUNK_CELLS || nx >= x0 + 2 * CHUNK_CELLS || nz >= z0 + 2 * CHUNK_CELLS) continue;
+          const k = `${nx},${nz}`;
+          if (!seen.has(k) && isOpenBetween(x, z, nx, nz)) { seen.add(k); q.push([nx, nz]); }
+        }
+      }
+      for (let lz = 0; lz < CHUNK_CELLS; lz++)
+        for (let lx = 0; lx < CHUNK_CELLS; lx++)
+          expect(seen.has(`${x0 + lx},${z0 + lz}`), `maze chunk ${cx},${cz} cell ${lx},${lz}`).toBe(true);
+    }
+  });
+
+  it('boundary symmetry: maze<->maze, maze<->standard, maze<->grandMaze agree bit-for-bit both directions', () => {
+    // Every directed cross-chunk edge in a window around several maze
+    // chunks: asking from either cell must give the identical answer.
+    let mazePairs = 0;
+    let mixedPairs = 0;
+    let grandPairs = 0;
+    const samples = findMazeChunks(false, 4);
+    expect(samples.length).toBeGreaterThan(0);
+    for (const [cx, cz] of samples) {
+      const x0 = cx * CHUNK_CELLS;
+      const z0 = cz * CHUNK_CELLS;
+      // All four chunk borders (cells on the rim stepping outward).
+      const borders: [number, number, number, number][] = [];
+      for (let i = 0; i < CHUNK_CELLS; i++) {
+        borders.push([x0 + CHUNK_CELLS - 1, z0 + i, x0 + CHUNK_CELLS, z0 + i]); // east
+        borders.push([x0, z0 + i, x0 - 1, z0 + i]); // west
+        borders.push([x0 + i, z0 + CHUNK_CELLS - 1, x0 + i, z0 + CHUNK_CELLS]); // south
+        borders.push([x0 + i, z0, x0 + i, z0 - 1]); // north
+      }
+      for (const [ax, az, bx, bz] of borders) {
+        const fwd = isOpenBetween(ax, az, bx, bz);
+        expect(isOpenBetween(bx, bz, ax, az)).toBe(fwd);
+        const aName = regionDensityForChunk(Math.floor(ax / CHUNK_CELLS), Math.floor(az / CHUNK_CELLS)).name;
+        const bName = regionDensityForChunk(Math.floor(bx / CHUNK_CELLS), Math.floor(bz / CHUNK_CELLS)).name;
+        if (aName === 'maze' && bName === 'maze') mazePairs++;
+        else if (aName === 'grandMaze' || bName === 'grandMaze') grandPairs++;
+        else if (aName === 'maze' || bName === 'maze') mixedPairs++;
+      }
+    }
+    expect(mazePairs).toBeGreaterThan(0); // maze<->maze borders sampled
+    // Wide openings on maze-involved borders come in aligned 2-cell
+    // pairs: for an east/west border, if local row 2k is open then so
+    // is 2k+1 (same for north/south columns) — unless a grand side
+    // governs the edge (macro grid owns it then).
+    for (const [cx, cz] of samples) {
+      const x0 = cx * CHUNK_CELLS;
+      const z0 = cz * CHUNK_CELLS;
+      const eastern = regionDensityForChunk(cx + 1, cz).name;
+      if (eastern !== 'grandMaze') {
+        for (let sz = 0; sz < SMALL_MAZE_SUPER_PER_CHUNK; sz++)
+          expect(isOpenBetween(x0 + CHUNK_CELLS - 1, z0 + sz * 2, x0 + CHUNK_CELLS, z0 + sz * 2))
+            .toBe(isOpenBetween(x0 + CHUNK_CELLS - 1, z0 + sz * 2 + 1, x0 + CHUNK_CELLS, z0 + sz * 2 + 1));
+      }
+      const southern = regionDensityForChunk(cx, cz + 1).name;
+      if (southern !== 'grandMaze') {
+        for (let sx = 0; sx < SMALL_MAZE_SUPER_PER_CHUNK; sx++)
+          expect(isOpenBetween(x0 + sx * 2, z0 + CHUNK_CELLS - 1, x0 + sx * 2, z0 + CHUNK_CELLS))
+            .toBe(isOpenBetween(x0 + sx * 2 + 1, z0 + CHUNK_CELLS - 1, x0 + sx * 2 + 1, z0 + CHUNK_CELLS));
+      }
+    }
+    void mixedPairs;
+    void grandPairs;
+  });
+
+  it('stash chunks: courtyard carve intact on top of the super-grid (no narrowings inside, room reachable)', () => {
+    const chunks = findMazeChunks(true, 3);
+    expect(chunks.length).toBeGreaterThan(0);
+    for (const [cx, cz] of chunks) {
+      const x0 = cx * CHUNK_CELLS;
+      const z0 = cz * CHUNK_CELLS;
+      // 5x5 courtyard interior fully open (pinned by the courtyard test
+      // too — re-asserted here on the super-grid generation path).
+      for (let lz = 1; lz <= 4; lz++)
+        for (let lx = 1; lx <= 4; lx++) {
+          expect(isOpenBetween(x0 + lx, z0 + lz, x0 + lx + 1, z0 + lz)).toBe(true);
+          expect(isOpenBetween(x0 + lx, z0 + lz, x0 + lx, z0 + lz + 1)).toBe(true);
+        }
+      // Full-chunk BFS still reaches every cell.
+      const seen = new Set<string>([`${x0},${z0}`]);
+      const q: [number, number][] = [[x0, z0]];
+      while (q.length) {
+        const [x, z] = q.pop()!;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+          const nx = x + dx;
+          const nz = z + dz;
+          if (nx < x0 || nz < z0 || nx >= x0 + CHUNK_CELLS || nz >= z0 + CHUNK_CELLS) continue;
+          const k = `${nx},${nz}`;
+          if (!seen.has(k) && isOpenBetween(x, z, nx, nz)) { seen.add(k); q.push([nx, nz]); }
+        }
+      }
+      expect(seen.size).toBe(CHUNK_CELLS * CHUNK_CELLS);
+    }
   });
 });
 
@@ -798,9 +1012,20 @@ describe('grandMaze biome + thick walls + section damage', () => {
     for (let dx = 0; dx < REGION_CHUNKS; dx++)
       for (let dz = 0; dz < REGION_CHUNKS; dz++)
         for (const w of getChunkWalls(mbx + dx, mbz + dz)) all.set(w.id, w);
-    // Every section: canonical world id, standard type, ARENA HP.
+    // Every section: canonical world id; standard sections carry ARENA
+    // HP at CELL..CELL+t length. (Biome rebalance: with grandMaze now
+    // 3-of-7, this maze region's border chunk borders a grand region,
+    // so the grand-governs rule emits THICK border sections there —
+    // exactly like the spawn-region rim exception pinned below.)
     for (const w of all.values()) {
       expect(w.id).toMatch(/^w:[hv]:-?\d+:-?\d+$/);
+      if (w.wallType === 'thick') {
+        expect(w.maxHp).toBe(THICK_WALL_HP);
+        const len = Math.max(w.size[0], w.size[2]);
+        expect(len).toBeGreaterThanOrEqual(CELL - 0.01);
+        expect(len).toBeLessThanOrEqual(CELL + THICK_WALL_THICKNESS + 0.01);
+        continue;
+      }
       expect(w.wallType).toBe('standard');
       expect(w.maxHp).toBe(ARENA_WALL_HP);
       const len = Math.max(w.size[0], w.size[2]);

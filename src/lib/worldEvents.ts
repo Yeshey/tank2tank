@@ -34,7 +34,7 @@
 // protocol exists; consumers are a Lane-0/1 wiring slice), the
 // rescue-able AI ally (rides the Lane-4 `entity` snapshots), fog
 // zones, and any loot effect beyond the crate vanishing on entry.
-import { CELL, CHUNK_CELLS, MAZE_STASH_GATE_MODULO, SPAWN_CLEAR_RADIUS, WORLD_SEED, getChunkWalls, getChunksAround, isMazeStashChunk, regionDensityForChunk, type WallBox } from './maze';
+import { ARENA_WALL_HP, CELL, CHUNK_CELLS, MAZE_STASH_GATE_MODULO, SPAWN_CLEAR_RADIUS, WALL_THICKNESS, WORLD_SEED, getChunkWalls, getChunksAround, isMazeStashChunk, regionDensityForChunk, type WallBox } from './maze';
 
 /** Chamber footprint in maze cells (3x3 cells = 18u x 18u at CELL 6). */
 export const STASH_CELLS = 3;
@@ -42,19 +42,22 @@ export const STASH_CELLS = 3;
  *  centred; the 2-cell inset keeps neighbouring-chunk slabs — max
  *  ~3.7u half-length — from ever reaching the AABB). */
 export const STASH_CELL_OFFSET = 2;
-/** Wall thickness shared with the sandbox pen slabs (SandboxWallDef
- *  geometry derives its size from this constant in constants.ts). */
-export const STASH_WALL_THICKNESS = 0.9;
-/** Weak-wall hit points: 4 stock shells (34 dmg) break it, 3 do not. */
-export const STASH_WEAK_WALL_HP = 120;
-/** Side-wall (N/S/E) hit points: 10 stock shells (34 dmg) break one —
- *  every chamber wall is breakable (the old render/shell wiring only
- *  ever collided the west weak wall, so shells passed through the
- *  other three walls entirely). */
-export const STASH_SIDE_WALL_HP = 340;
+/** Wall thickness: IDENTICAL to normal arena walls (1.4u) — stash
+ *  walls look, render, and collide exactly like the maze walls around
+ *  them (human directive: "make the walls around stashes be normal
+ *  walls"). */
+export const STASH_WALL_THICKNESS = WALL_THICKNESS;
+/** Entry (west) wall hit points: SAME energy as a normal arena wall
+ *  (ARENA_WALL_HP = 2040 = 60 stock hits at 34 dmg). The name is kept
+ *  for callers, but there is nothing weak about it any more. */
+export const STASH_WEAK_WALL_HP = ARENA_WALL_HP;
+/** Side-wall (N/S/E) hit points: also ARENA_WALL_HP — every chamber
+ *  wall is a full-strength normal wall, breakable from any side. */
+export const STASH_SIDE_WALL_HP = ARENA_WALL_HP;
 /** Points awarded once when the local tank enters a sealed chamber
- *  and loots the crate. */
-export const STASH_LOOT_POINTS = 200;
+ *  and loots the crate. 450 (>= the requested 400) rewards breaking
+ *  through a full-strength normal wall and clearing the maze. */
+export const STASH_LOOT_POINTS = 450;
 /** Maze-chunk gate: hash % STASH_GATE_MODULO === 0 admits the chunk
  *  (~1/3 of 'maze' chunks, before the spawn-disc reject). Kept in
  *  lockstep with maze.ts MAZE_STASH_GATE_MODULO — the courtyard carve
@@ -154,7 +157,7 @@ function cachedStash(cx: number, cz: number, seed: number): StashRoom | null {
  *  every peer scans identically). Returns null when no stash exists
  *  within `maxRing` chunks. Used for the diagnostic target probe;
  *  rendering itself only draws stashes in streamed chunks. */
-export function findStashNear(x: number, z: number, seed = WORLD_SEED, maxRing = 4): StashRoom | null {
+export function findStashNear(x: number, z: number, seed = WORLD_SEED, maxRing = 8): StashRoom | null {
   if (!Number.isFinite(x) || !Number.isFinite(z) || !(maxRing >= 0)) return null;
   const pcx = Math.floor(x / (CHUNK_CELLS * CELL));
   const pcz = Math.floor(z / (CHUNK_CELLS * CELL));

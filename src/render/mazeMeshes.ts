@@ -523,7 +523,10 @@ export class MazeRenderer {
         const weakLen = room.aabb.maxZ - room.aabb.minZ + t;
         const size: [number, number, number] = [t, WALL_HEIGHT, weakLen];
         const crack = sandboxCrackLevel(weakHp, room.weakWallHp);
-        pushSlab(room.weakWall.x, room.weakWall.z, size, 'weak', crack);
+        // Normal wall material: the stash entry wall is a full-strength
+        // normal arena wall now (same thickness/energy as every other
+        // chamber wall), so it renders like one — no dark 'weak' tint.
+        pushSlab(room.weakWall.x, room.weakWall.z, size, 'wall', crack);
       }
       if (!stash.looted) crates.push({ x: cx, z: cz });
     }

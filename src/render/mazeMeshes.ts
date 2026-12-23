@@ -46,9 +46,9 @@ const _one = new Vector3(1, 1, 1);
 const _pos = new Vector3(0, 0, 0);
 const _identityQ = Quaternion.Identity();
 
-function wallMaterial(name: string, scene: Scene, colorHex: string): StandardMaterial {
+function wallMaterial(name: string, scene: Scene, color: Color3): StandardMaterial {
   const mat = new StandardMaterial(name, scene);
-  mat.diffuseColor = Color3.FromHexString(colorHex);
+  mat.diffuseColor.copyFrom(color);
   mat.ambientColor.set(0.31, 0.31, 0.31);
   mat.specularColor.setAll(0.24);
   mat.specularPower = 36;
@@ -166,13 +166,15 @@ void main() {
 }`;
     ShaderStore.ShadersStore[`${CONTACT_SHADOW_NAME}FragmentShader`] = `
 precision highp float;
+uniform float uDarkMode;
 varying vec2 vOffset;
 varying vec2 vHalfSize;
 void main() {
   vec2 d = abs(vOffset) - vHalfSize + 0.16;
   float r = max(0.0, length(max(d, vec2(0.0))) - 0.16);
   float a = 0.19 * exp(-5.4 * r);
-  gl_FragColor = vec4(0.17, 0.24, 0.33, a);
+  vec3 tint = mix(vec3(0.17, 0.24, 0.33), vec3(0.01, 0.02, 0.04), uDarkMode);
+  gl_FragColor = vec4(tint, a * (1.0 + uDarkMode));
 }`;
   }
 }
@@ -181,7 +183,7 @@ function contactShadowMaterial(scene: Scene): ShaderMaterial {
   registerContactShadowShader();
   const mat = new ShaderMaterial(CONTACT_SHADOW_NAME, scene, CONTACT_SHADOW_NAME, {
     attributes: ['position'],
-    uniforms: ['world', 'viewProjection'],
+    uniforms: ['world', 'viewProjection', 'uDarkMode'],
     needAlphaBlending: true,
     needAlphaTesting: false,
   });
@@ -322,7 +324,16 @@ interface CrateHpSlot {
   lastColor: string;
 }
 
+const WALL_LIGHT = Color3.FromHexString('#d1d4d8');
+const THICK_LIGHT = Color3.FromHexString('#bfc5cc');
+const WALL_DARK = Color3.FromHexString('#2e3746');
+const THICK_DARK = Color3.FromHexString('#232b38');
+
 export class MazeRenderer {
+  private readonly contactMat: ShaderMaterial;
+  private dark = false;
+  private palette = 0;
+  private lastFrameTime = NaN;
   private readonly scene: Scene;
   private readonly addShadowCaster: ((mesh: Mesh) => void) | null;
   private readonly wallMat: StandardMaterial;
@@ -348,10 +359,12 @@ export class MazeRenderer {
   constructor(scene: Scene, options: MazeRendererOptions = {}) {
     this.scene = scene;
     this.addShadowCaster = options.addShadowCaster ?? null;
-    this.wallMat = wallMaterial('maze-wall', scene, '#d1d4d8');
+    this.contactMat = contactShadowMaterial(scene);
+    this.contactMat.setFloat('uDarkMode', 0);
+    this.wallMat = wallMaterial('maze-wall', scene, WALL_LIGHT);
     // Grand-maze thick walls: slightly heavier architectural studio grey.
-    this.thickMat = wallMaterial('maze-thick-wall', scene, '#bfc5cc');
-    this.weakMat = wallMaterial('maze-weak-wall', scene, WEAK_WALL_COLOR);
+    this.thickMat = wallMaterial('maze-thick-wall', scene, THICK_LIGHT);
+    this.weakMat = wallMaterial('maze-weak-wall', scene, Color3.FromHexString(WEAK_WALL_COLOR));
     this.crateMat = new StandardMaterial('loot-crate', scene);
     this.crateMat.diffuseColor = Color3.FromHexString(LOOT_CRATE_COLOR);
     this.crateMat.specularColor.setAll(0.18);
@@ -410,7 +423,7 @@ export class MazeRenderer {
     vd.normals = [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0];
     vd.uvs = [0, 1, 1, 1, 1, 0, 0, 0];
     vd.applyToMesh(mesh);
-    mesh.material = contactShadowMaterial(this.scene);
+    mesh.material = this.contactMat;
     mesh.isVisible = true;
     mesh.isPickable = false;
     mesh.renderingGroupId = 0;
@@ -732,8 +745,33 @@ export class MazeRenderer {
     }
   }
 
+  setDarkMode(dark: boolean): void {
+    this.dark = dark;
+    if (!Number.isFinite(this.lastFrameTime)) this.applyPalette(dark ? 1 : 0);
+  }
+
+  // Body, bevel and cap share the same vertex-tinted material. Leave the
+  // contrasting weak-wall paint intact as a gameplay cue.
+  private applyPalette(t: number): void {
+    if (t === this.palette) return;
+    this.palette = t;
+    Color3.LerpToRef(WALL_LIGHT, WALL_DARK, t, this.wallMat.diffuseColor);
+    Color3.LerpToRef(THICK_LIGHT, THICK_DARK, t, this.thickMat.diffuseColor);
+    this.wallMat.ambientColor.setAll(0.31 - 0.275 * t);
+    this.thickMat.ambientColor.copyFrom(this.wallMat.ambientColor);
+    this.wallMat.specularColor.setAll(0.24 - 0.16 * t);
+    this.thickMat.specularColor.copyFrom(this.wallMat.specularColor);
+    this.contactMat.setFloat('uDarkMode', t);
+  }
+
   sync(frame: RenderFrameState): void {
     if (this.disposed) return;
+    const dt = frame.elapsedTime - this.lastFrameTime;
+    this.lastFrameTime = frame.elapsedTime;
+    if (this.palette !== (this.dark ? 1 : 0)) {
+      const step = dt >= 0 ? dt / 0.18 : 1;
+      this.applyPalette(this.dark ? Math.min(1, this.palette + step) : Math.max(0, this.palette - step));
+    }
     // Decoupled: wall/contact/crate ThinInstance buffers rebuild ONLY
     // on walls/sandbox/stash changes; scar fracture meshes rebuild on
     // scarsVersion (or walls changed, which drops scars wholesale);
@@ -789,7 +827,7 @@ export class MazeRenderer {
     this.crateMat.dispose();
     this.crateHpTrackMat.dispose();
     this.fractureMat.dispose();
-    this.contactMesh?.material?.dispose();
+    this.contactMat.dispose();
   }
 }
 

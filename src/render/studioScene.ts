@@ -8,6 +8,7 @@ import { DirectionalLight } from '@babylonjs/core/Lights/directionalLight';
 import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
 import { ShadowGenerator } from '@babylonjs/core/Lights/Shadows/shadowGenerator';
 import { MaterialPluginBase } from '@babylonjs/core/Materials/materialPluginBase';
+import type { UniformBuffer } from '@babylonjs/core/Materials/uniformBuffer';
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
 import { Color3 } from '@babylonjs/core/Maths/math.color';
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector';
@@ -32,6 +33,7 @@ import {
   ORTHO_FAR_CLIP,
   ORTHO_NEAR_CLIP,
   SUN_INITIAL_POSITION,
+  SUN_SNAP,
   SUN_SHADOW_BIAS,
   SUN_SHADOW_FAR,
   SUN_SHADOW_MAP_SIZE,
@@ -41,7 +43,7 @@ import {
   sunShadowHalfExtentForAspect,
 } from '../constants';
 import { touchInput } from '../helpers/touchInput';
-import { isFiniteVec3, sanitizedCameraCenter } from '../lib/physicsGuards';
+import { isFiniteVec3 } from '../lib/physicsGuards';
 
 export interface Tank2TankCameraDiag {
   aspect: number;
@@ -80,6 +82,19 @@ class StudioTiles extends MaterialPluginBase {
     super(material, 'StudioTiles', 100, {}, true, true);
   }
 
+  darkMode = 0;
+
+  getUniforms() {
+    return {
+      ubo: [{ name: 'uDarkMode', size: 1, type: 'float' }],
+      fragment: 'uniform float uDarkMode;',
+    };
+  }
+
+  bindForSubMesh(buffer: UniformBuffer): void {
+    buffer.updateFloat('uDarkMode', this.darkMode);
+  }
+
   getClassName(): string { return 'StudioTiles'; }
 
   getCustomCode(stage: string) {
@@ -91,8 +106,11 @@ class StudioTiles extends MaterialPluginBase {
         float line = 1.0 - smoothstep(0.07, 0.87, min(edge.x, edge.y));
         float grain = fract(52.982 * fract(dot(floor(tile), vec2(0.06711, 0.00584))));
         vec3 porcelain = vec3(244., 246., 249.) + (grain - 0.5) * 5.;
-        vec3 tileColor = mix(porcelain, vec3(194., 201., 210.), line);
-        color.rgb = mix(tileColor, vec3(72., 99., 135.), 0.29 * (1. - aggShadow)) / 255.;
+        vec3 slate = vec3(22., 26., 34.) + (grain - 0.5) * 2.;
+        vec3 grid = mix(vec3(194., 201., 210.), vec3(42., 50., 64.), uDarkMode);
+        vec3 tileColor = mix(mix(porcelain, slate, uDarkMode), grid, line);
+        vec3 shade = mix(vec3(72., 99., 135.), vec3(7., 10., 16.), uDarkMode);
+        color.rgb = mix(tileColor, shade, mix(0.29, 0.68, uDarkMode) * (1. - aggShadow)) / 255.;
       `,
     };
   }
@@ -128,7 +146,12 @@ export class StudioSceneRig {
   private readonly viewport = new Viewport(0, 0, 1, 1);
   private readonly invViewProj = Matrix.Identity();
 
-  private sunRigKey = '';
+  private readonly tiles: StudioTiles;
+  private readonly sunRig = sunRigForTarget(0, 0);
+  private readonly shadowHalf = sunShadowHalfExtentForAspect(CAMERA_DESIGN_ASPECT);
+  private sunRigKey = NaN;
+  private zoomOut = 0;
+  private darkMode?: boolean;
   private shadowRefreshCount = 0;
   private disposed = false;
 
@@ -150,7 +173,7 @@ export class StudioSceneRig {
     this.canvas = canvas;
 
     // --- Orthographic camera (fixed design-rectangle framing) ---
-    const camera = new FreeCamera('studio-camera', new Vector3(CAMERA_X_OFFSET, CAMERA_Y_OFFSET, CAMERA_Z_OFFSET), scene);
+    const camera = new FreeCamera('studio-camera', new Vector3(CAMERA_X_OFFSET, CAMERA_Y_OFFSET + AIM_PLANE_Y, CAMERA_Z_OFFSET), scene);
     camera.mode = Camera.ORTHOGRAPHIC_CAMERA;
     camera.orthoLeft = -ARENA_VIEW_WIDTH / 2;
     camera.orthoRight = ARENA_VIEW_WIDTH / 2;
@@ -164,7 +187,7 @@ export class StudioSceneRig {
 
     this.gridMaterial = new StandardMaterial('studio-tiles', scene);
     this.gridMaterial.specularColor.setAll(0);
-    new StudioTiles(this.gridMaterial);
+    this.tiles = new StudioTiles(this.gridMaterial);
     const grid = CreateGround('studio-grid-floor', { width: FLOOR_SIZE, height: FLOOR_SIZE }, scene);
     grid.material = this.gridMaterial;
     grid.position.y = GRID_HELPER_Y;
@@ -200,7 +223,7 @@ export class StudioSceneRig {
     // Babylon recomputes ortho bounds from renderList casters otherwise
     // and would ignore the values below (directionalLight.js).
     sun.autoUpdateExtends = false;
-    const half = sunShadowHalfExtentForAspect(CAMERA_DESIGN_ASPECT);
+    const half = this.shadowHalf;
     sun.orthoLeft = -half;
     sun.orthoRight = half;
     sun.orthoTop = half;
@@ -213,6 +236,17 @@ export class StudioSceneRig {
     const w = window as StudioWindow;
     w.__tank2tankProject = (x: number, y: number, z: number): { x: number; y: number; z: number } =>
       this.projectWorldToScreen(x, y, z);
+  }
+
+  setDarkMode(dark: boolean): void {
+    if (this.darkMode === dark) return;
+    this.darkMode = dark;
+    this.tiles.darkMode = dark ? 1 : 0;
+    this.scene.clearColor.set(dark ? 20 / 255 : 244 / 255, dark ? 24 / 255 : 246 / 255, dark ? 33 / 255 : 249 / 255, 1);
+    this.hemiLight.diffuse.fromHexString(dark ? '#d9e7ff' : HEMISPHERE_SKY_COLOR);
+    this.hemiLight.groundColor.fromHexString(dark ? '#818fab' : HEMISPHERE_GROUND_COLOR);
+    this.hemiLight.intensity = dark ? 0.68 : 0.82;
+    this.sunLight.intensity = dark ? 0.42 : 0.23;
   }
 
   addShadowCaster(mesh: AbstractMesh, includeDescendants = true): void {
@@ -228,14 +262,19 @@ export class StudioSceneRig {
    *  (SceneSetup parity). Also stamps __tank2tankSunRig. */
   updateSun(tankX: number, tankZ: number): void {
     if (this.disposed) return;
-    const rig = sunRigForTarget(tankX, tankZ);
-    const key = `${Math.round(rig.targetPosition[0])}:${Math.round(rig.targetPosition[2])}`;
-    this.gridMesh.position.x = rig.targetPosition[0];
-    this.gridMesh.position.z = rig.targetPosition[2];
-    if (key === this.sunRigKey) return;
+    const rig = this.sunRig;
+    const x = Math.round((Number.isFinite(tankX) ? tankX : 0) / SUN_SNAP) * SUN_SNAP;
+    const key = Math.round((Number.isFinite(tankZ) ? tankZ : 0) / SUN_SNAP) * SUN_SNAP;
+    if (x === rig.targetPosition[0]) {
+      if (key === this.sunRigKey) return;
+    }
     this.sunRigKey = key;
+    this.gridMesh.position.x = rig.targetPosition[0] = x;
+    this.gridMesh.position.z = rig.targetPosition[2] = key;
+    rig.lightPosition[0] = x + SUN_INITIAL_POSITION[0];
+    rig.lightPosition[2] = key + SUN_INITIAL_POSITION[2];
+    // Both endpoints translate together, so the sun direction is constant.
     this.sunLight.position.set(rig.lightPosition[0], rig.lightPosition[1], rig.lightPosition[2]);
-    this.sunLight.setDirectionToTarget(new Vector3(rig.targetPosition[0], rig.targetPosition[1], rig.targetPosition[2]));
     this.shadowRefreshCount += 1;
     const w = window as StudioWindow;
     w.__tank2tankSunRig = rig;
@@ -248,11 +287,28 @@ export class StudioSceneRig {
     this.panTarget.set(v.x, v.y, v.z);
   }
 
-  updateCamera(targetPos: { x: number; y: number; z: number } | null, dt: number): void {
+  updateCamera(targetPos: { x: number; y: number; z: number } | null, dt: number, zoomOutFactor = 0): void {
     if (this.disposed) return;
-    const center = sanitizedCameraCenter(targetPos, targetPos);
-    if (!center) return; // Stay at the wreck while dead/parked.
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.25) : 0;
+    const target = Number.isFinite(zoomOutFactor) ? Math.min(0.35, Math.max(0, zoomOutFactor)) : 0;
+    if (target !== this.zoomOut && safeDt > 0) {
+      this.zoomOut += (target - this.zoomOut) * dampingFactor(target > this.zoomOut ? 3.2 : 2.2, safeDt);
+      if (Math.abs(target - this.zoomOut) < 1e-6) this.zoomOut = target;
+      const scale = 1 + this.zoomOut;
+      this.diag.pullback = scale;
+      this.camera.orthoLeft = -ARENA_VIEW_WIDTH / 2 * scale;
+      this.camera.orthoRight = ARENA_VIEW_WIDTH / 2 * scale;
+      this.camera.orthoTop = ARENA_VIEW_HEIGHT / 2 * scale;
+      this.camera.orthoBottom = -ARENA_VIEW_HEIGHT / 2 * scale;
+      const half = this.shadowHalf * scale;
+      this.sunLight.orthoLeft = this.sunLight.orthoBottom = -half;
+      this.sunLight.orthoRight = this.sunLight.orthoTop = half;
+      this.sunLight.forceProjectionMatrixCompute();
+    }
+    // Same guard as sanitizedCameraCenter with a single input, without
+    // copying the target. A parked camera can still ease back to 1x.
+    const center = targetPos;
+    if (!center || !isFiniteVec3(center) || center.y < -10) return;
 
     const aim = touchInput.aim;
     const aimTouched = touchInput.aimTouched === true;
@@ -283,7 +339,7 @@ export class StudioSceneRig {
       this.center.y + BASE_CAMERA_OFFSET.y,
       this.center.z + BASE_CAMERA_OFFSET.z,
     );
-    this.camera.setTarget(this.center);
+    // The eye and target translate in lockstep. Keep the initial rotation.
     this.diag.pan[0] = this.pan.x;
     this.diag.pan[1] = this.pan.y;
     this.diag.pan[2] = this.pan.z;

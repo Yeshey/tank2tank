@@ -26,11 +26,11 @@ import {
   CAMERA_X_OFFSET, CAMERA_Z_OFFSET,
   HP_BAR_FILL_HEIGHT, HP_BAR_OPACITY, HP_BAR_TRACK_HEIGHT, HP_BAR_WIDTH,
   TURRET_GROUP_Y_OFFSET, TURRET_GROUP_Z_OFFSET,
-  TURRET_VISUAL_SCALE_Y, hpBarView,
+  TURRET_VISUAL_SCALE_Y, TANK_GROUND_Y,
 } from '../constants';
 import type { EntityRenderState, SimWreck } from '../engine/types';
 import {
-  createRoundedBoxVertexData, createTankGeometryKit, tankBoreTransform, type TankGeometryKit,
+  createRoundedBoxVertexData, createTankGeometryKit, HealthBarCache, tankBoreTransform, type TankGeometryKit,
 } from './tankMeshes';
 
 // ---------------------------------------------------------------------------
@@ -39,6 +39,10 @@ import {
 
 const _m = new Matrix();
 const _m2 = new Matrix();
+const _extraRotation = Quaternion.Identity();
+const _identity = Quaternion.Identity();
+const PAINTED_PARTS = [0, 4, 5];
+const POD_SIDES = [-1, 1];
 const _q = new Quaternion(0, 0, 0, 1);
 const _v = new Vector3(0, 0, 0);
 const _v2 = new Vector3(0, 0, 0);
@@ -111,6 +115,8 @@ interface HpSlot {
   fillMat: StandardMaterial;
   entityId: string;
   lastColor: string;
+  active: boolean;
+  health: HealthBarCache;
 }
 
 export class EntityRenderer {
@@ -137,7 +143,8 @@ export class EntityRenderer {
   private readonly boreLocalM = new Matrix();
   private readonly turretChainM = new Matrix();
   private readonly chainM = new Matrix();
-  private readonly activeHp = new Set<string>();
+  private readonly polyCounts = new Uint16Array(5);
+  private readonly wreckPolyCounts = new Uint16Array(5);
   private disposed = false;
 
   constructor(scene: Scene, kit?: TankGeometryKit, options: EntityRendererOptions = {}) {
@@ -290,7 +297,7 @@ export class EntityRenderer {
     fill.alphaIndex = 1;
     fill.isPickable = false;
     fill.renderingGroupId = 3;
-    const slot: HpSlot = { root, track, fill, fillMat, entityId, lastColor: '' };
+    const slot: HpSlot = { root, track, fill, fillMat, entityId, lastColor: '', active: true, health: new HealthBarCache() };
     this.hpSlots.push(slot);
     this.hpByEntity.set(entityId, slot);
     return slot;
@@ -304,12 +311,11 @@ export class EntityRenderer {
   ): void {
     if (this.disposed) return;
     const spin = elapsedTime * 0.5;
-    const tankCount = { n: 0 };
-    const polyCounts = [0, 0, 0, 0, 0];
+    let tankCount = 0;
+    const polyCounts = this.polyCounts.fill(0);
     let podCount = 0;
     let beamCount = 0;
-    const activeHp = this.activeHp;
-    activeHp.clear();
+    for (const slot of this.hpSlots) slot.active = false;
     const turretGroupM = this.turretGroupM;
     const squashM = this.squashM;
     const boreLocalM = this.boreLocalM;
@@ -323,48 +329,48 @@ export class EntityRenderer {
       if (lod === 'culled') continue;
       const scale = Math.max(0.2, Number.isFinite(e.scale) ? e.scale : 1);
 
+      const airY = Math.max(0, e.airY ?? 0);
+      const y = (e.kind === 'polygon' ? e.y : Math.max(e.y, TANK_GROUND_Y * scale)) + airY;
       if (e.kind === 'polygon') {
         const tier = Math.max(1, Math.min(4, Math.floor(e.level) || 1));
         if (polyCounts[tier] >= ENTITY_MAX) continue;
         const slot = polyCounts[tier]++;
-        Quaternion.RotationAxisToRef(_AXIS_Y, spin + e.hullYaw, _q);
+        const tiltX = e.tiltX ?? 0;
+        const tiltZ = e.tiltZ ?? 0;
+        if (tiltX || tiltZ) Quaternion.RotationYawPitchRollToRef(spin + e.hullYaw, tiltX, tiltZ, _q);
+        else Quaternion.RotationAxisToRef(_AXIS_Y, spin + e.hullYaw, _q);
         _v2.setAll(scale);
-        _v.set(e.x, e.y + polygonTierY(tier) * scale, e.z);
+        _v.set(e.x, y + polygonTierY(tier) * scale, e.z);
         Matrix.ComposeToRef(_v2, _q, _v, _m);
         _m.copyToArray(this.polygonMatrices[tier - 1], slot * 16);
       } else {
-        if (tankCount.n >= ENTITY_MAX) continue;
-        const idx = tankCount.n++;
+        if (tankCount >= ENTITY_MAX) continue;
+        const idx = tankCount++;
         const colorHex = e.entityId === 'boss-siege' ? BOSS_SIEGE_COLOR
           : e.kind === 'boss' ? BOSS_COLOR
           : e.kind === 'ai' ? AI_COLOR
           : POLYGON_FALLBACK_COLOR;
         const hullYawLocal = e.hullYaw - Math.PI;
         const turretYawLocal = angleDelta(e.hullYaw, e.turretYaw);
-        const y = e.y;
         Quaternion.RotationAxisToRef(_AXIS_Y, hullYawLocal, _q);
         _v2.setAll(scale);
         _v.set(e.x, y, e.z);
         Matrix.ComposeToRef(_v2, _q, _v, _m);
 
-        const write = (partIdx: number, local: Matrix | null) => {
-          const part = this.tankParts[partIdx];
-          if (local) { local.multiplyToRef(_m, _m2); _m2.copyToArray(part.matrices, idx * 16); }
-          else _m.copyToArray(part.matrices, idx * 16);
-        };
-        write(0, null); write(1, null); write(2, null); write(3, null);
+        for (let part = 0; part < 4; part++) _m.copyToArray(this.tankParts[part].matrices, idx * 16);
 
         Quaternion.RotationAxisToRef(_AXIS_Y, turretYawLocal, _q);
         Matrix.ComposeToRef(_ONE, _q, _ZERO, turretChain);
         turretChain.multiplyToRef(turretGroupM, turretChain);
         squashM.multiplyToRef(turretChain, turretChain);
-        write(4, turretChain);
-        write(5, turretChain);
-        boreLocalM.multiplyToRef(turretChain, chain);
-        write(6, chain);
+        turretChain.multiplyToRef(_m, chain);
+        chain.copyToArray(this.tankParts[4].matrices, idx * 16);
+        chain.copyToArray(this.tankParts[5].matrices, idx * 16);
+        boreLocalM.multiplyToRef(chain, _m2);
+        _m2.copyToArray(this.tankParts[6].matrices, idx * 16);
 
         _color.fromHexString(colorHex);
-        for (const pi of [0, 4, 5]) {
+        for (const pi of PAINTED_PARTS) {
           const part = this.tankParts[pi];
           if (part.colors) {
             part.colors[idx * 4] = _color.r;
@@ -379,13 +385,13 @@ export class EntityRenderer {
           const podLen = e.entityId === 'boss-siege' ? 2.3 : 1.25;
           const podHex = e.entityId === 'boss-siege' ? BOSS_SIEGE_POD_COLOR : BOSS_POD_COLOR;
           _color.fromHexString(podHex);
-          for (const side of [-1, 1]) {
+          for (const side of POD_SIDES) {
             if (podCount >= ENTITY_MAX * 2) break;
             // Pod local: x offset ±1.07, y 0.48, z 0.15, z-scale = podLen.
             Matrix.ComposeToRef(
-              new Vector3(1, 1, podLen),
-              Quaternion.Identity(),
-              new Vector3(side * 1.07, 0.48, 0.15),
+              _v2.set(1, 1, podLen),
+              _identity,
+              _v.set(side * 1.07, 0.48, 0.15),
               _m2,
             );
             _m2.multiplyToRef(_m, _m2);
@@ -412,7 +418,7 @@ export class EntityRenderer {
           Matrix.ComposeToRef(_v2, _q, _v, _m2);
           _m2.copyToArray(this.beamMatrices, beamCount * 16);
           // Muzzle marker cube at 2.35 ahead, y 0.5.
-          _v.set(e.x + fx * 2.35 * scale, 0.5 * scale, e.z + fz * 2.35 * scale);
+          _v.set(e.x + fx * 2.35 * scale, y, e.z + fz * 2.35 * scale);
           _v2.setAll(scale);
           Matrix.ComposeToRef(_v2, _q, _v, _m2);
           _m2.copyToArray(this.markerMatrices, beamCount * 16);
@@ -424,16 +430,16 @@ export class EntityRenderer {
       if (lod === 'near' || lod === 'detail') {
         const slot = this.acquireHp(e.entityId);
         if (slot) {
-          activeHp.add(e.entityId);
+          slot.active = true;
           if (e.kind === 'polygon') {
-            slot.root.position.set(e.x, e.y + (polygonTierY(e.level) + 1.5) * scale, e.z);
+            slot.root.position.set(e.x, y + (polygonTierY(e.level) + 1.5) * scale, e.z);
           } else {
             // Tank HP bar sits (0.34 + HP_BAR_Y_OFFSET) above the pose:
             // the TankModel bar is at HP_BAR_Y_OFFSET inside the hull.
-            slot.root.position.set(e.x, e.y + 0.34 * scale + 1.73 * scale, e.z);
+            slot.root.position.set(e.x, y + 0.34 * scale + 1.73 * scale, e.z);
           }
           const viewW = e.kind === 'polygon' ? HP_BAR_WIDTH * 2 * scale : HP_BAR_WIDTH * scale;
-          const view = hpBarView(e.hp, e.maxHp, true);
+          const view = slot.health.read(e.hp, e.maxHp, true);
           const show = view.visible && e.alive;
           slot.track.isVisible = show;
           slot.fill.isVisible = show;
@@ -452,7 +458,7 @@ export class EntityRenderer {
 
     for (let i = this.hpSlots.length - 1; i >= 0; i--) {
       const slot = this.hpSlots[i];
-      if (!activeHp.has(slot.entityId)) {
+      if (!slot.active) {
         this.hpByEntity.delete(slot.entityId);
         slot.fillMat.dispose();
         slot.track.dispose(false, false);
@@ -464,7 +470,7 @@ export class EntityRenderer {
 
     // Append tumbling wrecks BEFORE flushing tankParts / podMesh so every
     // rammed tank/boss/polygon tumbles using its own complete 3D model.
-    const wreckPolyCounts = [0, 0, 0, 0, 0];
+    const wreckPolyCounts = this.wreckPolyCounts.fill(0);
     for (const w of wrecks) {
       const t = Math.min(0.52, Math.max(0, elapsedTime - w.start));
       if (elapsedTime - w.start >= 0.52) continue; // airburst elsewhere
@@ -473,10 +479,10 @@ export class EntityRenderer {
       const y = 0.45 + 9.5 * t - 10.5 * t * t;
       const scale = Math.max(0.01, Number.isFinite(w.scale) ? w.scale : 1);
       Quaternion.RotationAxisToRef(_AXIS_X, t * 3.8, _q);
-      const qy = Quaternion.RotationAxis(_AXIS_Y, w.yaw + Math.PI + t * 2.1);
-      qy.multiplyToRef(_q, _q);
-      const qz = Quaternion.RotationAxis(_AXIS_Z, t * 2.8);
-      qz.multiplyToRef(_q, _q);
+      Quaternion.RotationAxisToRef(_AXIS_Y, w.yaw + Math.PI + t * 2.1, _extraRotation);
+      _extraRotation.multiplyToRef(_q, _q);
+      Quaternion.RotationAxisToRef(_AXIS_Z, t * 2.8, _extraRotation);
+      _extraRotation.multiplyToRef(_q, _q);
       _v2.setAll(scale);
       _v.set(x, y, z);
       Matrix.ComposeToRef(_v2, _q, _v, _m);
@@ -487,28 +493,24 @@ export class EntityRenderer {
         const slot = wreckPolyCounts[tier]++;
         _m.copyToArray(this.wreckPolygonMatrices[tier - 1], slot * 16);
       } else {
-        if (tankCount.n >= ENTITY_MAX) continue;
-        const idx = tankCount.n++;
-        const write = (partIdx: number, local: Matrix | null) => {
-          const part = this.tankParts[partIdx];
-          if (local) { local.multiplyToRef(_m, _m2); _m2.copyToArray(part.matrices, idx * 16); }
-          else _m.copyToArray(part.matrices, idx * 16);
-        };
-        write(0, null); write(1, null); write(2, null); write(3, null);
+        if (tankCount >= ENTITY_MAX) continue;
+        const idx = tankCount++;
+        for (let part = 0; part < 4; part++) _m.copyToArray(this.tankParts[part].matrices, idx * 16);
 
         const turretYawLocal = angleDelta(w.yaw, w.turretYaw ?? w.yaw);
         Quaternion.RotationAxisToRef(_AXIS_Y, turretYawLocal, _q);
         Matrix.ComposeToRef(_ONE, _q, _ZERO, turretChain);
         turretChain.multiplyToRef(turretGroupM, turretChain);
         squashM.multiplyToRef(turretChain, turretChain);
-        write(4, turretChain);
-        write(5, turretChain);
-        boreLocalM.multiplyToRef(turretChain, chain);
-        write(6, chain);
+        turretChain.multiplyToRef(_m, chain);
+        chain.copyToArray(this.tankParts[4].matrices, idx * 16);
+        chain.copyToArray(this.tankParts[5].matrices, idx * 16);
+        boreLocalM.multiplyToRef(chain, _m2);
+        _m2.copyToArray(this.tankParts[6].matrices, idx * 16);
 
         const hex = typeof w.color === 'string' && w.color.length > 0 ? w.color : '#888888';
         _color.fromHexString(hex);
-        for (const pi of [0, 4, 5]) {
+        for (const pi of PAINTED_PARTS) {
           const part = this.tankParts[pi];
           if (part.colors) {
             part.colors[idx * 4] = _color.r;
@@ -522,12 +524,12 @@ export class EntityRenderer {
           const podLen = w.bossVariant === 'boss-siege' ? 2.3 : 1.25;
           const podHex = w.bossVariant === 'boss-siege' ? BOSS_SIEGE_POD_COLOR : BOSS_POD_COLOR;
           _color.fromHexString(podHex);
-          for (const side of [-1, 1]) {
+          for (const side of POD_SIDES) {
             if (podCount >= ENTITY_MAX * 2) break;
             Matrix.ComposeToRef(
-              new Vector3(1, 1, podLen),
-              Quaternion.Identity(),
-              new Vector3(side * 1.07, 0.48, 0.15),
+              _v2.set(1, 1, podLen),
+              _identity,
+              _v.set(side * 1.07, 0.48, 0.15),
               _m2,
             );
             _m2.multiplyToRef(_m, _m2);
@@ -555,9 +557,9 @@ export class EntityRenderer {
       if (wreckPolyCounts[tier] > 0) mesh.thinInstanceBufferUpdated('matrix');
     }
     for (const part of this.tankParts) {
-      part.mesh.isVisible = tankCount.n > 0;
-      part.mesh.thinInstanceCount = tankCount.n;
-      if (tankCount.n > 0) {
+      part.mesh.isVisible = tankCount > 0;
+      part.mesh.thinInstanceCount = tankCount;
+      if (tankCount > 0) {
         part.mesh.thinInstanceBufferUpdated('matrix');
         if (part.colors) part.mesh.thinInstanceBufferUpdated('color');
       }

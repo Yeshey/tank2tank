@@ -107,8 +107,14 @@ function burstRgb(color: string): [number, number, number] {
 
 const MAX_SHELLS = 256;
 const MAX_SPARKS = 224;
-const ARC_POOL = 8;
+const ARC_POOL = 16;
+const FLASH_POOL = 4;
+const MAX_BURSTS = IMPACT_BURST_MAX + FLASH_POOL;
+const ELECTRIC_RGB = hexToRgb('#98faff');
 const ARC_POINTS = 9;
+// Resolve the canonical lateral offset once. Rotate it in place instead
+// of rebuilding three arrays per mark with treadPairPositions(t.x, t.z, t.yaw).
+const TREAD_OFFSET = treadPairPositions(0, 0, 0)[1][0];
 
 const _v = new Vector3();
 const _v2 = new Vector3();
@@ -130,6 +136,7 @@ interface SparkRecord {
 type ArcMode = 'line' | 'burst';
 interface ArcRecord {
   mesh: LinesMesh;
+  positions: Float32Array;
   mode: ArcMode;
   active: boolean;
   age: number;
@@ -227,12 +234,17 @@ export class VfxManager {
 
   // Impact bursts: shrinking flash core + expanding shockwave ring.
   private readonly _burstCoreMesh: Mesh;
-  private readonly _burstCoreMatrices = new Float32Array(IMPACT_BURST_MAX * 16);
-  private readonly _burstCoreColors = new Float32Array(IMPACT_BURST_MAX * 4);
+  private readonly _burstCoreMatrices = new Float32Array(MAX_BURSTS * 16);
+  private readonly _burstCoreColors = new Float32Array(MAX_BURSTS * 4);
   private readonly _burstRingMesh: Mesh;
-  private readonly _burstRingMatrices = new Float32Array(IMPACT_BURST_MAX * 16);
-  private readonly _burstRingColors = new Float32Array(IMPACT_BURST_MAX * 4);
-  private readonly _seenBurstIds = new Set<number>();
+  private readonly _burstRingMatrices = new Float32Array(MAX_BURSTS * 16);
+  private readonly _burstRingColors = new Float32Array(MAX_BURSTS * 4);
+  private readonly _flashes = Array.from({ length: FLASH_POOL }, () => ({
+    x: 0, y: 0, z: 0, bornAt: -Infinity, energy: 0,
+  }));
+  private _flashCursor = 0;
+  private _crackleTimer = 0;
+  private _crackleIndex = 0;
 
   // Ballistic spark streaks (ThinInstance planes oriented along velocity).
   private readonly _sparkMesh: Mesh;
@@ -247,6 +259,7 @@ export class VfxManager {
   private readonly _treadColors = new Float32Array(TREAD_MARK_MAX * 2 * 4);
   private readonly _treadRgb: [number, number, number];
   private _treadMatricesVersion = -1;
+  private readonly _treadCount = () => this._treadMesh.thinInstanceCount;
 
   // Local shield / spawn-protection bubble.
   private readonly _shieldMesh: Mesh;
@@ -358,7 +371,7 @@ export class VfxManager {
       segments: 12, diameter: IMPACT_SPHERE_RADIUS * 2,
     }, scene);
     this._burstCoreMesh.material = coreMat;
-    this._initPool(this._burstCoreMesh, this._burstCoreMatrices, this._burstCoreColors, IMPACT_BURST_MAX);
+    this._initPool(this._burstCoreMesh, this._burstCoreMatrices, this._burstCoreColors, MAX_BURSTS);
     this._glow.addIncludedOnlyMesh(this._burstCoreMesh);
 
     // --- Burst rings (expanding shockwave torus, flat on the ground). ---
@@ -368,7 +381,7 @@ export class VfxManager {
       diameter: IMPACT_RING_OUTER_RADIUS * 2, thickness: 0.14, tessellation: 24,
     }, scene);
     this._burstRingMesh.material = ringMat;
-    this._initPool(this._burstRingMesh, this._burstRingMatrices, this._burstRingColors, IMPACT_BURST_MAX);
+    this._initPool(this._burstRingMesh, this._burstRingMatrices, this._burstRingColors, MAX_BURSTS);
 
     // --- Spark streaks (oriented planes, ballistic records). ------------
     const sparkMat = this._makeUnlitMaterial('tank2tank-sparks', false);
@@ -418,6 +431,8 @@ export class VfxManager {
     this._shieldMesh.renderingGroupId = 0;
     this._shieldMesh.alphaIndex = 2;
     this._shieldMesh.setEnabled(false);
+    this._glow.addIncludedOnlyMesh(this._shieldMesh);
+    this._glow.referenceMeshToUseItsOwnMaterial(this._shieldMesh);
 
     // --- Electric arc pool (updatable jagged line meshes). --------------
     const seedPoints: Vector3[] = [];
@@ -433,7 +448,7 @@ export class VfxManager {
       this._glow.addIncludedOnlyMesh(mesh);
       this._glow.referenceMeshToUseItsOwnMaterial(mesh);
       this._arcs.push({
-        mesh, mode: 'line', active: false, age: 0, life: 0.25,
+        mesh, positions: new Float32Array(ARC_POINTS * 3), mode: 'line', active: false, age: 0, life: 0.25,
         ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0,
         cx: 0, cy: 0, cz: 0, tx: 1, tz: 0, spread: 0.3,
       });
@@ -531,13 +546,74 @@ export class VfxManager {
           tx /= tl; tz /= tl;
           this._spawnArc('burst', rand(0.22, 0.3), 0.35, 1.0, 0.9,
             ev.x, ev.y, ev.z, ev.x, ev.y, ev.z, tx, tz, 0.75);
-          const rgb: [number, number, number] = [0.35, 0.85, 1.0];
           for (let i = 0; i < 5; i++) {
             this._spawnSpark(
               ev.x, ev.y, ev.z,
               rand(-3, 3), rand(0.5, 3), rand(-3, 3),
-              now, rand(0.15, 0.3), rgb[0], rgb[1], rgb[2], 0.8,
+              now, rand(0.15, 0.3), 0.35, 0.85, 1, 0.8,
             );
+          }
+          break;
+        }
+        case 'shieldShatter': {
+          const y = ev.y + 0.5;
+          const radius = ev.radius * 0.65 * (1 + Math.min(5, Math.max(0, ev.level)) * 0.035);
+          const phase = rand(0, Math.PI / 4);
+          for (let i = 0; i < 8; i++) {
+            const a = phase + i * Math.PI / 4 + rand(-0.15, 0.15);
+            this._spawnArc('line', rand(0.24, 0.4), i % 2 ? 0.75 : 0.25, 0.96, 1,
+              ev.x, y, ev.z, ev.x + Math.cos(a) * radius, y + rand(-0.35, 1.2),
+              ev.z + Math.sin(a) * radius, 0, 0, radius * 0.21);
+          }
+          for (let i = 0; i < 32; i++) {
+            const a = i * 2.4;
+            const speed = rand(4, 12);
+            this._spawnSpark(ev.x, y, ev.z, Math.cos(a) * speed, rand(-1.5, 6), Math.sin(a) * speed,
+              now, rand(0.24, 0.54), i % 3 ? 0.23 : 0.94, 0.96, 1, 1.3);
+          }
+          // Reserve slots alongside normal impacts so a full burst pool
+          // cannot suppress the shield's expanding shockwave.
+          const flash = this._flashes[this._flashCursor];
+          this._flashCursor = (this._flashCursor + 1) % FLASH_POOL;
+          flash.x = ev.x; flash.y = y; flash.z = ev.z; flash.bornAt = now;
+          flash.energy = Math.max(2.6, radius / IMPACT_RING_OUTER_RADIUS / 2.8);
+          break;
+        }
+        case 'shieldChargeFlash': {
+          const phase = rand(0, Math.PI / 2);
+          for (let i = 0; i < 4; i++) {
+            this._shieldArc(ev.x, ev.y + 0.35, ev.z, ev.scale, tank.hullYaw, phase + i * Math.PI / 2, 0.3);
+          }
+          const backX = -Math.sin(tank.hullYaw);
+          const backZ = -Math.cos(tank.hullYaw);
+          for (let i = 0; i < 14; i++) {
+            const a = i * 2.4;
+            const dx = Math.cos(a); const dz = Math.sin(a);
+            const speed = rand(3, 7);
+            this._spawnSpark(ev.x + dx * ev.scale, ev.y + 0.4, ev.z + dz * ev.scale,
+              dx * speed + backX * 5, rand(0.4, 3.8), dz * speed + backZ * 5,
+              now, rand(0.18, 0.34), i % 2 ? 0.3 : 0.9, 0.95, 1, 1.1);
+          }
+          break;
+        }
+        case 'wallSlam': {
+          const force = Math.min(1.5, Math.max(0.25, ev.intensity));
+          this._emitAt(this._dust, ev.x, ev.y, ev.z);
+          this._dust.manualEmitCount += Math.round(14 + 14 * force);
+          const length = Math.hypot(ev.nx, ev.nz) || 1;
+          const nx = ev.nx / length; const nz = ev.nz / length;
+          for (let i = 0; i < (ev.shielded ? 22 : 14); i++) {
+            const speed = rand(3, 9) * force;
+            const side = rand(-4, 4);
+            const cyan = ev.shielded && i >= 14;
+            this._spawnSpark(ev.x, ev.y, ev.z, nx * speed - nz * side, rand(1, 5), nz * speed + nx * side,
+              now, rand(0.2, 0.44), cyan ? 0.24 : 1, cyan ? 0.94 : 0.76, cyan ? 1 : 0.42, 1.1);
+          }
+          if (ev.shielded) {
+            for (let i = -1; i <= 1; i++) {
+              this._spawnArc('line', 0.26, 0.45, 0.94, 1, ev.x, ev.y, ev.z,
+                ev.x + nx * force - nz * i, ev.y + rand(0.25, 1.3), ev.z + nz * force + nx * i, 0, 0, 0.32);
+            }
           }
           break;
         }
@@ -593,8 +669,10 @@ export class VfxManager {
           // forward to the muzzle, including the boss scale.
           const hx = Math.sin(ev.turretYaw);
           const hz = Math.cos(ev.turretYaw);
-          const boss = frame.entities.find((e) => e.entityId === ev.entityId);
-          const reach = 2.35 * (boss?.scale ?? 1);
+          let reach = 2.35;
+          for (const entity of frame.entities) {
+            if (entity.entityId === ev.entityId) { reach *= entity.scale; break; }
+          }
           const x = ev.x + hx * reach; const z = ev.z + hz * reach;
           const siege = ev.entityId === 'boss-siege';
           this._spawnArc('burst', 0.35, siege ? 0.62 : 1, siege ? 0.34 : 0.14, siege ? 1 : 0.32,
@@ -682,19 +760,20 @@ export class VfxManager {
 
     // --- Impact bursts (core + ring) + ballistic spark spawns ------------
     const bursts = frame.bursts;
-    const burstCount = Math.min(bursts.length, IMPACT_BURST_MAX);
-    this._seenBurstIds.clear();
-    for (let i = 0; i < burstCount; i++) {
-      const b = bursts[i];
-      this._seenBurstIds.add(b.id);
-      if (!this._isBurstSpawned(b.id)) {
+    const impactCount = Math.min(bursts.length, IMPACT_BURST_MAX);
+    let burstCount = 0;
+    for (let j = 0; j < impactCount + FLASH_POOL; j++) {
+      const b = j < impactCount ? bursts[j] : this._flashes[j - impactCount];
+      const age = now - b.bornAt;
+      if (age < 0 || age >= IMPACT_BURST_LIFE_SECONDS) continue;
+      const i = burstCount++;
+      if ('id' in b && !this._isBurstSpawned(b.id)) {
         this._markBurstSpawned(b.id);
         this._spawnBurstSparks(b, now);
       }
-      const age = now - b.bornAt;
       const vis = burstVisual(age, IMPACT_BURST_LIFE_SECONDS, _burstVis);
       const energy = b.energy ?? 1;
-      const rgb = burstRgb(b.color);
+      const rgb = 'color' in b ? burstRgb(b.color) : ELECTRIC_RGB;
       _quat.set(0, 0, 0, 1);
       // Flash core: shrinks + fades (IMPACT_SPHERE_BASE_OPACITY curve).
       const coreScale = Math.max(IMPACT_SPHERE_MIN_SCALE, vis.sphereScale * energy);
@@ -731,6 +810,50 @@ export class VfxManager {
     if (typeof window !== 'undefined') {
       const w = window as unknown as { __tank2tankBurstInstances?: number };
       w.__tank2tankBurstInstances = burstCount;
+    }
+
+    // --- Shield bubble -------------------------------------------------------
+    const spawnProt = tank.spawnProtected || now < tank.spawnProtectedUntil;
+    const shieldVisible = tank.alive && (tank.shield > 0 || spawnProt);
+    const overdrive = Math.max(0, Math.min(1, tank.shieldCharge ?? 0));
+    const charging = shieldVisible && tank.shield > 0 && overdrive > 0.02;
+    if (!charging) this._crackleTimer = 0;
+    this._shieldMesh.setEnabled(shieldVisible);
+    if (shieldVisible) {
+      this._shieldMesh.position.copyFromFloats(tank.x, tank.y + 0.15 + (tank.juice.airY ?? 0), tank.z);
+      this._shieldMesh.scaling.copyFromFloats(1.75 * tank.scale, 1.48 * tank.scale, 2.15 * tank.scale);
+      this._shieldMesh.rotation.set(0, tank.hullYaw, 0);
+      if (spawnProt && tank.shield <= 0) {
+        // Spawn protection with no shield pool: gentle pulsing shimmer.
+        this._shieldMat.setFloat('uStrength', 0.72 + 0.14 * Math.sin(now * 4));
+        this._shieldMat.setFloat('uCharge', 0.42);
+      } else {
+        let strength = Math.min(1, 0.38 + tank.shield / 40);
+        // Ram-charge intensification (Shield.tsx): crackle scales with
+        // speed once the pool covers CHARGE_COST.
+        let charge = tank.shield >= CHARGE_COST
+          ? Math.min(1, Math.max(0, (tank.speed - 10) / (CHARGE_SPEED - 10)))
+          : 0;
+        if (charging) {
+          charge = Math.min(1.35, Math.max(charge, 0.55 + overdrive * 0.8));
+          strength += (0.22 + 0.05 * Math.sin(now * 16)) * overdrive;
+          this._crackleTimer -= dtSec;
+          if (this._crackleTimer <= 0) {
+            this._crackleTimer = 0.17 - 0.10 * overdrive;
+            const angle = rand(0, Math.PI * 2);
+            const y = this._shieldMesh.position.y + rand(0, 0.6) * tank.scale;
+            const dx = Math.cos(angle); const dz = Math.sin(angle);
+            this._spawnSpark(tank.x + dx * 1.7 * tank.scale, y, tank.z + dz * 1.7 * tank.scale,
+              2 * dx - tank.vx * 0.3, rand(0.5, 2.3), 2 * dz - tank.vz * 0.3, now, 0.18, 0.45, 0.97, 1, 0.9);
+            if (++this._crackleIndex % 3 === 0) {
+              this._shieldArc(tank.x, y, tank.z, tank.scale, tank.hullYaw, angle, 0.15);
+            }
+          }
+        }
+        this._shieldMat.setFloat('uStrength', strength);
+        this._shieldMat.setFloat('uCharge', charge);
+      }
+      this._shieldMat.setFloat('uSeconds', now);
     }
 
     // --- Ballistic spark streaks ------------------------------------------
@@ -785,14 +908,15 @@ export class VfxManager {
       this._treadMatricesVersion = frame.treadsVersion;
       for (let i = 0; i < pairCount; i++) {
         const t = treads[i];
-        const [[lx, lz], [rx, rz]] = treadPairPositions(t.x, t.z, t.yaw);
+        const dx = Math.cos(t.yaw) * TREAD_OFFSET;
+        const dz = -Math.sin(t.yaw) * TREAD_OFFSET;
         // Basis (lateral, -heading, up) — see constants.treadStripQuaternion.
         Quaternion.RotationYawPitchRollToRef(t.yaw, -Math.PI / 2, 0, _quat);
         _scale.copyFromFloats(1, 1, 1);
-        _v.copyFromFloats(lx, TREAD_MARK_Y, lz);
+        _v.copyFromFloats(t.x - dx, TREAD_MARK_Y, t.z - dz);
         Matrix.ComposeToRef(_scale, _quat, _v, _mat);
         _mat.copyToArray(this._treadMatrices, i * 32);
-        _v.copyFromFloats(rx, TREAD_MARK_Y, rz);
+        _v.copyFromFloats(t.x + dx, TREAD_MARK_Y, t.z + dz);
         Matrix.ComposeToRef(_scale, _quat, _v, _mat);
         _mat.copyToArray(this._treadMatrices, i * 32 + 16);
       }
@@ -817,37 +941,12 @@ export class VfxManager {
       this._treadMesh.thinInstanceBufferUpdated(VertexBuffer.ColorInstanceKind);
     }
     if (typeof window !== 'undefined') {
-      const countNow = pairCount * 2;
       const w = window as unknown as { __tank2tankTreadInstances?: () => number };
-      w.__tank2tankTreadInstances = () => countNow;
-    }
-
-    // --- Shield bubble -------------------------------------------------------
-    const spawnProt = tank.spawnProtected || now < tank.spawnProtectedUntil;
-    const shieldVisible = tank.alive && (tank.shield > 0 || spawnProt);
-    this._shieldMesh.setEnabled(shieldVisible);
-    if (shieldVisible) {
-      this._shieldMesh.position.copyFromFloats(tank.x, tank.y + 0.15, tank.z);
-      this._shieldMesh.scaling.copyFromFloats(1.75 * tank.scale, 1.48 * tank.scale, 2.15 * tank.scale);
-      this._shieldMesh.rotation.set(0, tank.hullYaw, 0);
-      if (spawnProt && tank.shield <= 0) {
-        // Spawn protection with no shield pool: gentle pulsing shimmer.
-        this._shieldMat.setFloat('uStrength', 0.72 + 0.14 * Math.sin(now * 4));
-        this._shieldMat.setFloat('uCharge', 0.42);
-      } else {
-        this._shieldMat.setFloat('uStrength', Math.min(1, 0.38 + tank.shield / 40));
-        // Ram-charge intensification (Shield.tsx): crackle scales with
-        // speed once the pool covers CHARGE_COST.
-        const charge = tank.shield >= CHARGE_COST
-          ? Math.min(1, Math.max(0, (tank.speed - 10) / (CHARGE_SPEED - 10)))
-          : 0;
-        this._shieldMat.setFloat('uCharge', charge);
-      }
-      this._shieldMat.setFloat('uSeconds', now);
+      w.__tank2tankTreadInstances = this._treadCount;
     }
 
     // Avoid two full-screen blurs when there is no luminous geometry.
-    let glowActive = shellCount > 0 || burstCount > 0;
+    let glowActive = shellCount > 0 || burstCount > 0 || (charging && overdrive > 0.05);
     for (const arc of this._arcs) {
       if (!arc.active) continue;
       arc.age += dtSec;
@@ -884,7 +983,6 @@ export class VfxManager {
     for (const mat of this._materials) mat.dispose();
     this._softTex.dispose();
     this._coreTex.dispose();
-    this._seenBurstIds.clear();
   }
 
   // -------------------------------------------------------------------------
@@ -1001,15 +1099,27 @@ export class VfxManager {
   }
 
   private _isBurstSpawned(id: number): boolean {
-    return this._spawnedBurstIds.has(id);
+    return this._spawnedBurstIds.includes(id);
   }
 
   private _markBurstSpawned(id: number): void {
-    this._spawnedBurstIds.add(id);
-    if (this._spawnedBurstIds.size > 256) this._spawnedBurstIds.clear();
+    this._spawnedBurstIds[this._burstCursor] = id;
+    this._burstCursor = (this._burstCursor + 1) % this._spawnedBurstIds.length;
   }
 
-  private readonly _spawnedBurstIds = new Set<number>();
+  private readonly _spawnedBurstIds = new Float64Array(256).fill(NaN);
+  private _burstCursor = 0;
+
+  private _shieldArc(x: number, y: number, z: number, scale: number, yaw: number, angle: number, life: number): void {
+    // Surface point and tangent of the yawed XZ shield ellipse.
+    const c = Math.cos(yaw); const s = Math.sin(yaw);
+    const u = Math.cos(angle); const v = Math.sin(angle);
+    const ax = x + (1.75 * u * c + 2.15 * v * s) * scale;
+    const az = z + (2.15 * v * c - 1.75 * u * s) * scale;
+    const tx = -1.75 * v * c + 2.15 * u * s;
+    const tz = 2.15 * u * c + 1.75 * v * s;
+    this._spawnArc('burst', life, 0.54, 0.96, 1, ax, y, az, ax, y, az, tx, tz, 0.38 * scale);
+  }
 
   private _spawnArc(
     mode: ArcMode,
@@ -1037,14 +1147,10 @@ export class VfxManager {
     arc.mesh.color.copyFromFloats(r, g, b);
     arc.mesh.alpha = 1;
     arc.mesh.setEnabled(true);
-    this._updateArcPoints(arc);
   }
 
   private _updateArcPoints(arc: ArcRecord): void {
-    // CreateLines with `instance` rewrites the vertex data from points;
-    // we rebuild geometrically-correct points into a scratch array and
-    // hand them to the builder (Babylon copies into the updatable buffer).
-    const points = _arcScratch;
+    const points = arc.positions;
     if (arc.mode === 'line') {
       // Jagged bolt A->B with perpendicular jitter, ends pinned.
       let px = -(arc.bz - arc.az);
@@ -1056,29 +1162,22 @@ export class VfxManager {
         const j = (i === 0 || i === ARC_POINTS - 1)
           ? 0
           : rand(-arc.spread, arc.spread) * Math.sin(t * Math.PI);
-        points[i].copyFromFloats(
-          arc.ax + (arc.bx - arc.ax) * t + px * j,
-          arc.ay + (arc.by - arc.ay) * t + rand(-0.12, 0.12) * Math.sin(t * Math.PI),
-          arc.az + (arc.bz - arc.az) * t + pz * j,
-        );
+        points[i * 3] = arc.ax + (arc.bx - arc.ax) * t + px * j;
+        points[i * 3 + 1] = arc.ay + (arc.by - arc.ay) * t + rand(-0.12, 0.12) * Math.sin(t * Math.PI);
+        points[i * 3 + 2] = arc.az + (arc.bz - arc.az) * t + pz * j;
       }
     } else {
       // Short wandering bolt around a centre (shield surface / muzzle).
       for (let i = 0; i < ARC_POINTS; i++) {
         const t = (i / (ARC_POINTS - 1) - 0.5) * 2; // -1..1 along tangent
-        points[i].copyFromFloats(
-          arc.cx + arc.tx * t * arc.spread + rand(-0.09, 0.09),
-          arc.cy + rand(-0.16, 0.16) * (1 - Math.abs(t) * 0.4),
-          arc.cz + arc.tz * t * arc.spread + rand(-0.09, 0.09),
-        );
+        points[i * 3] = arc.cx + arc.tx * t * arc.spread + rand(-0.09, 0.09);
+        points[i * 3 + 1] = arc.cy + rand(-0.16, 0.16) * (1 - Math.abs(t) * 0.4);
+        points[i * 3 + 2] = arc.cz + arc.tz * t * arc.spread + rand(-0.09, 0.09);
       }
     }
-    CreateLines(arc.mesh.name, { points, updatable: true, instance: arc.mesh }, this._scene);
+    arc.mesh.updateVerticesData(VertexBuffer.PositionKind, points, false);
   }
 }
-
-const _arcScratch: Vector3[] = [];
-for (let i = 0; i < ARC_POINTS; i++) _arcScratch.push(new Vector3());
 
 // ---------------------------------------------------------------------------
 // Module helpers

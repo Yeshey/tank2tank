@@ -1807,6 +1807,7 @@ export function bindMessageToSender<M extends NetMessage>(
     case 'wallHit':
     case 'wallDown':
     case 'entity':
+    case 'entityImpulse':
     case 'fx': {
       if (claimsSelf(m.peerId)) return { msg: m, admitted: true };
       if (isRelay) return { msg: m, admitted: true };
@@ -2095,6 +2096,9 @@ export function claimEntityChallengeSeq(tracker: Phase1SeqTracker, peerId: strin
   return claimPhase1Seq(tracker, peerId, seq);
 }
 export function claimUpgradeManifestSeq(tracker: Phase1SeqTracker, peerId: string, seq: number): boolean {
+  return claimPhase1Seq(tracker, peerId, seq);
+}
+export function claimEntityImpulseSeq(tracker: Phase1SeqTracker, peerId: string, seq: number): boolean {
   return claimPhase1Seq(tracker, peerId, seq);
 }
 
@@ -3589,6 +3593,7 @@ export function createNetClient(
   const admittedEntityAttestSeqs: Phase1SeqTracker = new Map();
   const admittedEntityChallengeSeqs: Phase1SeqTracker = new Map();
   const admittedUpgradeManifestSeqs: Phase1SeqTracker = new Map();
+  const admittedEntityImpulseSeqs: Phase1SeqTracker = new Map();
   const canonSet = (ids: Iterable<string>) => new Set(canonicalPeerIdSet(ids));
   const canonicalPeerIdSet = (ids: Iterable<string>) => {
     const out = new Set<string>();
@@ -4817,6 +4822,7 @@ export function createNetClient(
           if (!admitted) return;
         }
         if (bound.msg.kind === 'entity' && !claimEntitySeq(admittedEntitySeqs, bound.msg.peerId, bound.msg.entityId, bound.msg.seq)) return;
+        if (bound.msg.kind === 'entityImpulse' && !claimEntityImpulseSeq(admittedEntityImpulseSeqs, bound.msg.peerId, bound.msg.seq)) return;
         if (bound.msg.kind === 'fx' && !claimFxSeq(admittedFxSeqs, bound.msg.peerId, bound.msg.seq)) return;
         // Phase-1 kinds: claim-at-boundary dedup (direct + relay
         // re-deliveries never double-fire) BEFORE any pool/mesh work.

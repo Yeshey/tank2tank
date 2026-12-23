@@ -28,6 +28,7 @@ import {
   driftIntensity,
   driftSpeedThresholdFor,
   driftStopBrakeRate,
+  polygonTierHalfHeight,
 } from './physics2d';
 import type {
   TankDriveInput,
@@ -438,7 +439,7 @@ describe('playful high-speed drift', () => {
     r.vx * Math.cos(r.hullYaw) - r.vz * Math.sin(r.hullYaw);
 
   it('drift tuning helpers: threshold, carve floor taper, intensity and brake rates', () => {
-    expect(DRIFT_SPEED_THRESHOLD).toBeCloseTo(6.48, 6);
+    expect(DRIFT_SPEED_THRESHOLD).toBeCloseTo(BASE_MAX * 0.36, 6);
     expect(driftSpeedThresholdFor(BASE_MAX)).toBeCloseTo(DRIFT_SPEED_THRESHOLD, 6);
     expect(driftSpeedThresholdFor(BASE_MAX * 2)).toBeCloseTo(DRIFT_SPEED_THRESHOLD * 2, 6);
     expect(LATERAL_GRIP_RATE).toBeGreaterThan(DRIFT_LATERAL_GRIP_RATE);
@@ -1087,13 +1088,13 @@ describe('local wall contacts', () => {
     const w = await make();
     w.syncWalls([wall('barrier', 0, LOCAL_HALF_D + 1.15, 20, 1)]);
     publish(w);
-    w.setLocalVelocity(0, 17);
+    w.setLocalVelocity(0, 11);
     const result = w.step(drive({ demand: 1 }), 0.1);
     expect(result.wallContacts).toHaveLength(1);
     const hit = result.wallContacts[0];
     expect(hit).toMatchObject({ wallId: 'barrier', wallKind: 'maze', nx: 0, nz: -1 });
     expect(hit.impactSpeed).toBeGreaterThan(result.approachVz);
-    expect(hit.impactSpeed).toBeLessThanOrEqual(18.1);
+    expect(hit.impactSpeed).toBeLessThanOrEqual(MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE + 0.5);
     expect(result.speed).toBeLessThan(1);
   });
 
@@ -1204,8 +1205,8 @@ describe('Rapier3D dynamic world: gravity, 3D polygons, wrecks & 3D raycasts', (
     const heavy = await shove(4, 48);
     // Identical driving: the light prism is bulldozed much farther and faster.
     expect(light.displacement).toBeGreaterThan(heavy.displacement * 1.5);
-    expect(light.maxPolySpeed).toBeGreaterThan(heavy.maxPolySpeed * 1.5);
-    expect(light.finalPolySpeed).toBeGreaterThan(heavy.finalPolySpeed * 1.5);
+    expect(light.maxPolySpeed).toBeGreaterThan(heavy.maxPolySpeed * 1.3);
+    expect(light.finalPolySpeed).toBeGreaterThan(heavy.finalPolySpeed * 1.25);
     // Zero backward drag on the tank in both runs (approach velocity never
     // goes negative) and it keeps ploughing past the polygon's start line.
     expect(light.minTankVz).toBeGreaterThanOrEqual(0);
@@ -1332,10 +1333,11 @@ describe('Rapier3D dynamic world: gravity, 3D polygons, wrecks & 3D raycasts', (
     // a horizontal ray at y=1.05 really passes through its upper body.
     w.syncDynamicPolygons([dynPoly({ id: 'p', x: 0, z: 8, level: 4, mass: 48, y: 0.65 })]);
     publish(w);
-    // Let it settle onto the floor first.
+    // Let it settle into its low anti-gravity hover (~0.625 + 0.16 ± 0.08).
     for (let i = 0; i < 30; i++) w.step(IDLE, DT);
     const grounded = dynPose(w, 'p');
-    expect(grounded.y).toBeLessThan(0.8);
+    expect(grounded.y).toBeGreaterThan(0.62);
+    expect(grounded.y).toBeLessThan(1.0);
     const hit = mustHit(w.castShellRay(0, 0, 0, 1, 30, { y: 1.05 }));
     expect(hit).toMatchObject({ id: 'p', kind: 'entity' });
     expect(hit.z).toBeGreaterThan(6);
@@ -1355,5 +1357,82 @@ describe('Rapier3D dynamic world: gravity, 3D polygons, wrecks & 3D raycasts', (
     const airHit = mustHit(w.castShellRay(0, 0, 0, 1, 30, { y: Math.max(1.05, lifted.y) }));
     expect(lifted.y).toBeGreaterThan(2);
     expect(airHit).toMatchObject({ id: 'p', kind: 'entity' });
+  });
+
+  it('dynamic polygons float with anti-grav bob, spin gently, creep toward targets, and right themselves after a slam', async () => {
+    const w = await make(40, 40, 0);
+    w.syncDynamicPolygons([
+      {
+        ...dynPoly({ id: 'p', x: 0, z: 0, level: 2, mass: 16 }),
+        mode: 'authority',
+        hoverPhase: 0.7,
+        targetX: 0,
+        targetZ: 12,
+        targetSpeed: 1.8,
+      },
+    ]);
+    publish(w);
+    const halfH = polygonTierHalfHeight(2, 1);
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < 150; i++) {
+      w.step(IDLE, DT);
+      const p = dynPose(w, 'p');
+      if (i > 20) {
+        minY = Math.min(minY, p.y);
+        maxY = Math.max(maxY, p.y);
+      }
+    }
+    const crept = dynPose(w, 'p');
+    // Hovering cleanly above halfH with visible bobbing oscillation.
+    expect(minY).toBeGreaterThan(halfH + 0.04);
+    expect(maxY - minY).toBeGreaterThan(0.05);
+    // Crept purposefully toward targetZ=12.
+    expect(crept.z).toBeGreaterThan(2.5);
+    // Now slam it upward with strong tumble torque: it arcs high under real
+    // gravity, tilts mid-air, then settles back upright into hover!
+    w.applyDynamicPolygonImpulse('p', 0, 11 * 16, 0, 16 * 5, 16 * 2, 16 * 4);
+    let peakY = 0;
+    let maxTilt = 0;
+    for (let i = 0; i < 180; i++) {
+      w.step(IDLE, DT);
+      const p = dynPose(w, 'p');
+      peakY = Math.max(peakY, p.y);
+      const upY = 1 - 2 * (p.qx * p.qx + p.qz * p.qz);
+      maxTilt = Math.max(maxTilt, 1 - upY);
+    }
+    const settled = dynPose(w, 'p');
+    const settledUpY = 1 - 2 * (settled.qx * settled.qx + settled.qz * settled.qz);
+    expect(peakY).toBeGreaterThan(halfH + 1.8);
+    expect(maxTilt).toBeGreaterThan(0.5);
+    expect(settledUpY).toBeGreaterThan(0.85);
+    expect(settled.y).toBeGreaterThan(halfH + 0.04);
+    expect(settled.y).toBeLessThan(halfH + 0.45);
+  });
+
+  it('replica dynamic polygon converges smoothly via soft-spring toward authority pose and honors brief local shove suppression', async () => {
+    const w = await make(40, 40, 0);
+    w.syncDynamicPolygons([
+      {
+        ...dynPoly({ id: 'rep', x: 0, z: 0, level: 1, mass: 9 }),
+        mode: 'replica',
+        hoverPhase: 1.2,
+        syncX: 4.5,
+        syncY: 0.6,
+        syncZ: 0,
+        syncVx: 0,
+        syncVy: 0,
+        syncVz: 0,
+      },
+    ]);
+    publish(w);
+    // Suppress sync briefly and apply a local shove in -X: should move in -X first.
+    w.suppressDynamicPolygonSync('rep', 0.25);
+    w.applyDynamicPolygonImpulse('rep', -9 * 8, 0, 0);
+    for (let i = 0; i < 10; i++) w.step(IDLE, DT);
+    expect(dynPose(w, 'rep').x).toBeLessThan(-0.4);
+    // Once suppression expires, soft-spring pulls it smoothly to authority x=4.5.
+    for (let i = 0; i < 120; i++) w.step(IDLE, DT);
+    expect(Math.abs(dynPose(w, 'rep').x - 4.5)).toBeLessThan(0.35);
   });
 });

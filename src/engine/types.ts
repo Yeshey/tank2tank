@@ -52,6 +52,22 @@ export interface DynamicPolygonDef {
   level: number;
   scale: number;
   mass: number;
+  /** 'authority' = local peer drives wander/aggro thrust; 'replica' = remote
+   *  authority owns truth and this dynamic body softly converges to syncPose. */
+  mode?: 'authority' | 'replica';
+  /** Deterministic phase offset (rad) for organic bobbing & spin direction. */
+  hoverPhase?: number;
+  /** Authority creep destination (wander ring or nearby player). */
+  targetX?: number;
+  targetZ?: number;
+  targetSpeed?: number;
+  /** Replica soft-spring reconciliation target (from authority EntityMessage). */
+  syncX?: number;
+  syncY?: number;
+  syncZ?: number;
+  syncVx?: number;
+  syncVy?: number;
+  syncVz?: number;
 }
 
 export interface DynamicBodyPose {

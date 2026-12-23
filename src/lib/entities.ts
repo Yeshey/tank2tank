@@ -63,8 +63,11 @@ export interface EntityState {
   hasBounced?: boolean;
   /** True while Rapier3D owns this polygon's live 3D rigid-body motion. */
   physicsDriven?: boolean;
-  /** Real 3D center height and orientation quaternion from Rapier3D. */
+  /** Real 3D center height, velocity, and orientation quaternion from Rapier3D. */
   y3d?: number;
+  vx3d?: number;
+  vy3d?: number;
+  vz3d?: number;
   qx?: number;
   qy?: number;
   qz?: number;
@@ -286,6 +289,7 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
     }
     e.physicsDriven = false;
     e.y3d = undefined;
+    e.vx3d = e.vy3d = e.vz3d = undefined;
     e.qx = e.qy = e.qz = e.qw = undefined;
     e.aggroEntityId = null;
     e.aggroTtlS = 0;

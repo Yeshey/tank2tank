@@ -165,6 +165,29 @@ export interface EntityMessage {
   level: number;
   scale: number;
   value: number;
+  /** Optional 3D kinematics (Rapier3D dynamic bodies: altitude + linear velocity). */
+  y?: number;
+  vx?: number;
+  vy?: number;
+  vz?: number;
+}
+
+/** Non-authority physical impulse claim against a dynamic entity (e.g. a
+ *  player ramming or pushing a polygon owned by another peer's committee
+ *  primary). Sender-bound (`peerId`) and bounded on the wire so a malicious
+ *  peer cannot launch entities to infinity. */
+export interface EntityImpulseMessage {
+  kind: 'entityImpulse';
+  peerId: string;
+  entityId: string;
+  seq: number;
+  t: number;
+  ix: number;
+  iy: number;
+  iz: number;
+  tx?: number;
+  ty?: number;
+  tz?: number;
 }
 
 /** Cosmetic event kinds: pure presentation triggers (an impact
@@ -285,6 +308,7 @@ export type NetMessage =
   | WallDownMessage
   | RamMessage
   | EntityMessage
+  | EntityImpulseMessage
   | FxMessage
   | GreeterMessage
   | PeerIntroMessage
@@ -434,7 +458,20 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
         typeof m.alive === 'boolean' &&
         Number.isInteger(m.level) && inRange(m.level, 0, MAX_WIRE_LEVEL) &&
         inRange(m.scale, 0.1, 20) &&
-        inRange(m.value, 0, MAX_WIRE_ENTITY_VALUE)
+        inRange(m.value, 0, MAX_WIRE_ENTITY_VALUE) &&
+        (m.y === undefined || inRange(m.y, -10, 200)) &&
+        (m.vx === undefined || inRange(m.vx, -MAX_WIRE_SPEED, MAX_WIRE_SPEED)) &&
+        (m.vy === undefined || inRange(m.vy, -MAX_WIRE_SPEED, MAX_WIRE_SPEED)) &&
+        (m.vz === undefined || inRange(m.vz, -MAX_WIRE_SPEED, MAX_WIRE_SPEED))
+      );
+    case 'entityImpulse':
+      return (
+        isWireId(m.peerId) && isWireId(m.entityId) &&
+        isSeqField(m.seq) && isSeqField(m.t) &&
+        inRange(m.ix, -2500, 2500) && inRange(m.iy, -2500, 2500) && inRange(m.iz, -2500, 2500) &&
+        (m.tx === undefined || inRange(m.tx, -1500, 1500)) &&
+        (m.ty === undefined || inRange(m.ty, -1500, 1500)) &&
+        (m.tz === undefined || inRange(m.tz, -1500, 1500))
       );
     case 'fx':
       return (
@@ -556,8 +593,10 @@ const BIN_TAG_ENTITY = 0x02;
 const BIN_TAG_FIRE = 0x03;
 const BIN_TAG_HIT = 0x04;
 const BIN_TAG_RAM = 0x05;
+const BIN_TAG_ENTITY_3D = 0x06;
 const ENTITY_FIXED_LEN = 3 + 1 + 4 + 8 + 7 * 4 + 2; // magic+flags+seq+t+7xf32+level u16 = 46
 const ENTITY_TRAILER_LEN = 4 + 4; // speed f32 + value f32, after the strings
+const ENTITY_3D_TRAILER_LEN = ENTITY_TRAILER_LEN + 16; // + y/vx/vy/vz 4 x f32
 const ENTITY_FLAG_ALIVE = 0x01;
 const ENTITY_FLAG_HAS_HP = 0x02; // always set by this encoder (hp/maxHp always ride)
 const ENTITY_KIND_CODE: Record<EntityKind, number> = { ai: 0, boss: 1, polygon: 2 };
@@ -590,10 +629,12 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
     const kindCode = ENTITY_KIND_CODE[m.entityKind];
     const parts = encodeU8Strings([m.peerId, m.entityId, m.name]);
     if (parts === null || kindCode === undefined) return encodeMessage(m);
-    const total = ENTITY_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0) + ENTITY_TRAILER_LEN;
+    const has3d = m.y !== undefined || m.vx !== undefined || m.vy !== undefined || m.vz !== undefined;
+    const trailerLen = has3d ? ENTITY_3D_TRAILER_LEN : ENTITY_TRAILER_LEN;
+    const total = ENTITY_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0) + trailerLen;
     const out = new Uint8Array(total);
     const view = new DataView(out.buffer);
-    out[0] = 0x54; out[1] = 0x32; out[2] = BIN_TAG_ENTITY;
+    out[0] = 0x54; out[1] = 0x32; out[2] = has3d ? BIN_TAG_ENTITY_3D : BIN_TAG_ENTITY;
     out[3] = (m.alive ? ENTITY_FLAG_ALIVE : 0) | ENTITY_FLAG_HAS_HP | (kindCode << 2);
     view.setUint32(4, m.seq >>> 0, true);
     view.setFloat64(8, m.t, true);
@@ -608,6 +649,12 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
     const off = writeU8Strings(out, parts, ENTITY_FIXED_LEN);
     view.setFloat32(off, m.speed, true);
     view.setFloat32(off + 4, m.value, true);
+    if (has3d) {
+      view.setFloat32(off + 8, m.y ?? 0, true);
+      view.setFloat32(off + 12, m.vx ?? 0, true);
+      view.setFloat32(off + 16, m.vy ?? 0, true);
+      view.setFloat32(off + 20, m.vz ?? 0, true);
+    }
     return out;
   }
   if (m.kind === 'fire') {
@@ -760,9 +807,10 @@ const readU8Strings = (data: Uint8Array, off: number, count: number): { strings:
   return { strings, off };
 };
 
-/** Decode a 0x02 `entity` frame; null on any truncation/corruption. */
-const decodeEntityBinary = (data: Uint8Array): EntityMessage | null => {
-  if (data.length < ENTITY_FIXED_LEN + 3 + ENTITY_TRAILER_LEN) return null;
+/** Decode a 0x02 or 0x06 `entity` frame; null on any truncation/corruption. */
+const decodeEntityBinary = (data: Uint8Array, has3d = false): EntityMessage | null => {
+  const trailerLen = has3d ? ENTITY_3D_TRAILER_LEN : ENTITY_TRAILER_LEN;
+  if (data.length < ENTITY_FIXED_LEN + 3 + trailerLen) return null;
   const flags = data[3];
   if (flags & 0xf0) return null; // bits 4..7 must be 0
   if (!(flags & ENTITY_FLAG_HAS_HP)) return null; // this codec always carries hp
@@ -783,14 +831,22 @@ const decodeEntityBinary = (data: Uint8Array): EntityMessage | null => {
   const level = view.getUint16(44, true);
   const read = readU8Strings(data, ENTITY_FIXED_LEN, 3);
   if (read === null) return null;
-  if (read.off + ENTITY_TRAILER_LEN > data.length) return null;
+  if (read.off + trailerLen > data.length) return null;
   const speed = view.getFloat32(read.off, true);
   const value = view.getFloat32(read.off + 4, true);
-  if (read.off + ENTITY_TRAILER_LEN !== data.length) return null; // trailing bytes
+  if (read.off + trailerLen !== data.length) return null; // trailing bytes
   const m: EntityMessage = {
     kind: 'entity', peerId: read.strings[0], entityId: read.strings[1], entityKind,
     name: read.strings[2], seq, t, x, z, hullYaw, turretYaw, speed, hp, maxHp,
     alive: (flags & ENTITY_FLAG_ALIVE) !== 0, level, scale, value,
+    ...(has3d
+      ? {
+          y: view.getFloat32(read.off + 8, true),
+          vx: view.getFloat32(read.off + 12, true),
+          vy: view.getFloat32(read.off + 16, true),
+          vz: view.getFloat32(read.off + 20, true),
+        }
+      : {}),
   };
   return isNetMessage(m) ? m : null;
 };
@@ -856,19 +912,20 @@ const decodeRamBinary = (data: Uint8Array): RamMessage | null => {
 export const isBinaryStateFrame = (data: Uint8Array): boolean =>
   data.length >= 3 && data[0] === STATE_MAGIC[0] && data[1] === STATE_MAGIC[1] && data[2] === STATE_MAGIC[2];
 
-/** True if `data` carries any compact binary frame magic (0x01..0x05). */
+/** True if `data` carries any compact binary frame magic (0x01..0x06). */
 export const isBinaryFrame = (data: Uint8Array): boolean =>
-  data.length >= 3 && data[0] === 0x54 && data[1] === 0x32 && data[2] >= 0x01 && data[2] <= 0x05;
+  data.length >= 3 && data[0] === 0x54 && data[1] === 0x32 && data[2] >= 0x01 && data[2] <= BIN_TAG_ENTITY_3D;
 
 export const decodeMessage = (data: Uint8Array): NetMessage | null => {
   try {
     if (data.length >= 3 && data[0] === 0x54 && data[1] === 0x32) {
       switch (data[2]) {
         case 0x01: return decodeStateBinary(data);
-        case BIN_TAG_ENTITY: return decodeEntityBinary(data);
+        case BIN_TAG_ENTITY: return decodeEntityBinary(data, false);
         case BIN_TAG_FIRE: return decodeFireBinary(data);
         case BIN_TAG_HIT: return decodeHitBinary(data);
         case BIN_TAG_RAM: return decodeRamBinary(data);
+        case BIN_TAG_ENTITY_3D: return decodeEntityBinary(data, true);
         default: return null; // unknown version tag: not a frame we speak
       }
     }

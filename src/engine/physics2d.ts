@@ -53,9 +53,11 @@ export const LOCAL_TANK_ID = 'local';
 /** Snappy studio-world downward gravity (m/s²). */
 export const PHYSICS_GRAVITY_Y = -24;
 
-/** Tuned tank mobility envelope layered over MAX_LINEAR_VELOCITY / MOVE_FORCE. */
-export const BASE_CRUISE_SPEED_SCALE = 1.5;
-export const STRAIGHT_MOMENTUM_MAX_BONUS = 0.4;
+/** Tuned tank mobility envelope layered over MAX_LINEAR_VELOCITY / MOVE_FORCE.
+ *  Stock Level-1 tank cruises at 12 * 1.12 = 13.44 u/s (17.74 u/s at peak
+ *  straight momentum); Speed upgrades scale briskly upward from there. */
+export const BASE_CRUISE_SPEED_SCALE = 1.12;
+export const STRAIGHT_MOMENTUM_MAX_BONUS = 0.32;
 export const DRIVE_ACCEL_FORCE_SCALE = 3.2;
 const STOCK_LAUNCH_FLOOR = 0.65;
 const HEAVY_LAUNCH_FLOOR = 0.2;
@@ -197,12 +199,29 @@ interface KinematicEntry {
   collider: RapierCollider;
   def: KinematicBodyDef;
 }
+// Polygon anti-gravity hover & self-righting tuning (Rapier3D dynamic bodies).
+export const POLYGON_HOVER_CLEARANCE = 0.16;
+export const POLYGON_HOVER_BOB_AMP = 0.08;
+export const POLYGON_HOVER_BOB_FREQ = 2.1;
+
 interface DynamicPolygonEntry {
   body: RapierRigidBody;
   collider: RapierCollider;
   level: number;
   scale: number;
   mass: number;
+  mode: 'authority' | 'replica';
+  hoverPhase: number;
+  targetX?: number;
+  targetZ?: number;
+  targetSpeed?: number;
+  syncX?: number;
+  syncY?: number;
+  syncZ?: number;
+  syncVx?: number;
+  syncVy?: number;
+  syncVz?: number;
+  suppressSyncUntil: number;
 }
 interface DynamicWreckEntry {
   body: RapierRigidBody;
@@ -278,8 +297,8 @@ function quatFromYaw(yaw: number): { x: number; y: number; z: number; w: number 
 function yawFromQuat(q: { x: number; y: number; z: number; w: number }): number {
   return wrapAngle(Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.z * q.z)));
 }
-function finiteOr(value: number, fallback: number): number {
-  return Number.isFinite(value) ? value : fallback;
+function finiteOr(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 function clampUnit(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -356,6 +375,7 @@ export class PhysicsWorld2D {
   private throttle = 0;
   private straightMomentum = 0;
   private accumulator = 0;
+  private simTime = 0;
   private parked = false;
   private disposed = false;
   private lastPose: LocalPose | null = null;
@@ -635,13 +655,14 @@ export class PhysicsWorld2D {
       const existing = this.dynamicPolygons.get(d.id);
       if (!existing) {
         const halfH = polygonTierHalfHeight(d.level, d.scale);
-        const startY = Math.max(halfH + 0.02, finiteOr(d.y, halfH));
+        const defaultHoverY = halfH + POLYGON_HOVER_CLEARANCE;
+        const startY = Math.max(halfH + 0.02, finiteOr(d.y, defaultHoverY));
         const body = this.world.createRigidBody(
           R.RigidBodyDesc.dynamic()
             .setTranslation(finiteOr(d.x, 0), startY, finiteOr(d.z, 0))
             .setRotation(quatFromYaw(d.yaw))
             .setLinearDamping(1.35)
-            .setAngularDamping(1.55)
+            .setAngularDamping(1.45)
             .setCanSleep(false)
             .setCcdEnabled(true),
         );
@@ -659,9 +680,36 @@ export class PhysicsWorld2D {
           level: d.level,
           scale: d.scale,
           mass: positiveOr(d.mass, polygonBodyMassFor(d.level)),
+          mode: d.mode ?? 'authority',
+          hoverPhase: finiteOr(d.hoverPhase, 0),
+          targetX: d.targetX,
+          targetZ: d.targetZ,
+          targetSpeed: d.targetSpeed,
+          syncX: d.syncX,
+          syncY: d.syncY,
+          syncZ: d.syncZ,
+          syncVx: d.syncVx,
+          syncVy: d.syncVy,
+          syncVz: d.syncVz,
+          suppressSyncUntil: 0,
         });
         this.dynamicPolygonMetaByHandle.set(collider.handle, { id: d.id });
         changed = true;
+      } else {
+        // Update mode & steering/sync targets without interrupting live 3D momentum.
+        existing.mode = d.mode ?? 'authority';
+        if (d.hoverPhase !== undefined && Number.isFinite(d.hoverPhase)) {
+          existing.hoverPhase = d.hoverPhase;
+        }
+        existing.targetX = d.targetX;
+        existing.targetZ = d.targetZ;
+        existing.targetSpeed = d.targetSpeed;
+        existing.syncX = d.syncX;
+        existing.syncY = d.syncY;
+        existing.syncZ = d.syncZ;
+        existing.syncVx = d.syncVx;
+        existing.syncVy = d.syncVy;
+        existing.syncVz = d.syncVz;
       }
     }
     for (const [id, entry] of this.dynamicPolygons) {
@@ -749,6 +797,37 @@ export class PhysicsWorld2D {
 
   hasDynamicPolygon(id: string): boolean {
     return this.dynamicPolygons.has(id);
+  }
+
+  /** Pause replica soft-spring pull briefly after a local ram/shove so the
+   *  local player feels 0 ms response while the entityImpulse reaches authority. */
+  suppressDynamicPolygonSync(id: string, durationS = 0.28): void {
+    const entry = this.dynamicPolygons.get(id);
+    if (!entry || this.disposed) return;
+    const dur = Number.isFinite(durationS) && durationS > 0 ? durationS : 0;
+    entry.suppressSyncUntil = Math.max(entry.suppressSyncUntil, this.simTime + dur);
+  }
+
+  getDynamicPolygonPose(id: string): DynamicBodyPose | null {
+    const entry = this.dynamicPolygons.get(id);
+    if (!entry || this.disposed) return null;
+    const t = entry.body.translation();
+    const r = entry.body.rotation();
+    const v = entry.body.linvel();
+    return {
+      id,
+      x: t.x,
+      y: t.y,
+      z: t.z,
+      vx: v.x,
+      vy: v.y,
+      vz: v.z,
+      qx: r.x,
+      qy: r.y,
+      qz: r.z,
+      qw: r.w,
+      speed: Math.hypot(v.x, v.y, v.z),
+    };
   }
 
   /** Spawn a real 3D dynamic tumbling wreck body (collides with walls & floor). */
@@ -1097,29 +1176,140 @@ export class PhysicsWorld2D {
       }
     }
 
-    // Gentle upright self-righting & ambient settle for calm grounded dynamic polygons
-    // (never fights fast collisions, airborne tumbling, or active pushing).
+    this.simTime += stepDt;
+    this.stepDynamicPolygons(stepDt);
+
+    this.rawStep(ramContacts, ramSeen, wallContacts);
+  }
+
+  /** Step anti-gravity hover, self-righting torque, ambient spin, authority
+   *  wander/aggro thrust, and replica soft-spring reconciliation for all live
+   *  Rapier3D dynamic polygons. Gentle enough that any ram/blast sends them
+   *  flipping & bouncing naturally under real gravity before floating back up. */
+  private stepDynamicPolygons(stepDt: number): void {
+    if (this.dynamicPolygons.size === 0) return;
     for (const entry of this.dynamicPolygons.values()) {
-      const t = entry.body.translation();
-      const v = entry.body.linvel();
+      const body = entry.body;
+      const t = body.translation();
+      const v = body.linvel();
+      const q = body.rotation();
+      const av = body.angvel();
+      const mass = entry.mass;
       const halfH = polygonTierHalfHeight(entry.level, entry.scale);
-      if (t.y < halfH * 0.5) {
-        entry.body.setTranslation({ x: t.x, y: halfH, z: t.z }, true);
+      if (t.y < halfH * 0.45) {
+        body.setTranslation({ x: t.x, y: halfH, z: t.z }, true);
       }
-      if (t.y <= halfH + 0.14 && Math.hypot(v.x, v.y, v.z) < 1.2) {
-        // Softly keep calm resting polygons flat-ish with slow ambient Y spin.
-        const q = entry.body.rotation();
-        const tilt = Math.hypot(q.x, q.z);
-        if (tilt > 0.01 && tilt < 0.45) {
-          entry.body.applyTorqueImpulse(
-            { x: -q.x * entry.mass * 1.8 * stepDt, y: 0, z: -q.z * entry.mass * 1.8 * stepDt },
+
+      // World-space local +Y up axis from unit quaternion q.
+      const upX = 2 * (q.x * q.y - q.w * q.z);
+      const upY = 1 - 2 * (q.x * q.x + q.z * q.z);
+      const upZ = 2 * (q.y * q.z + q.w * q.x);
+
+      // 1. Anti-gravity hover spring (active near floor/hover height, fades out
+      //    smoothly when launched high or moving fast vertically so ballistic
+      //    arcs & wall bounces play out under real -24 m/s² gravity).
+      const hoverY =
+        halfH +
+        POLYGON_HOVER_CLEARANCE +
+        Math.sin(this.simTime * POLYGON_HOVER_BOB_FREQ + entry.hoverPhase) * POLYGON_HOVER_BOB_AMP;
+      const heightExcess = Math.max(0, t.y - (halfH + 0.55));
+      const heightBlend = Math.max(0, 1 - heightExcess / 0.45);
+      const vyBlend = Math.max(0, 1 - Math.max(0, Math.abs(v.y) - 2.2) / 2.6);
+      const hoverBlend = heightBlend * vyBlend;
+      if (hoverBlend > 0.01) {
+        // Counter gravity + critically damped vertical spring toward hoverY.
+        const errY = hoverY - t.y;
+        const accelY = (-PHYSICS_GRAVITY_Y + errY * 26 - v.y * 8.5) * hoverBlend;
+        const clampedAccelY = Math.max(-14, Math.min(46, accelY));
+        body.applyImpulse({ x: 0, y: clampedAccelY * mass * stepDt, z: 0 }, true);
+      }
+
+      // 2. Magnetic upright righting torque + cozy idle Y spin (fades out while
+      //    tumbling fast in mid-air so slammed polygons spin freely).
+      const tumbleRate = Math.hypot(av.x, av.z);
+      const rightBlend = heightBlend * Math.max(0, 1 - Math.max(0, tumbleRate - 3.5) / 4.0);
+      if (rightBlend > 0.01 && upY < 0.998) {
+        // Right-handed cross product up × (0, 1, 0) = (-upZ, 0, +upX);
+        // normalize & scale by tilt angle so even a 180°-inverted polygon
+        // smoothly flips upright (escapes the sin(π) = 0 equilibrium).
+        const sinTilt = Math.hypot(upX, upZ);
+        const angle = Math.acos(Math.max(-1, Math.min(1, upY)));
+        let axisX = 1;
+        let axisZ = 0;
+        if (sinTilt > 0.08) {
+          axisX = -upZ / sinTilt;
+          axisZ = upX / sinTilt;
+        }
+        const kRight = 10.5 * angle * mass * rightBlend * stepDt;
+        body.applyTorqueImpulse({ x: axisX * kRight, y: 0, z: axisZ * kRight }, true);
+      }
+      const horizSpeed = Math.hypot(v.x, v.z);
+      if (hoverBlend > 0.4 && upY > 0.8 && horizSpeed < 3.5) {
+        const spinSign = Math.sin(entry.hoverPhase * 3.1) >= 0 ? 1 : -1;
+        const desiredSpin = spinSign * (0.62 - (entry.level - 1) * 0.08);
+        const spinImpulseY = (desiredSpin - av.y) * mass * 0.32 * stepDt;
+        body.applyTorqueImpulse({ x: 0, y: spinImpulseY, z: 0 }, true);
+      }
+
+      // 3. Authority wander/aggro propulsion OR Replica soft-spring sync.
+      if (entry.mode === 'authority') {
+        if (
+          entry.targetX !== undefined &&
+          entry.targetZ !== undefined &&
+          entry.targetSpeed !== undefined &&
+          entry.targetSpeed > 0 &&
+          hoverBlend > 0.35 &&
+          upY > 0.65 &&
+          horizSpeed < entry.targetSpeed + 1.4
+        ) {
+          const dx = entry.targetX - t.x;
+          const dz = entry.targetZ - t.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 0.25) {
+            const desiredVx = (dx / dist) * entry.targetSpeed;
+            const desiredVz = (dz / dist) * entry.targetSpeed;
+            const blend = 1 - Math.exp(-2.8 * stepDt);
+            const dvx = (desiredVx - v.x) * blend;
+            const dvz = (desiredVz - v.z) * blend;
+            body.applyImpulse({ x: dvx * mass, y: 0, z: dvz * mass }, true);
+          }
+        }
+      } else if (
+        this.simTime >= entry.suppressSyncUntil &&
+        entry.syncX !== undefined &&
+        entry.syncZ !== undefined
+      ) {
+        const errX = entry.syncX - t.x;
+        const errZ = entry.syncZ - t.z;
+        const targetY = entry.syncY !== undefined && Number.isFinite(entry.syncY) ? entry.syncY : hoverY;
+        const errY = targetY - t.y;
+        const horizErr = Math.hypot(errX, errZ);
+        if (horizErr > 8.5) {
+          body.setTranslation({ x: entry.syncX, y: Math.max(halfH, targetY), z: entry.syncZ }, true);
+          body.setLinvel(
+            { x: finiteOr(entry.syncVx, 0), y: finiteOr(entry.syncVy, 0), z: finiteOr(entry.syncVz, 0) },
+            true,
+          );
+        } else if (horizErr > 0.14 || Math.abs(errY) > 0.22) {
+          const svx = finiteOr(entry.syncVx, 0);
+          const svy = finiteOr(entry.syncVy, 0);
+          const svz = finiteOr(entry.syncVz, 0);
+          const pullRate = horizErr > 2.0 ? 7.5 : 4.5;
+          const goalVx = svx + Math.max(-18, Math.min(18, errX * 4.2));
+          const goalVz = svz + Math.max(-18, Math.min(18, errZ * 4.2));
+          const goalVy = Math.abs(errY) > 0.22 ? svy + Math.max(-12, Math.min(12, errY * 3.8)) : v.y;
+          const alpha = 1 - Math.exp(-pullRate * stepDt);
+          body.setLinvel(
+            {
+              x: v.x + (goalVx - v.x) * alpha,
+              y: v.y + (goalVy - v.y) * alpha,
+              z: v.z + (goalVz - v.z) * alpha,
+            },
             true,
           );
         }
       }
     }
-
-    this.rawStep(ramContacts, ramSeen, wallContacts);
   }
 
   private drainContacts(

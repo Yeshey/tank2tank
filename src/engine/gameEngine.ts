@@ -130,7 +130,6 @@ import {
   ramSelfDamageForTarget,
   remoteVelocityFromPose,
   resolveDynamicRamImpulse,
-  resolvePolygonPush,
   shieldRamDamage,
   shieldShatterSpec,
   stepShieldCharge,
@@ -156,11 +155,10 @@ import {
   chunkEntities,
   damageEntity,
   entityAnchors,
-  entityHullRadius,
+  ENTITY_KIND_SPEED,
   entityVictimId,
   initialEntityState,
   resolvePolygonCollisions,
-  resolveWallOverlap,
   retaliateEntity,
   stepEntityDeterministic,
   type EntityState,
@@ -205,11 +203,14 @@ import {
   BASE_CRUISE_SPEED_SCALE,
   LOCAL_TANK_ID,
   PhysicsWorld2D,
+  POLYGON_HOVER_BOB_AMP,
+  POLYGON_HOVER_CLEARANCE,
   polygonBodyMassFor,
   polygonTierHalfHeight,
 } from './physics2d';
 import type {
   DummyRenderState,
+  DynamicBodyPose,
   DynamicPolygonDef,
   EntityRenderState,
   HudSnapshot,
@@ -303,6 +304,16 @@ const SANDBOX_TARGET_KEYS: ReadonlySet<string> = new Set(SANDBOX_TARGETS.map((t)
 
 const wrapAngle = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
 const clampStep = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+const POLYGON_AGGRO_RANGE = 18;
+/** Deterministic hover phase in [0, 2π) so every peer bobs & spins each polygon in sync. */
+function polygonHoverPhase(entityId: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < entityId.length; i++) {
+    h ^= entityId.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) / 4294967296) * Math.PI * 2;
+}
 
 interface JuiceSim {
   pitch: SpringState;
@@ -456,6 +467,10 @@ export class GameEngine {
   /** Tracks last Rapier3D-synced polygon coordinates so external teleports
    *  (e.g. tests or authority handoff) resync cleanly into Rapier3D. */
   private readonly lastPhysPolyPos = new Map<string, { x: number; y: number; z: number }>();
+  /** Live Rapier3D dynamic poses for non-authority (replica) polygons nearby. */
+  private readonly replicaPolyPoses = new Map<string, DynamicBodyPose>();
+  /** Rate-limit map for continuous replica-polygon push impulse claims. */
+  private readonly replicaPushLastSent = new Map<string, number>();
 
   // --- juice & suspension ---
   private readonly localJuice: JuiceSim = makeJuice();
@@ -532,7 +547,7 @@ export class GameEngine {
   private readonly committees = new Map<string, EntityCommittee>();
   private readonly aiConsensus = new AiConsensusTracker();
   private entityPublishAcc = 0;
-  private readonly entityLastNetPub = new Map<string, { at: number; hp: number; alive: boolean }>();
+  private readonly entityLastNetPub = new Map<string, { at: number; hp: number; alive: boolean; x: number; z: number }>();
   private lastRemoteSample: RemoteSample[] = [];
   private witnessClips = 0;
   private witnessBlockedHits = 0;
@@ -1296,16 +1311,33 @@ export class GameEngine {
         this.handleKillEntity(sim);
       }
     }
-    // Non-authority entities: publish victim-authoritative hit claims.
-    if (this.net && this.localPeerId) {
-      for (const e of this.entityWorld.list()) {
-        if (!e.alive || this.entitySims.has(e.entityId)) continue;
-        const dx = e.x - x;
-        const dz = e.z - z;
-        const dSq = dx * dx + dz * dz;
-        if (dSq > radiusSq) continue;
-        const falloff = Math.max(0.35, 1 - (Math.sqrt(dSq) / spec.radius) * 0.65);
-        const dmg = Math.max(1, Math.round(spec.damage * falloff));
+    // Non-authority entities: publish victim-authoritative hit claims + 3D blast impulse for polygons.
+    for (const e of this.entityWorld.list()) {
+      if (!e.alive || this.entitySims.has(e.entityId)) continue;
+      const rep = this.replicaPolyPoses.get(e.entityId);
+      const ex = rep ? rep.x : e.x;
+      const ez = rep ? rep.z : e.z;
+      const dx = ex - x;
+      const dz = ez - z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > radiusSq) continue;
+      const dist = Math.sqrt(dSq);
+      const falloff = Math.max(0.35, 1 - (dist / spec.radius) * 0.65);
+      const dmg = Math.max(1, Math.round(spec.damage * falloff));
+      if (e.entityKind === 'polygon' && this.physics.hasDynamicPolygon(e.entityId)) {
+        const ux = dist > 1e-4 ? dx / dist : 1;
+        const uz = dist > 1e-4 ? dz / dist : 0;
+        const mass = polygonBodyMassFor(e.level);
+        const horizImp = Math.min(26, spec.knockback * falloff) * mass * 0.65;
+        const upImp = (7.5 + 2.5 * falloff) * mass;
+        const tx = -uz * mass * 2.8 * falloff;
+        const ty = mass * 1.4 * falloff;
+        const tz = ux * mass * 2.8 * falloff;
+        this.physics.applyDynamicPolygonImpulse(e.entityId, ux * horizImp, upImp, uz * horizImp, tx, ty, tz);
+        this.physics.suppressDynamicPolygonSync(e.entityId, 0.35);
+        this.publishEntityImpulse(e.entityId, ux * horizImp, upImp, uz * horizImp, tx, ty, tz);
+      }
+      if (this.net && this.localPeerId) {
         this.net.publish({
           kind: 'hit',
           victim: entityVictimId(e.entityId),
@@ -1315,6 +1347,8 @@ export class GameEngine {
           seq: this.shellIdSeq++,
         });
       }
+    }
+    if (this.net && this.localPeerId) {
       // Remote players inside blast radius.
       for (const { tank, pose } of this.lastRemoteSample) {
         if (!pose.alive) continue;
@@ -1973,14 +2007,47 @@ export class GameEngine {
     return out;
   }
 
+  private publishEntityImpulse(
+    entityId: string,
+    ix: number,
+    iy: number,
+    iz: number,
+    tx = 0,
+    ty = 0,
+    tz = 0,
+  ): void {
+    if (!this.net || !this.localPeerId) return;
+    const clampImp = (v: number, lim: number) => (Number.isFinite(v) ? Math.max(-lim, Math.min(lim, v)) : 0);
+    const cix = clampImp(ix, 2400);
+    const ciy = clampImp(iy, 2400);
+    const ciz = clampImp(iz, 2400);
+    const ctx = clampImp(tx, 1400);
+    const cty = clampImp(ty, 1400);
+    const ctz = clampImp(tz, 1400);
+    this.net.publish({
+      kind: 'entityImpulse',
+      peerId: this.localPeerId,
+      entityId,
+      seq: this.seq++,
+      t: nowMs(),
+      ix: cix,
+      iy: ciy,
+      iz: ciz,
+      ...(ctx || cty || ctz ? { tx: ctx, ty: cty, tz: ctz } : {}),
+    });
+  }
+
   private syncPhysicsColliders(localX: number, localZ: number, remotes: RemoteSample[]): void {
     this.physics.syncWalls(this.buildWallColliderDefs());
     const halfW = BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD;
     const halfD = BODY_DEPTH / 2;
     const kins: KinematicBodyDef[] = [];
     const dynPolys: DynamicPolygonDef[] = [];
+    const activePlayers: { x: number; z: number }[] = [];
+    if (this.localFighter()?.alive) activePlayers.push({ x: localX, z: localZ });
     for (const { tank, pose } of remotes) {
       if (!pose.alive) continue;
+      activePlayers.push({ x: pose.x, z: pose.z });
       const dx = pose.x - localX;
       const dz = pose.z - localZ;
       if (dx * dx + dz * dz > COLLIDER_RANGE * COLLIDER_RANGE) continue;
@@ -2018,9 +2085,9 @@ export class GameEngine {
           // If external code or a test directly teleported sim.x/z/airY,
           // re-seat the live Rapier3D dynamic body to match immediately.
           if (
-            Math.abs(sim.x - prev.x) > 0.2 ||
-            Math.abs(sim.z - prev.z) > 0.2 ||
-            Math.abs(airY - prev.y) > 0.2
+            Math.abs(sim.x - prev.x) > 0.25 ||
+            Math.abs(sim.z - prev.z) > 0.25 ||
+            Math.abs(airY - prev.y) > 0.35
           ) {
             this.physics.setDynamicPolygonPose(
               sim.entityId,
@@ -2035,15 +2102,37 @@ export class GameEngine {
             this.lastPhysPolyPos.set(sim.entityId, { x: sim.x, y: airY, z: sim.z });
           }
         }
+        // Compute gentle creep/wander target for authority polygon propulsion.
+        let nearest: { x: number; z: number } | null = null;
+        let nearestDist = Infinity;
+        for (const p of activePlayers) {
+          const d = Math.hypot(p.x - sim.x, p.z - sim.z);
+          if (d < nearestDist) {
+            nearestDist = d;
+            nearest = p;
+          }
+        }
+        const aggro = nearest !== null && nearestDist <= POLYGON_AGGRO_RANGE;
+        if (!aggro && Math.hypot(sim.wanderX - sim.x, sim.wanderZ - sim.z) < 3) {
+          const a = (((sim.seq * 2654435761) >>> 0) / 4294967296) * Math.PI * 2;
+          sim.wanderX = sim.anchorX + Math.cos(a) * 24;
+          sim.wanderZ = sim.anchorZ + Math.sin(a) * 24;
+        }
+        const polySpeed = ENTITY_KIND_SPEED.polygon;
         dynPolys.push({
           id: sim.entityId,
           x: sim.x,
-          y: sim.y3d !== undefined && Number.isFinite(sim.y3d) ? sim.y3d : desiredY,
+          y: sim.y3d !== undefined && Number.isFinite(sim.y3d) ? sim.y3d : halfH + POLYGON_HOVER_CLEARANCE + airY,
           z: sim.z,
           yaw: sim.hullYaw,
           level: sim.level,
           scale: sim.scale,
           mass: polygonBodyMassFor(sim.level),
+          mode: 'authority',
+          hoverPhase: polygonHoverPhase(sim.entityId),
+          targetX: aggro && nearest ? nearest.x : sim.wanderX,
+          targetZ: aggro && nearest ? nearest.z : sim.wanderZ,
+          targetSpeed: aggro ? polySpeed : polySpeed * 0.5,
         });
         sim.physicsDriven = true;
       } else {
@@ -2062,23 +2151,45 @@ export class GameEngine {
     }
     for (const e of this.entityWorld.list()) {
       if (!e.alive || this.entitySims.has(e.entityId)) continue;
-      const ex = e.x - localX;
-      const ez = e.z - localZ;
+      const rep = this.replicaPolyPoses.get(e.entityId);
+      const ex = (rep ? rep.x : e.x) - localX;
+      const ez = (rep ? rep.z : e.z) - localZ;
       if (ex * ex + ez * ez > COLLIDER_RANGE * COLLIDER_RANGE) continue;
-      const halfH = e.entityKind === 'polygon'
-        ? polygonTierHalfHeight(e.level, e.scale)
-        : TANK_GROUND_Y * e.scale;
-      kins.push({
-        id: e.entityId,
-        kind: 'entity',
-        x: e.x,
-        y: halfH,
-        z: e.z,
-        yaw: e.hullYaw,
-        halfWidth: halfW * e.scale,
-        halfHeight: halfH,
-        halfDepth: halfD * e.scale,
-      });
+      if (e.entityKind === 'polygon') {
+        const halfH = polygonTierHalfHeight(e.level, e.scale);
+        const syncY = e.y !== undefined && Number.isFinite(e.y) ? e.y : halfH + POLYGON_HOVER_CLEARANCE;
+        dynPolys.push({
+          id: e.entityId,
+          x: e.x,
+          y: syncY,
+          z: e.z,
+          yaw: e.hullYaw,
+          level: e.level,
+          scale: e.scale,
+          mass: polygonBodyMassFor(e.level),
+          mode: 'replica',
+          hoverPhase: polygonHoverPhase(e.entityId),
+          syncX: e.x,
+          syncY,
+          syncZ: e.z,
+          syncVx: e.vx ?? 0,
+          syncVy: e.vy ?? 0,
+          syncVz: e.vz ?? 0,
+        });
+      } else {
+        const halfH = TANK_GROUND_Y * e.scale;
+        kins.push({
+          id: e.entityId,
+          kind: 'entity',
+          x: e.x,
+          y: halfH,
+          z: e.z,
+          yaw: e.hullYaw,
+          halfWidth: halfW * e.scale,
+          halfHeight: halfH,
+          halfDepth: halfD * e.scale,
+        });
+      }
     }
     for (const sim of this.dummySims.values()) {
       const f = this.fighters[sim.def.key];
@@ -2103,35 +2214,47 @@ export class GameEngine {
     this.physics.syncKinematics(kins);
   }
 
-  /** Pull live Rapier3D dynamic polygon transforms back into EntityState
-   *  right after physics.step() so shells, AI, HUD, and Babylon rendering
-   *  read the exact 3D positions & tumbling quaternions. */
+  /** Pull live Rapier3D dynamic polygon transforms back into EntityState &
+   *  replicaPolyPoses right after physics.step() so shells, AI, HUD, and
+   *  Babylon rendering read exact 3D positions, velocities & quaternions. */
   private syncDynamicPolygonsFromPhysics(): void {
     const poses = this.physics.getDynamicPolygonPoses();
     const seen = new Set<string>();
+    const seenReplica = new Set<string>();
     for (const p of poses) {
       seen.add(p.id);
       const sim = this.entitySims.get(p.id);
-      if (!sim || !sim.alive) continue;
-      const halfH = polygonTierHalfHeight(sim.level, sim.scale);
-      sim.x = p.x;
-      sim.z = p.z;
-      sim.y3d = p.y;
-      sim.airY = Math.max(0, p.y - halfH);
-      sim.airVy = p.vy;
-      sim.qx = p.qx;
-      sim.qy = p.qy;
-      sim.qz = p.qz;
-      sim.qw = p.qw;
-      sim.speed = Math.hypot(p.vx, p.vz);
-      sim.hullYaw = Math.atan2(
-        2 * (p.qw * p.qy + p.qx * p.qz),
-        1 - 2 * (p.qy * p.qy + p.qz * p.qz),
-      );
-      this.lastPhysPolyPos.set(p.id, { x: p.x, y: sim.airY, z: p.z });
+      if (sim && sim.alive) {
+        const halfH = polygonTierHalfHeight(sim.level, sim.scale);
+        const restTopY = halfH + POLYGON_HOVER_CLEARANCE + POLYGON_HOVER_BOB_AMP;
+        sim.x = p.x;
+        sim.z = p.z;
+        sim.y3d = p.y;
+        sim.vx3d = p.vx;
+        sim.vy3d = p.vy;
+        sim.vz3d = p.vz;
+        sim.airY = Math.max(0, p.y - restTopY);
+        sim.airVy = p.vy;
+        sim.qx = p.qx;
+        sim.qy = p.qy;
+        sim.qz = p.qz;
+        sim.qw = p.qw;
+        sim.speed = Math.hypot(p.vx, p.vz);
+        sim.hullYaw = Math.atan2(
+          2 * (p.qw * p.qy + p.qx * p.qz),
+          1 - 2 * (p.qy * p.qy + p.qz * p.qz),
+        );
+        this.lastPhysPolyPos.set(p.id, { x: p.x, y: sim.airY, z: p.z });
+      } else {
+        seenReplica.add(p.id);
+        this.replicaPolyPoses.set(p.id, p);
+      }
     }
     for (const id of [...this.lastPhysPolyPos.keys()]) {
       if (!seen.has(id)) this.lastPhysPolyPos.delete(id);
+    }
+    for (const id of [...this.replicaPolyPoses.keys()]) {
+      if (!seenReplica.has(id)) this.replicaPolyPoses.delete(id);
     }
   }
 
@@ -2247,12 +2370,18 @@ export class GameEngine {
     }
     for (const e of this.entityWorld.list()) {
       if (seen.has(e.entityId) || !e.alive) continue;
-      const bounds = targetVerticalBounds(e.entityKind, e.scale, 0, e.level);
+      const rep = this.replicaPolyPoses.get(e.entityId);
+      const bounds = rep && e.entityKind === 'polygon'
+        ? (() => {
+            const halfH = polygonTierHalfHeight(e.level, e.scale);
+            return { bottomY: Math.max(0, rep.y - halfH), topY: rep.y + halfH };
+          })()
+        : targetVerticalBounds(e.entityKind, e.scale, 0, e.level);
       targets.push({
         key: entityVictimId(e.entityId),
         kind: 'entity',
-        x: e.x,
-        z: e.z,
+        x: rep ? rep.x : e.x,
+        z: rep ? rep.z : e.z,
         radius: 1.35 * e.scale,
         bottomY: bounds.bottomY,
         topY: bounds.topY,
@@ -2726,28 +2855,41 @@ export class GameEngine {
         this.launchWreck(wreck);
         void publishedClaim;
       } else {
-        // Surviving target: dynamic Rapier3D polygons already exchanged real
-        // 3D momentum with our tank in the solver — add a crisp 3D wedge hop
-        // & tumble torque on fast/charged rams without overwriting tank vel.
+        // Surviving target: dynamic Rapier3D polygons (both authority AND replica)
+        // already exchanged real 3D momentum with our tank in the solver — add a
+        // crisp 3D wedge hop & tumble torque on fast/charged rams without
+        // overwriting tank vel, and forward an entityImpulse when non-authority.
         const sim = isEntity && localSimTarget ? this.entitySims.get(contact.otherId) : undefined;
-        if (sim?.alive && sim.physicsDriven && this.physics.hasDynamicPolygon(sim.entityId)) {
-          const mass = polygonBodyMassFor(sim.level);
+        const isDynPoly = isPolygon && this.physics.hasDynamicPolygon(contact.otherId);
+        if (isDynPoly) {
+          const mass = polygonBodyMassFor(polygonLevel ?? 1);
           const nLen = Math.hypot(normal.x, normal.z);
           const nx = nLen > 1e-4 ? normal.x / nLen : Math.sin(this.pose.hullYaw);
           const nz = nLen > 1e-4 ? normal.z / nLen : Math.cos(this.pose.hullYaw);
-          if (closing >= 6.5 || this.shieldChargeIntensity > 0.2 || dyn.wedgedAirVy > 0.5) {
-            const kickStrength = Math.min(1.5, Math.max(0.35, (closing - 4) / 10) + this.shieldChargeIntensity * 0.7);
-            const upImp = (dyn.wedgedAirVy > 0.5 ? dyn.wedgedAirVy : 3.2 * kickStrength) * mass;
-            const fwdImp = Math.max(0, closing * 0.18 + this.shieldChargeIntensity * 3.5) * mass;
+          const kickStrength = Math.min(1.5, Math.max(0.35, (closing - 4) / 10) + this.shieldChargeIntensity * 0.7);
+          const doWedge = closing >= 6.5 || this.shieldChargeIntensity > 0.2 || dyn.wedgedAirVy > 0.5;
+          const upImp = doWedge ? (dyn.wedgedAirVy > 0.5 ? dyn.wedgedAirVy : 3.2 * kickStrength) * mass : 0;
+          const fwdImp = doWedge ? Math.max(0, closing * 0.18 + this.shieldChargeIntensity * 3.5) * mass : 0;
+          const tx = doWedge ? -nz * mass * 2.1 * kickStrength : 0;
+          const ty = doWedge ? mass * (dyn.victimSpin * 0.35 || 1.2) : 0;
+          const tz = doWedge ? nx * mass * 2.1 * kickStrength : 0;
+          if (doWedge) {
             this.physics.applyDynamicPolygonImpulse(
-              sim.entityId,
+              contact.otherId,
               nx * fwdImp,
               upImp,
               nz * fwdImp,
-              -nz * mass * 2.1 * kickStrength,
-              mass * (dyn.victimSpin * 0.35 || 1.2),
-              nx * mass * 2.1 * kickStrength,
+              tx,
+              ty,
+              tz,
             );
+          }
+          if (!localSimTarget) {
+            // Non-authority player rammed a replica polygon: pause soft-spring
+            // briefly for 0 ms feel and forward the real impulse to authority.
+            this.physics.suppressDynamicPolygonSync(contact.otherId, 0.32);
+            const shoveImp = Math.max(fwdImp, Math.min(16, closing * 0.85) * mass);
+            this.publishEntityImpulse(contact.otherId, nx * shoveImp, upImp, nz * shoveImp, tx, ty, tz);
           }
         } else {
           if (sim?.alive) {
@@ -2764,85 +2906,35 @@ export class GameEngine {
     }
   }
 
-  /** Continuous bulldozing/dragging of grounded polygons when the local tank
-   *  presses against them without triggering a ram kill (or while ram claim is
-   *  on cooldown). Prevents kinematic polygons from stalling or dragging the
-   *  tank backwards; push speed scales smoothly with tank-vs-polygon mass. */
-  private stepPolygonPushing(
-    demand: number,
-    baseMaxSpeed: number,
-    approachVx: number,
-    approachVz: number,
-  ): void {
-    const me = this.localFighter();
-    if (!me?.alive) return;
-    if (this.keys[' '] === true) return; // handbrake locked
-    const stats = this.stats();
-    const tankScale = stats.tankScale;
-    const tankRadius = (Math.max(BODY_WIDTH, BODY_DEPTH) / 2 + TANK_COLLIDER_HALF_WIDTH_PAD) * tankScale;
-    const tankMass = tankMassFor(tankScale, this.shieldChargeIntensity);
-    const fx = Math.sin(this.pose.hullYaw);
-    const fz = Math.cos(this.pose.hullYaw);
-    // Use the stronger of current pose velocity and pre-solver approach velocity
-    // so Rapier's infinite-mass kinematic stop never hides our forward push.
-    const refVx = Math.hypot(approachVx, approachVz) > Math.hypot(this.pose.vx, this.pose.vz) ? approachVx : this.pose.vx;
-    const refVz = Math.hypot(approachVx, approachVz) > Math.hypot(this.pose.vx, this.pose.vz) ? approachVz : this.pose.vz;
-    let nextTankVx = this.pose.vx;
-    let nextTankVz = this.pose.vz;
-    let pushedAny = false;
-
-    for (const sim of this.entitySims.values()) {
-      if (!sim.alive || sim.kind !== 'polygon') continue;
-      // Nearby polygons are real 3D dynamic rigid bodies in Rapier3D:
-      // the 3D solver handles pushing, mass resistance, and wall stops directly.
-      if (sim.physicsDriven) continue;
-      if ((sim.airY ?? 0) > 0.5) continue;
-      const polyRadius = entityHullRadius(sim);
-      const contactDist = tankRadius + polyRadius;
-      const dx = sim.x - this.pose.x;
-      const dz = sim.z - this.pose.z;
-      if (dx * dx + dz * dz > (contactDist + 0.32) * (contactDist + 0.32)) continue;
-      const polyMass = entityMassFor('polygon', sim.level, sim.scale);
-      const res = resolvePolygonPush({
-        tankX: this.pose.x,
-        tankZ: this.pose.z,
-        tankVx: refVx,
-        tankVz: refVz,
-        tankForwardX: fx,
-        tankForwardZ: fz,
-        driveDemand: demand,
-        maxSpeed: baseMaxSpeed * (1 + 0.38 * this.shieldChargeIntensity),
-        tankMass,
-        polyX: sim.x,
-        polyZ: sim.z,
-        polyMass,
-        contactDist,
-      });
-      if (!res.active) continue;
-      const beforeX = sim.x;
-      const beforeZ = sim.z;
-      if (res.separateDist > 0) {
-        sim.x += res.nx * res.separateDist;
-        sim.z += res.nz * res.separateDist;
-      }
-      const walls = this.nearbyWalls(sim.x, sim.z);
-      if (walls.length > 0) resolveWallOverlap(sim, walls, false);
-      // Check if a solid maze wall blocked the polygon from advancing along our push normal.
-      const movedAlongNormal = (sim.x - beforeX) * res.nx + (sim.z - beforeZ) * res.nz;
-      const wallBlocked = res.separateDist > 0.01 && movedAlongNormal < res.separateDist * 0.2;
-      if (!wallBlocked) {
-        sim.pushVx = res.polyVx;
-        sim.pushVz = res.polyVz;
-        nextTankVx = res.tankNextVx;
-        nextTankVz = res.tankNextVz;
-        pushedAny = true;
-      }
-    }
-    if (pushedAny) {
-      this.physics.setLocalVelocity(nextTankVx, nextTankVz);
-      this.pose.vx = nextTankVx;
-      this.pose.vz = nextTankVz;
-      this.pose.speed = Math.hypot(nextTankVx, nextTankVz);
+  /** Forward gentle continuous bulldozing impulses when the local player
+   *  pushes a non-authority (replica) polygon so the authority peer mirrors
+   *  the shove smoothly in P2P (~8 Hz throttled, zero idle traffic). */
+  private syncReplicaPolygonPushes(): void {
+    if (!this.net || !this.localPeerId || this.replicaPolyPoses.size === 0) return;
+    if (!this.localFighter()?.alive || this.pose.speed < 1.2) return;
+    const tankScale = this.stats().tankScale;
+    const tankReach = (Math.max(BODY_WIDTH, BODY_DEPTH) / 2 + TANK_COLLIDER_HALF_WIDTH_PAD) * tankScale + 1.5;
+    for (const [entityId, rep] of this.replicaPolyPoses) {
+      const meta = this.entityWorld.get(entityId);
+      if (!meta || !meta.alive || meta.entityKind !== 'polygon') continue;
+      const dx = rep.x - this.pose.x;
+      const dz = rep.z - this.pose.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > tankReach * meta.scale || dist < 1e-4) continue;
+      // Check if our tank is moving toward this polygon and imparting velocity beyond authority's latest.
+      const nx = dx / dist;
+      const nz = dz / dist;
+      const toward = this.pose.vx * nx + this.pose.vz * nz;
+      if (toward < 1.5) continue;
+      const lastSent = this.replicaPushLastSent.get(entityId) ?? -Infinity;
+      if (this.elapsed - lastSent < 0.125) continue;
+      const dvx = rep.vx - (meta.vx ?? 0);
+      const dvz = rep.vz - (meta.vz ?? 0);
+      if (Math.hypot(dvx, dvz) < 0.8) continue;
+      this.replicaPushLastSent.set(entityId, this.elapsed);
+      this.physics.suppressDynamicPolygonSync(entityId, 0.22);
+      const mass = polygonBodyMassFor(meta.level);
+      this.publishEntityImpulse(entityId, dvx * mass * 0.65, 0, dvz * mass * 0.65);
     }
   }
 
@@ -3196,16 +3288,17 @@ export class GameEngine {
       let sim = this.entitySims.get(anchor.entityId);
       if (!sim) {
         const seen = this.entityWorld.get(anchor.entityId);
+        const liveDyn = seen?.entityKind === 'polygon' ? this.physics.getDynamicPolygonPose(anchor.entityId) : null;
         sim = seen
           ? {
               entityId: seen.entityId,
               kind: seen.entityKind,
               name: seen.name,
-              x: seen.x,
-              z: seen.z,
+              x: liveDyn ? liveDyn.x : seen.x,
+              z: liveDyn ? liveDyn.z : seen.z,
               hullYaw: seen.hullYaw,
               turretYaw: seen.turretYaw,
-              speed: seen.speed,
+              speed: liveDyn ? Math.hypot(liveDyn.vx, liveDyn.vz) : seen.speed,
               hp: seen.hp,
               maxHp: seen.maxHp,
               alive: seen.alive,
@@ -3214,14 +3307,32 @@ export class GameEngine {
               value: seen.value,
               seq: seen.seq,
               respawnInS: seen.alive ? 0 : seen.entityKind === 'boss' ? 45 : seen.entityKind === 'ai' ? 12 : 8,
-              wanderX: seen.x,
-              wanderZ: seen.z,
+              wanderX: liveDyn ? liveDyn.x : seen.x,
+              wanderZ: liveDyn ? liveDyn.z : seen.z,
               anchorX: anchor.x,
               anchorZ: anchor.z,
               fireInS: 1.5,
+              ...(liveDyn
+                ? {
+                    physicsDriven: true,
+                    y3d: liveDyn.y,
+                    vx3d: liveDyn.vx,
+                    vy3d: liveDyn.vy,
+                    vz3d: liveDyn.vz,
+                    qx: liveDyn.qx,
+                    qy: liveDyn.qy,
+                    qz: liveDyn.qz,
+                    qw: liveDyn.qw,
+                  }
+                : {}),
             }
           : initialEntityState(anchor);
         this.entitySims.set(anchor.entityId, sim);
+        if (liveDyn) {
+          const halfH = polygonTierHalfHeight(sim.level, sim.scale);
+          this.lastPhysPolyPos.set(anchor.entityId, { x: liveDyn.x, y: Math.max(0, liveDyn.y - halfH), z: liveDyn.z });
+          this.replicaPolyPoses.delete(anchor.entityId);
+        }
       }
       const wasAlive = sim.alive;
       const prevX = sim.x;
@@ -3307,6 +3418,7 @@ export class GameEngine {
         if (!this.entitySims.has(id)) this.entityLastNetPub.delete(id);
       }
       for (const sim of this.entitySims.values()) {
+        const has3dKin = sim.kind === 'polygon' && sim.physicsDriven && sim.y3d !== undefined;
         const msg: NetMessage = {
           kind: 'entity',
           peerId: this.effectiveSelfId(),
@@ -3326,6 +3438,14 @@ export class GameEngine {
           level: sim.level,
           scale: sim.scale,
           value: sim.value,
+          ...(has3dKin
+            ? {
+                y: sim.y3d,
+                vx: sim.vx3d ?? 0,
+                vy: sim.vy3d ?? 0,
+                vz: sim.vz3d ?? 0,
+              }
+            : {}),
         };
         this.entityWorld.applyEntity(msg as never);
         if (this.net && hasRemotePeers && this.localPeerId) {
@@ -3344,9 +3464,15 @@ export class GameEngine {
           } else {
             nearRemote = true;
           }
-          const intervalMs = sim.kind === 'polygon' ? 2000 : nearRemote ? 250 : 2000;
+          const movedSincePub = prev ? Math.hypot(sim.x - prev.x, sim.z - prev.z) : 999;
+          const polyActive = sim.kind === 'polygon' && (sim.speed > 1.2 || (sim.airY ?? 0) > 0.35 || movedSincePub > 0.65);
+          const intervalMs = sim.kind === 'polygon'
+            ? (polyActive ? 150 : 2000)
+            : nearRemote
+              ? 250
+              : 2000;
           if (stateFlipped || (nearRemote && nowPub - (prev?.at ?? 0) >= intervalMs)) {
-            this.entityLastNetPub.set(sim.entityId, { at: nowPub, hp: sim.hp, alive: sim.alive });
+            this.entityLastNetPub.set(sim.entityId, { at: nowPub, hp: sim.hp, alive: sim.alive, x: sim.x, z: sim.z });
             this.net.publish({ ...msg, peerId: this.localPeerId });
           }
         }
@@ -3480,12 +3606,36 @@ export class GameEngine {
       );
       return;
     }
+    if (msg.kind === 'entityImpulse') {
+      if (msg.peerId === this.localPeerId) return;
+      const sim = this.entitySims.get(msg.entityId);
+      if (sim?.alive && sim.kind === 'polygon' && this.physics.hasDynamicPolygon(sim.entityId)) {
+        this.physics.applyDynamicPolygonImpulse(
+          sim.entityId,
+          msg.ix,
+          msg.iy,
+          msg.iz,
+          msg.tx ?? 0,
+          msg.ty ?? 0,
+          msg.tz ?? 0,
+        );
+        // Trigger an immediate next-tick broadcast so all peers converge fast.
+        const prev = this.entityLastNetPub.get(sim.entityId);
+        if (prev) prev.at = 0;
+      }
+      return;
+    }
     if (msg.kind === 'entity') {
       if (msg.peerId === this.localPeerId) return;
       const committee = this.committees.get(msg.entityId);
       const res = this.entityWorld.applyEntityWithValidation(msg, committee?.primary);
       if (res.accepted && !msg.alive) this.confirmRam(entityVictimId(msg.entityId));
-      if (!res.accepted && res.violation && committee && this.localPeerId && committee.witnesses.includes(this.localPeerId)) {
+      const violation = res.violation;
+      const isFraudViolation =
+        violation !== undefined &&
+        violation !== 'unexpected-authority' &&
+        violation !== 'seq-not-advancing';
+      if (!res.accepted && violation && isFraudViolation && committee && this.localPeerId && committee.witnesses.includes(this.localPeerId)) {
         const epoch = committeeEpochAt(nowMs());
         const observedHash = hashEntityState({ entityId: msg.entityId, tick: msg.seq, x: msg.x, z: msg.z, hp: msg.hp, maxHp: msg.maxHp, alive: msg.alive });
         const challenge = {
@@ -3494,12 +3644,12 @@ export class GameEngine {
           entityId: msg.entityId,
           epoch,
           tick: msg.seq,
-          reason: res.violation,
+          reason: violation,
           expectedHash: committee.primary ?? '',
           observedHash,
         };
         this.aiConsensus.recordChallenge(challenge, committee.committee);
-        this.net?.publish({ kind: 'entityChallenge', peerId: this.localPeerId, accusedPeerId: msg.peerId, entityId: msg.entityId, epoch, tick: msg.seq, reason: res.violation, expectedHash: challenge.expectedHash, observedHash, seq: this.seq++, t: nowMs() });
+        this.net?.publish({ kind: 'entityChallenge', peerId: this.localPeerId, accusedPeerId: msg.peerId, entityId: msg.entityId, epoch, tick: msg.seq, reason: violation, expectedHash: challenge.expectedHash, observedHash, seq: this.seq++, t: nowMs() });
       } else if (res.accepted && !msg.alive && committee && this.localPeerId && committee.witnesses.includes(this.localPeerId)) {
         const epoch = committeeEpochAt(nowMs());
         const stateHash = hashEntityState({ entityId: msg.entityId, tick: msg.seq, x: msg.x, z: msg.z, hp: msg.hp, maxHp: msg.maxHp, alive: msg.alive });
@@ -3906,8 +4056,8 @@ export class GameEngine {
       // Ram contacts from the step just taken.
       this.processRamContacts(step.ramContacts, step.approachVx, step.approachVz, remotes);
 
-      // Sustained polygon bulldozing/pushing so polygons glide ahead by size instead of stalling us.
-      this.stepPolygonPushing(demand, baseMaxSpeed, step.approachVx, step.approachVz);
+      // Forward continuous push impulses when bulldozing a non-authority polygon.
+      this.syncReplicaPolygonPushes();
 
       // Entities + shells.
       this.stepEntities(dt);
@@ -4132,9 +4282,10 @@ export class GameEngine {
     for (const e of this.entityWorld.list()) {
       if (!e.alive) continue;
       const sim = this.entitySims.get(e.entityId);
+      const rep = !sim ? this.replicaPolyPoses.get(e.entityId) : undefined;
       blips.push({
-        x: sim ? sim.x : e.x,
-        z: sim ? sim.z : e.z,
+        x: sim ? sim.x : rep ? rep.x : e.x,
+        z: sim ? sim.z : rep ? rep.z : e.z,
         color: e.entityKind === 'boss' ? '#902999' : e.entityKind === 'ai' ? '#db4834' : '#bb962e',
         sizePx: e.entityKind === 'boss' ? 6 : 3,
       });
@@ -4241,26 +4392,33 @@ export class GameEngine {
     for (const e of this.entityWorld.list()) {
       seenEntity.add(e.entityId);
       const sim = this.entitySims.get(e.entityId);
-      const hasPhys = sim?.physicsDriven === true && sim.y3d !== undefined;
+      const rep = !sim ? this.replicaPolyPoses.get(e.entityId) : undefined;
+      const hasSimPhys = sim?.physicsDriven === true && sim.y3d !== undefined;
+      const hasRepPhys = rep !== undefined && e.entityKind === 'polygon';
+      const halfH = hasRepPhys ? polygonTierHalfHeight(e.level, e.scale) : 0;
       entities.push({
         entityId: e.entityId,
         kind: e.entityKind,
         name: e.name,
-        x: sim ? sim.x : e.x,
-        y: hasPhys ? (sim.y3d as number) : TANK_GROUND_Y,
-        z: sim ? sim.z : e.z,
+        x: sim ? sim.x : rep ? rep.x : e.x,
+        y: hasSimPhys ? (sim.y3d as number) : hasRepPhys ? rep.y : TANK_GROUND_Y,
+        z: sim ? sim.z : rep ? rep.z : e.z,
         hullYaw: sim ? sim.hullYaw : e.hullYaw,
         turretYaw: sim ? sim.turretYaw : e.turretYaw,
-        speed: sim ? sim.speed : e.speed,
+        speed: sim ? sim.speed : rep ? Math.hypot(rep.vx, rep.vz) : e.speed,
         hp: sim ? sim.hp : e.hp,
         maxHp: e.maxHp,
         alive: sim ? sim.alive : e.alive,
         level: e.level,
         scale: e.scale,
-        airY: sim?.airY ?? 0,
+        airY: sim?.airY ?? (hasRepPhys ? Math.max(0, rep.y - halfH) : 0),
         tiltX: sim?.tiltX ?? 0,
         tiltZ: sim?.tiltZ ?? 0,
-        ...(hasPhys && sim.qx !== undefined ? { qx: sim.qx, qy: sim.qy, qz: sim.qz, qw: sim.qw } : {}),
+        ...(hasSimPhys && sim.qx !== undefined
+          ? { qx: sim.qx, qy: sim.qy, qz: sim.qz, qw: sim.qw }
+          : hasRepPhys
+            ? { qx: rep.qx, qy: rep.qy, qz: rep.qz, qw: rep.qw }
+            : {}),
       });
     }
     for (const sim of this.entitySims.values()) {

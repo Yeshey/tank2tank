@@ -128,6 +128,7 @@ import {
   entityAnchors,
   entityVictimId,
   initialEntityState,
+  resolvePolygonCollisions,
   retaliateEntity,
   stepEntityDeterministic,
   type EntityState,
@@ -2316,6 +2317,9 @@ export class GameEngine {
     }
     for (const id of [...this.entitySims.keys()]) {
       if (!seenSpec.has(id)) this.entitySims.delete(id);
+    }
+    if (this.entitySims.size > 1) {
+      resolvePolygonCollisions([...this.entitySims.values()], this.walls);
     }
     for (const id of [...this.committees.keys()]) {
       if (!seenSpec.has(id)) this.committees.delete(id);

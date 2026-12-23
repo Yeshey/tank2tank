@@ -279,7 +279,7 @@ import {
   sandboxDamageWall, sandboxBuyUpgrade, SANDBOX_PEN_HALF, SANDBOX_WALL_HP,
   SANDBOX_TARGETS, SANDBOX_POINTS_PER_TARGET_KILL, sandboxTargetInPen,
   SANDBOX_POINTS_PER_KILL, SANDBOX_POINTS_PER_WALL_HIT, SANDBOX_POINTS_PER_WALL_BREAK,
-  SANDBOX_DAMAGE_UPGRADE_COST, SANDBOX_HEAVY_UPGRADE_COST, SANDBOX_WALL_DAMAGE_PER_HIT, ARENA_WALL_HP,
+  SANDBOX_DAMAGE_UPGRADE_COST, SANDBOX_HEAVY_UPGRADE_COST, SANDBOX_WALL_DAMAGE_PER_HIT, ARENA_WALL_HP, THICK_WALL_HP,
   Vec3, Quat,
 } from './constants';
 
@@ -3457,13 +3457,15 @@ describe('solid cover', () => {
     expect(wallPresentationSize([6, 2.2, Number.POSITIVE_INFINITY])).toEqual([6, WALL_PRESENTATION_HEIGHT, WALL_PRESENTATION_THICKNESS]);
     for (const v of wallPresentationSize([Number.NaN, Number.NaN, Number.NaN])) expect(Number.isFinite(v)).toBe(true);
   });
-  it('bucket key carries the slim thickness in both orientations (instancing stays pooled per slim size)', () => {
+  it('bucket key carries the wall thickness in both orientations (standard 1.4 and thick 4.2 stay cleanly pooled)', () => {
     const horiz = wallGeometryBucketKey([6, 2.2, 1.4]);
     const vert = wallGeometryBucketKey([1.4, 2.2, 6]);
+    const thickHoriz = wallGeometryBucketKey([6, 2.2, 4.2]);
     expect(horiz).not.toBe(vert); // orientation in the key
-    expect(horiz).toContain(`6x${WALL_PRESENTATION_HEIGHT}x1.4r0.15`); // long run + presentation height + slim thickness + flat-end radius (#29953741)
+    expect(horiz).toContain(`6x${WALL_PRESENTATION_HEIGHT}x1.4r0.15`); // long run + presentation height + thickness + flat-end radius (#29953741)
     expect(vert).toContain(`1.4x${WALL_PRESENTATION_HEIGHT}x6`); // (#29953741)
-    expect(wallGeometryBucketKey([6, 2.2, 1.41])).toBe(horiz); // generator thickness never leaks into the rendered bucket
+    expect(thickHoriz).toContain(`6x${WALL_PRESENTATION_HEIGHT}x4.2r0.15`);
+    expect(thickHoriz).not.toBe(horiz);
   });
   it('colliders + radar keep the full generator box: engine collides on w.size, MiniMap draws w.size — slimming is presentation-only', () => {
     const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
@@ -3479,14 +3481,14 @@ describe('solid cover', () => {
     expect(rw).toContain('wallPresentationSize');
     expect(rw).toContain('wallPresentationSegmentLengths');
   });
-  it('live generator walls: every streamed wall renders slimmer or equal on its thin axis, never longer, never outside its collider', () => {
+  it('live generator walls: every streamed wall renders within its collider footprint (standard <=1.4, thick <=4.2), never longer', () => {
     const seen = new Set<string>();
     for (let cx = -2; cx <= 2; cx++) for (let cz = -2; cz <= 2; cz++) for (const w of getChunkWalls(cx, cz)) {
       const p = wallPresentationSize(w.size);
       const thin = Math.min(w.size[0], w.size[2]);
       const pThin = Math.min(p[0], p[2]);
       expect(pThin).toBeLessThanOrEqual(thin); // inside the collider face
-      expect(pThin).toBeLessThanOrEqual(WALL_PRESENTATION_THICKNESS);
+      expect(pThin).toBeLessThanOrEqual(w.wallType === 'thick' ? 4.21 : WALL_PRESENTATION_THICKNESS);
       expect(Math.max(p[0], p[2])).toBe(Math.max(w.size[0], w.size[2])); // run length exact
       expect(p[1]).toBe(WALL_PRESENTATION_HEIGHT);
       seen.add(`${w.size[0]}x${w.size[2]}`);
@@ -4512,10 +4514,10 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(sandboxBuyUpgrade({ points: NaN, damageLevel: NaN, heavyLevel: NaN }, 'heavy'))
       .toEqual({ points: 0, damageLevel: 0, heavyLevel: 0 });
   });
-  it('arena maze walls are substantial: 680hp = 20 stock (34 dmg) hits', () => {
-    expect(ARENA_WALL_HP).toBe(680);
-    expect(Math.ceil(ARENA_WALL_HP / 34)).toBe(20);
-    // >3x the old fragile 204hp (6 stock hits) / pen-wall budget.
+  it('arena maze walls are substantial: 2040hp = 60 stock (34 dmg) hits; thick walls double energy (4080hp)', () => {
+    expect(ARENA_WALL_HP).toBe(2040);
+    expect(Math.ceil(ARENA_WALL_HP / 34)).toBe(60);
+    expect(THICK_WALL_HP).toBe(ARENA_WALL_HP * 2);
     expect(ARENA_WALL_HP).toBeGreaterThan(SANDBOX_WALL_HP * 3);
   });
   it('sandbox pen targets: inside the ring, off the breakout lane, wired into gameEngine', () => {

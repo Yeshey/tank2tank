@@ -307,9 +307,9 @@ describe('ricochet & destructible walls', () => {
     expect(scar.opacity).toBe(1);
     expect(Number.isInteger(scar.seed)).toBe(true);
     const pointsAfterFirst = e.getHudSnapshot().eco.points;
-    // Keep firing until destroyed (20 stock hits).
+    // Keep firing until destroyed (60 stock hits at ARENA_WALL_HP = 2040).
     let sawBreak = false;
-    for (let k = 0; k < 30; k++) {
+    for (let k = 0; k < 80; k++) {
       if (!e.fire()) {
         s = run(e, 0.4, { x: 0, z: -15 });
         continue;
@@ -622,16 +622,19 @@ describe('stash rooms', () => {
     const stash = findStashNear(-27, 21);
     expect(stash).not.toBeNull();
     const room = stash!;
-    e.teleportLocal(room.aabb.minX - 6, room.center.z, Math.PI / 2);
-    run(e, 0.4, { x: room.aabb.minX, z: room.center.z });
+    // Stand right in front of the weak wall (south half) so neither a
+    // neighbouring maze grid line nor a wandering chunk polygon crosses the line of fire.
+    const aimZ = room.aabb.minZ + 3;
+    e.teleportLocal(room.aabb.minX - 2.6, aimZ, Math.PI / 2);
+    run(e, 0.4, { x: room.aabb.minX, z: aimZ });
     const points0 = e.getHudSnapshot().eco.points;
     let sawBreak = false;
     for (let k = 0; k < 8; k++) {
       if (!e.fire()) {
-        run(e, 0.45, { x: room.aabb.minX, z: room.center.z });
+        run(e, 0.45, { x: room.aabb.minX, z: aimZ });
         continue;
       }
-      const s = run(e, 0.45, { x: room.aabb.minX, z: room.center.z });
+      const s = run(e, 0.45, { x: room.aabb.minX, z: aimZ });
       for (const v of s.drainVfxEvents()) if (v.type === 'wallBreak') sawBreak = true;
       const hp = s.stashes.find((x) => x.room.id === room.id)?.wallHp[room.weakWall.id];
       if (hp === 0) break;

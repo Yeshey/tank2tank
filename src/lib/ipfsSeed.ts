@@ -2120,8 +2120,15 @@ export async function startIpfsSeed(
     const bitswap = blockBrokers.find((broker) => broker.name === 'bitswap');
     if (bitswap) {
       bitswap.retrieve = async (cid, options) => {
-        const peers = release.connectedPlayers().slice(0, 3);
+        const until = Date.now() + 5000;
+        let peers = release.connectedPlayers();
+        while (!peers.length && !options?.signal?.aborted && Date.now() < until) {
+          await retryPause(RETRY_POLL_MS);
+          peers = release.connectedPlayers();
+        }
+        options?.signal?.throwIfAborted();
         if (!peers.length) throw new Error('No direct release peers');
+        peers = peers.slice(0, 3);
         return bitswap.createSession({
           providers: peers.map((peer) => peer.toCID()),
           minProviders: 1,
@@ -2396,6 +2403,8 @@ export async function seedWithRetries(
 }
 
 export interface SeedWalkOptions {
+  /** Walk raw IPLD links for releases that already package every block. */
+  blockDag?: boolean;
   /** Stop STARTING new node fetches after this budget (in-flight
    *  nodes settle on their own per-node timeout). Default 60_000 —
    *  well inside QA/E2E observation windows, unlike the old
@@ -2577,6 +2586,7 @@ export async function seedCurrentPage(
     };
     const root = CID.parse(cidStr);
     stats.cid = cidStr;
+    stats.walkIncomplete = true;
     // #29953722: @helia/unixfs compiles a LOOKBEHIND regex per fs.ls/cat
     // call (path split) — Safari <16.4 throws SyntaxError before any
     // block moves, so seeding was silently dead there (per-node catch).
@@ -2584,11 +2594,13 @@ export async function seedCurrentPage(
     // below (fetchBlockDag) which never compiles that pattern; the
     // unixfs import ... (which is static-imported by Helia itself in
     // the main chunk anyway) is skipped entirely on that path.
-    const useBlockDagWalk = !regExpLookbehindAvailable();
+    const useBlockDagWalk = opts.blockDag || !regExpLookbehindAvailable();
     const fs = useBlockDagWalk ? null : unixfs(h as never);
-    const blockstore = h as unknown as {
-      get?(cid: unknown, options?: { signal?: AbortSignal }): Promise<AsyncIterable<Uint8Array>>;
+    type BlockReader = {
+      get?(cid: unknown, options?: { signal?: AbortSignal }): AsyncIterable<Uint8Array> | Promise<AsyncIterable<Uint8Array>>;
     };
+    const storage = h as BlockReader & { blockstore?: BlockReader };
+    const blockstore = storage.blockstore ?? storage;
     // #29953752: one budget for both the leg's AbortSignal AND its
     // iterator race \u2014 the signal is a request a wedged broker may
     // ignore; the race is the bound that actually frees the slot.

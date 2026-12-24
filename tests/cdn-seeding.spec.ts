@@ -7,7 +7,7 @@ import { bootstrapQuery, startTestRelay } from './relay';
 import type { NetStatus } from '../src/lib/netClient';
 
 test('a CDN browser seeds another browser, which can play after the seeder leaves', async ({ browser, baseURL }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(300_000);
   const temp = mkdtempSync(join(tmpdir(), 'tank2tank-cdn-'));
   const relay = await startTestRelay();
   const a = await browser.newContext({ serviceWorkers: 'block' });
@@ -49,21 +49,32 @@ test('a CDN browser seeds another browser, which can play after the seeder leave
     const fields = async (page: Page) => (await page.getByTestId('p2p-status').textContent())!.trim().split(':');
     const alpha = await a.newPage();
     const diagnostics = (page: Page) => {
+      page.on('response', async (response) => {
+        if (response.url().endsWith('/bootstrap.json')) {
+          const metadata = await response.json().catch(() => null);
+          console.info('bootstrap response', response.status(), metadata?.cid, metadata?.releaseCar);
+        }
+        if (response.url().endsWith('.car')) console.info('archive response', response.status());
+      });
       page.on('console', (message) => {
-        if (message.text().startsWith('[ipfsSeed] walk')) console.info(message.text());
+        if (message.text().startsWith('[ipfsSeed]')) console.info(message.text());
       });
       page.on('pageerror', (error) => console.error(error.message));
     };
     diagnostics(alpha);
     await enter(alpha, 'Seed Alpha');
-    await expect.poll(() => seedStatus(alpha), { timeout: 75_000 }).toMatchObject({ seeded: true, incomplete: false });
+    await expect.poll(() => seedStatus(alpha), { timeout: 100_000 }).toMatchObject({ seeded: true, incomplete: false });
     expect(archiveRequests).toBe(1);
 
     const bravo = await b.newPage();
     diagnostics(bravo);
     await enter(bravo, 'Seed Bravo');
     await expect(bravo.getByTestId('scoreboard')).toContainText('Seed Alpha', { timeout: 60_000 });
-    await expect.poll(() => seedStatus(bravo), { timeout: 90_000 }).toMatchObject({ seeded: true, incomplete: false });
+    await expect.poll(async () => {
+      const [first, second] = await Promise.all([seedStatus(alpha), seedStatus(bravo)]);
+      return [...(first.transports ?? []), ...(second.transports ?? [])];
+    }, { timeout: 60_000 }).toContain('webrtc');
+    await expect.poll(() => seedStatus(bravo), { timeout: 120_000 }).toMatchObject({ seeded: true, incomplete: false });
     expect((await seedStatus(bravo)).blocks).toBe((await seedStatus(alpha)).blocks);
     expect(Number((await fields(alpha))[8])).toBeGreaterThan(0);
 

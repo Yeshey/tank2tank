@@ -5002,18 +5002,26 @@ export function createNetClient(
       // one transient chunk/broker hang stranded Helia forever with
       // zero console errors while gameplay ran WSS-only).
       const liveNode = node;
-      const seedMetadataReady = explicitBootstrap ? fetchDynamicBootstrap() : Promise.resolve();
+      const location = typeof window !== 'undefined' ? window.location : undefined;
+      const gatewayCid = resolveSeedCid(location);
+      // The short bootstrap deadline protects gameplay startup. If it did
+      // not yield metadata (or a custom relay skipped it), give the optional
+      // background seed its own budget without delaying entry to the arena.
+      const seedMetadataReady = location && !gatewayCid && !dynamicBootstrapMeta
+        ? withDynamicBootstrapDeadline(() => probeDynamicBootstrap(15_000), 15_000)
+        : Promise.resolve();
       void seedMetadataReady.then(() => {
         if (stopped) return;
-        const location = typeof window !== 'undefined' ? window.location : undefined;
-        const pageCid = resolveSeedCid(location, dynamicBootstrapMeta?.cid);
+        const pageCid = gatewayCid ?? resolveSeedCid(location, dynamicBootstrapMeta?.cid);
         const carController = releaseCarController = new AbortController();
-        const release = location && pageCid && dynamicBootstrapMeta?.releaseCar && !resolveSeedCid(location)
+        const release = location && pageCid && !gatewayCid && dynamicBootstrapMeta?.releaseCar
           ? {
               car: releaseCarBroker(pageCid, new URL(location.href), carController.signal),
+              // The dialer's WebRTC address can still contain the relay's
+              // signaling route. libp2p exposes the actual connection type.
               connectedPlayers: () => liveNode.getPeers().filter((peer) =>
                 !bootstrapPeerIds.has(canonicalPeerId(peer.toString()))
-                && liveNode.getConnections(peer).some((conn) => isDirectWebrtcConnAddr(connAddrString(conn)))),
+                && liveNode.getConnections(peer).some((conn) => conn.status === 'open' && conn.direct && !conn.limits)),
             }
           : undefined;
         void mountHeliaWithDeadline(() => startIpfsSeed(liveNode, ipfsStats, release), { isStopped: () => stopped })
@@ -5039,14 +5047,14 @@ export function createNetClient(
             // bootstrap.json `cid` fallback (Cloudflare Pages users seed
             // the bundle over Bitswap too).
             if (pageCid) {
-              void seedWithRetries(handle.helia, ipfsStats, pageCid, { onProgress: () => { kickBitswapPeers(handle.helia, node!); refreshPeers(); }, isStopped: () => stopped })
+              void seedWithRetries(handle.helia, ipfsStats, pageCid, { blockDag: !!release, onProgress: () => { kickBitswapPeers(handle.helia, node!); refreshPeers(); }, isStopped: () => stopped })
                 .then(() => refreshPeers())
                 .catch(() => undefined)
                 .finally(() => carController.abort());
             }
           })
-          .catch(() => undefined);
-      }).catch(() => undefined);
+          .catch((error: unknown) => console.warn('[ipfsSeed] initialization failed', error));
+      }).catch((error: unknown) => console.warn('[ipfsSeed] metadata initialization failed', error));
     },
 
     async stop() {

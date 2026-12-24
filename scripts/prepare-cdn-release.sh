@@ -18,5 +18,6 @@ archive="$output/site/assets/release-$cid.car"
 ipfs --offline dag export --progress=false "$cid" > "$archive"
 test "$(wc -c < "$archive")" -le 26214400
 jq --arg cid "$cid" '. + {cid: $cid, releaseCar: true}' "$build/bootstrap.json" > "$output/site/bootstrap.json"
-jq -n --arg cid "$cid" --arg commit "$(git rev-parse HEAD)" '{cid: $cid, commit: $commit}' > "$output/release.json"
+commit=$(git rev-parse HEAD 2>/dev/null || true)
+jq -n --arg cid "$cid" --arg commit "$commit" '{cid: $cid, commit: $commit}' > "$output/release.json"
 printf '%s\n' "$cid"

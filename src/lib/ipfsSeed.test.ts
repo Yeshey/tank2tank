@@ -1943,7 +1943,7 @@ describe('RegExp lookbehind fallback (#29953722)', () => {
   it('seedCurrentPage source gates the unixfs walk on lookbehind and skips fs on the fallback path', async () => {
     const { readFileSync } = await import('node:fs');
     const seed = readFileSync(new URL('./ipfsSeed.ts', import.meta.url), 'utf8');
-    expect(seed).toContain('const useBlockDagWalk = !regExpLookbehindAvailable();');
+    expect(seed).toContain('const useBlockDagWalk = opts.blockDag || !regExpLookbehindAvailable();');
     expect(seed).toContain('const fs = useBlockDagWalk ? null : unixfs(h as never);');
     expect(seed).toContain("import('@ipld/dag-pb')"); // #29953736: now seed-leg-deadline-wrapped (see guard above)
     expect(seed).toContain('if (useBlockDagWalk)'); // fallback branch present

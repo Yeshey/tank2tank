@@ -11,7 +11,7 @@ export function releaseCarBroker(root: string, page: URL, signal: AbortSignal) {
   let attempts = 0;
   let retryAfter = 0;
   const url = new URL(`./assets/release-${root}.car`, page);
-  const started = Date.now();
+  let preferPeersUntil: number | undefined;
   signal.addEventListener('abort', () => { archive = undefined; }, { once: true });
 
   async function load() {
@@ -51,7 +51,8 @@ export function releaseCarBroker(root: string, page: URL, signal: AbortSignal) {
     async retrieve(cid: CID, options?: { signal?: AbortSignal }): Promise<Uint8Array> {
       // Cancel the grace period when Bitswap wins. Allow the shared fetch to
       // finish if it has already started, since subsequent blocks can use it.
-      await retryPause(6000 - (Date.now() - started), () => signal.aborted || !!options?.signal?.aborted);
+      preferPeersUntil ??= Date.now() + 6000;
+      await retryPause(preferPeersUntil - Date.now(), () => signal.aborted || !!options?.signal?.aborted);
       signal.throwIfAborted();
       options?.signal?.throwIfAborted();
       if (!archive && attempts < 2 && Date.now() >= retryAfter) {

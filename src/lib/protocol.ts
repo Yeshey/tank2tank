@@ -25,6 +25,8 @@ export interface StateMessage {
   speed: number;
   hp: number;
   alive: boolean;
+  /** Optional tank visual/physics scale (1.0..MAX_TANK_SCALE) synced across peers. */
+  scale?: number;
 }
 
 /** A shot was fired; receivers simulate the shell from the muzzle. */
@@ -39,6 +41,10 @@ export interface FireMessage {
   /** Wall-bounce ricochets still available to this shell (0..8);
    *  absent = no bounces (legacy publishers). */
   bounces?: number;
+  /** Diep.io-style bullet penetration rank (0..10); absent = stock. */
+  penetration?: number;
+  /** Bullet knockback multiplier (0..20); absent = 1. */
+  knockback?: number;
 }
 
 /** Victim-authoritative damage claim: the victim applies the damage.
@@ -58,6 +64,9 @@ export interface HitMessage {
   shooterName: string;
   damage: number;
   seq?: number;
+  /** Optional world-XZ bullet knockback impulse applied by victim physics. */
+  kbX?: number;
+  kbZ?: number;
 }
 
 export interface ByeMessage {
@@ -404,7 +413,8 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
         inRange(m.x, -MAX_WIRE_COORD, MAX_WIRE_COORD) && inRange(m.z, -MAX_WIRE_COORD, MAX_WIRE_COORD) &&
         inRange(m.hullYaw, -MAX_WIRE_YAW, MAX_WIRE_YAW) && inRange(m.turretYaw, -MAX_WIRE_YAW, MAX_WIRE_YAW) &&
         inRange(m.speed, 0, MAX_WIRE_SPEED) && inRange(m.hp, 0, MAX_WIRE_HP) &&
-        typeof m.alive === 'boolean'
+        typeof m.alive === 'boolean' &&
+        (m.scale === undefined || inRange(m.scale, 0.2, 5))
       );
     case 'fire':
       return (
@@ -412,7 +422,9 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
         inRange(m.seq, 0, Number.MAX_SAFE_INTEGER) && inRange(m.t, 0, Number.MAX_SAFE_INTEGER) &&
         isVec3Wire(m.from, MAX_WIRE_COORD) && isVec3Wire(m.dir) &&
         isUnitDir(m.dir) &&
-        (m.bounces === undefined || (typeof m.bounces === 'number' && Number.isInteger(m.bounces) && inRange(m.bounces, 0, 8)))
+        (m.bounces === undefined || (typeof m.bounces === 'number' && Number.isInteger(m.bounces) && inRange(m.bounces, 0, 8))) &&
+        (m.penetration === undefined || (typeof m.penetration === 'number' && Number.isInteger(m.penetration) && inRange(m.penetration, 0, 10))) &&
+        (m.knockback === undefined || inRange(m.knockback, 0, 20))
       );
     case 'hit':
       return (
@@ -423,7 +435,9 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
         // it must be a finite shot counter — a garbage seq would
         // poison the dedup keyspace (NaN keys never collide, ∞ keys
         // collide across unrelated shots).
-        (m.seq === undefined || (isFiniteNum(m.seq) && m.seq >= 0))
+        (m.seq === undefined || (isFiniteNum(m.seq) && m.seq >= 0)) &&
+        (m.kbX === undefined || inRange(m.kbX, -2500, 2500)) &&
+        (m.kbZ === undefined || inRange(m.kbZ, -2500, 2500))
       );
     case 'bye':
       return isWireId(m.peerId);
@@ -594,6 +608,7 @@ const BIN_TAG_FIRE = 0x03;
 const BIN_TAG_HIT = 0x04;
 const BIN_TAG_RAM = 0x05;
 const BIN_TAG_ENTITY_3D = 0x06;
+const BIN_TAG_STATE_V2 = 0x07; // v2 state: identical to 0x01 + trailing scale f32
 const ENTITY_FIXED_LEN = 3 + 1 + 4 + 8 + 7 * 4 + 2; // magic+flags+seq+t+7xf32+level u16 = 46
 const ENTITY_TRAILER_LEN = 4 + 4; // speed f32 + value f32, after the strings
 const ENTITY_3D_TRAILER_LEN = ENTITY_TRAILER_LEN + 16; // + y/vx/vy/vz 4 x f32
@@ -658,9 +673,9 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
     return out;
   }
   if (m.kind === 'fire') {
-    // The 0x03 frame has no bounces byte; ride JSON so a ricochet-
-    // capable shot's bounces survive instead of being silently dropped.
-    if (m.bounces !== undefined) return encodeMessage(m);
+    // The 0x03 frame has no bounces/penetration/knockback bytes; ride JSON
+    // when any optional upgrade metadata is present so nothing is dropped.
+    if (m.bounces !== undefined || m.penetration !== undefined || m.knockback !== undefined) return encodeMessage(m);
     const parts = encodeU8Strings([m.peerId, m.name]);
     if (parts === null) return encodeMessage(m);
     const total = FIRE_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0);
@@ -679,6 +694,7 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
     return out;
   }
   if (m.kind === 'hit') {
+    if (m.kbX !== undefined || m.kbZ !== undefined) return encodeMessage(m);
     const parts = encodeU8Strings([m.shooter, m.shooterName, m.victim]);
     if (parts === null) return encodeMessage(m);
     const hasSeq = m.seq !== undefined;
@@ -717,10 +733,11 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
   // 4-byte runes could overflow — fall back to JSON rather than
   // truncate (the decoder would reject the result anyway).
   if (parts.some((p) => p.length > 255)) return encodeMessage(m);
-  const total = STATE_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0);
+  const hasScale = m.scale !== undefined;
+  const total = STATE_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0) + (hasScale ? 4 : 0);
   const out = new Uint8Array(total);
   const view = new DataView(out.buffer);
-  out.set(STATE_MAGIC, 0);
+  out[0] = STATE_MAGIC[0]; out[1] = STATE_MAGIC[1]; out[2] = hasScale ? BIN_TAG_STATE_V2 : STATE_MAGIC[2];
   out[3] = m.alive ? STATE_FLAG_ALIVE : 0;
   view.setUint32(4, m.seq >>> 0, true);
   view.setFloat64(8, m.t, true);
@@ -736,12 +753,14 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
     out.set(p, off + 1);
     off += 1 + p.length;
   }
+  if (hasScale) view.setFloat32(off, m.scale as number, true);
   return out;
 };
 
-/** Decode a v1 binary `state`; null on any truncation/corruption. */
-const decodeStateBinary = (data: Uint8Array): StateMessage | null => {
-  if (data.length < STATE_FIXED_LEN + 3) return null; // fixed + 3 length bytes minimum
+/** Decode a v1 (0x01) or v2 (0x07, +scale) binary `state`; null on any truncation/corruption. */
+const decodeStateBinary = (data: Uint8Array, hasScale = false): StateMessage | null => {
+  const trailerLen = hasScale ? 4 : 0;
+  if (data.length < STATE_FIXED_LEN + 3 + trailerLen) return null; // fixed + 3 length bytes minimum
   const flags = data[3];
   if (flags & ~STATE_FLAG_ALIVE) return null; // unknown flag bits: not v1
   // DataView over the caller's buffer honours byteOffset (pooled slabs).
@@ -769,7 +788,7 @@ const decodeStateBinary = (data: Uint8Array): StateMessage | null => {
   } catch {
     return null; // invalid UTF-8
   }
-  if (off !== data.length) return null; // trailing bytes: not a v1 frame
+  if (off + trailerLen !== data.length) return null; // trailing bytes: not a valid frame
   const m: StateMessage = {
     kind: 'state',
     peerId: strings[0],
@@ -779,6 +798,7 @@ const decodeStateBinary = (data: Uint8Array): StateMessage | null => {
     color: strings[2],
     x, z, hullYaw, turretYaw, speed, hp,
     alive: (flags & STATE_FLAG_ALIVE) !== 0,
+    ...(hasScale ? { scale: view.getFloat32(off, true) } : {}),
   };
   // Same gauntlet as JSON: f32 rounding can push a borderline value
   // out of range (and NaN payloads decode to NaN) — validate before
@@ -908,24 +928,25 @@ const decodeRamBinary = (data: Uint8Array): RamMessage | null => {
   return isNetMessage(m) ? m : null;
 };
 
-/** True if `data` carries the v1 binary-state magic. */
+/** True if `data` carries the v1 or v2 binary-state magic. */
 export const isBinaryStateFrame = (data: Uint8Array): boolean =>
-  data.length >= 3 && data[0] === STATE_MAGIC[0] && data[1] === STATE_MAGIC[1] && data[2] === STATE_MAGIC[2];
+  data.length >= 3 && data[0] === STATE_MAGIC[0] && data[1] === STATE_MAGIC[1] && (data[2] === STATE_MAGIC[2] || data[2] === BIN_TAG_STATE_V2);
 
-/** True if `data` carries any compact binary frame magic (0x01..0x06). */
+/** True if `data` carries any compact binary frame magic (0x01..0x07). */
 export const isBinaryFrame = (data: Uint8Array): boolean =>
-  data.length >= 3 && data[0] === 0x54 && data[1] === 0x32 && data[2] >= 0x01 && data[2] <= BIN_TAG_ENTITY_3D;
+  data.length >= 3 && data[0] === 0x54 && data[1] === 0x32 && data[2] >= 0x01 && data[2] <= BIN_TAG_STATE_V2;
 
 export const decodeMessage = (data: Uint8Array): NetMessage | null => {
   try {
     if (data.length >= 3 && data[0] === 0x54 && data[1] === 0x32) {
       switch (data[2]) {
-        case 0x01: return decodeStateBinary(data);
+        case 0x01: return decodeStateBinary(data, false);
         case BIN_TAG_ENTITY: return decodeEntityBinary(data, false);
         case BIN_TAG_FIRE: return decodeFireBinary(data);
         case BIN_TAG_HIT: return decodeHitBinary(data);
         case BIN_TAG_RAM: return decodeRamBinary(data);
         case BIN_TAG_ENTITY_3D: return decodeEntityBinary(data, true);
+        case BIN_TAG_STATE_V2: return decodeStateBinary(data, true);
         default: return null; // unknown version tag: not a frame we speak
       }
     }
@@ -948,6 +969,8 @@ export interface PoseSnapshot {
   speed: number;
   hp: number;
   alive: boolean;
+  /** Synced remote tank scale (defaults to 1 when omitted by legacy peers). */
+  scale?: number;
   /** true when extrapolating past the newest snapshot */
   extrapolating: boolean;
 }
@@ -1075,6 +1098,7 @@ export class SnapshotBuffer {
       pose.speed = newest.msg.speed;
       pose.hp = newest.msg.hp;
       pose.alive = newest.msg.alive;
+      pose.scale = newest.msg.scale;
       pose.extrapolating = ageMs > 0;
       return pose;
     }
@@ -1100,6 +1124,7 @@ export class SnapshotBuffer {
     pose.speed = a.speed + (b.speed - a.speed) * f;
     pose.hp = b.hp;
     pose.alive = b.alive;
+    pose.scale = b.scale ?? a.scale;
     pose.extrapolating = false;
     return pose;
   }

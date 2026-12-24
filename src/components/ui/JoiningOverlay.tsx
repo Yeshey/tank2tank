@@ -21,9 +21,7 @@ import {
   JOIN_DEADLINE_MS,
   JOIN_DIAGNOSTICS_REFRESH_MS,
   SANDBOX_DAMAGE_UPGRADE_COST,
-  SANDBOX_HEAVY_UPGRADE_COST,
   SANDBOX_MAX_DAMAGE_LEVEL,
-  SANDBOX_MAX_HEAVY_LEVEL,
   sandboxGunDamage,
   type SandboxEconomy,
   STATUS_ERROR_COLOR,
@@ -52,7 +50,7 @@ interface JoiningOverlayProps {
   held?: boolean;
 }
 
-export function JoiningOverlay({ gate, status, startedAtMs, held = false, economy, onBuyDamage, onBuyHeavy, onEnterAnyway, onPlayOffline, onRetry }: JoiningOverlayProps) {
+export function JoiningOverlay({ gate, status, startedAtMs, held = false, economy, onBuyDamage, onEnterAnyway, onPlayOffline, onRetry }: JoiningOverlayProps) {
   const statusRef = useRef(status);
   statusRef.current = status;
   const gateRef = useRef(gate);
@@ -153,13 +151,10 @@ export function JoiningOverlay({ gate, status, startedAtMs, held = false, econom
         )}
         {economy && (
           <div data-testid="sandbox-panel" style={{ fontSize: 12, lineHeight: 1.5, opacity: 0.95, marginBottom: 10 }}>
-            <div data-testid="sandbox-points">Sandbox points {economy.points} · gun damage {sandboxGunDamage(economy.damageLevel, economy.heavyLevel)} (points carry into the arena)</div>
+            <div data-testid="sandbox-points">Sandbox points {economy.points} · gun damage {sandboxGunDamage(economy.damageLevel, 0)} (points carry into the arena)</div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
               <button type="button" data-testid="sandbox-buy-damage" disabled={economy.damageLevel >= SANDBOX_MAX_DAMAGE_LEVEL || economy.points < SANDBOX_DAMAGE_UPGRADE_COST} onClick={onBuyDamage} style={{ pointerEvents: 'auto', fontSize: 12, fontWeight: 700, padding: '6px 10px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: '#fff', color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}>
                 Damage + {economy.damageLevel >= SANDBOX_MAX_DAMAGE_LEVEL ? 'MAX' : `${SANDBOX_DAMAGE_UPGRADE_COST} pts`}
-              </button>
-              <button type="button" data-testid="sandbox-buy-heavy" disabled={economy.heavyLevel >= SANDBOX_MAX_HEAVY_LEVEL || economy.points < SANDBOX_HEAVY_UPGRADE_COST} onClick={onBuyHeavy} style={{ pointerEvents: 'auto', fontSize: 12, fontWeight: 700, padding: '6px 10px', borderRadius: 999, border: `1px solid ${HUD_PILL_BORDER_COLOR}`, background: '#fff', color: HUD_PILL_TEXT_COLOR, cursor: 'pointer' }}>
-                Heavy slug {economy.heavyLevel >= SANDBOX_MAX_HEAVY_LEVEL ? 'MAX' : `${SANDBOX_HEAVY_UPGRADE_COST} pts`}
               </button>
             </div>
           </div>

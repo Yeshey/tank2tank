@@ -187,6 +187,9 @@ export interface SimShell {
   replica?: boolean;
   damage?: number;
   bouncesLeft?: number;
+  penetrationHp?: number;
+  knockback?: number;
+  hitIds?: string[];
 }
 
 export interface SimBurst {
@@ -208,6 +211,7 @@ export interface SimTread {
   z: number;
   yaw: number;
   bornAt: number;
+  scale?: number;
 }
 
 export interface SimWreck {
@@ -339,6 +343,7 @@ export interface RemoteTankRenderState {
   speed: number;
   hp: number;
   maxHp: number;
+  scale?: number;
   alive: boolean;
   aliveChangedAt: number | null;
   moving: boolean;

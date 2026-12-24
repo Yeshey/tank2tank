@@ -45,6 +45,7 @@ import {
   FIRE_COOLDOWN,
   IMPACT_BURST_MAX,
   INITIAL_SPAWN_HULL_YAW,
+  MAX_HP,
   MAX_LINEAR_VELOCITY,
   PLAYER_COLORS,
   RESPAWN_DELAY,
@@ -520,6 +521,8 @@ export class GameEngine {
   private treadIdSeq = 1;
   private wreckIdSeq = 1;
   private threadAnchor: { x: number; z: number } | null = null;
+  private readonly remoteTreadAnchors = new Map<string, { x: number; z: number }>();
+  private readonly entityPendingHits = new Map<string, { firstUnackedAt: number; count: number; lastHp: number }>();
   private remoteFireCount = 0;
   private lastImpact: LastImpact | null = null;
 
@@ -580,7 +583,7 @@ export class GameEngine {
   private sandboxActive = true;
   private publishAcc = 0;
   private pruneAcc = 0;
-  private lastPublish: { x: number; z: number; hullYaw: number; turretYaw: number; hp: number; alive: boolean; at: number } | null = null;
+  private lastPublish: { x: number; z: number; hullYaw: number; turretYaw: number; hp: number; alive: boolean; scale: number; at: number } | null = null;
   private rosterKey = '';
   private readonly syncedWallPeers = new Set<string>();
   private readonly ramLastClaim = new Map<string, number>();
@@ -614,12 +617,12 @@ export class GameEngine {
     };
     if (this.wantDummies) {
       for (const def of RANGE_DUMMIES) {
-        this.fighters[def.key] = { key: def.key, name: def.name, color: def.color, hp: 100, alive: true, respawnAt: null };
+        this.fighters[def.key] = { key: def.key, name: def.name, color: def.color, hp: MAX_HP, alive: true, respawnAt: null };
         this.dummySims.set(def.key, { def, sandboxOnly: false, turretYaw: 0 });
       }
     }
     for (const def of SANDBOX_TARGET_DEFS) {
-      this.fighters[def.key] = { key: def.key, name: def.name, color: def.color, hp: 100, alive: true, respawnAt: null };
+      this.fighters[def.key] = { key: def.key, name: def.name, color: def.color, hp: MAX_HP, alive: true, respawnAt: null };
       this.dummySims.set(def.key, { def, sandboxOnly: true, turretYaw: 0 });
     }
     for (const w of this.sandboxDefs) this.sandboxWallHp[w.id] = w.hp;
@@ -1715,7 +1718,7 @@ export class GameEngine {
     const next = sandboxDamageWall(cur, damage);
     this.sandboxWallHp[wallId] = next;
     const broke = next <= 0 && cur > 0;
-    this.award(SANDBOX_POINTS_PER_WALL_HIT + (broke ? SANDBOX_POINTS_PER_WALL_BREAK : 0));
+    this.award(broke ? SANDBOX_POINTS_PER_WALL_BREAK : SANDBOX_POINTS_PER_WALL_HIT);
     if (broke) this.showNotice('🧱 Sandbox wall broken — breakout!', false);
     this.notifyHudNow();
   }
@@ -1756,6 +1759,9 @@ export class GameEngine {
       net.publish({ kind: 'wallHit', peerId: selfId, wallId, seq: this.seq++, t: nowMs(), damage, at: at ?? { x: 0, y: TANK_GROUND_Y, z: 0 } });
       if (broke) net.publish({ kind: 'wallDown', peerId: selfId, wallId, seq: this.seq++, t: nowMs() });
     }
+    if (!broke && attackerOwner === LOCAL_KEY) {
+      this.award(1);
+    }
     if (broke) {
       if (isCrate) {
         const chamber = this.streamedStashes.find((s) => wallId === stashCrateId(s.chunk[0], s.chunk[1]));
@@ -1782,6 +1788,9 @@ export class GameEngine {
       } else {
         this.clearScarsForWall(wallId);
         this.physics.removeWall(wallId);
+        if (attackerOwner === LOCAL_KEY) {
+          this.award(SANDBOX_POINTS_PER_WALL_BREAK);
+        }
         this.showNotice('🗝️ Stash wall blasted open!', false);
         const bx = hitSection ? (hitSection.box.minX + hitSection.box.maxX) / 2 : (at?.x ?? 0);
         const bz = hitSection ? (hitSection.box.minZ + hitSection.box.maxZ) / 2 : (at?.z ?? 0);
@@ -1956,6 +1965,30 @@ export class GameEngine {
     return this.nearbyScratch;
   }
 
+  /** Fetch maze walls around an entity even if it currently sits outside our
+   *  local 3x3 streamed wall grid, so AI/boss tanks we author never lose wall
+   *  collision and walk inside solid walls! */
+  private wallsForEntity(x: number, z: number): WallBox[] {
+    const dx = x - this.pose.x;
+    const dz = z - this.pose.z;
+    if (dx * dx + dz * dz <= 58 * 58) {
+      return this.nearbyWalls(x, z).slice();
+    }
+    const out: WallBox[] = [];
+    const [ecx, ecz] = chunkOfWorld(x, z);
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oz = -1; oz <= 1; oz++) {
+        for (const w of getChunkWalls(ecx + ox, ecz + oz)) {
+          if (this.destroyedWalls.has(w.id)) continue;
+          if (Math.abs(w.position[0] - x) <= w.size[0] / 2 + 7 && Math.abs(w.position[2] - z) <= w.size[2] / 2 + 7) {
+            out.push(w);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   private buildWallColliderDefs(): WallColliderDef[] {
     const defs: WallColliderDef[] = [];
     for (const w of this.walls) {
@@ -2051,16 +2084,17 @@ export class GameEngine {
       const dx = pose.x - localX;
       const dz = pose.z - localZ;
       if (dx * dx + dz * dz > COLLIDER_RANGE * COLLIDER_RANGE) continue;
+      const rScale = typeof pose.scale === 'number' && Number.isFinite(pose.scale) && pose.scale > 0 ? pose.scale : 1;
       kins.push({
         id: tank.peerId,
         kind: 'remote',
         x: pose.x,
-        y: TANK_GROUND_Y,
+        y: TANK_GROUND_Y * rScale,
         z: pose.z,
         yaw: pose.hullYaw,
-        halfWidth: halfW,
-        halfHeight: TANK_GROUND_Y,
-        halfDepth: halfD,
+        halfWidth: halfW * rScale,
+        halfHeight: TANK_GROUND_Y * rScale,
+        halfDepth: halfD * rScale,
       });
     }
     for (const sim of this.entitySims.values()) {
@@ -2262,6 +2296,25 @@ export class GameEngine {
   // Firing
   // ------------------------------------------------------------------
 
+  /** Clamp muzzle spawn along the turret ray so firing right next to a wall
+   *  never spawns a shell on the far side of the wall (fixes shots visually
+   *  passing through walls at point-blank range). */
+  private clampedMuzzlePoint(
+    cx: number,
+    cz: number,
+    dirX: number,
+    dirZ: number,
+    dist: number,
+    y: number,
+  ): { x: number; z: number; blocked: boolean } {
+    const wallHit = this.physics.castShellRay(cx, cz, dirX, dirZ, dist, { wallsOnly: true, y });
+    if (wallHit) {
+      const clamped = Math.max(0.25, Math.min(dist, wallHit.toi - 0.14));
+      return { x: cx + dirX * clamped, z: cz + dirZ * clamped, blocked: true };
+    }
+    return { x: cx + dirX * dist, z: cz + dirZ * dist, blocked: false };
+  }
+
   fire(): boolean {
     if (this.disposed) return false;
     this.recomputeGate();
@@ -2281,9 +2334,13 @@ export class GameEngine {
     const dirZ = Math.cos(this.turretYaw);
     const jittered = applyBulletJitter({ x: dirX, y: 0, z: dirZ });
     const scale = stats.tankScale;
-    const mx = this.pose.x + dirX * MUZZLE_FORWARD * scale;
-    const mz = this.pose.z + dirZ * MUZZLE_FORWARD * scale;
+    const muzzle = this.clampedMuzzlePoint(this.pose.x, this.pose.z, dirX, dirZ, MUZZLE_FORWARD * scale, SHELL_Y);
+    const mx = muzzle.x;
+    const mz = muzzle.z;
     const bounces = sandbox ? 0 : stats.ricochetBounces;
+    const penLevel = sandbox ? 0 : stats.penetrationLevel;
+    const penHp = sandbox ? 1 : stats.penetrationHealth;
+    const knockback = sandbox ? 1 : stats.bulletKnockbackMultiplier;
     const shell: SimShell = {
       id: this.shellIdSeq++,
       x: mx,
@@ -2299,7 +2356,10 @@ export class GameEngine {
       owner: LOCAL_KEY,
       damage: gunDamageFromUpgrades(this.eco),
       bouncesLeft: bounces > 0 ? bounces : undefined,
-      round: stats.heavyMultiplier > 1 ? 'heavy' : stats.damageMultiplier > 1 ? 'piercing' : 'standard',
+      penetrationHp: penHp,
+      knockback,
+      hitIds: [],
+      round: penLevel > 0 || stats.damageMultiplier > 1 ? 'piercing' : stats.heavyMultiplier > 1 ? 'heavy' : 'standard',
     };
     this.shells.push(shell);
     springKickInto(this.localJuice.recoil, this.localJuice.recoil, 6);
@@ -2315,6 +2375,8 @@ export class GameEngine {
         from: { x: mx, y: shell.y, z: mz },
         dir: { x: jittered.x, y: 0, z: jittered.z },
         ...(bounces > 0 ? { bounces } : {}),
+        ...(penLevel > 0 ? { penetration: penLevel } : {}),
+        ...(knockback > 1.01 ? { knockback: Math.round(knockback * 100) / 100 } : {}),
       });
     }
     this.notifyHudNow();
@@ -2329,8 +2391,9 @@ export class GameEngine {
     const targets: ShellTarget[] = [];
     const me = this.localFighter();
     if (me?.alive) {
-      const bounds = targetVerticalBounds('local', this.stats().tankScale, this.localAirY());
-      targets.push({ key: LOCAL_KEY, kind: 'local', x: this.pose.x, z: this.pose.z, radius: SHELL_HIT_RADIUS, bottomY: bounds.bottomY, topY: bounds.topY, name: me.name });
+      const localScale = this.stats().tankScale;
+      const bounds = targetVerticalBounds('local', localScale, this.localAirY());
+      targets.push({ key: LOCAL_KEY, kind: 'local', x: this.pose.x, z: this.pose.z, radius: SHELL_HIT_RADIUS * localScale, bottomY: bounds.bottomY, topY: bounds.topY, name: me.name });
     }
     for (const sim of this.dummySims.values()) {
       const f = this.fighters[sim.def.key];
@@ -2341,8 +2404,9 @@ export class GameEngine {
     }
     for (const { tank, pose } of remotes) {
       if (!pose.alive) continue;
-      const bounds = targetVerticalBounds('remote', 1, 0);
-      targets.push({ key: tank.peerId, kind: 'remote', x: pose.x, z: pose.z, radius: SHELL_HIT_RADIUS, bottomY: bounds.bottomY, topY: bounds.topY, name: tank.name });
+      const rScale = typeof pose.scale === 'number' && Number.isFinite(pose.scale) && pose.scale > 0 ? pose.scale : 1;
+      const bounds = targetVerticalBounds('remote', rScale, 0);
+      targets.push({ key: tank.peerId, kind: 'remote', x: pose.x, z: pose.z, radius: SHELL_HIT_RADIUS * rScale, bottomY: bounds.bottomY, topY: bounds.topY, name: tank.name });
     }
     const seen = new Set<string>();
     for (const sim of this.entitySims.values()) {
@@ -2394,8 +2458,17 @@ export class GameEngine {
     return targets;
   }
 
-  private publishHitClaim(victimKey: string, shooterId: string, shooterName: string, damage: number, shellId: number): void {
+  private publishHitClaim(
+    victimKey: string,
+    shooterId: string,
+    shooterName: string,
+    damage: number,
+    shellId: number,
+    kbX?: number,
+    kbZ?: number,
+  ): void {
     if (!this.net || !this.localPeerId) return;
+    const hasKb = typeof kbX === 'number' && Number.isFinite(kbX) && typeof kbZ === 'number' && Number.isFinite(kbZ) && (Math.abs(kbX) > 0.01 || Math.abs(kbZ) > 0.01);
     this.net.publish({
       kind: 'hit',
       victim: victimKey,
@@ -2403,7 +2476,135 @@ export class GameEngine {
       shooterName,
       damage: Math.min(1000, Math.max(1, Math.round(damage))),
       seq: shellId,
+      ...(hasKb
+        ? {
+            kbX: Math.max(-2400, Math.min(2400, Math.round((kbX as number) * 10) / 10)),
+            kbZ: Math.max(-2400, Math.min(2400, Math.round((kbZ as number) * 10) / 10)),
+          }
+        : {}),
     });
+  }
+
+  private targetPenetrationCost(target: ShellTarget): number {
+    if (target.kind === 'entity') {
+      if (target.entityKind === 'polygon') {
+        const lvl = target.polygonLevel ?? 1;
+        return lvl === 1 ? 0.55 : lvl === 2 ? 0.85 : lvl === 3 ? 1.2 : 1.75;
+      }
+      if (target.entityKind === 'boss') return 2.1;
+      return 1.15;
+    }
+    return 1.15;
+  }
+
+  /** Apply crisp physical knockback impulse when a shell strikes a polygon,
+   *  AI/boss tank, or player tank. Returns {kbX, kbZ} for remote tank hits. */
+  private applyBulletKnockback(
+    target: ShellTarget,
+    shell: SimShell,
+    dmg: number,
+  ): { kbX: number; kbZ: number } {
+    const kbMult = typeof shell.knockback === 'number' && Number.isFinite(shell.knockback) && shell.knockback > 0
+      ? shell.knockback
+      : 1;
+    const dmgScale = Math.sqrt(Math.max(0.3, dmg / SHELL_DAMAGE));
+    const dirX = shell.dirX;
+    const dirZ = shell.dirZ;
+    if (target.kind === 'entity' && target.entityId) {
+      if (target.entityKind === 'polygon' && this.physics.hasDynamicPolygon(target.entityId)) {
+        const mass = polygonBodyMassFor(target.polygonLevel ?? 1);
+        const sqrtM = Math.sqrt(mass);
+        const horizImp = Math.min(28, (4.8 + 2.6 * (kbMult - 1)) * dmgScale * sqrtM * 0.9);
+        const upImp = (1.6 + 1.1 * (kbMult - 1)) * sqrtM * 0.55;
+        const tx = -dirZ * sqrtM * 0.9 * kbMult;
+        const ty = 0.45 * sqrtM * kbMult;
+        const tz = dirX * sqrtM * 0.9 * kbMult;
+        this.physics.applyDynamicPolygonImpulse(
+          target.entityId,
+          dirX * horizImp,
+          upImp,
+          dirZ * horizImp,
+          tx,
+          ty,
+          tz,
+        );
+        if (!this.entitySims.has(target.entityId)) {
+          this.physics.suppressDynamicPolygonSync(target.entityId, 0.25);
+          this.publishEntityImpulse(target.entityId, dirX * horizImp, upImp, dirZ * horizImp, tx, ty, tz);
+        }
+        return { kbX: 0, kbZ: 0 };
+      }
+      const sim = this.entitySims.get(target.entityId);
+      if (sim?.alive) {
+        const massRatio = Math.max(0.7, entityMassFor(sim.kind, sim.level, sim.scale) / 22);
+        const push = Math.min(12, ((3.2 + 2.0 * (kbMult - 1)) * dmgScale) / massRatio);
+        applyEntityImpulse(sim, dirX * push, dirZ * push, 0, 0, 0);
+      }
+      return { kbX: 0, kbZ: 0 };
+    }
+    const tankImp = Math.min(210, (56 + 38 * (kbMult - 1)) * dmgScale);
+    if (target.kind === 'local') {
+      this.physics.applyLocalImpulse(dirX * tankImp, dirZ * tankImp, 0);
+      this.applyLocalWheelImpactWorld(dirX, dirZ, Math.min(0.65, 0.25 * kbMult));
+      return { kbX: 0, kbZ: 0 };
+    }
+    if (target.kind === 'remote') {
+      return { kbX: dirX * tankImp, kbZ: dirZ * tankImp };
+    }
+    return { kbX: 0, kbZ: 0 };
+  }
+
+  /** Fail-open local adoption when a non-authority entity's elected authority
+   *  is silent or missing — guarantees no polygon can ever stay invincible. */
+  private adoptEntityLocally(entityId: string): EntityState | null {
+    const existing = this.entitySims.get(entityId);
+    if (existing) return existing;
+    const seen = this.entityWorld.get(entityId);
+    if (!seen) return null;
+    const liveDyn = seen.entityKind === 'polygon' ? this.physics.getDynamicPolygonPose(entityId) : null;
+    const sim: EntityState = {
+      entityId: seen.entityId,
+      kind: seen.entityKind,
+      name: seen.name,
+      x: liveDyn ? liveDyn.x : seen.x,
+      z: liveDyn ? liveDyn.z : seen.z,
+      hullYaw: seen.hullYaw,
+      turretYaw: seen.turretYaw,
+      speed: liveDyn ? Math.hypot(liveDyn.vx, liveDyn.vz) : seen.speed,
+      hp: seen.hp,
+      maxHp: seen.maxHp,
+      alive: seen.alive,
+      level: seen.level,
+      scale: seen.scale,
+      value: seen.value,
+      seq: seen.seq + 1,
+      respawnInS: seen.alive ? 0 : seen.entityKind === 'boss' ? 45 : seen.entityKind === 'ai' ? 12 : 8,
+      wanderX: liveDyn ? liveDyn.x : seen.x,
+      wanderZ: liveDyn ? liveDyn.z : seen.z,
+      anchorX: seen.x,
+      anchorZ: seen.z,
+      fireInS: 1.5,
+      ...(liveDyn
+        ? {
+            physicsDriven: true,
+            y3d: liveDyn.y,
+            vx3d: liveDyn.vx,
+            vy3d: liveDyn.vy,
+            vz3d: liveDyn.vz,
+            qx: liveDyn.qx,
+            qy: liveDyn.qy,
+            qz: liveDyn.qz,
+            qw: liveDyn.qw,
+          }
+        : {}),
+    };
+    this.entitySims.set(entityId, sim);
+    if (liveDyn) {
+      const halfH = polygonTierHalfHeight(sim.level, sim.scale);
+      this.lastPhysPolyPos.set(entityId, { x: liveDyn.x, y: Math.max(0, liveDyn.y - halfH), z: liveDyn.z });
+      this.replicaPolyPoses.delete(entityId);
+    }
+    return sim;
   }
 
   private stepShells(dt: number, remotes: RemoteSample[]): void {
@@ -2425,6 +2626,9 @@ export class GameEngine {
       const exclude = new Set<string>();
       exclude.add(shell.owner);
       if (shell.owner === LOCAL_KEY) exclude.add(LOCAL_TANK_ID);
+      if (shell.hitIds && shell.hitIds.length > 0) {
+        for (const hid of shell.hitIds) exclude.add(hid);
+      }
       // Exclude airborne targets whose bottom clears cleanly above this shell
       // so shots visibly flying underneath airborne polygons/tanks pass under them!
       for (const t of targets) {
@@ -2443,6 +2647,7 @@ export class GameEngine {
       let bestKind: 'circle' | 'ray-target' | null = null;
       for (const t of targets) {
         if (t.key === shell.owner) continue;
+        if (exclude.has(t.key) || (t.entityId && exclude.has(t.entityId))) continue;
         if (shellClearsTargetVertically(shell.y, shellVertRadius, t.bottomY, t.topY)) continue;
         const ct = segmentPointT({ x: prevX, y: 0, z: prevZ }, { x: nextX, y: 0, z: nextZ }, t.x, t.z, t.radius);
         if (ct !== null && ct < bestT) {
@@ -2455,7 +2660,12 @@ export class GameEngine {
       // collider box outside the circle radius) still counts as a tank hit.
       if (rayHit && (rayHit.kind === 'remote' || rayHit.kind === 'entity' || rayHit.kind === 'dummy') && bestTarget === null) {
         const found = targets.find((t) => t.key === rayHit.id || t.entityId === rayHit.id);
-        if (found && !shellClearsTargetVertically(shell.y, shellVertRadius, found.bottomY, found.topY)) {
+        if (
+          found &&
+          !exclude.has(found.key) &&
+          !(found.entityId && exclude.has(found.entityId)) &&
+          !shellClearsTargetVertically(shell.y, shellVertRadius, found.bottomY, found.topY)
+        ) {
           bestTarget = found;
           bestKind = 'ray-target';
           bestT = rayHit.t;
@@ -2469,7 +2679,8 @@ export class GameEngine {
         const isTankHit = bestTarget !== null;
         this.pushBurst(hitX, shell.y, hitZ, isTankHit ? BURST_TANK_COLOR : BURST_WALL_COLOR, shell.round === 'heavy' ? 1.65 : 1, isTankHit ? 'tank' : 'wall', shell.dirX, shell.dirZ);
         this.lastImpact = { victim: bestTarget?.key, shooter: shell.owner, at: { x: hitX, y: shell.y, z: hitZ }, shellId: shell.id, damage: dmg };
-        let willRicochet = false;
+        let willContinue = false;
+        let wallBroke = false;
         if (shell.replica) {
           // Replica shells only draw impacts; damage arrives via the
           // shooter's victim-authoritative claims.
@@ -2477,18 +2688,42 @@ export class GameEngine {
         } else if (isTankHit && bestTarget) {
           this.resolveShellTankHit(bestTarget, shell, dmg, hitX, hitZ);
         } else if (rayHit) {
-          let broke = false;
           if (rayHit.kind === 'wall') {
-            broke = this.applyWallDamage(rayHit.id, dmg, true, { x: hitX, y: shell.y, z: hitZ }, shell.id, shell.owner === LOCAL_KEY);
+            wallBroke = this.applyWallDamage(rayHit.id, dmg, true, { x: hitX, y: shell.y, z: hitZ }, shell.id, shell.owner === LOCAL_KEY);
           } else if (rayHit.kind === 'sandbox') {
+            const beforeHp = this.sandboxWallHp[rayHit.id] ?? 0;
             this.handleSandboxHit(rayHit.id, dmg);
+            wallBroke = beforeHp > 0 && (this.sandboxWallHp[rayHit.id] ?? 0) <= 0;
           } else if (rayHit.kind === 'stash') {
-            this.handleStashHit(rayHit.id, dmg, shell.owner, { x: hitX, y: shell.y, z: hitZ });
+            wallBroke = this.handleStashHit(rayHit.id, dmg, shell.owner, { x: hitX, y: shell.y, z: hitZ });
           }
-          void broke;
         }
-        if (!isTankHit && (shell.bouncesLeft ?? 0) > 0 && rayHit) {
-          willRicochet = true;
+        // Diep.io-style bullet penetration: upgraded shells (penetrationHp > 1.05)
+        // pierce straight through targets (and through breached walls!) while they
+        // retain penetration health.
+        if (isTankHit && bestTarget) {
+          const penHp = shell.penetrationHp ?? 1;
+          if (penHp > 1.05) {
+            if (!shell.hitIds) shell.hitIds = [];
+            shell.hitIds.push(bestTarget.key);
+            if (bestTarget.entityId) shell.hitIds.push(bestTarget.entityId);
+            const remaining = penHp - this.targetPenetrationCost(bestTarget);
+            shell.penetrationHp = remaining;
+            if (remaining > 0.05 && shell.life > 0) {
+              willContinue = true;
+              shell.x = nextX;
+              shell.z = nextZ;
+              survivors.push(shell);
+            }
+          }
+        } else if (!isTankHit && rayHit && wallBroke && (shell.penetrationHp ?? 1) > 1.25 && shell.life > 0) {
+          shell.penetrationHp = (shell.penetrationHp ?? 1) - 1.2;
+          willContinue = true;
+          shell.x = hitX + shell.dirX * 0.25;
+          shell.z = hitZ + shell.dirZ * 0.25;
+          survivors.push(shell);
+        } else if (!isTankHit && (shell.bouncesLeft ?? 0) > 0 && rayHit) {
+          willContinue = true;
           shell.bouncesLeft = (shell.bouncesLeft ?? 0) - 1;
           // Reset full bullet lifespan on every wall ricochet.
           shell.life = shell.maxLife;
@@ -2506,7 +2741,7 @@ export class GameEngine {
             this.vfxQueue.push({ type: 'impact', x: hitX, y: shell.y, z: hitZ, color: BURST_WALL_COLOR, energy: shell.round === 'heavy' ? 1.65 : 1, isWall: true });
           }
         }
-        if (!willRicochet) continue; // shell consumed
+        if (!willContinue) continue; // shell consumed
         continue;
       }
       if (shell.life <= 0) continue;
@@ -2519,12 +2754,34 @@ export class GameEngine {
 
   private resolveShellTankHit(target: ShellTarget, shell: SimShell, dmg: number, hitX: number, hitZ: number): void {
     const owner = shell.owner;
+    const kb = this.applyBulletKnockback(target, shell, dmg);
     if (target.kind === 'entity' && target.entityId) {
       const isPoly = target.entityKind === 'polygon';
-      const sim = this.entitySims.get(target.entityId);
+      let sim = this.entitySims.get(target.entityId);
+      if (!sim && owner === LOCAL_KEY) {
+        // Invincible-polygon safety net: if the remote authority has failed to
+        // acknowledge repeated hits within 1.8s (or is missing/disconnected),
+        // promote local simulation so the target is NEVER stuck invincible!
+        const meta = this.entityWorld.get(target.entityId);
+        const prev = this.entityPendingHits.get(target.entityId);
+        const curHp = meta?.hp ?? 0;
+        const count = prev && prev.lastHp === curHp ? prev.count + 1 : 1;
+        const firstAt = prev && prev.lastHp === curHp ? prev.firstUnackedAt : this.elapsed;
+        this.entityPendingHits.set(target.entityId, { firstUnackedAt: firstAt, count, lastHp: curHp });
+        const committee = this.committees.get(target.entityId);
+        const primaryMissing = !committee?.primary || (
+          committee.primary !== canonicalPeerId(this.effectiveSelfId()) &&
+          !this.lastRemoteSample.some((r) => canonicalPeerId(r.tank.peerId) === committee.primary)
+        );
+        if (primaryMissing || (count >= 2 && this.elapsed - firstAt >= 1.8)) {
+          sim = this.adoptEntityLocally(target.entityId) ?? undefined;
+          this.entityPendingHits.delete(target.entityId);
+        }
+      }
       if (sim) {
         const died = damageEntity(sim, dmg);
         if (!died) {
+          if (owner === LOCAL_KEY) this.award(1);
           if (isPoly) {
             this.playWorldSfx('polygonHit', hitX, hitZ, {
               pitch: 1.22 - ((target.polygonLevel ?? 1) - 1) * 0.12,
@@ -2561,7 +2818,8 @@ export class GameEngine {
         return;
       }
       // Not our authority: claim to the authority (local or AI shooter only,
-      // mirroring GameScene.handleImpact).
+      // mirroring GameScene.handleImpact). Award 1 XP for non-lethal local hit.
+      if (owner === LOCAL_KEY) this.award(1);
       if (isPoly) {
         this.playWorldSfx('polygonHit', hitX, hitZ, {
           pitch: 1.22 - ((target.polygonLevel ?? 1) - 1) * 0.12,
@@ -2578,9 +2836,10 @@ export class GameEngine {
     }
     if (target.kind === 'remote') {
       // Victim-authoritative: claim only (local shooter or AI shooter).
+      if (owner === LOCAL_KEY) this.award(1);
       if (owner === LOCAL_KEY || owner.startsWith('entity:')) {
         const aiSim = owner.startsWith('entity:') ? this.entitySims.get(owner.slice('entity:'.length)) : undefined;
-        this.publishHitClaim(target.key, this.effectiveSelfId(), aiSim?.name ?? this.playerName, dmg, shell.id);
+        this.publishHitClaim(target.key, this.effectiveSelfId(), aiSim?.name ?? this.playerName, dmg, shell.id, kb.kbX, kb.kbZ);
       }
       this.playWorldSfx('hit', hitX, hitZ, { intensity: shell.round === 'heavy' ? 1.2 : 0.95 });
       this.vfxQueue.push({ type: 'impact', x: hitX, y: shell.y, z: hitZ, color: BURST_TANK_COLOR, energy: 1, isWall: false });
@@ -2609,6 +2868,7 @@ export class GameEngine {
     } else if (died) {
       this.playWorldSfx('explosion', hitX, hitZ);
     } else {
+      if (owner === LOCAL_KEY) this.award(1);
       this.playWorldSfx('hit', hitX, hitZ, { intensity: shell.round === 'heavy' ? 1.2 : 0.95 });
     }
     if (died && owner === LOCAL_KEY) {
@@ -2650,6 +2910,7 @@ export class GameEngine {
         otherYaw = pose.hullYaw;
         otherTurretYaw = pose.turretYaw ?? pose.hullYaw;
         color = sample?.tank.color ?? this.remoteWorld.get(peerId)?.color ?? color;
+        scale = typeof pose.scale === 'number' && Number.isFinite(pose.scale) && pose.scale > 0 ? pose.scale : 1;
       } else if (contact.otherKind === 'entity') {
         const sim = this.entitySims.get(contact.otherId);
         const remoteMeta = sim ? undefined : this.entityWorld.get(contact.otherId);
@@ -2968,9 +3229,10 @@ export class GameEngine {
       }
       this.localRespawnPos = [sx, SPAWN_POSITION[1], sz];
       const yaw = spawnClearHeading({ x: sx, z: sz }, this.walls).yaw;
-      this.fighters[LOCAL_KEY] = { ...cur, hp: 100, alive: true, respawnAt: null };
-      this.localAliveChangedAt = this.elapsed;
       this.eco = resetUpgradesOnDeath(this.eco);
+      const respawnMaxHp = this.stats().maxHp;
+      this.fighters[LOCAL_KEY] = { ...cur, hp: respawnMaxHp, alive: true, respawnAt: null };
+      this.localAliveChangedAt = this.elapsed;
       this.shield = 0;
       this.shieldRegenBlockedUntil = 0;
       this.hpRegenAcc = 0;
@@ -2985,7 +3247,7 @@ export class GameEngine {
       this.notifyHudNow();
       return;
     }
-    this.fighters[key] = { ...cur, hp: 100, alive: true, respawnAt: null };
+    this.fighters[key] = { ...cur, hp: MAX_HP, alive: true, respawnAt: null };
     if (key !== LOCAL_KEY) this.markAliveChanged(key);
   }
 
@@ -3279,12 +3541,21 @@ export class GameEngine {
     for (const anchor of specs) {
       if (seenSpec.has(anchor.entityId)) continue;
       seenSpec.add(anchor.entityId);
-      const committee = electEntityCommittee(anchor.entityId, anchor, authorityPlayers, epoch, this.aiConsensus.untrustedSet());
+      const maxAuthRange = anchor.kind === 'polygon' ? 68 : 96;
+      const maxAuthRangeSq = maxAuthRange * maxAuthRange;
+      const nearbyAuth = authorityPlayers.filter((p) => {
+        const adx = p.x - anchor.x;
+        const adz = p.z - anchor.z;
+        return adx * adx + adz * adz <= maxAuthRangeSq;
+      });
+      const eligiblePlayers = nearbyAuth.length > 0 ? nearbyAuth : authorityPlayers;
+      const committee = electEntityCommittee(anchor.entityId, anchor, eligiblePlayers, epoch, this.aiConsensus.untrustedSet());
       this.committees.set(anchor.entityId, committee);
       if (committee.primary !== selfId) {
         this.entitySims.delete(anchor.entityId);
         continue;
       }
+      this.entityPendingHits.delete(anchor.entityId);
       let sim = this.entitySims.get(anchor.entityId);
       if (!sim) {
         const seen = this.entityWorld.get(anchor.entityId);
@@ -3337,20 +3608,25 @@ export class GameEngine {
       const wasAlive = sim.alive;
       const prevX = sim.x;
       const prevZ = sim.z;
-      const walls = this.nearbyWalls(sim.x, sim.z).slice();
+      const walls = this.wallsForEntity(sim.x, sim.z);
       let firedBossCharge = false;
       stepEntityDeterministic(sim, dt, combatPlayers, {
         walls,
         otherEntities,
         onFire: (from, dir) => {
-          void dir;
+          const sx = sim?.x ?? from.x;
+          const sz = sim?.z ?? from.z;
+          const muzzleDist = Math.hypot(from.x - sx, from.z - sz);
+          const muzzle = muzzleDist > 0.25
+            ? this.clampedMuzzlePoint(sx, sz, dir.x, dir.z, muzzleDist, from.y)
+            : { x: from.x, z: from.z, blocked: false };
           const shell: SimShell = {
             id: this.shellIdSeq++,
-            x: from.x,
+            x: muzzle.x,
             y: from.y,
-            z: from.z,
-            originX: from.x,
-            originZ: from.z,
+            z: muzzle.z,
+            originX: sx,
+            originZ: sz,
             dirX: dir.x,
             dirZ: dir.z,
             speed: SHELL_SPEED,
@@ -3360,7 +3636,7 @@ export class GameEngine {
             round: sim?.entityId === 'boss-siege' ? 'siege' : 'hostile',
           };
           this.shells.push(shell);
-          this.playWorldSfx('remoteFire', from.x, from.z, { pitch: sim?.kind === 'boss' ? 0.76 : 0.96 });
+          this.playWorldSfx('remoteFire', muzzle.x, muzzle.z, { pitch: sim?.kind === 'boss' ? 0.76 : 0.96 });
           springKickInto(this.localJuice.recoil, this.localJuice.recoil, 0);
           if (sim && sim.kind === 'boss' && !firedBossCharge) {
             firedBossCharge = true;
@@ -3373,7 +3649,7 @@ export class GameEngine {
               name: sim?.name ?? 'Enemy',
               seq: shell.id,
               t: nowMs(),
-              from: { x: from.x, y: from.y, z: from.z },
+              from: { x: muzzle.x, y: from.y, z: muzzle.z },
               dir: { x: dir.x, y: 0, z: dir.z },
             });
           }
@@ -3452,11 +3728,13 @@ export class GameEngine {
           const prev = this.entityLastNetPub.get(sim.entityId);
           const stateFlipped = !prev || prev.hp !== sim.hp || prev.alive !== sim.alive;
           let nearRemote = false;
+          const pubRange = sim.kind === 'polygon' ? 120 : 180;
+          const pubRangeSq = pubRange * pubRange;
           if (authorityPlayers.length > 1) {
             for (let pi = 1; pi < authorityPlayers.length; pi++) {
               const ddx = authorityPlayers[pi].x - sim.x;
               const ddz = authorityPlayers[pi].z - sim.z;
-              if (ddx * ddx + ddz * ddz <= 120 * 120) {
+              if (ddx * ddx + ddz * ddz <= pubRangeSq) {
                 nearRemote = true;
                 break;
               }
@@ -3489,8 +3767,9 @@ export class GameEngine {
     const client = this.net;
     if (!client || !this.localPeerId) return false;
     const me = this.localFighter();
-    const hp = me?.hp ?? 100;
+    const hp = me?.hp ?? MAX_HP;
     const alive = me?.alive ?? true;
+    const scale = this.stats().tankScale;
     client.publish({
       kind: 'state',
       peerId: this.localPeerId,
@@ -3505,8 +3784,9 @@ export class GameEngine {
       speed: this.pose.speed,
       hp,
       alive,
+      scale,
     });
-    this.lastPublish = { x: this.pose.x, z: this.pose.z, hullYaw: this.pose.hullYaw, turretYaw: this.turretYaw, hp, alive, at: nowMs() };
+    this.lastPublish = { x: this.pose.x, z: this.pose.z, hullYaw: this.pose.hullYaw, turretYaw: this.turretYaw, hp, alive, scale, at: nowMs() };
     return true;
   }
 
@@ -3628,8 +3908,14 @@ export class GameEngine {
     if (msg.kind === 'entity') {
       if (msg.peerId === this.localPeerId) return;
       const committee = this.committees.get(msg.entityId);
+      const prevMeta = this.entityWorld.get(msg.entityId);
       const res = this.entityWorld.applyEntityWithValidation(msg, committee?.primary);
-      if (res.accepted && !msg.alive) this.confirmRam(entityVictimId(msg.entityId));
+      if (res.accepted) {
+        if (!msg.alive || (prevMeta && msg.hp < prevMeta.hp)) {
+          this.entityPendingHits.delete(msg.entityId);
+        }
+        if (!msg.alive) this.confirmRam(entityVictimId(msg.entityId));
+      }
       const violation = res.violation;
       const isFraudViolation =
         violation !== undefined &&
@@ -3665,29 +3951,59 @@ export class GameEngine {
     }
     if (msg.kind === 'fire') {
       if (msg.peerId === this.localPeerId) return;
+      const shooterId = canonicalPeerId(msg.peerId);
+      let originX = msg.from.x;
+      let originZ = msg.from.z;
+      let startX = msg.from.x;
+      let startZ = msg.from.z;
+      const shooterPose = this.remoteWorld.get(shooterId)?.buffer.latest;
+      if (shooterPose && Math.hypot(msg.from.x - shooterPose.x, msg.from.z - shooterPose.z) <= MUZZLE_FORWARD * 3.5) {
+        originX = shooterPose.x;
+        originZ = shooterPose.z;
+        const mDist = Math.hypot(msg.from.x - shooterPose.x, msg.from.z - shooterPose.z);
+        if (mDist > 0.25) {
+          const clamped = this.clampedMuzzlePoint(
+            shooterPose.x,
+            shooterPose.z,
+            (msg.from.x - shooterPose.x) / mDist,
+            (msg.from.z - shooterPose.z) / mDist,
+            mDist,
+            msg.from.y,
+          );
+          startX = clamped.x;
+          startZ = clamped.z;
+        }
+      }
+      const penLevel = typeof msg.penetration === 'number' && Number.isFinite(msg.penetration) && msg.penetration > 0
+        ? msg.penetration
+        : 0;
+      const penHp = penLevel > 0 ? 1 + penLevel * 0.85 : 1;
       const shell: SimShell = {
         id: this.shellIdSeq++,
-        x: msg.from.x,
+        x: startX,
         y: msg.from.y,
-        z: msg.from.z,
-        originX: msg.from.x,
-        originZ: msg.from.z,
+        z: startZ,
+        originX,
+        originZ,
         dirX: msg.dir.x,
         dirZ: msg.dir.z,
         speed: SHELL_SPEED,
         life: SHELL_LIFE,
         maxLife: SHELL_LIFE,
-        owner: canonicalPeerId(msg.peerId),
+        owner: shooterId,
         replica: true,
         bouncesLeft: msg.bounces && msg.bounces > 0 ? msg.bounces : undefined,
-        round: msg.name === 'Siege Turtle' ? 'siege' : 'hostile',
+        penetrationHp: penHp,
+        knockback: typeof msg.knockback === 'number' && Number.isFinite(msg.knockback) && msg.knockback > 0 ? msg.knockback : 1,
+        hitIds: [],
+        round: msg.name === 'Siege Turtle' ? 'siege' : penLevel > 0 ? 'piercing' : 'hostile',
       };
       this.shells.push(shell);
       this.remoteFireCount++;
-      this.playWorldSfx('remoteFire', msg.from.x, msg.from.z, {
+      this.playWorldSfx('remoteFire', startX, startZ, {
         pitch: msg.name === 'Siege Turtle' ? 0.76 : 1,
       });
-      const j = this.remoteJuice.get(canonicalPeerId(msg.peerId));
+      const j = this.remoteJuice.get(shooterId);
       if (j) springKickInto(j.recoil, j.recoil, 6);
       return;
     }
@@ -3813,6 +4129,15 @@ export class GameEngine {
         }
       }
       this.damageLocalFighter(msg.damage, { attackerId: msg.shooter, attackerName: msg.shooterName, kind: 'hit' });
+      if (typeof msg.kbX === 'number' && Number.isFinite(msg.kbX) && typeof msg.kbZ === 'number' && Number.isFinite(msg.kbZ)) {
+        const clampedX = Math.max(-280, Math.min(280, msg.kbX));
+        const clampedZ = Math.max(-280, Math.min(280, msg.kbZ));
+        if (Math.abs(clampedX) > 0.01 || Math.abs(clampedZ) > 0.01) {
+          this.physics.applyLocalImpulse(clampedX, clampedZ, 0);
+          const len = Math.hypot(clampedX, clampedZ);
+          if (len > 1e-4) this.applyLocalWheelImpactWorld(clampedX / len, clampedZ / len, Math.min(0.65, len / 180));
+        }
+      }
       return;
     }
     if (msg.kind === 'ram') {
@@ -4096,8 +4421,8 @@ export class GameEngine {
         }
       }
 
-      // Treads (distance-spaced) + prune.
-      this.stepTreads();
+      // Treads (distance-spaced for local, remote players & AI/bosses) + prune.
+      this.stepTreads(remotes);
       const liveTreads = pruneTreads(this.treads, this.elapsed);
       if (liveTreads !== this.treads) {
         this.treads = liveTreads;
@@ -4148,8 +4473,9 @@ export class GameEngine {
         this.publishAcc = 0;
         if (this.joinGate.unlocked && this.net && this.localPeerId) {
           const meNow = this.localFighter();
-          const hp = meNow?.hp ?? 100;
+          const hp = meNow?.hp ?? MAX_HP;
           const aliveNow = meNow?.alive ?? true;
+          const scaleNow = this.stats().tankScale;
           const last = this.lastPublish;
           const changed =
             !last ||
@@ -4157,7 +4483,8 @@ export class GameEngine {
             Math.abs(this.pose.hullYaw - last.hullYaw) > 0.01 ||
             Math.abs(this.turretYaw - last.turretYaw) > 0.01 ||
             hp !== last.hp ||
-            aliveNow !== last.alive;
+            aliveNow !== last.alive ||
+            Math.abs(scaleNow - last.scale) > 0.005;
           if (changed || nowMs() - (last?.at ?? 0) >= 250) this.publishLocalStateNow();
         }
       }
@@ -4248,17 +4575,38 @@ export class GameEngine {
     }
   }
 
-  private stepTreads(): void {
+  private dropTreadFor(key: string, x: number, z: number, yaw: number, speed: number, scale: number, alive: boolean): void {
+    if (!alive || speed <= TREAD_MARK_MIN_SPEED) {
+      this.remoteTreadAnchors.delete(key);
+      return;
+    }
+    const a = this.remoteTreadAnchors.get(key);
+    if (!a || shouldDropTread(a.x, a.z, x, z)) {
+      this.remoteTreadAnchors.set(key, { x, z });
+      this.treads.push({ id: this.treadIdSeq++, x, z, yaw, bornAt: this.elapsed, scale });
+      if (this.treads.length > TREAD_MARK_MAX) {
+        this.treads.splice(0, this.treads.length - TREAD_MARK_MAX);
+      }
+      this.treadsVersion++;
+    }
+  }
+
+  private stepTreads(remotes: RemoteSample[]): void {
     const me = this.localFighter();
     if (!me?.alive) {
       this.threadAnchor = null;
-      return;
-    }
-    if (this.pose.speed > TREAD_MARK_MIN_SPEED) {
+    } else if (this.pose.speed > TREAD_MARK_MIN_SPEED) {
       const a = this.threadAnchor;
       if (!a || shouldDropTread(a.x, a.z, this.pose.x, this.pose.z)) {
         this.threadAnchor = { x: this.pose.x, z: this.pose.z };
-        this.treads.push({ id: this.treadIdSeq++, x: this.pose.x, z: this.pose.z, yaw: this.pose.hullYaw, bornAt: this.elapsed });
+        this.treads.push({
+          id: this.treadIdSeq++,
+          x: this.pose.x,
+          z: this.pose.z,
+          yaw: this.pose.hullYaw,
+          bornAt: this.elapsed,
+          scale: this.stats().tankScale,
+        });
         if (this.treads.length > TREAD_MARK_MAX) {
           this.treads.splice(0, this.treads.length - TREAD_MARK_MAX);
         }
@@ -4266,6 +4614,34 @@ export class GameEngine {
       }
     } else {
       this.threadAnchor = null;
+    }
+
+    const seenKeys = new Set<string>();
+    for (const { tank, pose } of remotes) {
+      const key = `remote:${tank.peerId}`;
+      seenKeys.add(key);
+      const j = this.remoteJuice.get(tank.peerId);
+      const speed = Math.max(Math.abs(pose.speed), j?.speedEma ?? 0);
+      const scale = typeof pose.scale === 'number' && Number.isFinite(pose.scale) && pose.scale > 0 ? pose.scale : 1;
+      this.dropTreadFor(key, pose.x, pose.z, pose.hullYaw, speed, scale, pose.alive);
+    }
+
+    const seenEnt = new Set<string>();
+    for (const sim of this.entitySims.values()) {
+      seenEnt.add(sim.entityId);
+      if (sim.kind === 'polygon') continue;
+      const key = `ent:${sim.entityId}`;
+      seenKeys.add(key);
+      this.dropTreadFor(key, sim.x, sim.z, sim.hullYaw, Math.abs(sim.speed), sim.scale, sim.alive);
+    }
+    for (const e of this.entityWorld.list()) {
+      if (seenEnt.has(e.entityId) || e.entityKind === 'polygon') continue;
+      const key = `ent:${e.entityId}`;
+      seenKeys.add(key);
+      this.dropTreadFor(key, e.x, e.z, e.hullYaw, Math.abs(e.speed), e.scale, e.alive);
+    }
+    for (const k of [...this.remoteTreadAnchors.keys()]) {
+      if (!seenKeys.has(k)) this.remoteTreadAnchors.delete(k);
     }
   }
 
@@ -4277,7 +4653,13 @@ export class GameEngine {
       blips.push({ x: sim.def.x, z: sim.def.z, color: sim.def.color, dead: !f?.alive });
     }
     for (const { tank, pose } of remotes) {
-      blips.push({ x: pose.x, z: pose.z, color: tank.color, dead: !pose.alive });
+      blips.push({
+        x: pose.x,
+        z: pose.z,
+        color: tank.color,
+        dead: !pose.alive,
+        alwaysShowOnEdge: true,
+      });
     }
     for (const e of this.entityWorld.list()) {
       if (!e.alive) continue;
@@ -4361,7 +4743,7 @@ export class GameEngine {
         alive: f?.alive ?? false,
         aliveChangedAt: this.dummyAliveChangedAt.get(sim.def.key) ?? null,
         hp: f?.hp ?? 0,
-        maxHp: 100,
+        maxHp: MAX_HP,
         sandboxOnly: sim.sandboxOnly,
       });
     }
@@ -4369,6 +4751,7 @@ export class GameEngine {
     const sample = this.lastRemoteSample.length > 0 ? this.lastRemoteSample : this.sampleRemotes();
     for (const { tank, pose } of sample) {
       const j = this.remoteJuice.get(tank.peerId);
+      const rScale = typeof pose.scale === 'number' && Number.isFinite(pose.scale) && pose.scale > 0 ? pose.scale : 1;
       remotes.push({
         peerId: tank.peerId,
         name: tank.name,
@@ -4380,7 +4763,8 @@ export class GameEngine {
         turretYaw: pose.turretYaw,
         speed: pose.speed,
         hp: pose.hp,
-        maxHp: 100,
+        maxHp: Math.max(MAX_HP, pose.hp),
+        scale: rScale,
         alive: pose.alive,
         aliveChangedAt: null,
         moving: this.remoteMoving.get(tank.peerId) ?? false,

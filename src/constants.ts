@@ -334,7 +334,7 @@ export const TRACK_CURVE_SEGMENTS = 12; // stadium arc resolution (pooled once p
 export const PLAYER_COLORS = ['#0e62c4', '#e67e22', '#27ae60', '#8e44ad', '#e74c3c', '#2bb3a3']; // [0] = TANK_HULL_COLOR (#29953680; #29953737 saturated-ref step toward ref (64,134,200))
 
 // --- Combat ---
-export const MAX_HP = 100;
+export const MAX_HP = 150;
 // Kinematic remote tanks sit at the same body-center height as a spawned
 // physics tank (RigidBody position y = 0.5).
 export const TANK_GROUND_Y = 0.5;
@@ -413,7 +413,7 @@ export const ENTRY_TEXT_COLOR = '#555';
 export const ENTRY_INPUT_BORDER_COLOR = '#ccc';
 export const GENERIC_BUTTON_BACKGROUND_COLOR = '#1a1a1a';
 export const GENERIC_BUTTON_TEXT_COLOR = 'rgba(255, 255, 255, 0.87)';
-export const SHELL_DAMAGE = 34;
+export const SHELL_DAMAGE = 22;
 export const SHELL_SPEED = 32;
 export const SHELL_LIFE = 2.2;
 export const FIRE_COOLDOWN = 0.38;
@@ -1163,7 +1163,7 @@ export function pruneBursts<T extends BurstLifetime>(
 export const TREAD_MARK_SPACING = 0.62; // world units of travel between drops (#29953695: dash pitch — see LENGTH)
 export const TREAD_MARK_MIN_SPEED = 1.5; // below this the tank is effectively parked
 export const TREAD_MARK_LIFE_SECONDS = 4; // #29953709 Lane 1: was 8 (#29953695) — at ~7u/s cruise that is a ~56u trail holding FULL 0.22 opacity for 4.8s (0.6*life plateau), reading as a solid ribbon down the corridor vs arena-view.jpg where the dotted dashes die to floor colour within ~2-3 tank lengths (~4-6u) behind the hull. 4s + fade from 30% (TREAD_FADE_START_FRACTION) caps visible reach at ~28u hard-prune with the tail below legibility (<10% opacity) past ~3 tank lengths; fresh-dash opacity 0.22 kept (#29953695 census).
-export const TREAD_MARK_MAX = 220; // max live PAIRS (each pair = 2 planes)
+export const TREAD_MARK_MAX = 360; // max live PAIRS (each pair = 2 planes)
 export const TREAD_MARK_OPACITY = 0.22; // #29953695 measured: juice-accel trail pixels (~197 lum) vs clean floor (~223-229) and ref dashes (~150-185 near tank fading to floor by ~2 tank lengths) — 0.38 with the #9aa0a6 grey blended ~0.13-0.26 too dark for its full 8.4s plateau; 0.22 lands the fresh dash in the ref near-tank band and the fade-out carries the rest
 /** Tread-strip grey (Effects.TreadMark; was a private '#9aa0a6' literal
  *  — same hex as MINIMAP_DEAD_BLIP_COLOR by design, kept semantically
@@ -3167,7 +3167,7 @@ export const SANDBOX_WALL_DAMAGE_PER_HIT = SHELL_DAMAGE;
  *  (wallHit/wallDown are LOCAL economy here — sandbox-scoped knock-
  *  on: the same points are the real-arena points per the ADR). */
 export const SANDBOX_POINTS_PER_KILL = 100;
-export const SANDBOX_POINTS_PER_WALL_HIT = 5;
+export const SANDBOX_POINTS_PER_WALL_HIT = 1;
 export const SANDBOX_POINTS_PER_WALL_BREAK = 50;
 /** Upgrade track caps + costs (damage track exists today; heavy-slug
  *  is a points sink that multiplies damage — see sandboxGunDamage). */

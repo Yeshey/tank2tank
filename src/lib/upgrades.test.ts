@@ -73,16 +73,16 @@ describe('upgrade economy', () => {
       },
     };
     const d = deriveUpgrades(maxed);
-    // Gentler curve at max: 34 * 1.25^2 * 1.40 (penetration) = 74 (no 2x heavy)
-    expect(gunDamageFromUpgrades(maxed)).toBe(74);
-    expect(gunDamageFromUpgrades(maxed)).toBeLessThan(34 * 5);
+    // Gentler curve at max: 22 * 1.25^2 * 1.40 (penetration) = 48 (no 2x heavy)
+    expect(gunDamageFromUpgrades(maxed)).toBe(48);
+    expect(gunDamageFromUpgrades(maxed)).toBeLessThan(22 * 5);
     expect(d.heavyMultiplier).toBe(1);
     expect(d.damageMultiplier).toBeCloseTo(1.5625, 9);
     expect(d.reloadSeconds).toBeGreaterThanOrEqual(0.18);
     expect(d.shieldMax).toBe(100);
     expect(d.turretMultiplier).toBe(1.5);
     expect(d.mineCapacity).toBe(6);
-    expect(d.maxHp).toBe(200);
+    expect(d.maxHp).toBe(250);
     expect(d.upgradesUsed).toBe(totalUpgradeCount(maxed));
     expect(d.upgradesRemaining).toBe(0);
   });
@@ -140,13 +140,13 @@ describe('upgrade economy', () => {
     expect(deriveUpgrades(s).upgradesRemaining).toBe(0);
   });
 
-  it('maxHp scales 100 -> 200 and regen scales HP + shield regen', () => {
+  it('maxHp scales 150 -> 250 and regen scales HP + shield regen', () => {
     const withLevels = (partial: Partial<Record<UpgradeTrack, number>>) => ({
       ...initialUpgrades(),
       levels: { ...initialUpgrades().levels, ...partial },
     });
     const maxHpAt = (rank: number) => deriveUpgrades(withLevels({ maxHp: rank })).maxHp;
-    expect([0, 1, 2, 3, 4].map(maxHpAt)).toEqual([100, 125, 150, 175, 200]);
+    expect([0, 1, 2, 3, 4].map(maxHpAt)).toEqual([150, 175, 200, 225, 250]);
 
     expect(BASE_HP_REGEN_PER_S).toBe(1.0);
     expect(HP_REGEN_PER_RANK).toBe(1.5);
@@ -290,12 +290,12 @@ describe('maneuverability, body damage & ricochet tracks', () => {
     expect([0, 1, 2, 3, 4].map((r) => at(r).bulletKnockbackMultiplier)).toEqual([1, 1.3, 1.6, 1.9, 2.2]);
     const dmgAt = (rank: number) => deriveUpgrades(withLevels({ damage: rank })).damageMultiplier;
     expect([0, 1, 2].map(dmgAt)).toEqual([1, 1.25, 1.5625]);
-    // Legacy heavy rank no longer doubles damage.
+    // Legacy heavy rank no longer doubles damage (SHELL_DAMAGE = 22).
     expect(deriveUpgrades(withLevels({ heavy: 1 })).heavyMultiplier).toBe(1);
-    expect(gunDamageFromUpgrades(withLevels({ heavy: 1 }))).toBe(34);
-    expect(gunDamageFromUpgrades(withLevels({ damage: 2 }))).toBe(Math.round(34 * 1.5625));
-    expect(gunDamageFromUpgrades(withLevels({ penetration: 4 }))).toBe(Math.round(34 * 1.4));
-    expect(gunDamageFromUpgrades(withLevels({ damage: 2, penetration: 4 }))).toBe(74);
+    expect(gunDamageFromUpgrades(withLevels({ heavy: 1 }))).toBe(22);
+    expect(gunDamageFromUpgrades(withLevels({ damage: 2 }))).toBe(Math.round(22 * 1.5625));
+    expect(gunDamageFromUpgrades(withLevels({ penetration: 4 }))).toBe(Math.round(22 * 1.4));
+    expect(gunDamageFromUpgrades(withLevels({ damage: 2, penetration: 4 }))).toBe(48);
     // Penetration does not add equipment speed-weight penalty.
     expect(at(4).speedMultiplier).toBe(deriveUpgrades(initialUpgrades()).speedMultiplier);
   });

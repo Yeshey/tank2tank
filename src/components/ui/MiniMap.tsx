@@ -22,6 +22,7 @@ export interface RadarBlip {
  *  (never NaN for zero/invalid offsets), `clamped: true`, with the
  *  direction `angle = atan2(rz, rx)` for edge indicator drawing.
  *  Pure. */
+// eslint-disable-next-line react-refresh/only-export-components
 export function clampMinimapEdgePoint(
   rx: number, rz: number, cssSizePx: number, rangeRadius: number, insetPx: number,
 ): { x: number; y: number; clamped: boolean; angle: number } {

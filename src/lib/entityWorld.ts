@@ -77,11 +77,12 @@ export class EntityWorld {
     }
     const e = this.entities.get(m.entityId);
     if (e && canonicalPeerId(e.msg.peerId) === canonicalPeerId(m.peerId)) {
-      // Dynamic Rapier3D polygons can be physically shoved/launched up to ~32 u/s
-      // by tank rams or shield-shatter shockwaves; allow physical knockback speeds
-      // while still rejecting impossible teleport hacks.
+      // Dynamic Rapier3D polygons AND knocked-back AI/boss tanks can move faster
+      // than normal cruise speed when hit by rams, bullets or shield shatters;
+      // allow physical knockback speeds up to 32 u/s while still rejecting
+      // impossible teleport hacks (prevents AI tanks vanishing on knockback).
       const baseSpeed = ENTITY_KIND_SPEED[m.entityKind as EntityKind] ?? 5.2;
-      const maxPhysicalSpeed = m.entityKind === 'polygon' ? Math.max(baseSpeed, 32) : baseSpeed;
+      const maxPhysicalSpeed = Math.max(baseSpeed, 32);
       const verdict = verifyEntityTransition(
         { x: e.msg.x, z: e.msg.z, hp: e.msg.hp, maxHp: e.msg.maxHp, alive: e.msg.alive, seq: e.msg.seq, t: e.msg.t },
         { x: m.x, z: m.z, hp: m.hp, maxHp: m.maxHp, alive: m.alive, seq: m.seq, t: m.t },

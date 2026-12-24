@@ -243,8 +243,8 @@ describe('Rapier3D 3D wire protocol & 3-peer P2P physics sync', () => {
     (engB as unknown as { publishEntityImpulse: (id: string, ix: number, iy: number, iz: number, tx?: number, ty?: number, tz?: number) => void })
       .publishEntityImpulse(polyId, ix, iy, iz, 0, mass * 2, mass * 3);
 
-    // Step 60 frames (~1 second): Peer A receives impulse, flies/tumbles, streams ~6.7 Hz 3D updates to B & C.
-    hub.stepAll(60);
+    // Step 75 frames (~1.25 seconds): Peer A receives impulse, flies/tumbles, streams ~6.7 Hz 3D updates to B & C.
+    hub.stepAll(75);
 
     const endA = engA.physics.getDynamicPolygonPose(polyId)!;
     const endB = engB.physics.getDynamicPolygonPose(polyId)!;

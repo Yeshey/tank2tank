@@ -1,12 +1,13 @@
-// Optional lightweight WebAudio SFX — synthesized, zero assets, lazy-init.
+import { createMusicRotation, type MusicPlayer } from './musicRotation';
+// Lightweight WebAudio SFX and independent recorded music playback.
 //
 // Design constraints (Lane 12 audio slice):
 // - NOTHING is created, fetched, or scheduled until an explicit play call
 //   for a non-muted, non-suppressed sound (browsers require a user gesture
 //   before AudioContext may run; creating/suspending one eagerly would
 //   just warn). First play creates it and resumes it; later plays reuse.
-// - All sounds are oscillator/noise-buffer synthesis in-memory — no
-//   network/IPFS fetch, no decodeAudioData, no files to pin.
+// - Sound effects are oscillator/noise-buffer synthesis in-memory.
+//   Music uses the separately muted bundled recordings.
 // - Every failure mode is a silent no-op: no AudioContext (old browser /
 //   unit tests), context construction throws, resume rejects, nodes fail.
 //   Audio must never break gameplay, join, or FPS.
@@ -76,7 +77,7 @@ export interface TrackAudioState {
 
 /** localStorage key for the persisted mute preference. */
 export const AUDIO_MUTE_STORAGE_KEY = 'tank2tank.audioMuted';
-/** localStorage key for the persisted ambient music mute preference. */
+/** localStorage key for the persisted music mute preference. */
 export const AUDIO_MUSIC_MUTE_STORAGE_KEY = 'tank2tank.musicMuted';
 
 /** Master gain — crisp and punchy without clipping. */
@@ -129,63 +130,6 @@ export function spatialPanFromWorldOffset(dx: number, dz: number, spread = 22): 
   const right = (dx - dz) * Math.SQRT1_2;
   return Math.max(-0.85, Math.min(0.85, right / s));
 }
-
-// Procedural ambient studio loop (112 BPM, D major / F# minor / Gmaj7 / A6):
-// 8 bars × 16 sixteenth-note steps = 128 steps (~17.1 s loop).
-const MUSIC_BPM = 112;
-const MUSIC_STEP_SECONDS = 60 / MUSIC_BPM / 4; // 0.13393s per 16th note
-const MUSIC_TOTAL_STEPS = 128;
-const MUSIC_LOOKAHEAD_SECONDS = 0.22;
-const MUSIC_TICK_MS = 95;
-
-// Note frequencies (Hz) for the bright studio D-major / pentatonic-9th palette.
-const N = {
-  Fs1: 46.25, G1: 49.0, A1: 55.0, B1: 61.74, D2: 73.42, E2: 82.41, Fs2: 92.5, G2: 98.0, A2: 110.0, B2: 123.47,
-  D3: 146.83, E3: 164.81, Fs3: 185.0, G3: 196.0, A3: 220.0, B3: 246.94, Cs4: 277.18,
-  D4: 293.66, E4: 329.63, Fs4: 369.99, G4: 392.0, A4: 440.0, B4: 493.88, Cs5: 554.37,
-  D5: 587.33, E5: 659.25, Fs5: 739.99, A5: 880.0,
-} as const;
-
-// 8-bar chord pads: [root, third, fifth, seventh/color]
-const MUSIC_BAR_CHORDS: readonly (readonly number[])[] = [
-  [N.D4, N.Fs4, N.A4, N.Cs5], // Bar 0: Dmaj7
-  [N.B3, N.D4, N.Fs4, N.A4],  // Bar 1: Bm7
-  [N.G3, N.B3, N.D4, N.Fs4],  // Bar 2: Gmaj7
-  [N.A3, N.Cs4, N.E4, N.Fs4], // Bar 3: A6
-  [N.D4, N.Fs4, N.A4, N.E5],  // Bar 4: Dmaj9
-  [N.Fs3, N.A3, N.Cs4, N.E4], // Bar 5: F#m7
-  [N.G3, N.B3, N.D4, N.A4],   // Bar 6: Gmaj9
-  [N.A3, N.D4, N.E4, N.Cs4],  // Bar 7: A7sus4 -> A
-];
-
-// Bouncy syncopated bass roots (low & octave pop) per bar.
-const MUSIC_BAR_BASS: readonly [number, number][] = [
-  [N.D2, N.D3],
-  [N.B1, N.B2],
-  [N.G1, N.G2],
-  [N.A1, N.A2],
-  [N.D2, N.D3],
-  [N.Fs1, N.Fs2],
-  [N.G1, N.G2],
-  [N.A1, N.A2],
-];
-
-// 16-step per-bar catchy marimba/kalimba lead motif (0 = rest), 8 bars.
-const MUSIC_MELODY_BARS: readonly (readonly number[])[] = [
-  [N.Fs5, 0, N.E5, 0, N.D5, 0, N.A4, 0, 0, N.B4, N.D5, 0, N.E5, 0, N.D5, 0],
-  [N.D5, 0, N.Cs5, 0, N.B4, 0, N.Fs4, 0, 0, N.A4, N.B4, 0, N.D5, 0, N.Cs5, 0],
-  [N.B4, 0, N.D5, 0, N.Fs5, 0, N.E5, 0, 0, N.D5, N.B4, 0, N.A4, 0, N.B4, 0],
-  [N.Cs5, 0, N.E5, 0, N.Fs5, 0, N.E5, 0, N.D5, 0, N.Cs5, 0, N.A4, 0, 0, 0],
-  [N.A5, 0, N.Fs5, 0, N.E5, 0, N.D5, 0, 0, N.E5, N.Fs5, 0, N.E5, 0, N.D5, 0],
-  [N.Cs5, 0, N.E5, 0, N.Fs5, 0, N.Cs5, 0, 0, N.A4, N.Cs5, 0, N.E5, 0, N.D5, 0],
-  [N.D5, 0, N.B4, 0, N.G4, 0, N.B4, 0, N.D5, 0, N.E5, 0, N.Fs5, 0, N.E5, 0],
-  [N.E5, 0, N.D5, 0, N.Cs5, 0, N.B4, 0, N.A4, 0, N.B4, 0, N.Cs5, 0, N.E5, 0],
-];
-
-// Sparkle arpeggio hits on quiet off-beats (indices into the bar chord, -1 = rest).
-const MUSIC_ARP_PATTERN: readonly number[] = [
-  -1, 0, -1, 2, -1, 1, -1, 3, -1, 0, -1, 2, -1, 3, -1, 1,
-];
 
 interface StorageLike {
   getItem(key: string): string | null;
@@ -334,6 +278,7 @@ export function resolveAudioContextCtor(
 }
 
 export interface AudioEngineOptions {
+  createMusicPlayer?: () => MusicPlayer | null;
   /** Override context factory (unit tests inject a fake). */
   createContext?: () => AudioContextLike | null;
   /** Injectable clock for throttle tests (defaults to performance.now). */
@@ -354,6 +299,7 @@ export interface AudioEngine {
    *  sound — call from pointer/key handlers so the first real shot
    *  after the gesture is not lost to the suspended state. */
   unlock(): void;
+  startMusic(): void;
   isMuted(): boolean;
   setMuted(muted: boolean): void;
   /** Toggle and return the new state. Does NOT play a confirmation cue
@@ -365,7 +311,7 @@ export interface AudioEngine {
   isMusicMuted(): boolean;
   setMusicMuted(muted: boolean): void;
   toggleMusicMuted(): boolean;
-  /** True while the procedural ambient music scheduler is actively running. */
+  /** True while a recording is playing. */
   isMusicPlaying(): boolean;
   /** True once a context exists (diagnostics / E2E surface). */
   hasContext(): boolean;
@@ -394,16 +340,13 @@ export function createAudioEngine(options: AudioEngineOptions = {}): AudioEngine
   let musicMuted = readPersistedMusicMuted(storage) ?? false;
   let ctx: AudioContextLike | null = null;
   let master: GainLike | null = null;
-  let musicBus: GainLike | null = null;
   let noiseBuffer: AudioBufferLike | null = null;
   let trackNoiseBuffer: AudioBufferLike | null = null;
   let plays = 0;
   let pitchCounter = 0;
   let lastAnyMs = -Infinity;
   const lastByKind = new Map<SfxKind, number>();
-  let musicTimer: ReturnType<typeof setInterval> | null = null;
-  let musicStep = 0;
-  let musicNextTime = 0;
+  const music = createMusicRotation(options.createMusicPlayer ?? (() => typeof Audio === 'undefined' ? null : new Audio()), AUDIO_MUSIC_GAIN);
   let musicUnlocked = false;
   let visListenerAttached = false;
 
@@ -439,14 +382,10 @@ export function createAudioEngine(options: AudioEngineOptions = {}): AudioEngine
       master = ctx.createGain();
       master.gain.value = AUDIO_MASTER_GAIN;
       master.connect(ctx.destination);
-      musicBus = ctx.createGain();
-      musicBus.gain.value = muted || musicMuted || isDocHidden() ? 0.0001 : AUDIO_MUSIC_GAIN;
-      musicBus.connect(ctx.destination);
       return ctx;
     } catch {
       ctx = null;
       master = null;
-      musicBus = null;
       return null;
     }
   };
@@ -848,125 +787,13 @@ export function createAudioEngine(options: AudioEngineOptions = {}): AudioEngine
     }
   };
 
-  // --- Procedural catchy ambient studio soundtrack ---
-  const scheduleMusicNote = (
-    c: AudioContextLike,
-    bus: GainLike,
-    type: string,
-    freq: number,
-    t: number,
-    dur: number,
-    peak: number,
-    attack = 0.008,
-    filterHz?: number,
-  ) => {
-    const o = c.createOscillator();
-    o.type = type;
-    o.frequency.setValueAtTime(freq, t);
-    const g = c.createGain();
-    env(g, t, peak, dur, attack);
-    if (filterHz) {
-      const f = c.createBiquadFilter();
-      f.type = 'lowpass';
-      f.frequency.value = filterHz;
-      o.connect(f);
-      f.connect(g);
-    } else {
-      o.connect(g);
-    }
-    g.connect(bus as unknown);
-    o.start(t);
-    o.stop(t + dur + 0.03);
-  };
-
-  const scheduleMusicStep = (c: AudioContextLike, bus: GainLike, stepIdx: number, t: number) => {
-    const bar = Math.floor(stepIdx / 16) % MUSIC_BAR_CHORDS.length;
-    const stepInBar = stepIdx % 16;
-    const chord = MUSIC_BAR_CHORDS[bar];
-    const [bassLow, bassHigh] = MUSIC_BAR_BASS[bar];
-
-    // 1. Airy studio pad on each bar downbeat (soft chord shimmer).
-    if (stepInBar === 0) {
-      const padDur = MUSIC_STEP_SECONDS * 15.5;
-      for (let i = 0; i < chord.length; i++) {
-        scheduleMusicNote(c, bus, 'sine', chord[i], t, padDur, 0.048, 0.32);
-      }
-    }
-
-    // 2. Bouncy syncopated warm bass groove.
-    if (stepInBar === 0 || stepInBar === 6 || stepInBar === 10) {
-      scheduleMusicNote(c, bus, 'triangle', bassLow, t, MUSIC_STEP_SECONDS * 2.4, 0.24, 0.008, 480);
-    } else if (stepInBar === 3 || stepInBar === 8 || stepInBar === 14) {
-      scheduleMusicNote(c, bus, 'triangle', bassHigh, t, MUSIC_STEP_SECONDS * 1.4, 0.14, 0.006, 620);
-    }
-
-    // 3. Catchy marimba/kalimba lead motif (fundamental sine + soft 2nd harmonic).
-    const leadFreq = MUSIC_MELODY_BARS[bar][stepInBar];
-    if (leadFreq > 0) {
-      scheduleMusicNote(c, bus, 'sine', leadFreq, t, MUSIC_STEP_SECONDS * 2.2, 0.14, 0.005);
-      scheduleMusicNote(c, bus, 'triangle', leadFreq * 2, t, MUSIC_STEP_SECONDS * 0.9, 0.028, 0.004, 2400);
-    }
-
-    // 4. Gentle sparkling off-beat arpeggio plucks.
-    const arpIdx = MUSIC_ARP_PATTERN[stepInBar];
-    if (arpIdx >= 0 && arpIdx < chord.length) {
-      scheduleMusicNote(c, bus, 'sine', chord[arpIdx] * 2, t, MUSIC_STEP_SECONDS * 1.3, 0.042, 0.004);
-    }
-
-    // 5. Whisper-soft groove pulse (shaker on off-beats, soft woody tick on 2 & 4).
-    if (stepInBar === 2 || stepInBar === 6 || stepInBar === 10 || stepInBar === 14) {
-      noise(c, t, 0.032, 0.045, 5200, 'highpass', 0.9, bus);
-    }
-    if (stepInBar === 4 || stepInBar === 12) {
-      scheduleMusicNote(c, bus, 'triangle', 1050, t, 0.028, 0.04, 0.002, 1800);
-    }
-  };
-
-  const updateMusicBusGain = () => {
-    if (!ctx || !musicBus) return;
-    const target = !muted && !musicMuted && !isDocHidden() && musicTimer !== null
-      ? AUDIO_MUSIC_GAIN
-      : 0.0001;
-    try {
-      musicBus.gain.setValueAtTime(Math.max(0.0001, musicBus.gain.value || 0.0001), ctx.currentTime);
-      musicBus.gain.linearRampToValueAtTime(target, ctx.currentTime + 0.06);
-    } catch {
-      musicBus.gain.value = target;
-    }
-  };
-
-  const pumpMusic = () => {
-    if (!ctx || !musicBus || muted || musicMuted || isDocHidden()) return;
-    if (ctx.state === 'suspended' || ctx.state === 'interrupted') return;
-    const now = ctx.currentTime;
-    // If tab slept or clock jumped ahead, snap smoothly instead of bursting.
-    if (musicNextTime < now - 0.05 || musicNextTime > now + 2) {
-      musicNextTime = now + 0.05;
-    }
-    let scheduled = 0;
-    while (musicNextTime < now + MUSIC_LOOKAHEAD_SECONDS && scheduled < 8) {
-      scheduleMusicStep(ctx, musicBus, musicStep, musicNextTime);
-      musicStep = (musicStep + 1) % MUSIC_TOTAL_STEPS;
-      musicNextTime += MUSIC_STEP_SECONDS;
-      scheduled += 1;
-    }
-  };
-
-  const stopMusicScheduler = () => {
-    if (musicTimer !== null) {
-      clearInterval(musicTimer);
-      musicTimer = null;
-    }
-    updateMusicBusGain();
+  const syncMusic = () => {
+    music.setEnabled(musicUnlocked && !muted && !musicMuted && !isDocHidden());
   };
 
   const onVisibilityChange = () => {
-    if (isDocHidden()) {
-      stopMusicScheduler();
-      silenceTrackRig();
-    } else if (musicUnlocked && !muted && !musicMuted) {
-      startMusicScheduler();
-    }
+    if (isDocHidden()) silenceTrackRig();
+    syncMusic();
   };
 
   const ensureVisibilityListener = () => {
@@ -975,23 +802,27 @@ export function createAudioEngine(options: AudioEngineOptions = {}): AudioEngine
     document.addEventListener('visibilitychange', onVisibilityChange);
   };
 
-  const startMusicScheduler = () => {
-    if (muted || musicMuted || isDocHidden() || !musicUnlocked) {
-      stopMusicScheduler();
-      return;
-    }
-    const c = ensureContext();
-    if (!c || !musicBus) return;
+  const startMusic = () => {
+    musicUnlocked = true;
     ensureVisibilityListener();
-    if (musicTimer === null) {
-      musicNextTime = c.currentTime + 0.05;
-      musicTimer = setInterval(pumpMusic, MUSIC_TICK_MS);
-    }
-    updateMusicBusGain();
-    pumpMusic();
+    syncMusic();
+  };
+
+  const setMuted = (next: boolean) => {
+    muted = next;
+    persistMuted(next, storage);
+    if (muted) silenceTrackRig();
+    syncMusic();
+  };
+
+  const setMusicMuted = (next: boolean) => {
+    musicMuted = next;
+    persistMusicMuted(next, storage);
+    syncMusic();
   };
 
   return {
+    startMusic,
     play(kind, opts) {
       try {
         if (muted) return;
@@ -1084,63 +915,35 @@ export function createAudioEngine(options: AudioEngineOptions = {}): AudioEngine
     },
     unlock() {
       try {
-        musicUnlocked = true;
-        if (muted) return;
-        const c = ensureContext();
-        if (c && (c.state === 'suspended' || c.state === 'interrupted')) {
-          void c.resume().then(() => {
-            if (!muted && !musicMuted && !isDocHidden()) startMusicScheduler();
-          }).catch(() => undefined);
-        }
-        if (c && !musicMuted && !isDocHidden()) {
-          startMusicScheduler();
+        startMusic();
+        if (!muted) {
+          const context = ensureContext();
+          if (context?.state === 'suspended' || context?.state === 'interrupted') {
+            void context.resume().catch(() => undefined);
+          }
         }
       } catch {
-        /* noop */
+        /* Audio is optional. */
       }
     },
     isMuted: () => muted,
-    setMuted(next) {
-      muted = next;
-      persistMuted(next, storage);
-      if (muted) {
-        stopMusicScheduler();
-        silenceTrackRig();
-      } else if (musicUnlocked && !musicMuted) {
-        startMusicScheduler();
-      }
-    },
+    setMuted,
     toggleMuted() {
-      muted = !muted;
-      persistMuted(muted, storage);
-      if (muted) {
-        stopMusicScheduler();
-        silenceTrackRig();
-      } else if (musicUnlocked && !musicMuted) {
-        startMusicScheduler();
-      }
+      setMuted(!muted);
       return muted;
     },
     isMusicMuted: () => musicMuted,
-    setMusicMuted(next) {
-      musicMuted = next;
-      persistMusicMuted(next, storage);
-      if (musicMuted || muted) stopMusicScheduler();
-      else if (musicUnlocked) startMusicScheduler();
-    },
+    setMusicMuted,
     toggleMusicMuted() {
-      musicMuted = !musicMuted;
-      persistMusicMuted(musicMuted, storage);
-      if (musicMuted || muted) stopMusicScheduler();
-      else if (musicUnlocked) startMusicScheduler();
+      setMusicMuted(!musicMuted);
       return musicMuted;
     },
-    isMusicPlaying: () => musicTimer !== null && !muted && !musicMuted && !isDocHidden(),
+    isMusicPlaying: music.isPlaying,
     hasContext: () => ctx !== null,
     isRunning: () => ctx !== null && ctx.state === 'running',
     playCount: () => plays,
     dispose() {
-      stopMusicScheduler();
+      music.dispose();
       disposeTrackRig();
       if (visListenerAttached && typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -1154,7 +957,6 @@ export function createAudioEngine(options: AudioEngineOptions = {}): AudioEngine
       }
       ctx = null;
       master = null;
-      musicBus = null;
       noiseBuffer = null;
       trackNoiseBuffer = null;
       musicUnlocked = false;

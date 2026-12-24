@@ -4,6 +4,7 @@ import { HomeScreen } from './components/HomeScreen';
 // Import GameScene directly again
 import { GameScene } from './components/GameScene';
 import './index.css';
+import { sharedAudioEngine } from './lib/audio';
 // (src/App.css deleted #29953639 — Vite-template leftovers (.logo/.card/
 // .read-the-docs) with zero consumers; #root sizing lives in index.css.)
 
@@ -14,6 +15,7 @@ function App() {
   const [playerName, setPlayerName] = useState('');
 
    const handleStartGame = (name: string) => {
+     sharedAudioEngine().startMusic();
      setPlayerName(name);
      setIsLoggedIn(true);
    };

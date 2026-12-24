@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { createMusicRotation } from './musicRotation';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AUDIO_GLOBAL_THROTTLE_MS,
   AUDIO_MASTER_GAIN,
@@ -251,52 +252,69 @@ describe('shouldPlayFireSfx (multi-shot monotonic cooldown)', () => {
   });
 });
 
-describe('procedural ambient studio music', () => {
-  it('persists music mute separately under tank2tank.musicMuted and starts on unlock', () => {
-    const st = storageWith(null);
-    const ctx = new FakeContext();
-    const engine = createAudioEngine({ createContext: () => ctx as never, storage: st, nowMs: () => 0 });
-    expect(AUDIO_MUSIC_GAIN).toBeGreaterThan(0);
-    expect(AUDIO_MUSIC_GAIN).toBeLessThanOrEqual(AUDIO_MASTER_GAIN);
-    expect(engine.isMusicMuted()).toBe(false);
-    expect(engine.isMusicPlaying()).toBe(false);
+describe('recorded music rotation', () => {
+  function fakePlayer() {
+    return {
+      src: '', volume: 0, paused: true, currentTime: 0,
+      onended: null as (() => void) | null,
+      onerror: null,
+      play() { this.paused = false; return Promise.resolve(); },
+      pause() { this.paused = true; },
+      end() { this.paused = true; this.onended?.(); },
+    };
+  }
 
+  it('starts on unlock and follows the independent and master mute preferences', async () => {
+    const st = storageWith(null);
+    const player = fakePlayer();
+    const ctx = new FakeContext();
+    const engine = createAudioEngine({ createContext: () => ctx as never, createMusicPlayer: () => player, storage: st });
+    expect(engine.isMusicPlaying()).toBe(false);
     engine.unlock();
     expect(engine.isMusicPlaying()).toBe(true);
-    expect(ctx.oscillators).toBeGreaterThan(0);
-
-    // Muting music stops the loop and persists '1', while SFX remain unmuted.
+    expect(player.volume).toBe(AUDIO_MUSIC_GAIN);
+    expect(AUDIO_MUSIC_GAIN).toBeLessThanOrEqual(AUDIO_MASTER_GAIN);
+    expect(ctx.oscillators).toBe(0);
+    await Promise.resolve();
+    await Promise.resolve();
     expect(engine.toggleMusicMuted()).toBe(true);
     expect(engine.isMusicPlaying()).toBe(false);
     expect(engine.isMuted()).toBe(false);
-    expect(st.map.get(AUDIO_MUSIC_MUTE_STORAGE_KEY)).toBe('1');
     expect(readPersistedMusicMuted(st)).toBe(true);
-
-    // Turning music back on resumes playback.
+    expect(st.map.get(AUDIO_MUSIC_MUTE_STORAGE_KEY)).toBe('1');
     expect(engine.toggleMusicMuted()).toBe(false);
     expect(engine.isMusicPlaying()).toBe(true);
-    expect(st.map.get(AUDIO_MUSIC_MUTE_STORAGE_KEY)).toBe('0');
-
-    // Master mute silences music too; unmuting restores it.
     engine.setMuted(true);
     expect(engine.isMusicPlaying()).toBe(false);
     engine.setMuted(false);
     expect(engine.isMusicPlaying()).toBe(true);
-
     engine.dispose();
     expect(engine.isMusicPlaying()).toBe(false);
   });
 
-  it('respects persisted musicMuted=1 on unlock without starting the scheduler', () => {
-    const st = storageWith(null);
-    st.setItem(AUDIO_MUSIC_MUTE_STORAGE_KEY, '1');
-    const ctx = new FakeContext();
-    const engine = createAudioEngine({ createContext: () => ctx as never, storage: st, nowMs: () => 0 });
-    expect(engine.isMusicMuted()).toBe(true);
-    engine.unlock();
-    expect(engine.isMusicPlaying()).toBe(false);
-    expect(ctx.oscillators).toBe(0);
-    engine.dispose();
+  it.each([[0, 2, 180_000], [0.999999, 3, 300_000]])('repeats and then switches tracks after silence (%s)', async (random, plays, silence) => {
+    vi.useFakeTimers();
+    const player = fakePlayer();
+    const rotation = createMusicRotation(() => player, AUDIO_MUSIC_GAIN, () => random);
+    try {
+      rotation.setEnabled(true);
+      const first = player.src;
+      for (let count = 0; count < plays; count++) {
+        expect(player.src).toBe(first);
+        expect(rotation.isPlaying()).toBe(true);
+        await vi.advanceTimersByTimeAsync(0);
+        player.end();
+      }
+      expect(rotation.isPlaying()).toBe(false);
+      await vi.advanceTimersByTimeAsync(silence - 1);
+      expect(rotation.isPlaying()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rotation.isPlaying()).toBe(true);
+      expect(player.src).not.toBe(first);
+    } finally {
+      rotation.dispose();
+      vi.useRealTimers();
+    }
   });
 });
 

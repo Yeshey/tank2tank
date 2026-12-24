@@ -116,7 +116,7 @@ export function Hud({ playerName, stats, children, shieldMax, shield, hp, maxHp,
   //   scope; kill -> 'hit' thump is misleading. The scored-kill cue
   //   uses 'ui' (soft blip) to stay distinct from being hit.
   // All muted no-ops live inside the engine; first pointer/key gesture
-  // unlocks the (lazily created) context. No audio assets are fetched.
+  // unlocks the (lazily created) context. The music player uses the bundled tracks.
   const prevLocalRef = useRef<{ hp: number; alive: boolean; kills: number; cooldown: number } | null>(null);
   useEffect(() => {
     const local = scores.find((s) => s.id === 'local');
@@ -132,7 +132,7 @@ export function Hud({ playerName, stats, children, shieldMax, shield, hp, maxHp,
     prevLocalRef.current = next;
   }, [scores, hp, cooldownEndsAtSeconds]);
   // First-gesture unlock: pointerdown/touchstart/keydown anywhere
-  // creates+resumes the AudioContext and starts the ambient studio loop
+  // creates+resumes the AudioContext and starts the music rotation
   // (re-checked on gestures until the context is running so iOS Safari
   // and unmute-after-tap flows always unlock cleanly).
   useEffect(() => {

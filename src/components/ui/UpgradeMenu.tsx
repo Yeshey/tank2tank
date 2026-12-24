@@ -12,6 +12,7 @@ export const WIRED_TRACKS: UpgradeTrack[] = [...TANK_UPGRADE_TRACKS, ...BULLET_U
 const LABELS: Record<UpgradeTrack, string> = {
   damage: 'Bullet damage',
   heavy: 'Heavy bullet',
+  penetration: 'Penetration',
   reload: 'Reload',
   speed: 'Speed',
   shield: 'Shield',
@@ -27,8 +28,9 @@ const LABELS: Record<UpgradeTrack, string> = {
 };
 
 const EFFECTS: Record<UpgradeTrack, string> = {
-  damage: '+50% bullet damage / rank',
+  damage: '+25% bullet damage / rank',
   heavy: 'Bullet damage ×2 (1 rank)',
+  penetration: 'Bullets pierce through targets & walls, +10% damage & +30% knockback / rank',
   reload: 'Reload −14% / rank',
   speed: '+12% top speed / rank',
   shield: '+25 shield / rank',

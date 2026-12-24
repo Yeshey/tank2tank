@@ -61,6 +61,17 @@ export interface EntityState {
   tiltX?: number;
   tiltZ?: number;
   hasBounced?: boolean;
+  /** True while Rapier3D owns this polygon's live 3D rigid-body motion. */
+  physicsDriven?: boolean;
+  /** Real 3D center height, velocity, and orientation quaternion from Rapier3D. */
+  y3d?: number;
+  vx3d?: number;
+  vy3d?: number;
+  vz3d?: number;
+  qx?: number;
+  qy?: number;
+  qz?: number;
+  qw?: number;
 }
 
 export interface EntityPlayerPose { peerId: string; x: number; z: number }
@@ -276,6 +287,10 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
       e.pushVx = e.pushVz = e.pushSpin = e.airY = e.airVy = e.tiltX = e.tiltZ = 0;
       e.hasBounced = false;
     }
+    e.physicsDriven = false;
+    e.y3d = undefined;
+    e.vx3d = e.vy3d = e.vz3d = undefined;
+    e.qx = e.qy = e.qz = e.qw = undefined;
     e.aggroEntityId = null;
     e.aggroTtlS = 0;
     e.respawnInS -= dt;
@@ -287,6 +302,11 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
       e.aggroTtlS = 0;
       e.wanderX = e.x; e.wanderZ = e.z;
     }
+    return;
+  }
+  // When Rapier3D owns this live polygon as a true 3D dynamic rigid body,
+  // skip legacy 2D scripted drift/impulse math so the two solvers never fight.
+  if (e.kind === 'polygon' && e.physicsDriven) {
     return;
   }
   if (e.pushVx || e.pushVz || e.pushSpin || e.airY || e.airVy) {

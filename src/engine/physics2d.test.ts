@@ -28,18 +28,21 @@ import {
   driftIntensity,
   driftSpeedThresholdFor,
   driftStopBrakeRate,
+  polygonTierHalfHeight,
 } from './physics2d';
 import type {
   TankDriveInput,
   WallColliderDef,
   KinematicBodyDef,
   ShellRayHit,
+  DynamicPolygonDef,
 } from './types';
 import {
   BODY_WIDTH,
   BODY_DEPTH,
   TANK_COLLIDER_HALF_WIDTH_PAD,
   TANK_BODY_MASS,
+  TANK_GROUND_Y,
   MAX_LINEAR_VELOCITY,
   MAX_ANGULAR_VELOCITY,
   hullYawFromQuaternion,
@@ -90,6 +93,15 @@ function wall(
   kind: WallColliderDef['kind'] = 'maze',
 ): WallColliderDef {
   return { id, x, z, width, depth, kind };
+}
+/** Dynamic-polygon def helper (Rapier3D): y defaults near the floor rest height. */
+function dynPoly(over: Partial<DynamicPolygonDef> & { id: string }): DynamicPolygonDef {
+  return { x: 0, y: 0.6, z: 0, yaw: 0, level: 2, scale: 1, mass: 16, ...over };
+}
+function dynPose(w: PhysicsWorld2D, id: string) {
+  const p = w.getDynamicPolygonPoses().find((q) => q.id === id);
+  expect(p, `dynamic polygon ${id} pose`).toBeDefined();
+  return p as NonNullable<typeof p>;
 }
 function kin(over: Partial<KinematicBodyDef> & { id: string }): KinematicBodyDef {
   return {
@@ -427,7 +439,7 @@ describe('playful high-speed drift', () => {
     r.vx * Math.cos(r.hullYaw) - r.vz * Math.sin(r.hullYaw);
 
   it('drift tuning helpers: threshold, carve floor taper, intensity and brake rates', () => {
-    expect(DRIFT_SPEED_THRESHOLD).toBeCloseTo(6.48, 6);
+    expect(DRIFT_SPEED_THRESHOLD).toBeCloseTo(BASE_MAX * 0.36, 6);
     expect(driftSpeedThresholdFor(BASE_MAX)).toBeCloseTo(DRIFT_SPEED_THRESHOLD, 6);
     expect(driftSpeedThresholdFor(BASE_MAX * 2)).toBeCloseTo(DRIFT_SPEED_THRESHOLD * 2, 6);
     expect(LATERAL_GRIP_RATE).toBeGreaterThan(DRIFT_LATERAL_GRIP_RATE);
@@ -1076,13 +1088,13 @@ describe('local wall contacts', () => {
     const w = await make();
     w.syncWalls([wall('barrier', 0, LOCAL_HALF_D + 1.15, 20, 1)]);
     publish(w);
-    w.setLocalVelocity(0, 17);
+    w.setLocalVelocity(0, 11);
     const result = w.step(drive({ demand: 1 }), 0.1);
     expect(result.wallContacts).toHaveLength(1);
     const hit = result.wallContacts[0];
     expect(hit).toMatchObject({ wallId: 'barrier', wallKind: 'maze', nx: 0, nz: -1 });
     expect(hit.impactSpeed).toBeGreaterThan(result.approachVz);
-    expect(hit.impactSpeed).toBeLessThanOrEqual(18.1);
+    expect(hit.impactSpeed).toBeLessThanOrEqual(MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE + 0.5);
     expect(result.speed).toBeLessThan(1);
   });
 
@@ -1134,5 +1146,293 @@ describe('shield charge drive modifiers', () => {
       distances.push(result.z);
     }
     expect(distances[1]).toBeGreaterThan(distances[0] * 1.1);
+  });
+});
+
+describe('Rapier3D dynamic world: gravity, 3D polygons, wrecks & 3D raycasts', () => {
+  it('real 3D gravity: an upward impulse hops the hull, then gravity settles it back on the floor', async () => {
+    const w = await make(0, 0, 0);
+    publish(w);
+    const grounded = w.getLocalPose();
+    expect(grounded.y).toBeCloseTo(TANK_GROUND_Y, 2);
+    // 8 u/s upward impulse (mass * dv), zero horizontal impulse.
+    w.applyLocalImpulse(0, 0, 8 * TANK_BODY_MASS);
+    expect(w.getLocalPose().vy).toBeCloseTo(8, 4);
+    let maxY = -Infinity;
+    let last: { x: number; y: number; z: number; vy: number } = w.getLocalPose();
+    for (let i = 0; i < 180; i++) {
+      last = w.step(IDLE, DT);
+      maxY = Math.max(maxY, last.y);
+    }
+    // Ballistic hop: v^2 / 2g = 64 / 48 ≈ 1.33u above rest (damping trims it a little).
+    expect(maxY).toBeGreaterThan(TANK_GROUND_Y + 0.5);
+    expect(maxY).toBeLessThan(TANK_GROUND_Y + 2);
+    // Gravity pulled it cleanly back onto the studio floor (y = 0 top):
+    // centre rests at TANK_GROUND_Y, vertical velocity dead, no bounce-away.
+    expect(last.y).toBeCloseTo(TANK_GROUND_Y, 2);
+    expect(Math.abs(last.vy)).toBeLessThan(0.05);
+    expect(last.x).toBeCloseTo(grounded.x, 4);
+    expect(last.z).toBeCloseTo(grounded.z, 4);
+  });
+
+  it('dynamic 3D polygon pushing scales with real mass: Lv1 (9) is shoved far faster than Lv4 (48), tank never dragged backward', async () => {
+    async function shove(level: number, mass: number) {
+      const w = await make(0, 0, 0);
+      w.syncDynamicPolygons([dynPoly({ id: 'p', x: 0, z: 4.5, level, mass })]);
+      publish(w);
+      const startZ = dynPose(w, 'p').z;
+      let maxPolySpeed = 0;
+      let minTankVz = Infinity;
+      let tankPassesStart = false;
+      for (let i = 0; i < 180; i++) {
+        const r = w.step(drive({ demand: 1 }), DT);
+        const p = dynPose(w, 'p');
+        maxPolySpeed = Math.max(maxPolySpeed, Math.hypot(p.vx, p.vz));
+        minTankVz = Math.min(minTankVz, r.vz);
+        if (r.z > startZ) tankPassesStart = true;
+      }
+      const finalPoly = dynPose(w, 'p');
+      return {
+        displacement: finalPoly.z - startZ,
+        maxPolySpeed,
+        finalPolySpeed: Math.hypot(finalPoly.vx, finalPoly.vz),
+        minTankVz,
+        tankPassesStart,
+        tankFinalZ: w.getLocalPose().z,
+      };
+    }
+    const light = await shove(1, 9);
+    const heavy = await shove(4, 48);
+    // Identical driving: the light prism is bulldozed much farther and faster.
+    expect(light.displacement).toBeGreaterThan(heavy.displacement * 1.5);
+    expect(light.maxPolySpeed).toBeGreaterThan(heavy.maxPolySpeed * 1.3);
+    expect(light.finalPolySpeed).toBeGreaterThan(heavy.finalPolySpeed * 1.25);
+    // Zero backward drag on the tank in both runs (approach velocity never
+    // goes negative) and it keeps ploughing past the polygon's start line.
+    expect(light.minTankVz).toBeGreaterThanOrEqual(0);
+    expect(heavy.minTankVz).toBeGreaterThanOrEqual(0);
+    expect(light.tankPassesStart).toBe(true);
+    expect(heavy.tankPassesStart).toBe(true);
+    expect(light.tankFinalZ).toBeGreaterThan(heavy.tankFinalZ);
+  });
+
+  it('dynamic 3D polygon bounces off a 3D maze wall and billiards into a second dynamic polygon', async () => {
+    const w = await make(30, 30, 0);
+    // Wall face at z = 9.5 spanning x in [-10, 10].
+    w.syncWalls([wall('w1', 0, 10, 20, 1)]);
+    w.syncDynamicPolygons([
+      dynPoly({ id: 'a', x: 0, z: 8, level: 2, mass: 16, y: 0.5 }),
+      dynPoly({ id: 'b', x: 0, z: 6, level: 2, mass: 16, y: 0.5 }),
+    ]);
+    publish(w);
+    const bStart = dynPose(w, 'b');
+    expect(Math.abs(bStart.z - 6)).toBeLessThan(0.05);
+    // Launch 'a' hard at the wall and slightly up (real 3D impulse, mass 16).
+    w.applyDynamicPolygonImpulse('a', 0, 8 * 16, 20 * 16);
+    let maxVzA = -Infinity;
+    let minVzAAfterWall = 0;
+    let sawWallZone = false;
+    let maxSpeedB = 0;
+    let bSpeedAfterWallZone = 0;
+    for (let i = 0; i < 300; i++) {
+      w.step(IDLE, DT);
+      const a = dynPose(w, 'a');
+      const b = dynPose(w, 'b');
+      maxVzA = Math.max(maxVzA, a.vz);
+      // Wall zone: 'a' centre within ~1u of the wall face (9.5 - radius/contact).
+      if (a.z > 8.5) sawWallZone = true;
+      if (sawWallZone) {
+        minVzAAfterWall = Math.min(minVzAAfterWall, a.vz);
+        bSpeedAfterWallZone = Math.max(bSpeedAfterWallZone, Math.hypot(b.vx, b.vz));
+      }
+      maxSpeedB = Math.max(maxSpeedB, Math.hypot(b.vx, b.vz));
+    }
+    const aFinal = dynPose(w, 'a');
+    const bFinal = dynPose(w, 'b');
+    // 'a' really flew at the wall…
+    expect(maxVzA).toBeGreaterThan(10);
+    expect(sawWallZone).toBe(true);
+    // …bounced back off it (velocity sign flip after reaching the wall)…
+    expect(minVzAAfterWall).toBeLessThan(-0.3);
+    // …and the rebound billiarded into 'b': 'b' only really moves after
+    // 'a' has come back off the wall, and ends displaced from its start.
+    expect(bSpeedAfterWallZone).toBeGreaterThan(1.5);
+    expect(maxSpeedB).toBeGreaterThan(1.5);
+    expect(Math.abs(bFinal.z - bStart.z)).toBeGreaterThan(0.3);
+    // 'a' stayed in front of the wall face the whole time (no tunnelling).
+    expect(aFinal.z).toBeLessThan(9.5);
+    // Both are still live dynamic bodies with finite 3D poses.
+    for (const p of [aFinal, bFinal]) {
+      expect([p.x, p.y, p.z, p.vx, p.vy, p.vz, p.qx, p.qy, p.qz, p.qw]).toEqual(
+        expect.arrayContaining([expect.any(Number)]),
+      );
+      expect(Number.isFinite(p.x + p.y + p.z + p.speed)).toBe(true);
+    }
+  });
+
+  it('real 3D dynamic tumbling wreck: arcs under gravity, tumbles, bounces, settles, and does not block the tank', async () => {
+    const w = await make(0, 0, 0);
+    w.spawnDynamicWreck({
+      id: 7, kind: 'tank', x: 0, y: 3, z: 3.5, yaw: 0.4, scale: 1,
+      vx: 0, vy: 6, vz: 4, angVx: 4, angVy: 2, angVz: 3,
+    });
+    publish(w);
+    const start = w.getDynamicWreckPose(7);
+    expect(start).not.toBeNull();
+    let maxY = -Infinity;
+    let minYAfterArc = Infinity;
+    let maxTiltXZ = 0;
+    let arcApexSeen = false;
+    let bouncedOffFloor = false;
+    let prevVy = start!.vy;
+    for (let i = 0; i < 180; i++) {
+      w.step(IDLE, DT);
+      const p = w.getDynamicWreckPose(7);
+      expect(p).not.toBeNull();
+      const pose = p as NonNullable<typeof p>;
+      maxY = Math.max(maxY, pose.y);
+      // Tumbling: the quaternion leaves pure yaw (qx/qz become substantial).
+      maxTiltXZ = Math.max(maxTiltXZ, Math.hypot(pose.qx, pose.qz));
+      // Arc apex: rises with the +6 vy launch, then gravity turns vy negative.
+      if (prevVy > 0 && pose.vy <= 0) arcApexSeen = true;
+      if (arcApexSeen) {
+        minYAfterArc = Math.min(minYAfterArc, pose.y);
+        // Floor bounce: falling fast, then vy flips positive off the floor.
+        if (prevVy < -1 && pose.vy > 0.5) bouncedOffFloor = true;
+      }
+      prevVy = pose.vy;
+    }
+    const settled = w.getDynamicWreckPose(7) as NonNullable<ReturnType<PhysicsWorld2D['getDynamicWreckPose']>>;
+    // Launched upward from y=3: apex above spawn, then fell back near the floor.
+    expect(maxY).toBeGreaterThan(3.2);
+    expect(arcApexSeen).toBe(true);
+    expect(bouncedOffFloor).toBe(true);
+    expect(minYAfterArc).toBeLessThan(1.5);
+    // It tumbled through the air (not a flat yaw-only spin) and came to rest low.
+    expect(maxTiltXZ).toBeGreaterThan(0.5);
+    expect(settled.y).toBeLessThan(1.5);
+    expect(settled.y).toBeGreaterThanOrEqual(0);
+    expect(Math.abs(settled.qx) + Math.abs(settled.qz)).toBeGreaterThan(0.5);
+    // The wreck is decor physics only (WRECK_GROUPS vs GROUND|WALL): the local
+    // tank drives straight through its resting spot without slowing/blocking.
+    const tankBefore = w.getLocalPose();
+    expect(settled.z).toBeGreaterThan(tankBefore.z);
+    const through = runFor(w, drive({ demand: 1 }), 2).last;
+    expect(through.z).toBeGreaterThan(settled.z + 2);
+    expect(through.speed).toBeGreaterThan(5);
+    // Removal is clean and final.
+    w.removeDynamicWreck(7);
+    expect(w.getDynamicWreckPose(7)).toBeNull();
+    expect(() => w.removeDynamicWreck(7)).not.toThrow();
+    expect(w.getDynamicWreckPose(999)).toBeNull();
+  });
+
+  it('true 3D shell raycast: hits a grounded dynamic polygon at y=1.05, cleanly misses it when elevated', async () => {
+    const w = await make(0, -20, 0);
+    // Lv4 hexagon prism is 1.25 tall: grounded centre y≈0.625, top≈1.25 —
+    // a horizontal ray at y=1.05 really passes through its upper body.
+    w.syncDynamicPolygons([dynPoly({ id: 'p', x: 0, z: 8, level: 4, mass: 48, y: 0.65 })]);
+    publish(w);
+    // Let it settle into its low anti-gravity hover (~0.625 + 0.16 ± 0.08).
+    for (let i = 0; i < 30; i++) w.step(IDLE, DT);
+    const grounded = dynPose(w, 'p');
+    expect(grounded.y).toBeGreaterThan(0.62);
+    expect(grounded.y).toBeLessThan(1.0);
+    const hit = mustHit(w.castShellRay(0, 0, 0, 1, 30, { y: 1.05 }));
+    expect(hit).toMatchObject({ id: 'p', kind: 'entity' });
+    expect(hit.z).toBeGreaterThan(6);
+    expect(hit.z).toBeLessThan(8);
+    expect(hit.toi).toBeGreaterThan(5);
+    // Elevate the same polygon into the air: the y=1.05 ray now passes
+    // cleanly UNDER it (its underside is above the ray) -> null.
+    w.setDynamicPolygonPose('p', grounded.x, 3.0, grounded.z);
+    expect(dynPose(w, 'p').y).toBeCloseTo(3.0, 6);
+    expect(w.castShellRay(0, 0, 0, 1, 30, { y: 1.05 })).toBeNull();
+    // And a ray at the elevated height really does find it — the miss
+    // above is the 3D height gate, not a lost collider.
+    // (One stepped frame so the teleported body publishes its new proxy:
+    // Rapier queries see colliders only after a world step.)
+    w.step(IDLE, DT);
+    const lifted = dynPose(w, 'p');
+    const airHit = mustHit(w.castShellRay(0, 0, 0, 1, 30, { y: Math.max(1.05, lifted.y) }));
+    expect(lifted.y).toBeGreaterThan(2);
+    expect(airHit).toMatchObject({ id: 'p', kind: 'entity' });
+  });
+
+  it('dynamic polygons float with anti-grav bob, spin gently, creep toward targets, and right themselves after a slam', async () => {
+    const w = await make(40, 40, 0);
+    w.syncDynamicPolygons([
+      {
+        ...dynPoly({ id: 'p', x: 0, z: 0, level: 2, mass: 16 }),
+        mode: 'authority',
+        hoverPhase: 0.7,
+        targetX: 0,
+        targetZ: 12,
+        targetSpeed: 1.8,
+      },
+    ]);
+    publish(w);
+    const halfH = polygonTierHalfHeight(2, 1);
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < 150; i++) {
+      w.step(IDLE, DT);
+      const p = dynPose(w, 'p');
+      if (i > 20) {
+        minY = Math.min(minY, p.y);
+        maxY = Math.max(maxY, p.y);
+      }
+    }
+    const crept = dynPose(w, 'p');
+    // Hovering cleanly above halfH with visible bobbing oscillation.
+    expect(minY).toBeGreaterThan(halfH + 0.04);
+    expect(maxY - minY).toBeGreaterThan(0.05);
+    // Crept purposefully toward targetZ=12.
+    expect(crept.z).toBeGreaterThan(2.5);
+    // Now slam it upward with strong tumble torque: it arcs high under real
+    // gravity, tilts mid-air, then settles back upright into hover!
+    w.applyDynamicPolygonImpulse('p', 0, 11 * 16, 0, 16 * 5, 16 * 2, 16 * 4);
+    let peakY = 0;
+    let maxTilt = 0;
+    for (let i = 0; i < 180; i++) {
+      w.step(IDLE, DT);
+      const p = dynPose(w, 'p');
+      peakY = Math.max(peakY, p.y);
+      const upY = 1 - 2 * (p.qx * p.qx + p.qz * p.qz);
+      maxTilt = Math.max(maxTilt, 1 - upY);
+    }
+    const settled = dynPose(w, 'p');
+    const settledUpY = 1 - 2 * (settled.qx * settled.qx + settled.qz * settled.qz);
+    expect(peakY).toBeGreaterThan(halfH + 1.8);
+    expect(maxTilt).toBeGreaterThan(0.5);
+    expect(settledUpY).toBeGreaterThan(0.85);
+    expect(settled.y).toBeGreaterThan(halfH + 0.04);
+    expect(settled.y).toBeLessThan(halfH + 0.45);
+  });
+
+  it('replica dynamic polygon converges smoothly via soft-spring toward authority pose and honors brief local shove suppression', async () => {
+    const w = await make(40, 40, 0);
+    w.syncDynamicPolygons([
+      {
+        ...dynPoly({ id: 'rep', x: 0, z: 0, level: 1, mass: 9 }),
+        mode: 'replica',
+        hoverPhase: 1.2,
+        syncX: 4.5,
+        syncY: 0.6,
+        syncZ: 0,
+        syncVx: 0,
+        syncVy: 0,
+        syncVz: 0,
+      },
+    ]);
+    publish(w);
+    // Suppress sync briefly and apply a local shove in -X: should move in -X first.
+    w.suppressDynamicPolygonSync('rep', 0.25);
+    w.applyDynamicPolygonImpulse('rep', -9 * 8, 0, 0);
+    for (let i = 0; i < 10; i++) w.step(IDLE, DT);
+    expect(dynPose(w, 'rep').x).toBeLessThan(-0.4);
+    // Once suppression expires, soft-spring pulls it smoothly to authority x=4.5.
+    for (let i = 0; i < 120; i++) w.step(IDLE, DT);
+    expect(Math.abs(dynPose(w, 'rep').x - 4.5)).toBeLessThan(0.35);
   });
 });

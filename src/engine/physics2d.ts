@@ -1,45 +1,17 @@
-// Headless Rapier2D physics core (Phase 1 of the Babylon.js 8 + Rapier2D
-// migration — see docs/BABYLON_RAPIER2D_PLAN.md).
+// Headless Rapier3D physics core (powered by @dimforge/rapier3d-compat).
 //
-// Coordinate & yaw convention (verified against src/constants.ts
-// `hullYawQuaternion` / `hullYawFromQuaternion` and
-// src/hooks/useTankControls.ts):
-//   * World XZ maps directly onto Rapier2D (x, y): rapier.x = world.x,
-//     rapier.y = world.z.
-//   * Tank2Tank hullYaw: forward = (sin(hullYaw), cos(hullYaw)) in XZ, and
-//     turning LEFT (A / ArrowLeft, +keyTurn) INCREASES hullYaw. In 3D that
-//     was a +Y torque impulse; THREE rotY(theta) with theta = hullYaw + PI
-//     maps (0,0,-1) to (sin(hullYaw), 0, cos(hullYaw)).
-//   * In 2D (x, y=z) a standard rotation by `angle` maps (0, 1) to
-//     (-sin(angle), cos(angle)). Matching (sin(hullYaw), cos(hullYaw))
-//     gives rapierAngle = -hullYaw, hullYaw = -body.rotation(), and a
-//     positive hull torque (left) is NEGATIVE rapier torque. All drive
-//     code below works in hull-space variables and negates at the Rapier
-//     call site so the tuned feel of useTankControls.ts is preserved
-//     bit-for-bit in intent.
-//
-// Broad-phase note (Rapier 0.21 internals, measured): the broad-phase
-// proxy tree is refreshed only inside the raw physics pipeline step.
-// A freshly created or moved collider is INVISIBLE to castRay/castShape
-// queries until the next world.step(), while a removed collider stays
-// queryable (with its last proxy) until that same step. `propagate…`
-// only syncs collider transforms from bodies; it does not refresh
-// proxies. Gameplay integrity needs the opposite of the raw semantics
-// for half a frame in two places, so this wrapper layers a one-step
-// "pending" concept on top:
-//   * Walls/kins added or moved by sync* are marked in `syncVersion`
-//     and the next step() call performs one warm-up substep with zero
-//     local input BEFORE applying drive input, publishing their proxies
-//     before any query the caller issues afterwards. Queries issued
-//     between sync* and the next step() see the PREVIOUS broad-phase
-//     snapshot (Rapier's own semantics) — callers that need a
-//     same-frame shell ray after a chunk sync step the world first.
-//   * Removed walls/kins are additionally gated by the filter
-//     predicates (stale proxies answer "not this collider"), so a
-//     destroyed wall is unhittable IMMEDIATELY, even before the warm-up
-//     purges its proxy. The local tank similarly still answers local
-//     rays while parked (its collider is disabled in Rapier but the
-//     stale proxy still resolves) — covered by the same gate.
+// Right-handed Y-up 3D coordinate & yaw convention (identical to Babylon.js):
+//   * World (x, y, z) maps 1:1 onto Rapier3D (x, y, z). Ground plane top = y=0.
+//   * Tank2Tank hullYaw: forward = (sin(hullYaw), 0, cos(hullYaw)) in XZ, and
+//     turning LEFT (A / ArrowLeft, +keyTurn) INCREASES hullYaw (+Y rotation).
+//   * Quaternion for yaw around +Y: (0, sin(yaw/2), 0, cos(yaw/2)).
+//   * Local tank: dynamic 3D rigid body with pitch/roll locked (never flips
+//     upside down) and free Y translation (real 3D gravity + wall-slam hops).
+//   * Nearby polygons: real 3D dynamic rigid bodies (real 3D prism/box shapes,
+//     tier-scaled masses, floor/wall/polygon collisions, real 3D tumbling).
+//   * Destroyed wrecks: real 3D dynamic rigid bodies colliding with floor & walls.
+//   * Shell rays: real 3D horizontal rays at shell height Y (automatically pass
+//     underneath airborne polygons and airborne tanks).
 import {
   MOVE_FORCE,
   MAX_LINEAR_VELOCITY,
@@ -51,40 +23,41 @@ import {
   TANK_BODY_MASS,
   TANK_LINEAR_DAMPING,
   TANK_ANGULAR_DAMPING,
+  TANK_GROUND_Y,
   INITIAL_SPAWN_HULL_YAW,
   SPAWN_POSITION,
 } from '../constants';
 import type {
   WallColliderDef,
   KinematicBodyDef,
+  DynamicPolygonDef,
+  DynamicBodyPose,
+  DynamicWreckSpawnDef,
   TankDriveInput,
   ShellRayHit,
   RamContactEvent,
   WallContactEvent,
 } from './types';
 
-type RapierMod = typeof import('@dimforge/rapier2d-compat');
+type RapierMod = typeof import('@dimforge/rapier3d-compat');
 type RapierWorld = InstanceType<RapierMod['World']>;
 type RapierRigidBody = InstanceType<RapierMod['RigidBody']>;
 type RapierCollider = InstanceType<RapierMod['Collider']>;
+type RapierColliderDesc = InstanceType<RapierMod['ColliderDesc']>;
 type RapierEventQueue = InstanceType<RapierMod['EventQueue']>;
 
-/** Fixed simulation step (60 Hz), matching the render-loop cadence the
- *  tuned drive constants in useTankControls.ts were balanced at. */
+/** Fixed simulation step (60 Hz), matching the tuned drive cadence. */
 export const PHYSICS_FIXED_DT = 1 / 60;
 /** Shared id reported for the local tank in shell-ray hits. */
 export const LOCAL_TANK_ID = 'local';
+/** Snappy studio-world downward gravity (m/s²). */
+export const PHYSICS_GRAVITY_Y = -24;
 
-/** Tuned tank mobility envelope layered over MAX_LINEAR_VELOCITY / MOVE_FORCE:
- *  - Base cruise speed is brisk (1.5x MAX_LINEAR_VELOCITY = 18 u/s) so maze
- *    corridors feel fluid rather than sluggish.
- *  - Sustained straight-line driving with minimal turning builds smooth
- *    momentum up to +40% overdrive (25.2 u/s * speedMultiplier).
- *  - Startup responsiveness scales with upgrade `heaviness` in [0, 1]:
- *    brand-new stock tanks (heaviness = 0) launch quickly right after input,
- *    while upgraded tanks progressively take longer to spool up from rest. */
-export const BASE_CRUISE_SPEED_SCALE = 1.5;
-export const STRAIGHT_MOMENTUM_MAX_BONUS = 0.4;
+/** Tuned tank mobility envelope layered over MAX_LINEAR_VELOCITY / MOVE_FORCE.
+ *  Stock Level-1 tank cruises at 12 * 1.12 = 13.44 u/s (17.74 u/s at peak
+ *  straight momentum); Speed upgrades scale briskly upward from there. */
+export const BASE_CRUISE_SPEED_SCALE = 1.12;
+export const STRAIGHT_MOMENTUM_MAX_BONUS = 0.32;
 export const DRIVE_ACCEL_FORCE_SCALE = 3.2;
 const STOCK_LAUNCH_FLOOR = 0.65;
 const HEAVY_LAUNCH_FLOOR = 0.2;
@@ -93,20 +66,12 @@ const HEAVY_THROTTLE_RAMP_RATE = 2.8;
 const STOCK_ACCEL_SCALE = 1.25;
 const HEAVY_ACCEL_SCALE = 0.78;
 export const LATERAL_GRIP_RATE = 6.8;
-/** Lateral grip rate while fully drifting: the hull yaws ahead of the
- *  velocity vector and the tank power-slides instead of planting. */
 export const DRIFT_LATERAL_GRIP_RATE = 2.3;
-/** Fraction of base cruise speed above which drift physics engages
- *  (~6.48 u/s at stock speedMultiplier = 1). Below it, low-speed
- *  turning/reversing stays crisp and controllable. */
 export const DRIFT_SPEED_FRACTION = 0.36;
 export const DRIFT_SPEED_THRESHOLD =
   MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE * DRIFT_SPEED_FRACTION;
-/** Minimum raw stick push for mobile drift carving to engage. */
 export const DRIFT_TOUCH_MAGNITUDE_MIN = 0.25;
-/** Turn-torque multiplier at full drift (hull whips into the new heading). */
 export const DRIFT_TURN_BOOST = 1.55;
-/** Angular-velocity cap multiplier at full drift. */
 export const DRIFT_ANGVEL_BOOST = 1.3;
 export const DRIFT_BRAKE_COAST_RATE = 4.8;
 export const DRIFT_BRAKE_REVERSE_RATE = 6.0;
@@ -119,9 +84,7 @@ const MOMENTUM_GENTLE_TURN_DECAY = 0.22;
 const MOMENTUM_SHARP_TURN_DECAY = 0.9;
 const MOMENTUM_STOP_DECAY = 1.75;
 
-/** Compute startup launch parameters from normalized upgrade heaviness [0, 1].
- *  0 = nimble stock tank (starts moving briskly right after input);
- *  1 = fully upgraded heavy tank (longer, weightier spool-up). */
+/** Compute startup launch parameters from normalized upgrade heaviness [0, 1]. */
 export function driveStartupProfile(heaviness = 0): {
   launchFloor: number;
   rampRate: number;
@@ -136,35 +99,95 @@ export function driveStartupProfile(heaviness = 0): {
 }
 
 // 32-bit InteractionGroups: (membership << 16) | filter.
-//   local tank: member of LOCAL, collides with STATIC walls + KINEMATIC
-//   static wall: member of STATIC, collides with LOCAL only
-//   kinematic actor: member of KINEMATIC, collides with LOCAL only
-// Kinematic-vs-Static and Kinematic-vs-Kinematic pairs therefore fail the
-// interaction test in the broad/narrow phase and cost zero solver work.
 export const GROUP_LOCAL_TANK = 0x0001;
 export const GROUP_STATIC_WALL = 0x0002;
 export const GROUP_KINEMATIC_ACTOR = 0x0004;
+export const GROUP_GROUND = 0x0008;
+export const GROUP_DYNAMIC_PROP = 0x0010;
+export const GROUP_WRECK = 0x0020;
 
 const LOCAL_TANK_GROUPS =
-  (GROUP_LOCAL_TANK << 16) | (GROUP_STATIC_WALL | GROUP_KINEMATIC_ACTOR);
-const STATIC_WALL_GROUPS = (GROUP_STATIC_WALL << 16) | GROUP_LOCAL_TANK;
-const KINEMATIC_ACTOR_GROUPS = (GROUP_KINEMATIC_ACTOR << 16) | GROUP_LOCAL_TANK;
-// Query groups are NOT simply a collider's own groups: a query hits a
-// collider when (queryMembership & colliderFilter) and
-// (colliderMembership & queryFilter) are both non-zero. Walls/kinematics
-// filter on LOCAL, so the query membership must include the LOCAL bit;
-// the query filter selects which memberships it may hit.
+  (GROUP_LOCAL_TANK << 16) |
+  (GROUP_GROUND | GROUP_STATIC_WALL | GROUP_KINEMATIC_ACTOR | GROUP_DYNAMIC_PROP);
+const STATIC_WALL_GROUPS =
+  (GROUP_STATIC_WALL << 16) |
+  (GROUP_LOCAL_TANK | GROUP_DYNAMIC_PROP | GROUP_WRECK);
+const KINEMATIC_ACTOR_GROUPS =
+  (GROUP_KINEMATIC_ACTOR << 16) |
+  (GROUP_LOCAL_TANK | GROUP_DYNAMIC_PROP);
+const GROUND_GROUPS =
+  (GROUP_GROUND << 16) |
+  (GROUP_LOCAL_TANK | GROUP_DYNAMIC_PROP | GROUP_WRECK);
+const DYNAMIC_PROP_GROUPS =
+  (GROUP_DYNAMIC_PROP << 16) |
+  (GROUP_GROUND | GROUP_STATIC_WALL | GROUP_LOCAL_TANK | GROUP_KINEMATIC_ACTOR | GROUP_DYNAMIC_PROP);
+const WRECK_GROUPS =
+  (GROUP_WRECK << 16) |
+  (GROUP_GROUND | GROUP_STATIC_WALL);
+
+// Queries match both directions (queryMembership & colliderFilter) AND
+// (colliderMembership & queryFilter). Using LOCAL_TANK as queryMembership
+// passes walls, kinematics, dynamic props, and local tank, while queryFilter
+// selects which memberships may answer (ground & wrecks excluded).
 const QUERY_HIT_WALLS_ONLY =
-  (((GROUP_LOCAL_TANK | GROUP_STATIC_WALL | GROUP_KINEMATIC_ACTOR) << 16) |
-    GROUP_STATIC_WALL) >>>
-  0;
+  (((GROUP_LOCAL_TANK | GROUP_STATIC_WALL) << 16) | GROUP_STATIC_WALL) >>> 0;
 const QUERY_HIT_ALL =
-  (((GROUP_LOCAL_TANK | GROUP_STATIC_WALL | GROUP_KINEMATIC_ACTOR) << 16) |
-    0xffff) >>>
-  0;
+  (((GROUP_LOCAL_TANK | GROUP_STATIC_WALL | GROUP_KINEMATIC_ACTOR | GROUP_DYNAMIC_PROP) << 16) |
+    (GROUP_LOCAL_TANK | GROUP_STATIC_WALL | GROUP_KINEMATIC_ACTOR | GROUP_DYNAMIC_PROP)) >>> 0;
 
 const LOCAL_HALF_WIDTH = BODY_WIDTH / 2 + TANK_COLLIDER_HALF_WIDTH_PAD;
 const LOCAL_HALF_DEPTH = BODY_DEPTH / 2;
+const WALL_HALF_HEIGHT = 1.6;
+const STASH_CRATE_HALF_HEIGHT = 0.75;
+const FLOOR_HALF_EXTENT = 25000;
+const FLOOR_HALF_THICKNESS = 1.0;
+
+// Polygon 3D prism dimensions (matching entityMeshes.ts 1:1).
+const POLY_HEIGHTS = [0.85, 0.95, 1.0, 1.25] as const;
+const POLY_RADII = [0.95, 0.92, 1.1, 1.2] as const;
+const POLY_SIDES = [3, 4, 5, 6] as const;
+
+export function polygonTierHalfHeight(level: number, scale = 1): number {
+  const idx = Math.max(0, Math.min(3, Math.floor(Number.isFinite(level) ? level : 1) - 1));
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  return (POLY_HEIGHTS[idx] * s) / 2;
+}
+
+/** Real Rapier3D mass per polygon tier (tank mass is TANK_BODY_MASS = 50). */
+export function polygonBodyMassFor(level: number): number {
+  const idx = Math.max(0, Math.min(3, Math.floor(Number.isFinite(level) ? level : 1) - 1));
+  // Lv 1 Triangle = 9 (18% of tank), Lv 2 Square = 16 (32%),
+  // Lv 3 Pentagon = 28 (56%), Lv 4 Hexagon = 48 (96% of tank).
+  const masses = [9, 16, 28, 48] as const;
+  return masses[idx];
+}
+
+function buildPolygonColliderDesc(R: RapierMod, level: number, scale: number): RapierColliderDesc {
+  const idx = Math.max(0, Math.min(3, Math.floor(Number.isFinite(level) ? level : 1) - 1));
+  const s = Math.max(0.2, Number.isFinite(scale) ? scale : 1);
+  const halfH = (POLY_HEIGHTS[idx] * s) / 2;
+  if (idx === 1) {
+    // Tier 2 rounded square -> crisp cuboid matching 1.3 * scale width/depth.
+    return R.ColliderDesc.cuboid(0.65 * s, halfH, 0.65 * s);
+  }
+  const sides = POLY_SIDES[idx];
+  const r = POLY_RADII[idx] * s;
+  const pts = new Float32Array(sides * 2 * 3);
+  for (let i = 0; i < sides; i++) {
+    const a = (i / sides) * Math.PI * 2;
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
+    const bot = i * 3;
+    pts[bot] = x;
+    pts[bot + 1] = -halfH;
+    pts[bot + 2] = z;
+    const top = (sides + i) * 3;
+    pts[top] = x;
+    pts[top + 1] = halfH;
+    pts[top + 2] = z;
+  }
+  return R.ColliderDesc.convexHull(pts) ?? R.ColliderDesc.cylinder(halfH, r * 0.85);
+}
 
 interface WallEntry {
   body: RapierRigidBody;
@@ -176,6 +199,35 @@ interface KinematicEntry {
   collider: RapierCollider;
   def: KinematicBodyDef;
 }
+// Polygon anti-gravity hover & self-righting tuning (Rapier3D dynamic bodies).
+export const POLYGON_HOVER_CLEARANCE = 0.16;
+export const POLYGON_HOVER_BOB_AMP = 0.08;
+export const POLYGON_HOVER_BOB_FREQ = 2.1;
+
+interface DynamicPolygonEntry {
+  body: RapierRigidBody;
+  collider: RapierCollider;
+  level: number;
+  scale: number;
+  mass: number;
+  mode: 'authority' | 'replica';
+  hoverPhase: number;
+  targetX?: number;
+  targetZ?: number;
+  targetSpeed?: number;
+  syncX?: number;
+  syncY?: number;
+  syncZ?: number;
+  syncVx?: number;
+  syncVy?: number;
+  syncVz?: number;
+  suppressSyncUntil: number;
+}
+interface DynamicWreckEntry {
+  body: RapierRigidBody;
+  collider: RapierCollider;
+  id: number;
+}
 interface WallMeta {
   id: string;
   kind: WallColliderDef['kind'];
@@ -184,12 +236,17 @@ interface KinematicMeta {
   id: string;
   kind: KinematicBodyDef['kind'];
 }
+interface DynamicPolygonMeta {
+  id: string;
+}
 
 export interface PhysicsStepResult {
   x: number;
+  y: number;
   z: number;
   hullYaw: number;
   vx: number;
+  vy: number;
   vz: number;
   /** Hull-space angular velocity: positive = hullYaw increasing (left). */
   angVel: number;
@@ -197,30 +254,29 @@ export interface PhysicsStepResult {
   moving: boolean;
   ramContacts: RamContactEvent[];
   wallContacts: WallContactEvent[];
-  /** Hull velocity captured before this step's substeps ran, so ram
-   *  closing-speed checks see the pre-impact velocity, not the
-   *  post-solver velocity. */
+  /** Hull velocity captured before this step's substeps ran. */
   approachVx: number;
   approachVz: number;
 }
 
 export interface LocalPose {
   x: number;
+  y: number;
   z: number;
   hullYaw: number;
   vx: number;
+  vy: number;
   vz: number;
   speed: number;
   parked: boolean;
 }
 
-// Rapier WASM init is once-per-process; cache the promise so concurrent
-// or repeated create() calls share a single `init()`.
+// Rapier3D WASM init is once-per-process; cache the promise.
 let rapierInitPromise: Promise<RapierMod> | null = null;
 function ensureRapier(): Promise<RapierMod> {
   if (!rapierInitPromise) {
     rapierInitPromise = (async () => {
-      const mod = await import('@dimforge/rapier2d-compat');
+      const mod = await import('@dimforge/rapier3d-compat');
       const R: RapierMod =
         (mod as unknown as { default?: RapierMod }).default ??
         (mod as unknown as RapierMod);
@@ -234,8 +290,15 @@ function ensureRapier(): Promise<RapierMod> {
 function wrapAngle(a: number): number {
   return Math.atan2(Math.sin(a), Math.cos(a));
 }
-function finiteOr(value: number, fallback: number): number {
-  return Number.isFinite(value) ? value : fallback;
+function quatFromYaw(yaw: number): { x: number; y: number; z: number; w: number } {
+  const half = finiteOr(yaw, 0) * 0.5;
+  return { x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) };
+}
+function yawFromQuat(q: { x: number; y: number; z: number; w: number }): number {
+  return wrapAngle(Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.z * q.z)));
+}
+function finiteOr(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 function clampUnit(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -260,10 +323,7 @@ export function driftSpeedThresholdFor(baseMaxSpeed: number): number {
   return base * DRIFT_SPEED_FRACTION;
 }
 
-/** Forward carve floor while power-sliding through a fast stick direction
- *  change: full floor (0.9 of the stick push) through 120°, tapering
- *  smoothly to 0.55 on a 180° hairpin so the tank carves a fast arc
- *  instead of slamming its brakes to zero mid-turn. */
+/** Forward carve floor while power-sliding through a fast stick direction change. */
 export function driftCarvingFloor(touchAngleDelta: number): number {
   const a = Math.abs(Number.isFinite(touchAngleDelta) ? touchAngleDelta : 0);
   const taperStart = (Math.PI * 2) / 3; // 120°
@@ -311,22 +371,22 @@ export class PhysicsWorld2D {
   private readonly localBody: RapierRigidBody;
   private readonly localCollider: RapierCollider;
   private readonly localHandle: number;
+  private localScale = 1;
   private throttle = 0;
   private straightMomentum = 0;
   private accumulator = 0;
+  private simTime = 0;
   private parked = false;
   private disposed = false;
   private lastPose: LocalPose | null = null;
-  /** True while sync* has created/moved/removed colliders whose
-   *  broad-phase proxies the next world.step() has not published yet. */
   private syncPending = false;
   private readonly walls = new Map<string, WallEntry>();
   private readonly wallMetaByHandle = new Map<number, WallMeta>();
   private readonly kinematics = new Map<string, KinematicEntry>();
   private readonly kinematicMetaByHandle = new Map<number, KinematicMeta>();
-  /** Handles removed from the world whose stale proxies may still
-   *  answer queries until the next step purges them. Filter predicates
-   *  reject them, so removal is effective immediately at this layer. */
+  private readonly dynamicPolygons = new Map<string, DynamicPolygonEntry>();
+  private readonly dynamicPolygonMetaByHandle = new Map<number, DynamicPolygonMeta>();
+  private readonly dynamicWrecks = new Map<number, DynamicWreckEntry>();
   private readonly staleHandles = new Set<number>();
 
   private constructor(
@@ -353,24 +413,41 @@ export class PhysicsWorld2D {
     const x = finiteOr(initialX, SPAWN_POSITION[0]);
     const z = finiteOr(initialZ, SPAWN_POSITION[2]);
     const yaw = finiteOr(initialYaw, INITIAL_SPAWN_HULL_YAW);
-    // Zero gravity: the XZ plane is the whole world (rapier y = world z).
-    const world = new R.World({ x: 0, y: 0 });
+    const world = new R.World({ x: 0, y: PHYSICS_GRAVITY_Y, z: 0 });
     world.timestep = PHYSICS_FIXED_DT;
     const eventQueue = new R.EventQueue(true);
 
+    // Infinite-feeling studio floor (top surface at exact y = 0).
+    const floorBody = world.createRigidBody(
+      R.RigidBodyDesc.fixed().setTranslation(0, -FLOOR_HALF_THICKNESS, 0),
+    );
+    world.createCollider(
+      R.ColliderDesc.cuboid(FLOOR_HALF_EXTENT, FLOOR_HALF_THICKNESS, FLOOR_HALF_EXTENT)
+        .setFriction(0.28)
+        .setFrictionCombineRule(R.CoefficientCombineRule.Min)
+        .setRestitution(0.32)
+        .setRestitutionCombineRule(R.CoefficientCombineRule.Min)
+        .setCollisionGroups(GROUND_GROUPS)
+        .setSolverGroups(GROUND_GROUPS),
+      floorBody,
+    );
+
     const bodyDesc = R.RigidBodyDesc.dynamic()
-      .setTranslation(x, z)
-      .setRotation(-yaw)
+      .setTranslation(x, TANK_GROUND_Y, z)
+      .setRotation(quatFromYaw(yaw))
+      .enabledRotations(false, true, false)
       .setLinearDamping(TANK_LINEAR_DAMPING)
       .setAngularDamping(TANK_ANGULAR_DAMPING)
       .setCanSleep(false)
       .setCcdEnabled(true);
     const localBody = world.createRigidBody(bodyDesc);
 
-    const colliderDesc = R.ColliderDesc.cuboid(LOCAL_HALF_WIDTH, LOCAL_HALF_DEPTH)
+    const colliderDesc = R.ColliderDesc.cuboid(LOCAL_HALF_WIDTH, TANK_GROUND_Y, LOCAL_HALF_DEPTH)
       .setMass(TANK_BODY_MASS)
       .setFriction(0)
+      .setFrictionCombineRule(R.CoefficientCombineRule.Min)
       .setRestitution(0)
+      .setRestitutionCombineRule(R.CoefficientCombineRule.Min)
       .setCollisionGroups(LOCAL_TANK_GROUPS)
       .setSolverGroups(LOCAL_TANK_GROUPS)
       .setActiveEvents(R.ActiveEvents.COLLISION_EVENTS);
@@ -387,14 +464,14 @@ export class PhysicsWorld2D {
     return !this.staleHandles.has(handle) && this.wallMetaByHandle.has(handle);
   }
   private isLiveKinematicHandle(handle: number): boolean {
-    return (
-      !this.staleHandles.has(handle) &&
-      this.kinematicMetaByHandle.has(handle)
-    );
+    return !this.staleHandles.has(handle) && this.kinematicMetaByHandle.has(handle);
+  }
+  private isLiveDynamicPolygonHandle(handle: number): boolean {
+    return !this.staleHandles.has(handle) && this.dynamicPolygonMetaByHandle.has(handle);
   }
 
   // ------------------------------------------------------------------
-  // World sync: static walls + kinematic actors (incremental diffs)
+  // World sync: static walls, kinematic actors, dynamic 3D polygons & wrecks
   // ------------------------------------------------------------------
 
   syncWalls(walls: readonly WallColliderDef[]): void {
@@ -404,23 +481,26 @@ export class PhysicsWorld2D {
     for (const w of walls) {
       if (!w || typeof w.id !== 'string') continue;
       seen.add(w.id);
+      const halfY = w.kind === 'stash' && w.width <= 2.2 && w.depth <= 2.2
+        ? STASH_CRATE_HALF_HEIGHT
+        : WALL_HALF_HEIGHT;
       const existing = this.walls.get(w.id);
       if (!existing) {
-        // Each wall rides its own fixed body: body-attached colliders
-        // track their body transform through propagation, and removal
-        // is a single removeRigidBody with no parent-less leftovers.
         const body = this.world.createRigidBody(
           this.R.RigidBodyDesc.fixed()
-            .setTranslation(finiteOr(w.x, 0), finiteOr(w.z, 0))
+            .setTranslation(finiteOr(w.x, 0), halfY, finiteOr(w.z, 0))
             .setCanSleep(true),
         );
         const collider = this.world.createCollider(
           this.R.ColliderDesc.cuboid(
             Math.max(w.width / 2, 0.001),
+            halfY,
             Math.max(w.depth / 2, 0.001),
           )
-            .setFriction(0)
-            .setRestitution(0)
+            .setFriction(0.2)
+            .setFrictionCombineRule(this.R.CoefficientCombineRule.Min)
+            .setRestitution(0.35)
+            .setRestitutionCombineRule(this.R.CoefficientCombineRule.Min)
             .setCollisionGroups(STATIC_WALL_GROUPS)
             .setSolverGroups(STATIC_WALL_GROUPS),
           body,
@@ -440,20 +520,19 @@ export class PhysicsWorld2D {
         existing.def.kind !== w.kind
       ) {
         existing.body.setTranslation(
-          { x: finiteOr(w.x, 0), y: finiteOr(w.z, 0) },
+          { x: finiteOr(w.x, 0), y: halfY, z: finiteOr(w.z, 0) },
           true,
         );
         existing.collider.setHalfExtents({
           x: Math.max(w.width / 2, 0.001),
-          y: Math.max(w.depth / 2, 0.001),
+          y: halfY,
+          z: Math.max(w.depth / 2, 0.001),
         });
         existing.def = { id: w.id, x: w.x, z: w.z, width: w.width, depth: w.depth, kind: w.kind };
         this.wallMetaByHandle.set(existing.collider.handle, { id: w.id, kind: w.kind });
         changed = true;
       }
     }
-    // Remove stale walls synchronously: a destroyed/streamed-out wall is
-    // unhittable and (after the next step's warm-up) uncollidable NOW.
     for (const [id, entry] of this.walls) {
       if (!seen.has(id)) {
         this.staleHandles.add(entry.collider.handle);
@@ -488,22 +567,27 @@ export class PhysicsWorld2D {
     for (const b of bodies) {
       if (!b || typeof b.id !== 'string') continue;
       seen.add(b.id);
-      const rapierAngle = -finiteOr(b.yaw, 0);
+      const halfY = positiveOr(b.halfHeight ?? TANK_GROUND_Y, TANK_GROUND_Y);
+      const y = finiteOr(b.y ?? halfY, halfY);
+      const rot = quatFromYaw(b.yaw);
       const existing = this.kinematics.get(b.id);
       if (!existing) {
         const body = this.world.createRigidBody(
           R.RigidBodyDesc.kinematicPositionBased()
-            .setTranslation(finiteOr(b.x, 0), finiteOr(b.z, 0))
-            .setRotation(rapierAngle)
+            .setTranslation(finiteOr(b.x, 0), y, finiteOr(b.z, 0))
+            .setRotation(rot)
             .setCanSleep(false),
         );
         const collider = this.world.createCollider(
           R.ColliderDesc.cuboid(
             Math.max(b.halfWidth, 0.001),
+            halfY,
             Math.max(b.halfDepth, 0.001),
           )
             .setFriction(0)
+            .setFrictionCombineRule(R.CoefficientCombineRule.Min)
             .setRestitution(0)
+            .setRestitutionCombineRule(R.CoefficientCombineRule.Min)
             .setCollisionGroups(KINEMATIC_ACTOR_GROUPS)
             .setSolverGroups(KINEMATIC_ACTOR_GROUPS)
             .setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),
@@ -519,16 +603,19 @@ export class PhysicsWorld2D {
       } else {
         existing.body.setNextKinematicTranslation({
           x: finiteOr(b.x, 0),
-          y: finiteOr(b.z, 0),
+          y,
+          z: finiteOr(b.z, 0),
         });
-        existing.body.setNextKinematicRotation(rapierAngle);
+        existing.body.setNextKinematicRotation(rot);
         if (
           existing.def.halfWidth !== b.halfWidth ||
-          existing.def.halfDepth !== b.halfDepth
+          existing.def.halfDepth !== b.halfDepth ||
+          existing.def.halfHeight !== b.halfHeight
         ) {
           existing.collider.setHalfExtents({
             x: Math.max(b.halfWidth, 0.001),
-            y: Math.max(b.halfDepth, 0.001),
+            y: halfY,
+            z: Math.max(b.halfDepth, 0.001),
           });
           changed = true;
         }
@@ -554,38 +641,279 @@ export class PhysicsWorld2D {
     }
   }
 
+  /** Sync nearby live polygons as REAL 3D dynamic rigid bodies in Rapier3D.
+   *  Existing bodies keep their live Rapier3D momentum/spin/tumble untouched;
+   *  only new polygons are spawned and out-of-range/dead polygons removed. */
+  syncDynamicPolygons(defs: readonly DynamicPolygonDef[]): void {
+    if (this.disposed) return;
+    const R = this.R;
+    const seen = new Set<string>();
+    let changed = false;
+    for (const d of defs) {
+      if (!d || typeof d.id !== 'string') continue;
+      seen.add(d.id);
+      const existing = this.dynamicPolygons.get(d.id);
+      if (!existing) {
+        const halfH = polygonTierHalfHeight(d.level, d.scale);
+        const defaultHoverY = halfH + POLYGON_HOVER_CLEARANCE;
+        const startY = Math.max(halfH + 0.02, finiteOr(d.y, defaultHoverY));
+        const body = this.world.createRigidBody(
+          R.RigidBodyDesc.dynamic()
+            .setTranslation(finiteOr(d.x, 0), startY, finiteOr(d.z, 0))
+            .setRotation(quatFromYaw(d.yaw))
+            .setLinearDamping(1.35)
+            .setAngularDamping(1.45)
+            .setCanSleep(false)
+            .setCcdEnabled(true),
+        );
+        const colliderDesc = buildPolygonColliderDesc(R, d.level, d.scale)
+          .setMass(positiveOr(d.mass, polygonBodyMassFor(d.level)))
+          .setFriction(0.22)
+          .setRestitution(0.36)
+          .setCollisionGroups(DYNAMIC_PROP_GROUPS)
+          .setSolverGroups(DYNAMIC_PROP_GROUPS)
+          .setActiveEvents(R.ActiveEvents.COLLISION_EVENTS);
+        const collider = this.world.createCollider(colliderDesc, body);
+        this.dynamicPolygons.set(d.id, {
+          body,
+          collider,
+          level: d.level,
+          scale: d.scale,
+          mass: positiveOr(d.mass, polygonBodyMassFor(d.level)),
+          mode: d.mode ?? 'authority',
+          hoverPhase: finiteOr(d.hoverPhase, 0),
+          targetX: d.targetX,
+          targetZ: d.targetZ,
+          targetSpeed: d.targetSpeed,
+          syncX: d.syncX,
+          syncY: d.syncY,
+          syncZ: d.syncZ,
+          syncVx: d.syncVx,
+          syncVy: d.syncVy,
+          syncVz: d.syncVz,
+          suppressSyncUntil: 0,
+        });
+        this.dynamicPolygonMetaByHandle.set(collider.handle, { id: d.id });
+        changed = true;
+      } else {
+        // Update mode & steering/sync targets without interrupting live 3D momentum.
+        existing.mode = d.mode ?? 'authority';
+        if (d.hoverPhase !== undefined && Number.isFinite(d.hoverPhase)) {
+          existing.hoverPhase = d.hoverPhase;
+        }
+        existing.targetX = d.targetX;
+        existing.targetZ = d.targetZ;
+        existing.targetSpeed = d.targetSpeed;
+        existing.syncX = d.syncX;
+        existing.syncY = d.syncY;
+        existing.syncZ = d.syncZ;
+        existing.syncVx = d.syncVx;
+        existing.syncVy = d.syncVy;
+        existing.syncVz = d.syncVz;
+      }
+    }
+    for (const [id, entry] of this.dynamicPolygons) {
+      if (!seen.has(id)) {
+        this.staleHandles.add(entry.collider.handle);
+        this.world.removeRigidBody(entry.body);
+        this.dynamicPolygonMetaByHandle.delete(entry.collider.handle);
+        this.dynamicPolygons.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.syncPending = true;
+      this.world.propagateModifiedBodyPositionsToColliders();
+    }
+  }
+
+  /** Immediately remove a dynamic polygon (e.g. on kill) so it stops colliding NOW. */
+  removeDynamicPolygon(id: string): void {
+    if (this.disposed) return;
+    const entry = this.dynamicPolygons.get(id);
+    if (!entry) return;
+    this.staleHandles.add(entry.collider.handle);
+    this.world.removeRigidBody(entry.body);
+    this.dynamicPolygonMetaByHandle.delete(entry.collider.handle);
+    this.dynamicPolygons.delete(id);
+    this.syncPending = true;
+  }
+
+  /** Teleport/re-seat an existing dynamic polygon (e.g. unit test placement). */
+  setDynamicPolygonPose(id: string, x: number, y: number, z: number, vx = 0, vy = 0, vz = 0): void {
+    const entry = this.dynamicPolygons.get(id);
+    if (!entry || this.disposed) return;
+    entry.body.setTranslation({ x: finiteOr(x, 0), y: finiteOr(y, 0.5), z: finiteOr(z, 0) }, true);
+    entry.body.setLinvel({ x: finiteOr(vx, 0), y: finiteOr(vy, 0), z: finiteOr(vz, 0) }, true);
+    this.world.propagateModifiedBodyPositionsToColliders();
+  }
+
+  /** Apply a real 3D physical impulse & torque kick to a dynamic polygon
+   *  (e.g. shield shatter shockwave or high-speed wedge flip). */
+  applyDynamicPolygonImpulse(
+    id: string,
+    ix: number,
+    iy: number,
+    iz: number,
+    tx = 0,
+    ty = 0,
+    tz = 0,
+  ): void {
+    const entry = this.dynamicPolygons.get(id);
+    if (!entry || this.disposed) return;
+    if (Number.isFinite(ix) && Number.isFinite(iy) && Number.isFinite(iz)) {
+      entry.body.applyImpulse({ x: ix, y: iy, z: iz }, true);
+    }
+    if (Number.isFinite(tx) && Number.isFinite(ty) && Number.isFinite(tz) && (tx || ty || tz)) {
+      entry.body.applyTorqueImpulse({ x: tx, y: ty, z: tz }, true);
+    }
+  }
+
+  /** Read back live 3D poses for all simulated dynamic polygons. */
+  getDynamicPolygonPoses(): DynamicBodyPose[] {
+    if (this.disposed || this.dynamicPolygons.size === 0) return [];
+    const out: DynamicBodyPose[] = [];
+    for (const [id, entry] of this.dynamicPolygons) {
+      const t = entry.body.translation();
+      const r = entry.body.rotation();
+      const v = entry.body.linvel();
+      out.push({
+        id,
+        x: t.x,
+        y: t.y,
+        z: t.z,
+        vx: v.x,
+        vy: v.y,
+        vz: v.z,
+        qx: r.x,
+        qy: r.y,
+        qz: r.z,
+        qw: r.w,
+        speed: Math.hypot(v.x, v.y, v.z),
+      });
+    }
+    return out;
+  }
+
+  hasDynamicPolygon(id: string): boolean {
+    return this.dynamicPolygons.has(id);
+  }
+
+  /** Pause replica soft-spring pull briefly after a local ram/shove so the
+   *  local player feels 0 ms response while the entityImpulse reaches authority. */
+  suppressDynamicPolygonSync(id: string, durationS = 0.28): void {
+    const entry = this.dynamicPolygons.get(id);
+    if (!entry || this.disposed) return;
+    const dur = Number.isFinite(durationS) && durationS > 0 ? durationS : 0;
+    entry.suppressSyncUntil = Math.max(entry.suppressSyncUntil, this.simTime + dur);
+  }
+
+  getDynamicPolygonPose(id: string): DynamicBodyPose | null {
+    const entry = this.dynamicPolygons.get(id);
+    if (!entry || this.disposed) return null;
+    const t = entry.body.translation();
+    const r = entry.body.rotation();
+    const v = entry.body.linvel();
+    return {
+      id,
+      x: t.x,
+      y: t.y,
+      z: t.z,
+      vx: v.x,
+      vy: v.y,
+      vz: v.z,
+      qx: r.x,
+      qy: r.y,
+      qz: r.z,
+      qw: r.w,
+      speed: Math.hypot(v.x, v.y, v.z),
+    };
+  }
+
+  /** Spawn a real 3D dynamic tumbling wreck body (collides with walls & floor). */
+  spawnDynamicWreck(def: DynamicWreckSpawnDef): void {
+    if (this.disposed) return;
+    if (this.dynamicWrecks.has(def.id)) this.removeDynamicWreck(def.id);
+    const R = this.R;
+    const s = Math.max(0.2, finiteOr(def.scale, 1));
+    const startY = Math.max(0.45 * s, finiteOr(def.y, 0.55));
+    const body = this.world.createRigidBody(
+      R.RigidBodyDesc.dynamic()
+        .setTranslation(finiteOr(def.x, 0), startY, finiteOr(def.z, 0))
+        .setRotation(quatFromYaw(def.yaw))
+        .setLinvel(finiteOr(def.vx, 0), finiteOr(def.vy, 9), finiteOr(def.vz, 0))
+        .setAngvel({ x: finiteOr(def.angVx, 3.5), y: finiteOr(def.angVy, 2.2), z: finiteOr(def.angVz, 2.8) })
+        .setLinearDamping(0.35)
+        .setAngularDamping(0.25)
+        .setCanSleep(false)
+        .setCcdEnabled(true),
+    );
+    const colliderDesc = def.kind === 'polygon'
+      ? buildPolygonColliderDesc(R, def.polygonLevel ?? 1, s)
+      : R.ColliderDesc.cuboid(LOCAL_HALF_WIDTH * s * 0.85, 0.42 * s, LOCAL_HALF_DEPTH * s * 0.85);
+    colliderDesc
+      .setMass(def.kind === 'polygon' ? polygonBodyMassFor(def.polygonLevel ?? 1) : 24 * s)
+      .setFriction(0.28)
+      .setRestitution(0.48)
+      .setCollisionGroups(WRECK_GROUPS)
+      .setSolverGroups(WRECK_GROUPS);
+    const collider = this.world.createCollider(colliderDesc, body);
+    this.dynamicWrecks.set(def.id, { body, collider, id: def.id });
+    this.syncPending = true;
+  }
+
+  removeDynamicWreck(id: number): void {
+    const entry = this.dynamicWrecks.get(id);
+    if (!entry || this.disposed) return;
+    this.staleHandles.add(entry.collider.handle);
+    this.world.removeRigidBody(entry.body);
+    this.dynamicWrecks.delete(id);
+  }
+
+  getDynamicWreckPose(id: number): DynamicBodyPose | null {
+    const entry = this.dynamicWrecks.get(id);
+    if (!entry || this.disposed) return null;
+    const t = entry.body.translation();
+    const r = entry.body.rotation();
+    const v = entry.body.linvel();
+    return {
+      id: String(id),
+      x: t.x,
+      y: t.y,
+      z: t.z,
+      vx: v.x,
+      vy: v.y,
+      vz: v.z,
+      qx: r.x,
+      qy: r.y,
+      qz: r.z,
+      qw: r.w,
+      speed: Math.hypot(v.x, v.y, v.z),
+    };
+  }
+
   // ------------------------------------------------------------------
-  // Stepping: exact tuned drive physics from useTankControls.ts
+  // Stepping: tuned arcade tank drive + real 3D dynamic world
   // ------------------------------------------------------------------
 
   step(input: TankDriveInput, dt: number): PhysicsStepResult {
     if (this.disposed) {
       const pose = this.lastPose ?? {
-        x: 0, z: 0, hullYaw: 0, vx: 0, vz: 0, speed: 0, parked: this.parked,
+        x: 0, y: TANK_GROUND_Y, z: 0, hullYaw: 0, vx: 0, vy: 0, vz: 0, speed: 0, parked: this.parked,
       };
       return {
-        x: pose.x, z: pose.z, hullYaw: pose.hullYaw, vx: 0, vz: 0, angVel: 0,
+        x: pose.x, y: pose.y, z: pose.z, hullYaw: pose.hullYaw, vx: 0, vy: 0, vz: 0, angVel: 0,
         speed: 0, moving: false, ramContacts: [], wallContacts: [], approachVx: 0, approachVz: 0,
       };
     }
     const body = this.localBody;
     const startVel = body.linvel();
     const approachVx = startVel.x;
-    const approachVz = startVel.y;
+    const approachVz = startVel.z;
     const ramContacts: RamContactEvent[] = [];
     const wallContacts: WallContactEvent[] = [];
     const ramSeen = new Set<string>();
 
-    // Publish pending sync* proxies BEFORE drive input is applied, so
-    // this frame's collision solve and every query issued after step()
-    // see the current wall/kinematic set. The warm-up substep runs
-    // with zero drive demand: its only jobs are the broad/narrow-phase
-    // refresh inside world.step() and kinematic advancement. Local
-    // velocity is untouched by it (impulses/Damping are input-driven
-    // in substep(), and Rapier damping applies inside the step — the
-    // warm-up therefore does apply one step of linear/angular damping
-    // to a coasting hull; negligible at 60 Hz and identical to simply
-    // having stepped).
     if (this.syncPending) {
       this.syncPending = false;
       this.staleHandles.clear();
@@ -594,10 +922,8 @@ export class PhysicsWorld2D {
 
     const clampedDt = Number.isFinite(dt) ? Math.max(0, Math.min(dt, 0.1)) : 0;
     this.accumulator += clampedDt;
-    // One render frame can span several physics steps. Keep the requested
-    // world heading fixed while the hull rotates underneath the stick.
     const targetYaw = input?.touchActive && Number.isFinite(input.touchAngleDelta)
-      ? -body.rotation() + (input.touchAngleDelta as number) : undefined;
+      ? yawFromQuat(body.rotation()) + (input.touchAngleDelta as number) : undefined;
     let guard = 0;
     while (this.accumulator + 1e-9 >= PHYSICS_FIXED_DT && guard < 16) {
       this.accumulator -= PHYSICS_FIXED_DT;
@@ -608,16 +934,18 @@ export class PhysicsWorld2D {
 
     const pose = this.getLocalPose();
     const vel = body.linvel();
-    const hullAngVel = -body.angvel();
+    const hullAngVel = body.angvel().y;
     return {
       x: pose.x,
+      y: pose.y,
       z: pose.z,
       hullYaw: pose.hullYaw,
       vx: vel.x,
-      vz: vel.y,
+      vy: vel.y,
+      vz: vel.z,
       angVel: hullAngVel,
       speed: pose.speed,
-      moving: vel.x * vel.x + vel.y * vel.y > 0.1 || Math.abs(hullAngVel) > 0.1,
+      moving: vel.x * vel.x + vel.z * vel.z > 0.1 || Math.abs(hullAngVel) > 0.1,
       ramContacts,
       wallContacts,
       approachVx,
@@ -630,7 +958,7 @@ export class PhysicsWorld2D {
   ): void {
     const pre = this.localBody.linvel();
     this.world.step(this.eventQueue);
-    this.drainContacts(ramContacts, ramSeen, wallContacts, pre.x, pre.y);
+    this.drainContacts(ramContacts, ramSeen, wallContacts, pre.x, pre.z);
   }
 
   private substep(
@@ -645,18 +973,17 @@ export class PhysicsWorld2D {
     const body = this.localBody;
 
     if (!this.parked) {
-      // Hull-space state captured ONCE at substep start (the original
-      // code reads rb.linvel()/angvel()/rotation() into scratch vectors
-      // first, then drives from those stale copies, refreshing only for
-      // the post-impulse velocity clamps). Replicated faithfully.
       const vel0 = body.linvel();
       const vx0 = vel0.x;
-      const vz0 = vel0.y;
-      const hullAngVel0 = -body.angvel();
-      const hullYaw = -body.rotation();
+      const vz0 = vel0.z;
+      const hullAngVel0 = body.angvel().y;
+      const hullYaw = yawFromQuat(body.rotation());
       const fx = Math.sin(hullYaw);
       const fz = Math.cos(hullYaw);
       const mass = body.mass();
+      const restY = TANK_GROUND_Y * this.localScale;
+      const airHeight = Math.max(0, body.translation().y - restY);
+      const traction = airHeight > 0.18 ? 0.35 : 1;
 
       let applyingForce = false;
       let applyingTorque = false;
@@ -670,9 +997,6 @@ export class PhysicsWorld2D {
       const touchActive = input?.touchActive === true;
       const keyTurn = clampUnit(input?.keyTurn ?? 0);
       const touchTurn = touchActive ? clampUnit(input?.touchTurn ?? 0) : 0;
-      // Raw stick push: the touch speed cap and drift carve key off how
-      // hard the thumb pushes, NOT the cosine-projected demand (which
-      // collapses to 0 at 90° and would snap a fast tank to a crawl).
       const touchMag = touchActive
         ? clamp01(
             Number.isFinite(input?.touchMagnitude)
@@ -682,8 +1006,6 @@ export class PhysicsWorld2D {
         : 0;
       const error = targetYaw === undefined ? 0 : targetYaw - hullYaw;
       const touchAngleDelta = Math.atan2(Math.sin(error), Math.cos(error));
-      // Ignore thumb jitter at rest, but let a turn already underway
-      // settle closer to the requested heading before locking straight.
       const approaching = hullAngVel0 * touchAngleDelta > 0 && Math.abs(hullAngVel0) > 0.08;
       const aligned = targetYaw !== undefined &&
         Math.abs(touchAngleDelta) < (approaching ? 0.01 : TOUCH_DEADBAND);
@@ -694,8 +1016,6 @@ export class PhysicsWorld2D {
       const baseMaxSpeed = MAX_LINEAR_VELOCITY * BASE_CRUISE_SPEED_SCALE * speedMultiplier;
       const driftThreshold = driftSpeedThresholdFor(baseMaxSpeed);
 
-      // Preserve forward thrust through sharp sweeps, even at 90° where
-      // the stick's projected throttle vanishes.
       const carveEngage =
         touchActive && touchMag > DRIFT_TOUCH_MAGNITUDE_MIN && speed0 > driftThreshold
           ? sharpTouchTurn(touchAngleDelta, 1) *
@@ -721,19 +1041,20 @@ export class PhysicsWorld2D {
             keyTurn,
           });
       const baseGripRate = lerp(LATERAL_GRIP_RATE, DRIFT_LATERAL_GRIP_RATE, drift);
-      const gripRate = handbrake && speed0 > driftThreshold * 0.55 ? baseGripRate * 0.72 : baseGripRate;
+      const gripRate = (handbrake && speed0 > driftThreshold * 0.55 ? baseGripRate * 0.72 : baseGripRate) * traction;
+      // Right vector = (-fz, 0, fx). Lateral slip along (-fz, fx):
+      // wait: in 2D slip = vx0 * fz - vz0 * fx, impulse = (-fz * grip, fx * grip).
+      // Checking dot((-fz, fx), (vx0, vz0)) = -fz*vx0 + fx*vz0 = -slip,
+      // so adding (-fz * grip, fx * grip) opposes slip identically!
       const slip = vx0 * fz - vz0 * fx;
       if (Math.abs(slip) > 0.01) {
         const grip = slip * (1 - Math.exp(-gripRate * stepDt)) * mass;
-        body.applyImpulse({ x: -fz * grip, y: fx * grip }, true);
+        body.applyImpulse({ x: -fz * grip, y: 0, z: fx * grip }, true);
       }
 
       const turnTorque = TURN_TORQUE * effectiveTurn * lerp(1, DRIFT_TURN_BOOST, drift);
       const maxAngVel = MAX_ANGULAR_VELOCITY * effectiveTurn * lerp(1, DRIFT_ANGVEL_BOOST, drift);
 
-      // Straight-line momentum: builds smoothly while driving forward with
-      // minimal turning, holds through micro-corrections, and bleeds smoothly
-      // on sharp turns, braking, reversing, or wall impacts.
       const drivingForward = effectiveDemand > 0.35 && longitudinal > baseMaxSpeed * 0.35;
       if (drivingForward) {
         const absAng = Math.abs(hullAngVel0);
@@ -760,17 +1081,12 @@ export class PhysicsWorld2D {
         );
       }
 
-      // Smooth ease-in-out curve on momentum so straight-line overdrive
-      // surges progressively rather than snapping.
       const m = this.straightMomentum;
       const momentumCurve = m * m * (3 - 2 * m);
       const overdriveScale = 1 + (STRAIGHT_MOMENTUM_MAX_BONUS + 0.05 * charge) * momentumCurve;
       const maxSpeed = baseMaxSpeed * overdriveScale;
 
       if (Math.abs(effectiveDemand) > 0.001 && effectiveDemand * longitudinal >= -0.05) {
-        // Upgrade-scaled startup curve: brand-new tanks (heaviness=0) jump
-        // smoothly into motion right after input; upgraded tanks (heaviness->1)
-        // take progressively longer to spool up from rest.
         const startup = driveStartupProfile(input?.heaviness ?? 0);
         const demandSign = Math.sign(effectiveDemand);
         const launchFloor = startup.launchFloor * Math.abs(effectiveDemand);
@@ -779,8 +1095,6 @@ export class PhysicsWorld2D {
         }
         this.throttle += (effectiveDemand - this.throttle) * (1 - Math.exp(-startup.rampRate * stepDt));
 
-        // Partial stick targets a proportional speed; full stick smoothly
-        // accelerates toward base cruise and then into straight-line overdrive.
         const targetSpeed =
           effectiveDemand > 0
             ? maxSpeed * Math.abs(effectiveDemand)
@@ -788,8 +1102,6 @@ export class PhysicsWorld2D {
         const absLong = Math.abs(longitudinal);
         const approachRatio =
           targetSpeed > 0.01 ? Math.max(0, Math.min(1, (targetSpeed - absLong) / (targetSpeed * 0.28))) : 0;
-        // Maintain enough thrust near targetSpeed to counter linear damping
-        // cleanly without slamming into the speed ceiling.
         const driveGain = 0.55 + 0.45 * approachRatio;
         const momentumThrust = effectiveDemand > 0 ? 1 + 0.35 * momentumCurve : 1;
         const impulse =
@@ -800,53 +1112,47 @@ export class PhysicsWorld2D {
           momentumThrust *
           driveGain *
           this.throttle *
+          traction *
           stepDt;
-        body.applyImpulse({ x: fx * impulse, y: fz * impulse }, true);
+        body.applyImpulse({ x: fx * impulse, y: 0, z: fz * impulse }, true);
         applyingForce = true;
       } else {
         this.throttle = 0;
       }
 
-      // Critically damped heading control in hull space. Command angular
-      // acceleration directly so collider inertia cannot change the response.
+      // Critically damped heading control in hull space (+Y = left turn).
       if (touchActive && !aligned && Math.abs(touchTurn) > 0.001) {
         const omega = TOUCH_RESPONSE * Math.sqrt(effectiveTurn);
         const angle = targetYaw === undefined ? touchTurn : touchAngleDelta;
         const acceleration = omega * omega * angle - 2 * omega * hullAngVel0;
-        body.setAngvel(-(hullAngVel0 + acceleration * stepDt), true);
+        body.setAngvel({ x: 0, y: hullAngVel0 + acceleration * stepDt, z: 0 }, true);
         applyingTorque = true;
       }
 
-      // Keyboard steering (+1 = left/A = hullYaw increasing).
+      // Keyboard steering (+1 = left/A = hullYaw increasing = +Y torque).
       if (Math.abs(keyTurn) > 0.001) {
-        body.applyTorqueImpulse(-keyTurn * turnTorque * stepDt, true);
+        body.applyTorqueImpulse({ x: 0, y: keyTurn * turnTorque * stepDt, z: 0 }, true);
         applyingTorque = true;
       }
 
-      // Lock a pivot immediately. At speed, settle any remaining yaw
-      // independently of linear braking, without adding rotation.
       if (!applyingTorque && hullAngVel0 !== 0) {
         const yawRate = speed0 <= driftThreshold ? 0 : hullAngVel0 * Math.exp(-ANGULAR_STOP_RATE * stepDt);
-        body.setAngvel(Math.abs(yawRate) < 0.03 ? 0 : -yawRate, true);
+        body.setAngvel({ x: 0, y: Math.abs(yawRate) < 0.03 ? 0 : yawRate, z: 0 }, true);
       }
 
       if (!applyingForce && Math.abs(longitudinal) > 0.001) {
         const reverseBraking = Math.abs(effectiveDemand) > 0.001;
         const baseRate = driftStopBrakeRate(Math.abs(longitudinal), reverseBraking);
-        const rate = handbrake && Math.abs(longitudinal) > 3.5 ? baseRate * 0.82 : baseRate;
+        const rate = (handbrake && Math.abs(longitudinal) > 3.5 ? baseRate * 0.82 : baseRate) * traction;
         const brake = Math.min(
           Math.abs(longitudinal),
-          (Math.abs(longitudinal) * rate * stepDt + 2 * stepDt) * stopScale,
+          (Math.abs(longitudinal) * rate * stepDt + 2 * traction * stepDt) * stopScale,
         );
         const impulse = -Math.sign(longitudinal) * brake * mass;
-        body.applyImpulse({ x: fx * impulse, y: fz * impulse }, true);
+        body.applyImpulse({ x: fx * impulse, y: 0, z: fz * impulse }, true);
       }
 
-      // Post-impulse velocity clamps (respecting partial-demand cruise cap so
-      // analog sticks hold steady intermediate speeds cleanly). Touch
-      // caps key off the RAW stick push (touchMag), never the cosine
-      // demand — a sideways stick flick at speed must not snap-clamp
-      // the hull to ~0 in one substep.
+      // Horizontal velocity clamp (preserves vertical vy for real 3D hops/gravity!).
       const vel1 = body.linvel();
       let activeMaxSpeed = maxSpeed;
       if (applyingForce) {
@@ -859,18 +1165,151 @@ export class PhysicsWorld2D {
           );
         }
       }
-      const speed1 = Math.hypot(vel1.x, vel1.y);
+      const speed1 = Math.hypot(vel1.x, vel1.z);
       if (speed1 > activeMaxSpeed && speed1 > 0) {
         const s = activeMaxSpeed / speed1;
-        body.setLinvel({ x: vel1.x * s, y: vel1.y * s }, true);
+        body.setLinvel({ x: vel1.x * s, y: vel1.y, z: vel1.z * s }, true);
       }
-      const hullAngVel1 = -body.angvel();
+      const hullAngVel1 = body.angvel().y;
       if (Math.abs(hullAngVel1) > maxAngVel) {
-        body.setAngvel(-Math.sign(hullAngVel1) * maxAngVel, true);
+        body.setAngvel({ x: 0, y: Math.sign(hullAngVel1) * maxAngVel, z: 0 }, true);
       }
     }
 
+    this.simTime += stepDt;
+    this.stepDynamicPolygons(stepDt);
+
     this.rawStep(ramContacts, ramSeen, wallContacts);
+  }
+
+  /** Step anti-gravity hover, self-righting torque, ambient spin, authority
+   *  wander/aggro thrust, and replica soft-spring reconciliation for all live
+   *  Rapier3D dynamic polygons. Gentle enough that any ram/blast sends them
+   *  flipping & bouncing naturally under real gravity before floating back up. */
+  private stepDynamicPolygons(stepDt: number): void {
+    if (this.dynamicPolygons.size === 0) return;
+    for (const entry of this.dynamicPolygons.values()) {
+      const body = entry.body;
+      const t = body.translation();
+      const v = body.linvel();
+      const q = body.rotation();
+      const av = body.angvel();
+      const mass = entry.mass;
+      const halfH = polygonTierHalfHeight(entry.level, entry.scale);
+      if (t.y < halfH * 0.45) {
+        body.setTranslation({ x: t.x, y: halfH, z: t.z }, true);
+      }
+
+      // World-space local +Y up axis from unit quaternion q.
+      const upX = 2 * (q.x * q.y - q.w * q.z);
+      const upY = 1 - 2 * (q.x * q.x + q.z * q.z);
+      const upZ = 2 * (q.y * q.z + q.w * q.x);
+
+      // 1. Anti-gravity hover spring (active near floor/hover height, fades out
+      //    smoothly when launched high or moving fast vertically so ballistic
+      //    arcs & wall bounces play out under real -24 m/s² gravity).
+      const hoverY =
+        halfH +
+        POLYGON_HOVER_CLEARANCE +
+        Math.sin(this.simTime * POLYGON_HOVER_BOB_FREQ + entry.hoverPhase) * POLYGON_HOVER_BOB_AMP;
+      const heightExcess = Math.max(0, t.y - (halfH + 0.55));
+      const heightBlend = Math.max(0, 1 - heightExcess / 0.45);
+      const vyBlend = Math.max(0, 1 - Math.max(0, Math.abs(v.y) - 2.2) / 2.6);
+      const hoverBlend = heightBlend * vyBlend;
+      if (hoverBlend > 0.01) {
+        // Counter gravity + critically damped vertical spring toward hoverY.
+        const errY = hoverY - t.y;
+        const accelY = (-PHYSICS_GRAVITY_Y + errY * 26 - v.y * 8.5) * hoverBlend;
+        const clampedAccelY = Math.max(-14, Math.min(46, accelY));
+        body.applyImpulse({ x: 0, y: clampedAccelY * mass * stepDt, z: 0 }, true);
+      }
+
+      // 2. Magnetic upright righting torque + cozy idle Y spin (fades out while
+      //    tumbling fast in mid-air so slammed polygons spin freely).
+      const tumbleRate = Math.hypot(av.x, av.z);
+      const rightBlend = heightBlend * Math.max(0, 1 - Math.max(0, tumbleRate - 3.5) / 4.0);
+      if (rightBlend > 0.01 && upY < 0.998) {
+        // Right-handed cross product up × (0, 1, 0) = (-upZ, 0, +upX);
+        // normalize & scale by tilt angle so even a 180°-inverted polygon
+        // smoothly flips upright (escapes the sin(π) = 0 equilibrium).
+        const sinTilt = Math.hypot(upX, upZ);
+        const angle = Math.acos(Math.max(-1, Math.min(1, upY)));
+        let axisX = 1;
+        let axisZ = 0;
+        if (sinTilt > 0.08) {
+          axisX = -upZ / sinTilt;
+          axisZ = upX / sinTilt;
+        }
+        const kRight = 10.5 * angle * mass * rightBlend * stepDt;
+        body.applyTorqueImpulse({ x: axisX * kRight, y: 0, z: axisZ * kRight }, true);
+      }
+      const horizSpeed = Math.hypot(v.x, v.z);
+      if (hoverBlend > 0.4 && upY > 0.8 && horizSpeed < 3.5) {
+        const spinSign = Math.sin(entry.hoverPhase * 3.1) >= 0 ? 1 : -1;
+        const desiredSpin = spinSign * (0.62 - (entry.level - 1) * 0.08);
+        const spinImpulseY = (desiredSpin - av.y) * mass * 0.32 * stepDt;
+        body.applyTorqueImpulse({ x: 0, y: spinImpulseY, z: 0 }, true);
+      }
+
+      // 3. Authority wander/aggro propulsion OR Replica soft-spring sync.
+      if (entry.mode === 'authority') {
+        if (
+          entry.targetX !== undefined &&
+          entry.targetZ !== undefined &&
+          entry.targetSpeed !== undefined &&
+          entry.targetSpeed > 0 &&
+          hoverBlend > 0.35 &&
+          upY > 0.65 &&
+          horizSpeed < entry.targetSpeed + 1.4
+        ) {
+          const dx = entry.targetX - t.x;
+          const dz = entry.targetZ - t.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 0.25) {
+            const desiredVx = (dx / dist) * entry.targetSpeed;
+            const desiredVz = (dz / dist) * entry.targetSpeed;
+            const blend = 1 - Math.exp(-2.8 * stepDt);
+            const dvx = (desiredVx - v.x) * blend;
+            const dvz = (desiredVz - v.z) * blend;
+            body.applyImpulse({ x: dvx * mass, y: 0, z: dvz * mass }, true);
+          }
+        }
+      } else if (
+        this.simTime >= entry.suppressSyncUntil &&
+        entry.syncX !== undefined &&
+        entry.syncZ !== undefined
+      ) {
+        const errX = entry.syncX - t.x;
+        const errZ = entry.syncZ - t.z;
+        const targetY = entry.syncY !== undefined && Number.isFinite(entry.syncY) ? entry.syncY : hoverY;
+        const errY = targetY - t.y;
+        const horizErr = Math.hypot(errX, errZ);
+        if (horizErr > 8.5) {
+          body.setTranslation({ x: entry.syncX, y: Math.max(halfH, targetY), z: entry.syncZ }, true);
+          body.setLinvel(
+            { x: finiteOr(entry.syncVx, 0), y: finiteOr(entry.syncVy, 0), z: finiteOr(entry.syncVz, 0) },
+            true,
+          );
+        } else if (horizErr > 0.14 || Math.abs(errY) > 0.22) {
+          const svx = finiteOr(entry.syncVx, 0);
+          const svy = finiteOr(entry.syncVy, 0);
+          const svz = finiteOr(entry.syncVz, 0);
+          const pullRate = horizErr > 2.0 ? 7.5 : 4.5;
+          const goalVx = svx + Math.max(-18, Math.min(18, errX * 4.2));
+          const goalVz = svz + Math.max(-18, Math.min(18, errZ * 4.2));
+          const goalVy = Math.abs(errY) > 0.22 ? svy + Math.max(-12, Math.min(12, errY * 3.8)) : v.y;
+          const alpha = 1 - Math.exp(-pullRate * stepDt);
+          body.setLinvel(
+            {
+              x: v.x + (goalVx - v.x) * alpha,
+              y: v.y + (goalVy - v.y) * alpha,
+              z: v.z + (goalVz - v.z) * alpha,
+            },
+            true,
+          );
+        }
+      }
+    }
   }
 
   private drainContacts(
@@ -892,9 +1331,8 @@ export class PhysicsWorld2D {
         const wall = this.walls.get(wallMeta.id)?.def;
         if (!wall) return;
         const tank = this.localBody.translation();
-        const dx = tank.x - wall.x, dz = tank.y - wall.z;
-        // Larger signed face distance gives the closest face when inside
-        // and the dominant separation axis when outside a corner.
+        const dx = tank.x - wall.x;
+        const dz = tank.z - wall.z;
         const xFace = Math.abs(dx) - wall.width / 2 >= Math.abs(dz) - wall.depth / 2;
         const nx = xFace ? (dx < 0 ? -1 : 1) : 0;
         const nz = xFace ? 0 : (dz < 0 ? -1 : 1);
@@ -909,6 +1347,20 @@ export class PhysicsWorld2D {
         }
         return;
       }
+      const dynPolyMeta = this.dynamicPolygonMetaByHandle.get(otherHandle);
+      if (dynPolyMeta && !ramSeen.has(dynPolyMeta.id)) {
+        ramSeen.add(dynPolyMeta.id);
+        const entry = this.dynamicPolygons.get(dynPolyMeta.id);
+        if (!entry) return;
+        const t = entry.body.translation();
+        ramContacts.push({
+          otherId: dynPolyMeta.id,
+          otherKind: 'entity',
+          otherX: t.x,
+          otherZ: t.z,
+        });
+        return;
+      }
       const meta = this.kinematicMetaByHandle.get(otherHandle);
       if (!meta || ramSeen.has(meta.id)) return;
       ramSeen.add(meta.id);
@@ -919,7 +1371,7 @@ export class PhysicsWorld2D {
         otherId: meta.id,
         otherKind: meta.kind,
         otherX: t.x,
-        otherZ: t.y,
+        otherZ: t.z,
       });
     });
   }
@@ -932,8 +1384,8 @@ export class PhysicsWorld2D {
     if (this.disposed || this.parked) return;
     this.throttle = 0;
     this.straightMomentum = 0;
-    this.localBody.setLinvel({ x: 0, y: 0 }, true);
-    this.localBody.setAngvel(0, true);
+    this.localBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.localBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
     this.localCollider.setCollisionGroups(0);
     this.localCollider.setEnabled(false);
     this.localBody.setEnabled(false);
@@ -945,18 +1397,18 @@ export class PhysicsWorld2D {
     if (this.disposed) return;
     const yaw = Number.isFinite(hullYaw)
       ? (hullYaw as number)
-      : -this.localBody.rotation();
+      : yawFromQuat(this.localBody.rotation());
     this.localBody.setEnabled(true);
     this.localCollider.setEnabled(true);
     this.localCollider.setCollisionGroups(LOCAL_TANK_GROUPS);
     this.parked = false;
     this.localBody.setTranslation(
-      { x: finiteOr(x, 0), y: finiteOr(z, 0) },
+      { x: finiteOr(x, 0), y: TANK_GROUND_Y * this.localScale, z: finiteOr(z, 0) },
       true,
     );
-    this.localBody.setRotation(-yaw, true);
-    this.localBody.setLinvel({ x: 0, y: 0 }, true);
-    this.localBody.setAngvel(0, true);
+    this.localBody.setRotation(quatFromYaw(yaw), true);
+    this.localBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.localBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
     this.throttle = 0;
     this.straightMomentum = 0;
     this.accumulator = 0;
@@ -964,34 +1416,34 @@ export class PhysicsWorld2D {
     this.lastPose = this.getLocalPose();
   }
 
-  /** Normalized [0, 1] straight-line overdrive momentum built while cruising
-   *  forward without sharp turns. */
+  /** Normalized [0, 1] straight-line overdrive momentum built while cruising. */
   getStraightMomentum(): number {
     return this.straightMomentum;
   }
 
-  applyLocalImpulse(ix: number, iz: number): void {
+  /** Apply a real 3D impulse (world XZ + optional upward Y hop!) to the local tank. */
+  applyLocalImpulse(ix: number, iz: number, iy = 0): void {
     if (this.disposed || this.parked) return;
     if (!Number.isFinite(ix) || !Number.isFinite(iz)) return;
-    this.localBody.applyImpulse({ x: ix, y: iz }, true);
+    const up = Number.isFinite(iy) ? iy : 0;
+    this.localBody.applyImpulse({ x: ix, y: up, z: iz }, true);
   }
 
-  /** Set the local hull velocity exactly (world XZ). Used by the
-   *  zero-slowdown ram-destroy path to restore the full pre-impact
-   *  approach velocity after the solver + knockback have been undone.
-   *  NaN/disposed/parked calls are no-ops. */
-  setLocalVelocity(vx: number, vz: number): void {
+  /** Set the local hull horizontal velocity (preserves vertical vy unless provided). */
+  setLocalVelocity(vx: number, vz: number, vy?: number): void {
     if (this.disposed || this.parked) return;
     if (!Number.isFinite(vx) || !Number.isFinite(vz)) return;
-    this.localBody.setLinvel({ x: vx, y: vz }, true);
+    const curY = vy !== undefined && Number.isFinite(vy) ? vy : this.localBody.linvel().y;
+    this.localBody.setLinvel({ x: vx, y: curY, z: vz }, true);
   }
 
-  /** Immediately remove a kinematic body from the world (same stale-
-   *  handle semantics as removeWall): queries and the next solver step
-   *  see it gone synchronously, so a ram-destroyed victim can never
-   *  collide again on a later frame. Unknown ids are no-ops. */
+  /** Immediately remove a kinematic OR dynamic polygon body from the world. */
   removeKinematic(id: string): void {
     if (this.disposed) return;
+    if (this.dynamicPolygons.has(id)) {
+      this.removeDynamicPolygon(id);
+      return;
+    }
     const entry = this.kinematics.get(id);
     if (!entry) return;
     this.staleHandles.add(entry.collider.handle);
@@ -1003,12 +1455,18 @@ export class PhysicsWorld2D {
 
   setLocalTankScale(scale: number): void {
     if (this.disposed || !Number.isFinite(scale) || scale <= 0) return;
+    this.localScale = scale;
+    const halfY = TANK_GROUND_Y * scale;
     this.localCollider.setHalfExtents({
       x: LOCAL_HALF_WIDTH * scale,
-      y: LOCAL_HALF_DEPTH * scale,
+      y: halfY,
+      z: LOCAL_HALF_DEPTH * scale,
     });
-    // Resizing recomputes mass properties from density; re-pin the mass
-    // so drive feel (impulse/mass) never drifts with visual scale.
+    const t = this.localBody.translation();
+    if (t.y < halfY) {
+      this.localBody.setTranslation({ x: t.x, y: halfY, z: t.z }, true);
+    }
+    // Pin mass so drive feel (impulse/mass) stays consistent across scales.
     this.localCollider.setMass(TANK_BODY_MASS);
     this.syncPending = true;
   }
@@ -1016,18 +1474,20 @@ export class PhysicsWorld2D {
   getLocalPose(): LocalPose {
     if (this.disposed) {
       return this.lastPose ?? {
-        x: 0, z: 0, hullYaw: 0, vx: 0, vz: 0, speed: 0, parked: this.parked,
+        x: 0, y: TANK_GROUND_Y, z: 0, hullYaw: 0, vx: 0, vy: 0, vz: 0, speed: 0, parked: this.parked,
       };
     }
     const t = this.localBody.translation();
     const v = this.localBody.linvel();
     const pose: LocalPose = {
       x: t.x,
-      z: t.y,
-      hullYaw: wrapAngle(-this.localBody.rotation()),
+      y: t.y,
+      z: t.z,
+      hullYaw: yawFromQuat(this.localBody.rotation()),
       vx: v.x,
-      vz: v.y,
-      speed: Math.hypot(v.x, v.y),
+      vy: v.y,
+      vz: v.z,
+      speed: Math.hypot(v.x, v.z),
       parked: this.parked,
     };
     this.lastPose = pose;
@@ -1035,7 +1495,7 @@ export class PhysicsWorld2D {
   }
 
   // ------------------------------------------------------------------
-  // Queries: shell raycast + peer-witness verification
+  // Queries: true 3D shell raycast + peer-witness verification
   // ------------------------------------------------------------------
 
   castShellRay(
@@ -1045,6 +1505,7 @@ export class PhysicsWorld2D {
     dirZ: number,
     maxDist: number,
     opts?: {
+      y?: number;
       excludeIds?: ReadonlySet<string>;
       includeLocal?: boolean;
       wallsOnly?: boolean;
@@ -1059,10 +1520,11 @@ export class PhysicsWorld2D {
     const includeLocal = opts?.includeLocal === true;
     const wallsOnly = opts?.wallsOnly === true;
     const excludeIds = opts?.excludeIds;
+    const rayY = finiteOr(opts?.y ?? (TANK_GROUND_Y + 0.25), TANK_GROUND_Y + 0.25);
 
     const ray = new this.R.Ray(
-      { x: finiteOr(fromX, 0), y: finiteOr(fromZ, 0) },
-      { x: ndx, y: ndz },
+      { x: finiteOr(fromX, 0), y: rayY, z: finiteOr(fromZ, 0) },
+      { x: ndx, y: 0, z: ndz },
     );
     const hit = this.world.castRayAndGetNormal(
       ray,
@@ -1082,11 +1544,14 @@ export class PhysicsWorld2D {
         }
         const wall = this.wallMetaByHandle.get(handle);
         if (wall) return !(excludeIds && excludeIds.has(wall.id));
-        if (!this.isLiveKinematicHandle(handle)) return false;
-        const kin = this.kinematicMetaByHandle.get(handle);
-        if (kin) {
-          if (wallsOnly) return false;
-          return !(excludeIds && excludeIds.has(kin.id));
+        if (wallsOnly) return false;
+        if (this.isLiveDynamicPolygonHandle(handle)) {
+          const poly = this.dynamicPolygonMetaByHandle.get(handle);
+          return poly ? !(excludeIds && excludeIds.has(poly.id)) : false;
+        }
+        if (this.isLiveKinematicHandle(handle)) {
+          const kin = this.kinematicMetaByHandle.get(handle);
+          return kin ? !(excludeIds && excludeIds.has(kin.id)) : false;
         }
         return false;
       },
@@ -1104,10 +1569,14 @@ export class PhysicsWorld2D {
     } else {
       if (this.staleHandles.has(handle)) return null;
       const wall = this.wallMetaByHandle.get(handle);
-      const kin = wall ? undefined : this.kinematicMetaByHandle.get(handle);
+      const poly = wall ? undefined : this.dynamicPolygonMetaByHandle.get(handle);
+      const kin = wall || poly ? undefined : this.kinematicMetaByHandle.get(handle);
       if (wall) {
         kind = wall.kind === 'maze' ? 'wall' : wall.kind;
         id = wall.id;
+      } else if (poly) {
+        kind = 'entity';
+        id = poly.id;
       } else if (kin) {
         kind = kin.kind;
         id = kin.id;
@@ -1115,7 +1584,7 @@ export class PhysicsWorld2D {
     }
     if (kind === null) return null;
     const nx = hit.normal.x;
-    const nz = hit.normal.y;
+    const nz = hit.normal.z;
     const nLen = Math.hypot(nx, nz);
     return {
       toi,
@@ -1141,16 +1610,17 @@ export class PhysicsWorld2D {
     if (this.disposed) return { clipped: false, toi: 1 };
     const shape = new this.R.Cuboid(
       Math.max(positiveOr(halfWidth, 0.001), 0.001),
+      0.45,
       Math.max(positiveOr(halfDepth, 0.001), 0.001),
     );
-    const rot = -finiteOr(yaw, 0);
+    const rot = quatFromYaw(yaw);
     const dx = finiteOr(toX, 0) - finiteOr(fromX, 0);
     const dz = finiteOr(toZ, 0) - finiteOr(fromZ, 0);
     const isWall = (collider: RapierCollider) =>
       this.isLiveWallHandle(collider.handle);
     if (Math.hypot(dx, dz) < 1e-12) {
       const overlapping = this.world.intersectionWithShape(
-        { x: finiteOr(fromX, 0), y: finiteOr(fromZ, 0) },
+        { x: finiteOr(fromX, 0), y: TANK_GROUND_Y, z: finiteOr(fromZ, 0) },
         rot,
         shape,
         undefined,
@@ -1164,9 +1634,9 @@ export class PhysicsWorld2D {
         : { clipped: false, toi: 1 };
     }
     const hit = this.world.castShape(
-      { x: finiteOr(fromX, 0), y: finiteOr(fromZ, 0) },
+      { x: finiteOr(fromX, 0), y: TANK_GROUND_Y, z: finiteOr(fromZ, 0) },
       rot,
-      { x: dx, y: dz },
+      { x: dx, y: 0, z: dz },
       shape,
       0,
       1,
@@ -1197,8 +1667,8 @@ export class PhysicsWorld2D {
     const dist = Math.hypot(dx, dz);
     if (!(dist > 1e-12)) return { clear: true };
     const ray = new this.R.Ray(
-      { x: finiteOr(fromX, 0), y: finiteOr(fromZ, 0) },
-      { x: dx / dist, y: dz / dist },
+      { x: finiteOr(fromX, 0), y: TANK_GROUND_Y, z: finiteOr(fromZ, 0) },
+      { x: dx / dist, y: 0, z: dz / dist },
     );
     const hit = this.world.castRayAndGetNormal(
       ray,
@@ -1215,8 +1685,6 @@ export class PhysicsWorld2D {
     return meta ? { clear: false, wallId: meta.id } : { clear: false };
   }
 
-  /** Whether a collider handle is stale/unknown can be probed via the
-   *  live handle checks above; this accessor exists for diagnostics. */
   hasLiveWall(id: string): boolean {
     return this.walls.has(id);
   }
@@ -1229,8 +1697,13 @@ export class PhysicsWorld2D {
     this.wallMetaByHandle.clear();
     this.kinematics.clear();
     this.kinematicMetaByHandle.clear();
+    this.dynamicPolygons.clear();
+    this.dynamicPolygonMetaByHandle.clear();
+    this.dynamicWrecks.clear();
     this.staleHandles.clear();
     this.eventQueue.free();
     this.world.free();
   }
 }
+
+export { PhysicsWorld2D as PhysicsWorld3D };

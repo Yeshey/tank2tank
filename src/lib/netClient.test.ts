@@ -5,7 +5,7 @@ import { CID } from 'multiformats/cid';
 import { multiaddr } from '@multiformats/multiaddr';
 import { WebRTCDirect as WebRTCDirectMatcher, WebSockets as WebSocketsMatcher, WebSocketsSecure, WebTransport as WebTransportMatcher } from '@multiformats/multiaddr-matcher';
 import { peerIdFromString } from '@libp2p/peer-id';
-import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isKuboDeadWebTransportAddr, isUnclaimableWebTransportAddr, isUnclaimableWebRtcDirectAddr, isUnclaimableWebSocketAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, canDialWebRtcViaRelay, shouldStayOnlineAfterRelayRelease, parseBootstrapMeta, claimGreeterSeq, claimPeerIntroSeq, claimEntityAttestSeq, claimEntityChallengeSeq, claimUpgradeManifestSeq, CTRL_TOPIC, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS, DISCOVERY_BROADCAST_INTERVAL_MS, PEER_INTRO_COOLDOWN_MS, PEER_INTRO_MAP_CAP, shouldSendPeerIntro } from './netClient';
+import { addrString, connAddrString, connPeerIdString, DEFAULT_BOOTSTRAP, ADDRESS_DIAL_TIMEOUT_MS, BOOTSTRAP_DIAL_TIMEOUT_MS, MAX_REMEMBERED_FIRE_SEQS_PER_PEER, RELAY_HOP_PROTOCOL, __resetDynamicBootstrapCacheForTests, bindMessageToSender, browserTransports, canAttemptUpgrade, canDialWebRtcUpgrade, circuitListenAddrs, dialOnlyListenAddrs, circuitUpgradeAddr, abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, abortSignalTimeoutAvailable, claimFireSeq, claimHitSeq, claimLegacyHitSeq, claimWallHitSeq, claimWallDown, claimRamSeq, claimEntitySeq, claimFxSeq, type WallDownTracker, type EntitySeqTracker, claimUpgradeAttempt, claimUpgradeSlot, canAttemptUpgradeDialable, fetchDynamicBootstrap, refreshDynamicBootstrap, lastDynamicBootstrapProbeMs, claimDynamicBootstrapRefresh, mergeDynamicBootstrap, DYNAMIC_BOOTSTRAP_REFRESH_MS, type HitSeqTracker, isBrowserDialableBootstrapAddr, isKuboDeadIp4WebTransportAddr, isKuboDeadWebTransportAddr, isUnclaimableWebTransportAddr, isUnclaimableWebRtcDirectAddr, isUnclaimableWebSocketAddr, isPublicBootstrapAddr, isCircuitListenUnderlayDialable, isDirectUpgradeAddr, isDirectWebrtcConnAddr, isInsecureWsAddr, isUnsupportedListenError, nextBootstrapDialTargets, nodeListenAddrs, withBootstrapDialDeadline, BOOTSTRAP_HARD_DEADLINE_MS, withUpgradeDialDeadline, UPGRADE_DIAL_HARD_DEADLINE_MS, withPeerStoreGetDeadline, PEERSTORE_GET_HARD_DEADLINE_MS, withDeferredListenDeadline, DEFERRED_LISTEN_HARD_DEADLINE_MS, withPublishDeadline, PUBLISH_HARD_DEADLINE_MS, safePubsubWire, withDynamicBootstrapDeadline, DYNAMIC_BOOTSTRAP_HARD_GRACE_MS, relayAdvertisesHop, deferredListenLine, deferredLateStartLine, claimDeferredLateStart, deferredSpecificListenAddrs, hopEvidenceFromProtocols, startDiagnosticsLine, startupListenAddrs, parseBootstrapJson, playerPeerIds, scrubMessagePeerIds, shouldDenyDial, httpsOnlineTransport, shouldInitiateUpgrade, canDialWebRtcViaRelay, shouldStayOnlineAfterRelayRelease, parseBootstrapMeta, claimGreeterSeq, claimPeerIntroSeq, claimEntityAttestSeq, claimEntityChallengeSeq, claimUpgradeManifestSeq, claimEntityImpulseSeq, MAX_SEQ_HISTORY_PER_PEER, RELAY_RESERVATION_RENEW_GRACE_MS, RELAY_LIMIT_RESCUE_THRESHOLD_SEC, shouldRenewRelayReservation, selectPeersNeedingWebrtcUpgrade, shouldRescueRelayLimitedPeer, CTRL_TOPIC, safeTransportFactory, safeLibp2pStack, transportLabel, upgradeWaitLine, usableBootstrap, summarizeConnEvidence, withNodeStopDeadline, NODE_STOP_DEADLINE_MS, withNodeStartDeadline, NODE_START_DEADLINE_MS, allocateNodeStartSlot, measureOnePeerRtt, RTT_PING_DEADLINE_MS, GOSSIPSUB_OPTS, SPATIAL_SHARD_WORLD, spatialTopicFor, spatialTopicsFor, spatialSubscriptionDiff, spatialShardingEnabled, DISCOVERY_TOPIC, discoveryTopicsFor, GAME_TOPIC, type FireSeqTracker, type LegacyHitTracker, LEGACY_HIT_CLAIM_MIN_GAP_MS, DISCOVERY_BROADCAST_INTERVAL_MS, PEER_INTRO_COOLDOWN_MS, PEER_INTRO_MAP_CAP, shouldSendPeerIntro } from './netClient';
 import { canonicalPeerId } from './peerId';
 import { HELIA_STOP_DEADLINE_MS } from './ipfsSeed';
 import type { NetMessage } from './protocol';
@@ -2968,13 +2968,16 @@ describe('BUG-39: undefined-safe addr/transports scans (never throw on unsettled
     const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
     // every `.includes(` receiver must be a guarded local: `s` (addrString-
     // coerced), `addr`/`v` (typeof-guarded), `labels`/`out` (module-built arrays),
-    // `(ownAddrs ?? [])`, `(status.transports ?? [])`, `protocols?.`, or an
-    // explicit `addrString(...)` call — never a raw libp2p/status value.
+    // `(ownAddrs ?? [])`, `protocols?.`, or an explicit `addrString(...)`
+    // call — never a raw libp2p/status value. (The retry timer's old
+    // `(status.transports ?? [])` scan was replaced by per-peer
+    // selectPeersNeedingWebrtcUpgrade in the long-session fix.)
     for (const m of src.matchAll(/(\w+)\.includes\(/g)) {
       expect(['s', 'v', 'labels', 'out', 'addr'].includes(m[1]) || m[0].startsWith('addrString') || m[0].startsWith('protocols'), m[0]).toBe(true);
     }
     expect(src).not.toMatch(/\.remoteAddr\.toString|\.remotePeer\.toString/);
-    expect(src).toContain('(status.transports ?? [])');
+    expect(src).not.toContain('(status.transports ?? [])');
+    expect(src).toContain('selectPeersNeedingWebrtcUpgrade(upgradeCandidates(), currentDirectPeerIds())');
     expect(src).not.toMatch(/transportsField\.split\(/);
     expect(src).not.toMatch(/\.remoteAddr\.toString\(/);
     expect(src).not.toMatch(/\.remotePeer\.toString\(/);
@@ -3409,7 +3412,12 @@ describe('S2 gossipsub commute (#29953770): GOSSIPSUB_OPTS + spatial sharding', 
     // and discovered/CTRL peers feed WebRTC upgrade retries before any
     // gameplay `state` crosses Kubo.
     expect(src).toContain('pubsub?.getSubscribers?.(CTRL_TOPIC)');
-    expect(src).toContain('for (const id of upgradeCandidates()) tryUpgradeToWebRTC(id)');
+    // Long-session fix: the retry loop now selects per-peer via
+    // selectPeersNeedingWebrtcUpgrade (the old transports-wide
+    // `!includes('webrtc')` gate latched off once ANY peer went
+    // direct, stranding later joiners) — the loop shape is pinned
+    // in the long-session describe below.
+    expect(src).toContain('selectPeersNeedingWebrtcUpgrade(upgradeCandidates(), currentDirectPeerIds())');
   });
 
   it('uses the game topic until the shard has a mesh peer', () => {
@@ -3897,5 +3905,209 @@ describe('Round-2 discovery throttle + active greeter peerIntro (scaling)', () =
     for (const m of src.matchAll(/(\w+)\.includes\(/g)) {
       expect(['s', 'v', 'labels', 'out', 'addr'].includes(m[1]) || m[0].startsWith('addrString') || m[0].startsWith('protocols'), m[0]).toBe(true);
     }
+  });
+});
+
+// Long-session P2P fixes: (1) circuit-relay reservations renew
+// after relay disconnect/release/expiry (deferredStarted was a
+// session latch), (2) every non-direct peer keeps being offered a
+// WebRTC upgrade (the transports-wide gate latched off once ONE
+// peer went direct), (3) a still-relayed peer under 30s of relay
+// limit is rescued BEFORE Kubo's 120s cutoff, (4) seq trackers are
+// hard-bounded per peer so multi-hour sessions never leak.
+describe('long-session relay reservation renewal + per-peer WebRTC upgrades', () => {
+  const BARE = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+  const OTHER = '12D3KooWNJW7ioZS8T7k81TU5xKuiM6kfs52LEeP7AyGyW6mTB3s';
+  const cidForm = (bare: string) => CID.createV1(0x72, peerIdFromString(bare).toMultihash()).toString();
+  const evidence = (peerId: string, over: Partial<PeerConnEvidence>): PeerConnEvidence => ({
+    peerId,
+    transports: ['webrtc'],
+    direct: false,
+    directWebrtc: false,
+    limited: false,
+    limitSecondsLeft: null,
+    limitBytesLeft: null,
+    ...over,
+  });
+
+  describe('shouldRenewRelayReservation', () => {
+    const base = {
+      ownAddrs: ['/ip4/127.0.0.1/tcp/4001/ws/p2p/abc'],
+      relayPeers: 1,
+      relayReleased: false,
+      dialOnlyStart: false,
+      lastListenAttemptMs: 1_000,
+      nowMs: 1_000 + RELAY_RESERVATION_RENEW_GRACE_MS + 1,
+    };
+
+    it('is false while a /p2p-circuit address is present (reservation alive)', () => {
+      expect(shouldRenewRelayReservation({ ...base, ownAddrs: [`/ip4/127.0.0.1/tcp/4001/ws/p2p/${BARE}/p2p-circuit/webrtc/p2p/${OTHER}`] })).toBe(false);
+      expect(shouldRenewRelayReservation({ ...base, ownAddrs: ['/webrtc', `/ws/p2p/${BARE}/p2p-circuit`] })).toBe(false);
+    });
+
+    it('is false when the relay was intentionally released or the start was dial-only', () => {
+      expect(shouldRenewRelayReservation({ ...base, relayReleased: true })).toBe(false);
+      expect(shouldRenewRelayReservation({ ...base, dialOnlyStart: true })).toBe(false);
+    });
+
+    it('is false with no connected relay', () => {
+      expect(shouldRenewRelayReservation({ ...base, relayPeers: 0 })).toBe(false);
+      expect(shouldRenewRelayReservation({ ...base, relayPeers: NaN })).toBe(false);
+    });
+
+    it('is false inside the grace window (listen still in flight) and when never attempted', () => {
+      expect(shouldRenewRelayReservation({ ...base, nowMs: base.lastListenAttemptMs + RELAY_RESERVATION_RENEW_GRACE_MS - 1 })).toBe(false);
+      expect(shouldRenewRelayReservation({ ...base, lastListenAttemptMs: 0 })).toBe(false);
+      expect(shouldRenewRelayReservation({ ...base, lastListenAttemptMs: NaN })).toBe(false);
+    });
+
+    it('is true once connected to the relay with NO circuit addr past the grace window', () => {
+      expect(shouldRenewRelayReservation(base)).toBe(true);
+      expect(RELAY_RESERVATION_RENEW_GRACE_MS).toBe(15_000);
+      // boundary: exactly at grace expiry renews; custom grace honoured
+      expect(shouldRenewRelayReservation({ ...base, nowMs: base.lastListenAttemptMs + RELAY_RESERVATION_RENEW_GRACE_MS })).toBe(true);
+      expect(shouldRenewRelayReservation({ ...base, graceMs: 60_000 })).toBe(false);
+      // missing addrs list reads as "no circuit addr"
+      expect(shouldRenewRelayReservation({ ...base, ownAddrs: undefined })).toBe(true);
+      expect(shouldRenewRelayReservation({ ...base, ownAddrs: null })).toBe(true);
+    });
+  });
+
+  describe('selectPeersNeedingWebrtcUpgrade', () => {
+    const PEER_B = '12D3KooWLWkBnCZWsned8m3KvVSkvePBBFw7Ff3yr4d9Si6Ffe6d';
+    const PEER_C = '12D3KooWASxSwYdiTFpWu5TRY1SPDr3HPvb28D1QfQsLmbL1XwUd';
+    const PEER_D = '12D3KooWRwssrBe541UCQ74iL1wFuQKnFhSmocXV3NgrEszqMH3b';
+
+    it('keeps offering Peer C & D even when Peer B is already direct (the latched-gate bug)', () => {
+      // Regression pin: old gate `!transports.includes('webrtc')` was
+      // false FOREVER once B went direct, so C/D were never retried.
+      expect(selectPeersNeedingWebrtcUpgrade([PEER_B, PEER_C, PEER_D], [PEER_B])).toEqual([canonicalPeerId(PEER_C), canonicalPeerId(PEER_D)]);
+    });
+
+    it('excludes direct peers and empty/junk ids, collapses duplicates', () => {
+      expect(selectPeersNeedingWebrtcUpgrade([PEER_B, PEER_C], [PEER_B, PEER_C])).toEqual([]);
+      expect(selectPeersNeedingWebrtcUpgrade(['', PEER_C, PEER_C], [])).toEqual([canonicalPeerId(PEER_C)]);
+      expect(selectPeersNeedingWebrtcUpgrade([], [PEER_B])).toEqual([]);
+      expect(selectPeersNeedingWebrtcUpgrade(null, null)).toEqual([]);
+      expect(selectPeersNeedingWebrtcUpgrade(undefined, undefined)).toEqual([]);
+    });
+
+    it('respects the maxPerTick cap (default 2) in first-seen order', () => {
+      const many = [PEER_B, PEER_C, PEER_D, BARE, '12D3KooWHhE4f1ZZrTcZ1J8j3xb6VnCbVuavdQb626ad8DB9DFiF'];
+      expect(selectPeersNeedingWebrtcUpgrade(many, [])).toHaveLength(2);
+      expect(selectPeersNeedingWebrtcUpgrade(many, [], 2)).toEqual([canonicalPeerId(PEER_B), canonicalPeerId(PEER_C)]);
+      expect(selectPeersNeedingWebrtcUpgrade(many, [], 3)).toHaveLength(3);
+      expect(selectPeersNeedingWebrtcUpgrade(many, [], 10)).toHaveLength(5);
+      expect(selectPeersNeedingWebrtcUpgrade(many, [], 0)).toEqual([]);
+    });
+
+    it('canonicalizes peer IDs (CID/`z` spellings match a bare direct id)', () => {
+      const cidB = cidForm(PEER_B);
+      // direct list in bare form still excludes the CID-form candidate
+      expect(selectPeersNeedingWebrtcUpgrade([cidB, PEER_C], [PEER_B])).toEqual([canonicalPeerId(PEER_C)]);
+      // candidate emitted canonical even when offered in CID form
+      expect(selectPeersNeedingWebrtcUpgrade([cidForm(PEER_C)], [])).toEqual([canonicalPeerId(PEER_C)]);
+      expect(selectPeersNeedingWebrtcUpgrade([`z${PEER_C}`], [cidForm(PEER_C)])).toEqual([]);
+    });
+  });
+
+  describe('shouldRescueRelayLimitedPeer (pre-120s rescue)', () => {
+    it('fires for a non-direct limited peer under the threshold, not otherwise', () => {
+      expect(RELAY_LIMIT_RESCUE_THRESHOLD_SEC).toBe(30);
+      expect(shouldRescueRelayLimitedPeer([evidence(PEER_C_FOR_RESCUE(), { limited: true, limitSecondsLeft: 29 })])).toBe(true);
+      expect(shouldRescueRelayLimitedPeer([evidence(PEER_C_FOR_RESCUE(), { limited: true, limitSecondsLeft: 30 })])).toBe(false);
+      expect(shouldRescueRelayLimitedPeer([evidence(PEER_C_FOR_RESCUE(), { limited: true, limitSecondsLeft: 120 })])).toBe(false);
+      expect(shouldRescueRelayLimitedPeer([evidence(PEER_C_FOR_RESCUE(), { limited: true, limitSecondsLeft: null })])).toBe(false);
+      expect(shouldRescueRelayLimitedPeer([evidence(PEER_C_FOR_RESCUE(), { limited: false, limitSecondsLeft: 5 })])).toBe(false);
+      expect(shouldRescueRelayLimitedPeer([evidence(PEER_C_FOR_RESCUE(), { direct: true, limited: true, limitSecondsLeft: 5 })])).toBe(false);
+      expect(shouldRescueRelayLimitedPeer([])).toBe(false);
+      expect(shouldRescueRelayLimitedPeer(null)).toBe(false);
+      expect(shouldRescueRelayLimitedPeer(undefined)).toBe(false);
+      // one expiring peer among healthy ones still fires
+      expect(shouldRescueRelayLimitedPeer([
+        evidence(PEER_C_FOR_RESCUE(), { limited: true, limitSecondsLeft: 90 }),
+        evidence(BARE, { limited: true, limitSecondsLeft: 3 }),
+      ])).toBe(true);
+    });
+    function PEER_C_FOR_RESCUE(): string {
+      return '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
+    }
+  });
+
+  describe('long-session seq trackers stay bounded while deduping recent seqs', () => {
+    it('MAX_SEQ_HISTORY_PER_PEER is the 2048 cap shared with the fire tracker', () => {
+      expect(MAX_SEQ_HISTORY_PER_PEER).toBe(2048);
+      expect(MAX_SEQ_HISTORY_PER_PEER).toBe(MAX_REMEMBERED_FIRE_SEQS_PER_PEER);
+    });
+
+    it('claimFireSeq: size never exceeds the cap over thousands of shots; recent seqs still dedupe', () => {
+      const seen: FireSeqTracker = new Map();
+      const key = canonicalPeerId(BARE);
+      for (let s = 1; s <= MAX_SEQ_HISTORY_PER_PEER * 3; s++) {
+        expect(claimFireSeq(seen, BARE, s)).toBe(true);
+        expect(seen.get(key)?.size).toBeLessThanOrEqual(MAX_SEQ_HISTORY_PER_PEER);
+      }
+      // the most recent shots are still remembered (deduped)…
+      expect(claimFireSeq(seen, BARE, MAX_SEQ_HISTORY_PER_PEER * 3)).toBe(false);
+      expect(claimFireSeq(seen, BARE, MAX_SEQ_HISTORY_PER_PEER * 3 - 100)).toBe(false);
+      // …while a seq evicted past the cap may re-claim (accepted
+      // residual: its shell is long expired) — memory stays bounded.
+      expect(claimFireSeq(seen, BARE, 1)).toBe(true);
+      expect(seen.get(key)?.size).toBe(MAX_SEQ_HISTORY_PER_PEER);
+    });
+
+    it('claimHitSeq / wallHit / fx / entityImpulse trackers inherit the same bound via their claim fns', () => {
+      const hits: HitSeqTracker = new Map();
+      const walls: FireSeqTracker = new Map();
+      const fxs: FireSeqTracker = new Map();
+      const impulses: FireSeqTracker = new Map();
+      const N = MAX_SEQ_HISTORY_PER_PEER + 7;
+      for (let s = 1; s <= N; s++) {
+        expect(claimHitSeq(hits, BARE, OTHER, s)).toBe(true);
+        expect(claimWallHitSeq(walls, BARE, s)).toBe(true);
+        expect(claimFxSeq(fxs, BARE, s)).toBe(true);
+        expect(claimEntityImpulseSeq(impulses, BARE, s)).toBe(true);
+      }
+      const hitKey = `${canonicalPeerId(BARE)}\u0000${canonicalPeerId(OTHER)}`;
+      expect(hits.get(hitKey)?.size).toBe(MAX_SEQ_HISTORY_PER_PEER);
+      expect(walls.get(canonicalPeerId(BARE))?.size).toBe(MAX_SEQ_HISTORY_PER_PEER);
+      expect(fxs.get(canonicalPeerId(BARE))?.size).toBe(MAX_SEQ_HISTORY_PER_PEER);
+      expect(impulses.get(canonicalPeerId(BARE))?.size).toBe(MAX_SEQ_HISTORY_PER_PEER);
+      // newest seqs still dedupe in every tracker
+      expect(claimHitSeq(hits, BARE, OTHER, N)).toBe(false);
+      expect(claimWallHitSeq(walls, BARE, N)).toBe(false);
+      expect(claimFxSeq(fxs, BARE, N)).toBe(false);
+      expect(claimEntityImpulseSeq(impulses, BARE, N)).toBe(false);
+    });
+  });
+
+  it('source guards: disconnect/hold-self-heal clear the claim, retryTimer renews + upgrades every non-direct peer + rescues', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/netClient.ts'), 'utf8');
+    // (1) relay disconnect clears the deferred-listen latch so the
+    // reconnect re-runs tm.listen(specifics)
+    expect(src).toContain("node.addEventListener('peer:disconnect', (evt) => {");
+    expect(src).toContain('deferredStarted.delete(goneId)');
+    expect(src).toContain('deferredLoggedNo.delete(goneId)');
+    // hold-self-heal (relayReleased true -> false) clears every claim
+    expect(src).toContain("decision.relayAction === 'hold-self-heal'");
+    expect(src).toContain('for (const rid of [...bootstrapPeerIds])');
+    // retry-timer renewal leg driven by the pure predicate
+    expect(src).toContain('renewRelayReservationIfNeeded()');
+    expect(src).toContain('shouldRenewRelayReservation({');
+    expect(src).toContain('lastListenAttemptMs: lastDeferredListenAttemptMs');
+    expect(src).toContain('lastDeferredListenAttemptMs = Date.now()');
+    expect(src).toContain("maybeStartDeferredListens(relayIdStr, [RELAY_HOP_PROTOCOL])");
+    // (2) upgrade selection runs on every tick, NOT gated on the
+    // transports-wide webrtc latch
+    expect(src).toContain('selectPeersNeedingWebrtcUpgrade(upgradeCandidates(), currentDirectPeerIds())');
+    expect(src).not.toContain("if (!(status.transports ?? []).includes('webrtc')) {");
+    // (3) pre-120s rescue: connEvidence inspected, stale cooldown reset
+    expect(src).toContain('client.connEvidence()');
+    expect(src).toContain('shouldRescueRelayLimitedPeer(evidence)');
+    expect(src).toContain('upgradeAttempts.delete(cid)');
+    expect(src).toContain('remaining < RELAY_LIMIT_RESCUE_THRESHOLD_SEC');
+    // (4) bounded FIFO cap wired into both core claim fns
+    expect(src).toContain('export const MAX_SEQ_HISTORY_PER_PEER');
+    expect(src).toContain('while (seen.size >= MAX_SEQ_HISTORY_PER_PEER)');
   });
 });

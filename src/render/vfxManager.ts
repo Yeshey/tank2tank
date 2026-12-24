@@ -908,11 +908,12 @@ export class VfxManager {
       this._treadMatricesVersion = frame.treadsVersion;
       for (let i = 0; i < pairCount; i++) {
         const t = treads[i];
-        const dx = Math.cos(t.yaw) * TREAD_OFFSET;
-        const dz = -Math.sin(t.yaw) * TREAD_OFFSET;
+        const s = typeof t.scale === 'number' && Number.isFinite(t.scale) && t.scale > 0 ? t.scale : 1;
+        const dx = Math.cos(t.yaw) * TREAD_OFFSET * s;
+        const dz = -Math.sin(t.yaw) * TREAD_OFFSET * s;
         // Basis (lateral, -heading, up) — see constants.treadStripQuaternion.
         Quaternion.RotationYawPitchRollToRef(t.yaw, -Math.PI / 2, 0, _quat);
-        _scale.copyFromFloats(1, 1, 1);
+        _scale.copyFromFloats(s, s, 1);
         _v.copyFromFloats(t.x - dx, TREAD_MARK_Y, t.z - dz);
         Matrix.ComposeToRef(_scale, _quat, _v, _mat);
         _mat.copyToArray(this._treadMatrices, i * 32);

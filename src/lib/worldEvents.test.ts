@@ -28,46 +28,62 @@ describe('stash placement (seeded, deterministic)', () => {
     expect(diff).toBeGreaterThan(0);
   });
 
-  it('stash walls are NORMAL arena walls and crate reward is triangular 300..2000 peaking at 1000', () => {
+  it('stash walls are NORMAL arena walls and crate reward is piecewise-uniform 150..1400 peaking at 650', () => {
     expect(STASH_WALL_THICKNESS).toBe(WALL_THICKNESS);
     expect(STASH_WALL_THICKNESS).toBe(1.4);
     expect(STASH_WEAK_WALL_HP).toBe(ARENA_WALL_HP);
     expect(STASH_WEAK_WALL_HP).toBe(2040);
     expect(STASH_SIDE_WALL_HP).toBe(ARENA_WALL_HP);
     expect(STASH_SIDE_WALL_HP).toBe(2040);
-    expect(STASH_LOOT_MIN).toBe(300);
-    expect(STASH_LOOT_PEAK).toBe(1000);
-    expect(STASH_LOOT_MAX).toBe(2000);
-    expect(STASH_LOOT_POINTS).toBe(1000);
+    expect(STASH_LOOT_MIN).toBe(150);
+    expect(STASH_LOOT_PEAK).toBe(650);
+    expect(STASH_LOOT_MAX).toBe(1400);
+    expect(STASH_LOOT_POINTS).toBe(650);
     expect(STASH_CRATE_HP).toBe(100);
 
-    // Exact inverse-CDF endpoints & mode + NaN/out-of-range guards.
-    expect(rollStashReward(() => 0)).toBe(300);
-    expect(rollStashReward(() => 1)).toBe(2000);
-    expect(rollStashReward(() => (1000 - 300) / (2000 - 300))).toBe(1000);
-    expect(rollStashReward(() => NaN)).toBeGreaterThanOrEqual(300);
-    expect(rollStashReward(() => -5)).toBe(300);
-    expect(rollStashReward(() => 5)).toBe(2000);
+    // Piecewise-uniform breakpoints: 50% in [400,900], 30% in [150,400],
+    // 20% in [900,1400]; NaN falls back to u=0.25 -> 650.
+    expect(rollStashReward(() => 0)).toBe(400);
+    expect(rollStashReward(() => 0.25)).toBe(650);
+    expect(rollStashReward(() => 0.5)).toBe(150);
+    expect(rollStashReward(() => 0.8)).toBe(900);
+    expect(rollStashReward(() => 0.9)).toBe(1150);
+    expect(rollStashReward(() => 1)).toBe(1400);
+    expect(rollStashReward(() => NaN)).toBe(650);
+    expect(rollStashReward(() => -5)).toBe(400);
+    expect(rollStashReward(() => 5)).toBe(1400);
 
-    // 10,000-sample histogram confirms strict [300, 2000] bounds and mode at 1000.
+    // 10,000-sample histogram: strict [150, 1400] bounds, wide spread,
+    // ~50% of rolls in [400, 900], lower average (~638 expected, well
+    // below the old ~1100 triangular peak-at-1000 mean).
     let s = 0x12345678;
     const rng = () => {
       s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
       return s / 4294967296;
     };
-    const bins = new Array(17).fill(0); // 100-wide bins: [300..400), ..., [1900..2000]
+    let sum = 0;
+    let inMid = 0;
+    let lo = Infinity;
+    let hi = -Infinity;
+    const distinct = new Set<number>();
     for (let i = 0; i < 10_000; i++) {
       const v = rollStashReward(rng);
-      expect(v).toBeGreaterThanOrEqual(300);
-      expect(v).toBeLessThanOrEqual(2000);
-      const bi = Math.min(16, Math.floor((v - 300) / 100));
-      bins[bi]++;
+      expect(v).toBeGreaterThanOrEqual(150);
+      expect(v).toBeLessThanOrEqual(1400);
+      sum += v;
+      if (v >= 400 && v <= 900) inMid++;
+      lo = Math.min(lo, v);
+      hi = Math.max(hi, v);
+      distinct.add(v);
     }
-    const peakBin = bins.indexOf(Math.max(...bins));
-    // Bins 6 ([900..1000)) and 7 ([1000..1100)) straddle 1000.
-    expect(peakBin === 6 || peakBin === 7).toBe(true);
-    expect(bins[peakBin]).toBeGreaterThan(bins[0] * 4);
-    expect(bins[peakBin]).toBeGreaterThan(bins[16] * 4);
+    const mean = sum / 10_000;
+    expect(mean).toBeGreaterThan(600);
+    expect(mean).toBeLessThan(680);
+    expect(inMid / 10_000).toBeGreaterThan(0.44);
+    expect(inMid / 10_000).toBeLessThan(0.56);
+    expect(lo).toBeLessThan(250);
+    expect(hi).toBeGreaterThan(1200);
+    expect(distinct.size).toBeGreaterThan(500);
 
     // Crate id, collider box, and initial HP lookup.
     const room = handStash({ chunk: [2, -3] });
@@ -101,7 +117,7 @@ describe('stash placement (seeded, deterministic)', () => {
   });
 
   it('stashes spawn ONLY inside maze biomes (null for every non-maze chunk; valid + wall-clear inside maze)', () => {
-    expect(STASH_GATE_MODULO).toBe(2); // ~1 in 2 maze chunks (maze biome now 1 slot — keeps world stash density healthy)
+    expect(STASH_GATE_MODULO).toBe(11); // ~1 in 11 maze chunks — discovering a stash room feels special
     // Biome size doubled (REGION_CHUNKS 2->4): a maze biome is now a
     // contiguous 4x4-chunk (192u x 192u) block, so the scan window is
     // widened to -24..24 chunks (regions rx/rz -6..6) to still observe
@@ -369,8 +385,8 @@ describe('stash helpers', () => {
     expect(placed).toBeGreaterThan(0);
     expect(placed / total).toBeLessThan(0.25);
     expect(mazePlaced).toBeGreaterThan(0);
-    expect(mazePlaced / mazeTotal).toBeGreaterThan(0.15);
-    expect(mazePlaced / mazeTotal).toBeLessThan(0.6);
+    expect(mazePlaced / mazeTotal).toBeGreaterThan(0.02);
+    expect(mazePlaced / mazeTotal).toBeLessThan(0.25);
     // The covered chunk count is at least the chunk cell count sanity:
     expect(CHUNK_CELLS).toBeGreaterThanOrEqual(STASH_CELLS + 4);
   });

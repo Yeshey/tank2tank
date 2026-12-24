@@ -1909,7 +1909,7 @@ describe('touchInputEpoch (BUG-QAE230-1: held stick must not survive death gate)
     // clears keys + invalidates the touch epoch + re-seeds
     // lastTouchEpoch so a held stick cannot survive the death gate.
     const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
-    expect(engine).toContain('this.fighters[LOCAL_KEY] = { ...cur, hp: 100, alive: true, respawnAt: null };');
+    expect(engine).toContain('this.fighters[LOCAL_KEY] = { ...cur, hp: respawnMaxHp, alive: true, respawnAt: null };');
     expect(engine).toContain('invalidateTouchInputEpoch()');
     expect(engine).toContain('lastTouchEpoch = touchInputEpoch');
     // Epoch mismatch on the 60Hz tick resets sticks (held-stick guard).
@@ -2483,14 +2483,14 @@ describe('interval/EMA cadence single-source (#29953641 Lane 1)', () => {
     expect(hpBarView(0, 100, false)).toMatchObject({ fraction: 0, color: HP_BAR_LOW_COLOR, visible: true });
     // enemies/dummies/remotes: always visible, even at full
     expect(hpBarView(100, 100, true).visible).toBe(true);
-    expect(hpBarView(100).visible).toBe(false); // maxHp defaults, showAlways=false default param? (required arg — passed undefined->falsey)
+    expect(hpBarView(150).visible).toBe(false); // maxHp defaults to MAX_HP (150), showAlways=false
     // clamps + invalid never NaN
     expect(hpBarView(250, 100, true).fraction).toBe(1);
     expect(hpBarView(-5, 100, true).fraction).toBe(0);
     expect(hpBarView(Number.NaN, 100, true).fraction).toBe(0);
     expect(hpBarView(Infinity, 100, true).fraction).toBe(0);
-    expect(hpBarView(50, 0, true).fraction).toBe(0.5); // maxHp<=0 -> MAX_HP=100
-    expect(hpBarView(50, Number.NaN, true).fraction).toBe(0.5);
+    expect(hpBarView(75, 0, true).fraction).toBe(0.5); // maxHp<=0 -> MAX_HP=150
+    expect(hpBarView(75, Number.NaN, true).fraction).toBe(0.5);
     // threshold pins (single-sourced, mirror HUD hp>35 rule)
     expect(HP_BAR_AMBER_BELOW).toBe(0.35);
     expect(HP_BAR_RED_BELOW).toBe(0.15);
@@ -4004,7 +4004,7 @@ describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake cla
     // ( Rapier rotation is -yaw in the 2D plane convention).
     const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
     expect(phys).toContain('initialYaw: number = INITIAL_SPAWN_HULL_YAW');
-    expect(phys).toContain('.setRotation(-yaw)');
+    expect(phys).toContain('.setRotation(quatFromYaw(yaw))');
     expect(phys).toContain('INITIAL_SPAWN_HULL_YAW');
   });
 
@@ -4027,7 +4027,7 @@ describe('respawn clear heading (#29953671 Lane 1 — smoke wall-wedge flake cla
     // hullYaw = wrapAngle(-rotation()) directly from the body, and
     // the engine juice step consumes that pose yaw.
     const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
-    expect(phys).toContain('hullYaw: wrapAngle(-this.localBody.rotation())');
+    expect(phys).toContain('hullYaw: yawFromQuat(this.localBody.rotation())');
     expect(phys).not.toContain('__t2tUnpark');
     const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
     expect(engine).toContain('stepLocalJuice');
@@ -4084,7 +4084,7 @@ describe('instanced tread trail + zero-alloc FX twins (#29953678 Lane 1 — TOP 
     // patch (and its BUG-37 GLSL ordering trap) is gone — Babylon
     // per-instance colour carries the fade.
     const engine = readFileSync(resolve(process.cwd(), 'src/engine/gameEngine.ts'), 'utf8');
-    expect(engine).toContain('stepTreads()');
+    expect(engine).toContain('stepTreads(remotes)');
     expect(engine).toContain('shouldDropTread');
     expect(engine).toContain('treads.push');
     expect(engine).toContain('TREAD_MARK_MAX');
@@ -4333,7 +4333,7 @@ describe('respawn heading cannot be eaten by a sleeping body (#29953715 port, BU
     const tp = phys.slice(phys.indexOf('teleportLocalTank('));
     const body = tp.slice(0, tp.indexOf('applyLocalImpulse'));
     expect(body).toContain('setTranslation(');
-    expect(body).toContain('setRotation(-yaw, true)');
+    expect(body).toContain('setRotation(quatFromYaw(yaw), true)');
     expect(phys).not.toContain('__t2tUnpark');
   });
 });
@@ -4347,7 +4347,7 @@ describe('dead-park cannot free-fall (BUG-QAE677-1 port, Lane 1 #29953722)', () 
     const phys = readFileSync(resolve(process.cwd(), 'src/engine/physics2d.ts'), 'utf8');
     const park = phys.slice(phys.indexOf('parkLocalTank(): void'));
     const parkBody = park.slice(0, park.indexOf('teleportLocalTank('));
-    expect(parkBody).toContain('setLinvel({ x: 0, y: 0 }, true)');
+    expect(parkBody).toContain('setLinvel({ x: 0, y: 0, z: 0 }, true)');
     expect(parkBody).toContain('localBody.setEnabled(false)');
     const tp = phys.slice(phys.indexOf('teleportLocalTank('));
     const tpBody = tp.slice(0, tp.indexOf('applyLocalImpulse'));
@@ -4355,7 +4355,7 @@ describe('dead-park cannot free-fall (BUG-QAE677-1 port, Lane 1 #29953722)', () 
     const writeAt = tpBody.indexOf('localBody.setTranslation(');
     expect(enableAt).toBeGreaterThan(-1);
     expect(writeAt).toBeGreaterThan(enableAt);
-    expect(tpBody).toContain('setLinvel({ x: 0, y: 0 }, true)');
+    expect(tpBody).toContain('setLinvel({ x: 0, y: 0, z: 0 }, true)');
     expect(phys).not.toContain('__tank2tankLegs');
     expect(phys).not.toContain('__tank2tankTankState');
   });
@@ -4494,22 +4494,22 @@ describe('join gate state machine + diagnostics (0a2 slice 1, human 2026-12-15 1
     expect(sandboxCrackLevel(10, 204)).toBe(3);
     expect(sandboxCrackLevel(NaN, 204)).toBe(0);
     expect(sandboxCrackLevel(100, 0)).toBe(0);
-    // breakout budget: stock 6 hits, dmg+1 = 4, heavy = 2
-    expect(sandboxGunDamage(0, 0)).toBe(34);
-    expect(sandboxGunDamage(1, 0)).toBe(51);
-    expect(sandboxGunDamage(0, 1)).toBe(68);
-    expect(sandboxGunDamage(NaN, -1)).toBe(34);
-    expect(sandboxWallHitsToBreak(0, 0)).toBe(6);
-    expect(sandboxWallHitsToBreak(1, 0)).toBe(4);
-    expect(sandboxDamageWall(204, 34)).toBe(170);
+    // breakout budget: stock 22 dmg -> 10 hits (204hp), dmg+1 = 33 -> 7 hits
+    expect(sandboxGunDamage(0, 0)).toBe(22);
+    expect(sandboxGunDamage(1, 0)).toBe(33);
+    expect(sandboxGunDamage(0, 1)).toBe(44);
+    expect(sandboxGunDamage(NaN, -1)).toBe(22);
+    expect(sandboxWallHitsToBreak(0, 0)).toBe(10);
+    expect(sandboxWallHitsToBreak(1, 0)).toBe(7);
+    expect(sandboxDamageWall(204, 22)).toBe(182);
     expect(sandboxDamageWall(10, 999)).toBe(0);
-    // economy: kill pays 100, buys gate on cost/caps, poison sanitizes
+    // economy: kill pays 100, hit pays 1 XP, break pays 50, buys gate on cost/caps
     expect(SANDBOX_POINTS_PER_KILL).toBe(100);
-    expect(SANDBOX_POINTS_PER_WALL_HIT).toBe(5);
+    expect(SANDBOX_POINTS_PER_WALL_HIT).toBe(1);
     expect(SANDBOX_POINTS_PER_WALL_BREAK).toBe(50);
     expect(SANDBOX_DAMAGE_UPGRADE_COST).toBe(150);
     expect(SANDBOX_HEAVY_UPGRADE_COST).toBe(400);
-    expect(SANDBOX_WALL_DAMAGE_PER_HIT).toBe(34);
+    expect(SANDBOX_WALL_DAMAGE_PER_HIT).toBe(22);
     expect(sandboxBuyUpgrade({ points: 100, damageLevel: 0, heavyLevel: 0 }, 'damage'))
       .toEqual({ points: 100, damageLevel: 0, heavyLevel: 0 });
     expect(sandboxBuyUpgrade({ points: 150, damageLevel: 0, heavyLevel: 0 }, 'damage'))

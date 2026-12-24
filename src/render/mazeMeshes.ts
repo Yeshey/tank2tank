@@ -205,12 +205,37 @@ interface FractureMesh {
    *  is rebuilt only when its stage changes, around the same anchor
    *  and seed. */
   stage: number;
+  /** Placement the mesh was built from, retained so existing cracks can
+   *  be rebuilt in place when the dark-mode palette flips. */
+  placement: SlabPlacement;
+  /** Palette the baked vertex colours were built for. */
+  builtDark: boolean;
+}
+
+/** Vertex colour for one fracture vertex at bake shade `shade`
+ *  (0.025 = darkest core .. ~0.45 = faintest edge). Light mode keeps
+ *  the original dark-charcoal fissures (slightly cool-tinted).
+ *  Dark mode lifts every shade into a crisp high-luminance cool
+ *  chalk/ice-slate so cracks pop unmistakably on dark slate walls
+ *  instead of vanishing into them (the old bake was near-black on
+ *  near-black). Pure: the same shade always maps to the same colour. */
+export function fractureShadeColor(shade: number, dark: boolean): [number, number, number] {
+  const s = Number.isFinite(shade) ? shade : 0;
+  if (dark) {
+    const lift = Math.max(0, 1 - s);
+    return [
+      Math.min(1, 0.70 + lift * 0.24),
+      Math.min(1, 0.78 + lift * 0.18),
+      Math.min(1, 0.88 + lift * 0.12),
+    ];
+  }
+  return [s, s * 1.09, s * 1.22];
 }
 
 function buildFractureVertexData(
   x: number, z: number, width: number, depth: number,
   severity: number, hit?: { x: number; y: number; z: number },
-  seedOverride?: number,
+  seedOverride?: number, dark = false,
 ): VertexData {
   const height = WALL_PRESENTATION_HEIGHT;
   const vertices: number[] = [];
@@ -237,7 +262,8 @@ function buildFractureVertexData(
     const hh = Math.max(0.1, Math.min(height - 0.1, b));
     const t = clamp(a, half - 0.15);
     vertices.push(alongX ? t : normal, hh, alongX ? normal : t);
-    colors.push(shade, shade * 1.09, shade * 1.22, 1);
+    const [cr, cg, cb] = fractureShadeColor(shade, dark);
+    colors.push(cr, cg, cb, 1);
   };
   const fissure = (a0: number, b0: number, angle: number, steps: number, size: number, back: boolean): void => {
     let a = a0; let b = b0;
@@ -376,7 +402,9 @@ export class MazeRenderer {
     this.crateHpTrackMat.backFaceCulling = false;
     this.fractureMat = new StandardMaterial('wall-fractures', scene);
     this.fractureMat.disableLighting = true;
-    this.fractureMat.emissiveColor.setAll(1);
+    // Vertex colours carry the crack read; emissive starts black and
+    // applyPalette lifts a subtle cool glow as dark mode fades in.
+    this.fractureMat.emissiveColor.setAll(0);
     this.fractureMat.backFaceCulling = false;
     if (options.shadowGenerator) {
       this.addShadowCaster = (m) => { options.shadowGenerator!.addShadowCaster(m); };
@@ -697,21 +725,42 @@ export class MazeRenderer {
         : `${c.x.toFixed(2)},${c.z.toFixed(2)},${c.crack},${c.hit ? c.hit.x.toFixed(2) : ''}`;
       wanted.add(key);
       const existing = this.fractures.find((f) => f.key === key);
-      if (existing && existing.stage === stage) {
+      if (existing && existing.stage === stage && existing.builtDark === this.dark) {
+        existing.placement = c;
         existing.mesh.visibility = c.opacity ?? 1;
         continue;
       }
       if (existing && scarId) {
-        const vd = buildFractureVertexData(c.x, c.z, c.width, c.depth, stage / 6, c.hit, c.scarSeed);
+        const vd = buildFractureVertexData(c.x, c.z, c.width, c.depth, stage / 6, c.hit, c.scarSeed, this.dark);
         vd.applyToMesh(existing.mesh);
         existing.stage = stage;
+        existing.placement = c;
+        existing.builtDark = this.dark;
         existing.mesh.visibility = c.opacity ?? 1;
         continue;
       }
-      if (existing) continue;
+      if (existing && existing.builtDark !== this.dark) {
+        // Live palette flip: rebake this crack's vertex colours in the
+        // new mode around the same anchor/seed (scar and whole-wall
+        // placements alike) so toggling dark mode updates instantly.
+        const p = c;
+        const vd = p.scarId
+          ? buildFractureVertexData(p.x, p.z, p.width, p.depth, stage / 6, p.hit, p.scarSeed, this.dark)
+          : buildFractureVertexData(p.x, p.z, p.width, p.depth, p.crack / 3, p.hit, undefined, this.dark);
+        vd.applyToMesh(existing.mesh);
+        existing.stage = stage;
+        existing.placement = p;
+        existing.builtDark = this.dark;
+        existing.mesh.visibility = p.opacity ?? 1;
+        continue;
+      }
+      if (existing) {
+        existing.placement = c;
+        continue;
+      }
       const vd = scarId
-        ? buildFractureVertexData(c.x, c.z, c.width, c.depth, stage / 6, c.hit, c.scarSeed)
-        : buildFractureVertexData(c.x, c.z, c.width, c.depth, c.crack / 3, c.hit);
+        ? buildFractureVertexData(c.x, c.z, c.width, c.depth, stage / 6, c.hit, c.scarSeed, this.dark)
+        : buildFractureVertexData(c.x, c.z, c.width, c.depth, c.crack / 3, c.hit, undefined, this.dark);
       const mesh = new Mesh(`fracture-${key}`, this.scene);
       vd.applyToMesh(mesh);
       mesh.material = this.fractureMat;
@@ -720,7 +769,7 @@ export class MazeRenderer {
       mesh.isPickable = false;
       mesh.isVisible = true;
       mesh.visibility = c.opacity ?? 1;
-      this.fractures.push({ mesh, key, scarId, stage });
+      this.fractures.push({ mesh, key, scarId, stage, placement: c, builtDark: this.dark });
     }
     for (let i = this.fractures.length - 1; i >= 0; i--) {
       if (!wanted.has(this.fractures[i].key)) {
@@ -746,7 +795,19 @@ export class MazeRenderer {
   }
 
   setDarkMode(dark: boolean): void {
+    if (dark === this.dark) return;
     this.dark = dark;
+    // Rebake every live crack for the new palette right away (same
+    // anchors/seeds/stages) — no waiting for the next scars rebuild.
+    for (const f of this.fractures) {
+      if (f.builtDark === dark) continue;
+      const p = f.placement;
+      const vd = f.scarId
+        ? buildFractureVertexData(p.x, p.z, p.width, p.depth, f.stage / 6, p.hit, p.scarSeed, dark)
+        : buildFractureVertexData(p.x, p.z, p.width, p.depth, p.crack / 3, p.hit, undefined, dark);
+      vd.applyToMesh(f.mesh);
+      f.builtDark = dark;
+    }
     if (!Number.isFinite(this.lastFrameTime)) this.applyPalette(dark ? 1 : 0);
   }
 
@@ -755,6 +816,10 @@ export class MazeRenderer {
   private applyPalette(t: number): void {
     if (t === this.palette) return;
     this.palette = t;
+    // Fracture glow eases in with the palette (black in light mode,
+    // subtle cool ice-glow in dark mode) so the brightened dark-mode
+    // vertex colours gain a gentle bloom-free lift on slate walls.
+    this.fractureMat.emissiveColor.set(0.38 * t, 0.46 * t, 0.58 * t);
     Color3.LerpToRef(WALL_LIGHT, WALL_DARK, t, this.wallMat.diffuseColor);
     Color3.LerpToRef(THICK_LIGHT, THICK_DARK, t, this.thickMat.diffuseColor);
     this.wallMat.ambientColor.setAll(0.31 - 0.275 * t);

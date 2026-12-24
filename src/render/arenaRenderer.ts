@@ -204,6 +204,7 @@ export class ArenaRenderer {
     if (this.disposed) return;
     this.studio.setDarkMode(dark);
     this.mazeRenderer.setDarkMode(dark);
+    this.remotePool.setDarkMode(dark);
   }
 
   dispose(): void {

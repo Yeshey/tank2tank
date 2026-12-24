@@ -83,7 +83,7 @@ describe('GameEngine creation & driving', () => {
     const e = await makeEngine();
     const s = e.getRenderState();
     expect(s.localTank.alive).toBe(true);
-    expect(s.localTank.hp).toBe(100);
+    expect(s.localTank.hp).toBe(150);
     expect(s.localTank.spawnProtected).toBe(true);
     expect(Math.ceil(s.localTank.spawnProtectedUntil)).toBe(SPAWN_PROTECTION_SECONDS);
     expect(e.getHudSnapshot().joinGate.unlocked).toBe(true);
@@ -191,10 +191,10 @@ describe('dummy combat loop', () => {
     const dummyPos = { x: 18, z: 3 };
     e.teleportLocal(12, 3, Math.PI / 2);
     run(e, 0.3, dummyPos);
-    expect(dummyOf(e.getRenderState(), 'dummy-orange')?.hp).toBe(100);
+    expect(dummyOf(e.getRenderState(), 'dummy-orange')?.hp).toBe(150);
     let shots = 0;
     let state = e.getRenderState();
-    for (let k = 0; k < 5; k++) {
+    for (let k = 0; k < 10; k++) {
       if (!e.fire()) {
         state = run(e, 0.45, dummyPos);
         continue;
@@ -206,8 +206,8 @@ describe('dummy combat loop', () => {
     const dead = dummyOf(state, 'dummy-orange');
     expect(dead?.alive).toBe(false);
     expect(dead?.hp).toBe(0);
-    expect(shots).toBeGreaterThanOrEqual(3); // 100hp / 34dmg => 3 hits
-    expect(shots).toBeLessThanOrEqual(4);
+    expect(shots).toBeGreaterThanOrEqual(7); // 150hp / 22dmg => 7 hits
+    expect(shots).toBeLessThanOrEqual(8);
     // Kill points (SANDBOX_POINTS_PER_KILL = 100 for range dummies) + feed.
     expect(e.getHudSnapshot().eco.points).toBeGreaterThanOrEqual(100);
     expect(e.getHudSnapshot().feed.some((f) => f.text.includes('Range Orange'))).toBe(true);
@@ -215,7 +215,7 @@ describe('dummy combat loop', () => {
     // Respawn after the delay.
     const revived = runUntil(e, (st) => dummyOf(st, 'dummy-orange')?.alive === true, RESPAWN_DELAY + 2);
     expect(dummyOf(revived, 'dummy-orange')?.alive).toBe(true);
-    expect(dummyOf(revived, 'dummy-orange')?.hp).toBe(100);
+    expect(dummyOf(revived, 'dummy-orange')?.hp).toBe(150);
   });
 
   it('a shell fired at the dummy from the south damages it', async () => {
@@ -225,10 +225,10 @@ describe('dummy combat loop', () => {
     e.teleportLocal(18, -3, Math.PI);
     run(e, 1.2, { x: 18, z: 3 });
     expect(e.fire()).toBe(true);
-    const s = runUntil(e, (st) => (dummyOf(st, 'dummy-orange')?.hp ?? 100) < 100, 1.2, { x: 18, z: 3 });
-    const hp = dummyOf(s, 'dummy-orange')?.hp ?? 100;
-    expect(hp).toBeLessThan(100);
-    expect(hp).toBeGreaterThanOrEqual(100 - SHELL_DAMAGE - 1);
+    const s = runUntil(e, (st) => (dummyOf(st, 'dummy-orange')?.hp ?? 150) < 150, 1.2, { x: 18, z: 3 });
+    const hp = dummyOf(s, 'dummy-orange')?.hp ?? 150;
+    expect(hp).toBeLessThan(150);
+    expect(hp).toBeGreaterThanOrEqual(150 - SHELL_DAMAGE - 1);
   });
 });
 
@@ -307,9 +307,9 @@ describe('ricochet & destructible walls', () => {
     expect(scar.opacity).toBe(1);
     expect(Number.isInteger(scar.seed)).toBe(true);
     const pointsAfterFirst = e.getHudSnapshot().eco.points;
-    // Keep firing until destroyed (60 stock hits at ARENA_WALL_HP = 2040).
+    // Keep firing until destroyed (93 stock hits at ARENA_WALL_HP = 2040 / 22 dmg).
     let sawBreak = false;
-    for (let k = 0; k < 80; k++) {
+    for (let k = 0; k < 120; k++) {
       if (!e.fire()) {
         s = run(e, 0.4, { x: 0, z: -15 });
         continue;
@@ -341,24 +341,24 @@ describe('ram collisions', () => {
     }
     e.setKeys({});
     expect(sawRam).toBe(true);
-    const hp = dummyOf(e.getRenderState(), 'dummy-orange')?.hp ?? 100;
-    expect(hp).toBeLessThan(100);
+    const hp = dummyOf(e.getRenderState(), 'dummy-orange')?.hp ?? 150;
+    expect(hp).toBeLessThan(150);
   });
 
   it('a victim-authoritative ram claim damages the local tank (and is spawn-guarded)', async () => {
     const e = await makeEngine();
     e.injectRemoteMessage({
       kind: 'state', peerId: 'peer-ram', seq: 1, t: 1, name: 'Rammy', color: '#0f0',
-      x: 14, z: 3, hullYaw: Math.PI, turretYaw: 0, speed: 6, hp: 100, alive: true,
+      x: 14, z: 3, hullYaw: Math.PI, turretYaw: 0, speed: 6, hp: 150, alive: true,
     });
     run(e, 0.2);
     expect(e.getRenderState().localTank.spawnProtected).toBe(true);
     e.injectRemoteMessage({ kind: 'ram', victim: 'local', attacker: 'peer-ram', attackerName: 'Rammy', damage: 20, relativeSpeed: 8, t: 2 });
-    expect(e.getHudSnapshot().hp).toBe(100); // protected: ignored
+    expect(e.getHudSnapshot().hp).toBe(150); // protected: ignored
     e.fire(); // first live shot clears protection
     run(e, 0.5);
     e.injectRemoteMessage({ kind: 'ram', victim: 'local', attacker: 'peer-ram', attackerName: 'Rammy', damage: 20, relativeSpeed: 8, t: 3 });
-    expect(e.getHudSnapshot().hp).toBeLessThan(100);
+    expect(e.getHudSnapshot().hp).toBeLessThan(150);
     expect(e.getHudSnapshot().notice).toContain('Rammed');
   });
 
@@ -423,12 +423,8 @@ describe('zero-slowdown ram-destroy & per-wall maxHp', () => {
 
   it('ramming and DESTROYING a target preserves pre-impact speed (zero slowdown) and launches the wreck', async () => {
     const e = await makeEngine();
-    // Max ram damage is RAM_MAX_DAMAGE (30); two shells leave the dummy
-    // at 32hp, so the killing ram needs a prior softening tap: first
-    // ram leaves it at ~2hp (survivor knockback), second full-speed
-    // ram (after the 1s claim cooldown) destroys it.
-    weakenDummy(e, 2);
-    const hpBefore = dummyOf(e.getRenderState(), 'dummy-orange')?.hp ?? 100;
+    weakenDummy(e, 5);
+    const hpBefore = dummyOf(e.getRenderState(), 'dummy-orange')?.hp ?? 150;
     expect(hpBefore).toBeGreaterThan(30);
     const first = ramDummyFullSpeed(e);
     expect(first.impact).not.toBeNull();
@@ -457,14 +453,13 @@ describe('zero-slowdown ram-destroy & per-wall maxHp', () => {
 
   it('ramming a high-HP target that SURVIVES still applies normal knockback', async () => {
     const e = await makeEngine();
-    // Fresh dummy at full 100hp: one max ram (30) cannot kill it.
     const { impact, sawWreck } = ramDummyFullSpeed(e);
     expect(impact).not.toBeNull();
     const hit = impact!;
     expect(hit.preSpeed).toBeGreaterThan(12);
     expect(hit.alive).toBe(true);
     expect(hit.hp).toBeGreaterThan(0);
-    expect(hit.hp).toBeLessThan(100);
+    expect(hit.hp).toBeLessThan(150);
     // Normal recoil: post-impact speed is well below approach speed
     // (solver stop + backward knockback impulse both apply).
     expect(hit.postSpeed).toBeLessThan(hit.preSpeed * 0.5);
@@ -524,16 +519,16 @@ describe('spawn protection', () => {
     expect(e.getRenderState().localTank.spawnProtected).toBe(true);
     expect(e.getHudSnapshot().spawnProtectedSeconds).toBe(SPAWN_PROTECTION_SECONDS);
     e.injectRemoteMessage({ kind: 'hit', victim: 'local', shooter: 'peer-x', shooterName: 'X', damage: SHELL_DAMAGE });
-    expect(e.getHudSnapshot().hp).toBe(100);
+    expect(e.getHudSnapshot().hp).toBe(150);
     e.injectRemoteMessage({ kind: 'hit', victim: 'local', shooter: 'peer-x', shooterName: 'X', damage: 1000 });
-    expect(e.getHudSnapshot().hp).toBe(100);
+    expect(e.getHudSnapshot().hp).toBe(150);
     expect(e.getRenderState().localTank.alive).toBe(true);
     // First live-arena shot clears protection at once.
     expect(e.fire()).toBe(true);
     expect(e.getRenderState().localTank.spawnProtected).toBe(false);
     run(e, 0.2);
     e.injectRemoteMessage({ kind: 'hit', victim: 'local', shooter: 'peer-x', shooterName: 'X', damage: SHELL_DAMAGE });
-    expect(e.getHudSnapshot().hp).toBe(100 - SHELL_DAMAGE);
+    expect(e.getHudSnapshot().hp).toBe(150 - SHELL_DAMAGE);
   });
 
   it('expires on its own after SPAWN_PROTECTION_SECONDS', async () => {
@@ -550,7 +545,7 @@ describe('death & respawn rebuild reset', () => {
     // Earn points + buy an upgrade so the reset is observable.
     e.teleportLocal(12, 3, Math.PI / 2);
     run(e, 0.3, { x: 18, z: 3 });
-    for (let k = 0; k < 5 && dummyOf(e.getRenderState(), 'dummy-orange')?.alive; k++) {
+    for (let k = 0; k < 10 && dummyOf(e.getRenderState(), 'dummy-orange')?.alive; k++) {
       if (e.fire()) run(e, 0.45, { x: 18, z: 3 });
       else run(e, 0.2, { x: 18, z: 3 });
     }
@@ -573,10 +568,10 @@ describe('death & respawn rebuild reset', () => {
     expect(stillDead.localTank.alive).toBe(false);
     expect(stillDead.localTank.speed).toBe(0);
     void deadPose;
-    // Respawn: full hp, upgrades wiped, half lifetime points kept.
+    // Respawn: full hp (150), upgrades wiped, half lifetime points kept.
     const revived = runUntil(e, (st) => st.localTank.alive, RESPAWN_DELAY + 2);
     expect(revived.localTank.alive).toBe(true);
-    expect(revived.localTank.hp).toBe(100);
+    expect(revived.localTank.hp).toBe(150);
     expect(revived.localTank.spawnProtected).toBe(true);
     const after = e.getHudSnapshot().eco;
     expect(after.levels.speed).toBe(0);
@@ -591,7 +586,7 @@ describe('death & respawn rebuild reset', () => {
     for (let round = 0; round < 2; round++) {
       e.teleportLocal(12, 3, Math.PI / 2);
       run(e, 0.3, { x: 18, z: 3 });
-      for (let k = 0; k < 5 && dummyOf(e.getRenderState(), 'dummy-orange')?.alive; k++) {
+      for (let k = 0; k < 10 && dummyOf(e.getRenderState(), 'dummy-orange')?.alive; k++) {
         if (e.fire()) run(e, 0.45, { x: 18, z: 3 });
         else run(e, 0.2, { x: 18, z: 3 });
       }
@@ -609,7 +604,7 @@ describe('death & respawn rebuild reset', () => {
     for (let round = 0; round < 2; round++) {
       e2.teleportLocal(12, 3, Math.PI / 2);
       run(e2, 0.3, { x: 18, z: 3 });
-      for (let k = 0; k < 5 && dummyOf(e2.getRenderState(), 'dummy-orange')?.alive; k++) {
+      for (let k = 0; k < 10 && dummyOf(e2.getRenderState(), 'dummy-orange')?.alive; k++) {
         if (e2.fire()) run(e2, 0.45, { x: 18, z: 3 });
         else run(e2, 0.2, { x: 18, z: 3 });
       }
@@ -656,7 +651,12 @@ describe('stash rooms', () => {
     run(e, 0.4, { x: room.aabb.minX, z: aimZ });
     let sawBreak = false;
     let sawScarOnTarget = false;
-    for (let k = 0; k < 80; k++) {
+    for (let k = 0; k < 120; k++) {
+      // Keep the test tank in front of the stash wall (ignore stray AI patrol damage during a 93-shot siege).
+      const stCheck = e.getRenderState();
+      if (!stCheck.localTank.alive || Math.hypot(stCheck.localTank.x - (room.aabb.minX - 2.6), stCheck.localTank.z - aimZ) > 6) {
+        e.teleportLocal(room.aabb.minX - 2.6, aimZ, Math.PI / 2);
+      }
       if (!e.fire()) {
         run(e, 0.45, { x: room.aabb.minX, z: aimZ });
         continue;
@@ -689,10 +689,10 @@ describe('stash rooms', () => {
     expect(sPassive.stashes.find((x) => x.room.id === room.id)?.looted).toBe(false);
     expect(e.getHudSnapshot().eco.points).toBe(pointsInsideBefore);
 
-    // Shooting the low-HP crate chips its HP bar and awards [300..2000] on the killing blow.
+    // Shooting the low-HP crate chips its HP bar and awards [150..1400] (+1 XP/hit) on the killing blow.
     const pointsBeforeDestroy = e.getHudSnapshot().eco.points;
     let damagedCrate = false;
-    for (let k = 0; k < 6; k++) {
+    for (let k = 0; k < 10; k++) {
       if (!e.fire()) {
         run(e, 0.45, { x: room.center.x, z: room.center.z });
         continue;
@@ -708,9 +708,9 @@ describe('stash rooms', () => {
     expect(after?.crateHp).toBe(0);
     const earned = e.getHudSnapshot().eco.points - pointsBeforeDestroy;
     expect(earned).toBeGreaterThanOrEqual(STASH_LOOT_MIN);
-    expect(earned).toBeLessThanOrEqual(STASH_LOOT_MAX);
+    expect(earned).toBeLessThanOrEqual(STASH_LOOT_MAX + 10);
     expect(e.getHudSnapshot().notice).toContain('Stash destroyed');
-  });
+  }, 15_000);
 
   it('when a remote peer destroys a stash crate, local sees it vanish and earns 0 points', async () => {
     const e = await makeEngine({ dummies: false });
@@ -966,7 +966,7 @@ describe('HUD snapshots', () => {
     run(e, 0.2);
     e.injectRemoteMessage({ kind: 'hit', victim: 'local', shooter: 'peer-x', shooterName: 'X', damage: SHELL_DAMAGE });
     expect(snaps.length).toBeGreaterThan(before);
-    expect(snaps[snaps.length - 1].hp).toBe(100 - SHELL_DAMAGE);
+    expect(snaps[snaps.length - 1].hp).toBe(150 - SHELL_DAMAGE);
     // Unsubscribe stops notifications.
     unsub();
     const frozen = snaps.length;
@@ -985,7 +985,7 @@ describe('HUD snapshots', () => {
     expect(snap.scores.some((s) => s.id === 'local')).toBe(true);
     expect(snap.scores.some((s) => s.id === 'dummy-orange')).toBe(true);
     expect(snap.eco.levels).toBeDefined();
-    expect(snap.stats.maxHp).toBe(100);
+    expect(snap.stats.maxHp).toBe(150);
     expect(snap.sandboxEco.points).toBe(snap.eco.points);
     expect(snap.shellCount).toBeGreaterThanOrEqual(0);
     expect(snap.blips.length).toBeGreaterThan(0);
@@ -1016,7 +1016,7 @@ describe('upgrades & regen', () => {
     run(e, 0.2);
     e.injectRemoteMessage({ kind: 'hit', victim: 'local', shooter: 'peer-x', shooterName: 'X', damage: 40 });
     const hurt = e.getHudSnapshot().hp;
-    expect(hurt).toBeLessThan(100);
+    expect(hurt).toBeLessThan(150);
     const healed = run(e, 3);
     expect(healed.localTank.hp).toBeGreaterThan(hurt);
   });
@@ -1025,16 +1025,16 @@ describe('upgrades & regen', () => {
     const e = await makeEngine({ holdJoin: true, dummies: false });
     run(e, 0.2);
     expect(e.buySandboxUpgrade('damage')).toBe(false); // unaffordable at 0 pts
-    // Farm pen points by breaking pen-south (5/hit + 50 break + hits).
+    // Farm pen points by breaking pen-south (1/hit + 50 break).
     e.teleportLocal(0, 3, 0);
     run(e, 0.3, { x: 0, z: 20 });
-    for (let k = 0; k < 12; k++) {
+    for (let k = 0; k < 14; k++) {
       if (e.fire()) run(e, 0.45, { x: 0, z: 20 });
       else run(e, 0.3, { x: 0, z: 20 });
       if (!e.getRenderState().sandboxWalls.some((w) => w.id === 'pen-south')) break;
     }
     const pts = e.getHudSnapshot().eco.points;
-    expect(pts).toBeGreaterThanOrEqual(75);
+    expect(pts).toBeGreaterThanOrEqual(55);
     const bought = e.buySandboxUpgrade('damage');
     if (pts >= 150) {
       expect(bought).toBe(true);
@@ -1070,7 +1070,7 @@ describe('wrecks, treads & bursts', () => {
     e.setKeys({});
     // Dummy ram wrecks only launch on death; repeated ramming may or may
     // not kill within the window — at minimum the contact pipeline ran.
-    expect(wreckSeen || explosion || (dummyOf(e.getRenderState(), 'dummy-orange')?.hp ?? 100) < 100).toBe(true);
+    expect(wreckSeen || explosion || (dummyOf(e.getRenderState(), 'dummy-orange')?.hp ?? 150) < 150).toBe(true);
   });
 });
 
@@ -1273,12 +1273,12 @@ describe('audit fixes: collider culling & peer witness', () => {
     e.teleportLocal(0, -8, 0);
     run(e, 0.2);
     const p = e.getRenderState().localTank;
-    expect(e.getHudSnapshot().hp).toBe(100);
+    expect(e.getHudSnapshot().hp).toBe(150);
     // Shooter known pose NORTH of the wall, victim (us) south of it:
     // the segment crosses the intact wall.
     e.injectRemoteMessage({
       kind: 'state', peerId: 'peer-shooter', seq: 1, t: 1000, name: 'Shooter', color: '#f00',
-      x: p.x, z: -22, hullYaw: Math.PI, turretYaw: Math.PI, speed: 0, hp: 100, alive: true,
+      x: p.x, z: -22, hullYaw: Math.PI, turretYaw: Math.PI, speed: 0, hp: 150, alive: true,
     });
     run(e, 0.2);
     e.fire(); // clear spawn protection so the claim lands
@@ -1288,7 +1288,7 @@ describe('audit fixes: collider culling & peer witness', () => {
     });
     expect(e.getWitnessBlockedHits()).toBe(before + 1);
     // Damage still applies (telemetry-only; ricochets/E2E stay legal).
-    expect(e.getHudSnapshot().hp).toBeLessThan(100);
+    expect(e.getHudSnapshot().hp).toBeLessThan(150);
   });
 });
 
@@ -1443,7 +1443,7 @@ describe('suspension, wall slam, shield shatter & overdrive integration', () => 
     for (let round = 0; round < 2; round++) {
       e.teleportLocal(12, 3, Math.PI / 2);
       run(e, 0.3, { x: 18, z: 3 });
-      for (let k = 0; k < 5 && dummyOf(e.getRenderState(), 'dummy-orange')?.alive; k++) {
+      for (let k = 0; k < 10 && dummyOf(e.getRenderState(), 'dummy-orange')?.alive; k++) {
         if (e.fire()) run(e, 0.45, { x: 18, z: 3 });
         else run(e, 0.2, { x: 18, z: 3 });
       }
@@ -1502,7 +1502,7 @@ describe('suspension, wall slam, shield shatter & overdrive integration', () => 
     for (let round = 0; round < 2; round++) {
       e2.teleportLocal(12, 3, Math.PI / 2);
       run(e2, 0.3, { x: 18, z: 3 });
-      for (let k = 0; k < 5 && dummyOf(e2.getRenderState(), 'dummy-orange')?.alive; k++) {
+      for (let k = 0; k < 10 && dummyOf(e2.getRenderState(), 'dummy-orange')?.alive; k++) {
         if (e2.fire()) run(e2, 0.45, { x: 18, z: 3 });
         else run(e2, 0.2, { x: 18, z: 3 });
       }
@@ -1762,5 +1762,171 @@ describe('suspension, wall slam, shield shatter & overdrive integration', () => 
     e.setKeys({});
     expect(poly!.x).toBeGreaterThan(polyStartX + 3.0);
     expect(e.getRenderState().localTank.x).toBeGreaterThan(tankStartX + 3.0);
+  });
+});
+
+describe('playtest round-4: tracks for all, penetration, knockback, authority, clamped muzzle, scale & 1 XP', () => {
+  it('moving remote players drop visible treads carrying their synced tank scale', async () => {
+    const e = await makeEngine({ dummies: false });
+    // Local player stays parked while remote peer drives across the arena at scale 1.32.
+    // Space injections across real wall time (>60ms SnapshotBuffer delay) so pose interpolates smoothly.
+    for (let i = 0; i < 4; i++) {
+      e.injectRemoteMessage({
+        kind: 'state',
+        peerId: 'peer-treads',
+        seq: i + 1,
+        t: Date.now(),
+        name: 'TrackStar',
+        color: '#e65100',
+        x: 6 + i * 2.5,
+        z: 4,
+        hullYaw: Math.PI / 2,
+        turretYaw: Math.PI / 2,
+        speed: 12,
+        hp: 150,
+        alive: true,
+        scale: 1.32,
+      });
+      await new Promise((r) => setTimeout(r, 85));
+      run(e, 0.15);
+    }
+    const state = e.getRenderState();
+    const remoteTreads = state.treads.filter((tr) => tr.x > 5 && Math.abs((tr.scale ?? 1) - 1.32) < 0.05);
+    expect(remoteTreads.length).toBeGreaterThanOrEqual(2);
+    // Remote scale propagates to RenderFrameState.remotes and minimap blip has alwaysShowOnEdge.
+    const remoteRender = state.remotes.find((r) => r.peerId === 'peer-treads');
+    expect(remoteRender?.scale).toBeCloseTo(1.32, 2);
+    const snap = e.getHudSnapshot();
+    const blip = snap.blips.find((b) => b.color === '#e65100');
+    expect(blip?.alwaysShowOnEdge).toBe(true);
+  });
+
+  it('Diep.io bullet penetration pierces through multiple targets in one shot while stock stops on the first', async () => {
+    const e = await makeEngine({ dummies: false });
+    run(e, 0.15);
+    const internal = e as unknown as {
+      entitySims: Map<string, { entityId: string; kind: string; alive: boolean; x: number; z: number; level: number; scale: number; hp: number; maxHp: number }>;
+      shells: Array<{ id: number; x: number; y: number; z: number; dirX: number; dirZ: number; speed: number; life: number; maxLife: number; owner: string; damage?: number; penetrationHp?: number; knockback?: number; hitIds?: string[]; round: 'standard' | 'piercing' }>;
+    };
+    const polys = [...internal.entitySims.values()].filter((en) => en.kind === 'polygon' && en.alive);
+    expect(polys.length).toBeGreaterThanOrEqual(2);
+    const p1 = polys[0];
+    const p2 = polys[1];
+    p1.x = 4; p1.z = 0; p1.level = 1; p1.scale = 1; p1.hp = 200; p1.maxHp = 200;
+    p2.x = 8.5; p2.z = 0; p2.level = 1; p2.scale = 1; p2.hp = 200; p2.maxHp = 200;
+    run(e, 0.05);
+    // Stock bullet (penetrationHp=1) hits p1 and stops before p2.
+    internal.shells.push({
+      id: 91001, x: 0.5, y: 1.0, z: 0, dirX: 1, dirZ: 0, speed: 32, life: 1.5, maxLife: 1.5,
+      owner: 'local', damage: 22, penetrationHp: 1, knockback: 1, hitIds: [], round: 'standard',
+    });
+    run(e, 0.45);
+    expect(p1.hp).toBe(178);
+    expect(p2.hp).toBe(200);
+    // Upgraded penetrating bullet (penetrationHp=2.7) pierces through BOTH p1 and p2!
+    p1.x = 4; p1.z = 0; p2.x = 8.5; p2.z = 0;
+    run(e, 0.05);
+    internal.shells.push({
+      id: 91002, x: 0.5, y: 1.0, z: 0, dirX: 1, dirZ: 0, speed: 32, life: 1.5, maxLife: 1.5,
+      owner: 'local', damage: 26, penetrationHp: 2.7, knockback: 1.6, hitIds: [], round: 'piercing',
+    });
+    run(e, 0.45);
+    expect(p1.hp).toBeLessThan(178);
+    expect(p2.hp).toBeLessThan(200);
+  });
+
+  it('bullet knockback jolts hit polygons and applies kbX/kbZ impulse on local tank hit claims', async () => {
+    const e = await makeEngine({ dummies: false });
+    e.teleportLocal(0, 0, 0);
+    run(e, 0.15);
+    const internal = e as unknown as {
+      entitySims: Map<string, { entityId: string; kind: string; alive: boolean; x: number; z: number; level: number; scale: number; hp: number; maxHp: number }>;
+      shells: Array<{ id: number; x: number; y: number; z: number; dirX: number; dirZ: number; speed: number; life: number; maxLife: number; owner: string; damage?: number; penetrationHp?: number; knockback?: number; hitIds?: string[]; round: 'standard' | 'piercing' }>;
+    };
+    const poly = [...internal.entitySims.values()].find((en) => en.kind === 'polygon' && en.alive)!;
+    poly.x = 5; poly.z = 0; poly.level = 1; poly.scale = 1; poly.hp = 200; poly.maxHp = 200;
+    run(e, 0.05);
+    const polyX0 = poly.x;
+    internal.shells.push({
+      id: 92001, x: 2.5, y: 1.0, z: 0, dirX: 1, dirZ: 0, speed: 32, life: 1.0, maxLife: 1.0,
+      owner: 'local', damage: 30, penetrationHp: 1, knockback: 2.2, hitIds: [], round: 'piercing',
+    });
+    run(e, 0.35);
+    expect(poly.x).toBeGreaterThan(polyX0 + 0.35);
+
+    e.fire(); // clear spawn protection
+    run(e, 0.1);
+    const xBefore = e.getRenderState().localTank.x;
+    e.injectRemoteMessage({
+      kind: 'hit',
+      victim: 'local',
+      shooter: 'peer-kb',
+      shooterName: 'Knocker',
+      damage: 22,
+      kbX: 160,
+      kbZ: 0,
+    });
+    run(e, 0.25);
+    expect(e.getRenderState().localTank.x).toBeGreaterThan(xBefore + 0.3);
+  });
+
+  it('point-blank shot flush against a wall clamps muzzle on shooter side and NEVER passes through', async () => {
+    const e = await makeEngine({ dummies: false });
+    const wall = e.getRenderState().walls.find(
+      (w) => Math.abs(w.position[0]) < 1 && Math.abs(w.position[2] + 15) < 4 && w.size[2] > w.size[0],
+    )!;
+    expect(wall).toBeDefined();
+    const wx = wall.position[0];
+    const wz = wall.position[2];
+    const halfW = wall.size[0] / 2;
+    e.teleportLocal(wx + halfW + 1.35, wz, -Math.PI / 2);
+    run(e, 0.15, { x: wx - 5, z: wz });
+    expect(e.fire()).toBe(true);
+    const spawned = e.getRenderState().shells[0];
+    if (spawned) {
+      expect(spawned.x).toBeGreaterThan(wx + halfW - 0.05);
+    }
+    const after = run(e, 0.25, { x: wx - 5, z: wz });
+    expect(after.shells.some((sh) => sh.x < wx - halfW)).toBe(false);
+    expect(after.scars.some((sc) => sc.wallId === wall.id)).toBe(true);
+  });
+
+  it('far remote peer (>68u) cannot steal local chunk polygon authority (fixes invincible polygons)', async () => {
+    const e = await makeEngine({ dummies: false });
+    e.teleportLocal(0, 0, 0);
+    const now = Date.now();
+    for (let i = 0; i < 6; i++) {
+      e.injectRemoteMessage({
+        kind: 'state',
+        peerId: `peer-far-00000${i}`,
+        seq: 1,
+        t: now,
+        name: `Far-${i}`,
+        color: '#f00',
+        x: 140 + i * 5,
+        z: 140,
+        hullYaw: 0,
+        turretYaw: 0,
+        speed: 0,
+        hp: 150,
+        alive: true,
+      });
+    }
+    run(e, 0.2);
+    const internal = e as unknown as {
+      entitySims: Map<string, { entityId: string; kind: string }>;
+    };
+    const localChunkPolys = [...internal.entitySims.values()].filter((s) => s.kind === 'polygon' && s.entityId.startsWith('chunk-0-0-p'));
+    expect(localChunkPolys.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('awards exactly 1 XP on a non-lethal hit against a dummy/polygon and full XP on destroy', async () => {
+    const e = await makeEngine({ dummies: true });
+    e.teleportLocal(12, 3, Math.PI / 2);
+    run(e, 0.3, { x: 18, z: 3 });
+    const ptsBefore = e.getHudSnapshot().eco.points;
+    expect(e.fire()).toBe(true);
+    run(e, 0.4, { x: 18, z: 3 });
+    expect(e.getHudSnapshot().eco.points).toBe(ptsBefore + 1);
   });
 });

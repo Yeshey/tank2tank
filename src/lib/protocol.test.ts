@@ -947,3 +947,39 @@ describe('fire.bounces (wall-ricochet wire field)', () => {
     expect(decodeMessage(plain)).toEqual(fire);
   });
 });
+
+describe('scale, penetration, knockback & hit impulse wire fields', () => {
+  it('StateMessage.scale round-trips via compact binary 0x07 and SnapshotBuffer preserves it', () => {
+    const s = { ...state({ seq: 4, t: 2000 }), scale: 1.32 };
+    expect(isNetMessage(s)).toBe(true);
+    expect(isNetMessage({ ...s, scale: 0 })).toBe(false);
+    expect(isNetMessage({ ...s, scale: 9 })).toBe(false);
+    const enc = encodeMessageBinary(s);
+    expect(enc[2]).toBe(0x07);
+    const dec = decodeMessage(enc) as StateMessage;
+    expect(dec.kind).toBe('state');
+    expect(dec.scale).toBeCloseTo(1.32, 3);
+    const buf = new SnapshotBuffer(0);
+    buf.push(dec);
+    expect(buf.sample(2000)?.scale).toBeCloseTo(1.32, 3);
+  });
+
+  it('FireMessage.penetration/knockback and HitMessage.kbX/kbZ validate and round-trip', () => {
+    const fire = {
+      kind: 'fire' as const, peerId: 'p', name: 'A', seq: 1, t: 0,
+      from: { x: 0, y: 1, z: 0 }, dir: { x: 1, y: 0, z: 0 },
+      penetration: 3, knockback: 1.9,
+    };
+    expect(isNetMessage(fire)).toBe(true);
+    expect(isNetMessage({ ...fire, penetration: 99 })).toBe(false);
+    expect(decodeMessage(encodeMessageBinary(fire))).toEqual(fire);
+
+    const hit = {
+      kind: 'hit' as const, victim: 'v', shooter: 's', shooterName: 'S', damage: 22, seq: 7,
+      kbX: 120.5, kbZ: -45.2,
+    };
+    expect(isNetMessage(hit)).toBe(true);
+    expect(isNetMessage({ ...hit, kbX: 99999 })).toBe(false);
+    expect(decodeMessage(encodeMessageBinary(hit))).toEqual(hit);
+  });
+});

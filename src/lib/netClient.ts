@@ -1810,6 +1810,7 @@ export function bindMessageToSender<M extends NetMessage>(
     case 'wallHit':
     case 'wallDown':
     case 'entity':
+    case 'entityImpulse':
     case 'fx': {
       if (claimsSelf(m.peerId)) return { msg: m, admitted: true };
       if (isRelay) return { msg: m, admitted: true };
@@ -1853,6 +1854,18 @@ export type FireSeqTracker = Map<string, Set<number>>;
  *  beyond it only risks re-admitting a >13-minute-late duplicate
  *  (its shell would impact-expire in 2.2s anyway). */
 export const MAX_REMEMBERED_FIRE_SEQS_PER_PEER = 2048;
+
+/** Long-session bound for EVERY (peerId, seq) dedup tracker
+ *  (`claimFireSeq` and, through it, wallHit/fx/entityImpulse and the
+ *  Phase-1 kinds; `claimHitSeq` for hit/ram claims): when a peer's
+ *  remembered set reaches this size the oldest entry is evicted
+ *  BEFORE the new seq is added, so a multi-hour session with
+ *  thousands of shots per peer never grows memory without bound.
+ *  Evicting only risks re-admitting a duplicate older than the cap
+ *  (~13 min of fire at weapon cooldown), whose shell/claim is long
+ *  past any consumer's relevance. Alias of
+ *  MAX_REMEMBERED_FIRE_SEQS_PER_PEER (one cap, one value). */
+export const MAX_SEQ_HISTORY_PER_PEER = MAX_REMEMBERED_FIRE_SEQS_PER_PEER;
 
 /**
  * Duplicate-`fire` admission (#29953663 Lane 0): gossipsub is a
@@ -1935,12 +1948,14 @@ export function claimHitSeq(tracker: HitSeqTracker, shooter: string, victim: str
     tracker.set(key, seen);
   }
   if (seen.has(String(seq))) return false;
-  seen.add(String(seq));
-  while (seen.size > MAX_REMEMBERED_FIRE_SEQS_PER_PEER) {
+  // Bounded FIFO: evict oldest-inserted seqs BEFORE adding so the
+  // set never exceeds MAX_SEQ_HISTORY_PER_PEER (long sessions).
+  while (seen.size >= MAX_SEQ_HISTORY_PER_PEER) {
     const oldest = seen.values().next().value;
     if (oldest === undefined) break;
     seen.delete(oldest);
   }
+  seen.add(String(seq));
   return true;
 }
 
@@ -1993,14 +2008,15 @@ export function claimFireSeq(tracker: FireSeqTracker, peerId: string, seq: numbe
     tracker.set(id, seen);
   }
   if (seen.has(seq)) return false;
-  seen.add(seq);
   // Bound memory: evict oldest-inserted seqs (Set preserves
-  // insertion order) once a peer exceeds the cap.
-  while (seen.size > MAX_REMEMBERED_FIRE_SEQS_PER_PEER) {
+  // insertion order) BEFORE adding once the peer is at the cap, so
+  // the set size never exceeds MAX_SEQ_HISTORY_PER_PEER.
+  while (seen.size >= MAX_SEQ_HISTORY_PER_PEER) {
     const oldest = seen.values().next().value;
     if (oldest === undefined) break;
     seen.delete(oldest);
   }
+  seen.add(seq);
   return true;
 }
 
@@ -2098,6 +2114,9 @@ export function claimEntityChallengeSeq(tracker: Phase1SeqTracker, peerId: strin
   return claimPhase1Seq(tracker, peerId, seq);
 }
 export function claimUpgradeManifestSeq(tracker: Phase1SeqTracker, peerId: string, seq: number): boolean {
+  return claimPhase1Seq(tracker, peerId, seq);
+}
+export function claimEntityImpulseSeq(tracker: Phase1SeqTracker, peerId: string, seq: number): boolean {
   return claimPhase1Seq(tracker, peerId, seq);
 }
 
@@ -2779,6 +2798,103 @@ export function shouldStayOnlineAfterRelayRelease(
   directWebrtcPeers: number,
 ): boolean {
   return relayReleased === true && Number.isFinite(directWebrtcPeers) && directWebrtcPeers > 0;
+}
+
+/** Grace window after a deferred circuit-listen attempt before a
+ *  missing `/p2p-circuit` address may be read as an EXPIRED/lost
+ *  reservation (Kubo reservations live ~1h upstream; a relay
+ *  disconnect/release kills ours silently) rather than a listen
+ *  still in flight. 15s ≫ a healthy reservation round-trip
+ *  (probe-proven ~200ms) yet ≪ the reservation lifetime, so a
+ *  dead reservation self-heals within one retry tick + grace. */
+export const RELAY_RESERVATION_RENEW_GRACE_MS = 15_000;
+
+/** Long-session relay-reservation renewal predicate (pure): should
+ *  the retry timer clear the deferred-listen claim and re-run
+ *  `transportManager.listen(specifics)` for our connected relays?
+ *  True only when ALL hold: a relay-reservation listen was
+ *  ATTEMPTED at least `graceMs` ago (`lastListenAttemptMs`, 0 =
+ *  never — never renewable), we are connected to our own bootstrap
+ *  relay (`relayPeers > 0`), the relay was not intentionally
+ *  released (`relayReleased`), this was not a dial-only start
+ *  (`dialOnlyStart`), and `ownAddrs` (node.getMultiaddrs()) carries
+ *  NO `/p2p-circuit` address — i.e. the reservation expired/was
+ *  dropped after the listen landed. A present circuit addr, a
+ *  released relay, no relay conn, or a listen still inside the
+ *  grace window all read false (no re-listen churn). */
+export function shouldRenewRelayReservation(input: {
+  ownAddrs: readonly string[] | null | undefined;
+  relayPeers: number;
+  relayReleased: boolean;
+  dialOnlyStart: boolean;
+  lastListenAttemptMs: number;
+  nowMs: number;
+  graceMs?: number;
+}): boolean {
+  const graceMs = input.graceMs ?? RELAY_RESERVATION_RENEW_GRACE_MS;
+  if (!Number.isFinite(input.lastListenAttemptMs) || input.lastListenAttemptMs <= 0) return false;
+  if (!Number.isFinite(input.nowMs) || input.nowMs - input.lastListenAttemptMs < graceMs) return false;
+  if (input.relayReleased || input.dialOnlyStart) return false;
+  if (!Number.isFinite(input.relayPeers) || input.relayPeers <= 0) return false;
+  for (const a of input.ownAddrs ?? []) {
+    if (addrString(a).includes('/p2p-circuit')) return false;
+  }
+  return true;
+}
+
+/** Long-session WebRTC-upgrade selection (pure): the candidates
+ *  that still need a direct-WebRTC upgrade THIS tick — canonical
+ *  candidate ids minus peers already direct, in first-seen order,
+ *  capped at `maxPerTick` (default 2) so a joining burst never
+ *  fans out into parallel DCUtR dials. The retry timer calls this
+ *  on EVERY tick: the old 'webrtc' in transports gate
+ *  latched true forever once ANY peer (Peer B) went direct, so
+ *  later joiners (Peer C/D/E) whose first dial glared/failed were
+ *  never retried and vanished at Kubo's 120s relay cutoff.
+ *  Un-canonisable/empty ids drop; duplicates collapse. */
+export function selectPeersNeedingWebrtcUpgrade(
+  candidates: readonly string[] | null | undefined,
+  directPeerIds: readonly string[] | null | undefined,
+  maxPerTick = 2,
+): string[] {
+  const direct = new Set<string>();
+  for (const id of directPeerIds ?? []) {
+    const c = canonicalPeerId(id ?? '');
+    if (c) direct.add(c);
+  }
+  const cap = Number.isFinite(maxPerTick) ? Math.max(0, Math.floor(maxPerTick)) : 2;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const id of candidates ?? []) {
+    if (out.length >= cap) break;
+    const c = canonicalPeerId(id ?? '');
+    if (!c || direct.has(c) || seen.has(c)) continue;
+    seen.add(c);
+    out.push(c);
+  }
+  return out;
+}
+
+/** Proactive relay-limit rescue threshold: a still-relayed peer
+ *  whose live Circuit Relay limit reads under this many seconds
+ *  left is dialled NOW (before Kubo's 120s cutoff drops it). */
+export const RELAY_LIMIT_RESCUE_THRESHOLD_SEC = 30;
+
+/** Long-session pre-120s rescue predicate (pure): true when the
+ *  evidence shows a NON-direct, limited peer whose live limit
+ *  countdown (`limitSecondsLeft`, the Circuit Relay v2
+ *  seconds-remaining getter) is under `thresholdSec` — upgrading
+ *  inside that window beats the cutoff. Direct peers never need a
+ *  rescue; unlimited peers (`limited:false`) and unreadable
+ *  countdowns (null) never fire. */
+export function shouldRescueRelayLimitedPeer(
+  evidence: readonly PeerConnEvidence[] | null | undefined,
+  thresholdSec: number = RELAY_LIMIT_RESCUE_THRESHOLD_SEC,
+): boolean {
+  for (const e of evidence ?? []) {
+    if (e && !e.direct && e.limited && e.limitSecondsLeft !== null && e.limitSecondsLeft !== undefined && Number.isFinite(e.limitSecondsLeft) && e.limitSecondsLeft < thresholdSec) return true;
+  }
+  return false;
 }
 
 /**
@@ -3521,6 +3637,14 @@ export function createNetClient(
   let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, liveStatePeers: 0, bestPeerRttMs: null, linkQuality: 'none', transports: [], topicPeers: 0, topicJoined: false, ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0, joinDiag: emptyJoinDiag() };
   const listeners = new Set<(s: NetStatus) => void>();
   let retryTimer: ReturnType<typeof setInterval> | null = null;
+  // Long-session relay-reservation renewal: stamp of the last
+  // deferred specific-circuit `tm.listen` attempt (0 = never).
+  // The retry timer reads it via shouldRenewRelayReservation — a
+  // reservation that expired/was dropped after landing (no
+  // /p2p-circuit addr past the grace window, relay still
+  // connected) re-runs the listen instead of staying dead for the
+  // session. Set inside start() at every deferred-listen attempt.
+  let lastDeferredListenAttemptMs = 0;
   let lastPeerRttRefreshMs = -Infinity;
   const peerRtts = new Map<string, number>();
   let stopped = false;
@@ -3593,6 +3717,7 @@ export function createNetClient(
   const admittedEntityAttestSeqs: Phase1SeqTracker = new Map();
   const admittedEntityChallengeSeqs: Phase1SeqTracker = new Map();
   const admittedUpgradeManifestSeqs: Phase1SeqTracker = new Map();
+  const admittedEntityImpulseSeqs: Phase1SeqTracker = new Map();
   const canonSet = (ids: Iterable<string>) => new Set(canonicalPeerIdSet(ids));
   const canonicalPeerIdSet = (ids: Iterable<string>) => {
     const out = new Set<string>();
@@ -4458,6 +4583,11 @@ export function createNetClient(
         // advertised addr whenever it lands.
         const specifics = deferredSpecificListenAddrs(circuitListenAddrs(bootstrapList, pageProtocol, browserCaps), relayIdStr, browserCaps);
         if (specifics.length === 0) return;
+        // Long-session renewal clock: stamp EVERY listen attempt so
+        // shouldRenewRelayReservation can tell "listen still in
+        // flight" (inside grace) from "reservation expired" (past
+        // grace, no /p2p-circuit addr) on the retry timer.
+        lastDeferredListenAttemptMs = Date.now();
         console.info(deferredLateStartLine(specifics));
         const tm = (node as unknown as { components: { transportManager: { listen: (addrs: ReturnType<typeof multiaddr>[]) => Promise<void> } } }).components.transportManager;
         // #29953744: raced at the deferred-listen hard deadline — a hung
@@ -4466,6 +4596,39 @@ export function createNetClient(
         void withDeferredListenDeadline(() => tm.listen(specifics.map((a) => multiaddr(a))))
           .then(() => refreshPeers())
           .catch(() => undefined);
+      };
+      // Long-session reservation renewal leg (retry-timer driver):
+      // clear the deferred-listen claims for relays we are CURRENTLY
+      // connected to (and known hop-capable — never re-listen a
+      // hop=no relay) and re-run maybeStartDeferredListens with the
+      // relay's cached protocol set so tm.listen(specifics) fires
+      // again. maybeStartDeferredListens re-derives specifics from
+      // the live bootstrapList and re-stamps the attempt clock;
+      // synchronous throws are swallowed per relay (one bad relay
+      // must not block renewal against the others).
+      const renewRelayReservationIfNeeded = () => {
+        if (!node || stopped || dialOnlyStart) return;
+        if (!shouldRenewRelayReservation({
+          ownAddrs: node.getMultiaddrs().map(addrString),
+          relayPeers: status.relayPeers,
+          relayReleased,
+          dialOnlyStart,
+          lastListenAttemptMs: lastDeferredListenAttemptMs,
+          nowMs: Date.now(),
+        })) return;
+        const connectedRelayIds = new Set<string>();
+        for (const c of node.getConnections()) {
+          const rid = canonicalPeerId(connPeerIdString(c));
+          if (rid && bootstrapPeerIds.has(rid)) connectedRelayIds.add(rid);
+        }
+        for (const relayIdStr of connectedRelayIds) {
+          if (relayHopEvidence.get(relayIdStr) !== 'yes') continue;
+          deferredStarted.delete(relayIdStr);
+          deferredLoggedNo.delete(relayIdStr);
+          try {
+            maybeStartDeferredListens(relayIdStr, [RELAY_HOP_PROTOCOL]);
+          } catch { /* renewal is best-effort per relay */ }
+        }
       };
       node.addEventListener('peer:identify', (evt) => {
         // BUG-35 (#29953680): hop evidence must come from the
@@ -4538,7 +4701,26 @@ export function createNetClient(
             .catch(() => undefined);
         }
       });
-      node.addEventListener('peer:disconnect', refreshPeers);
+      node.addEventListener('peer:disconnect', (evt) => {
+        // Long-session reservation renewal: a bootstrap-relay leg
+        // dropping (NAT timeout, mobile sleep, Kubo cutoff, an
+        // intentional relayReleased close) must NOT leave the
+        // deferred-listen claim latched for the session — clear it
+        // (and the no-hop log latch) so the reconnect's identify
+        // re-runs tm.listen(specifics) and re-acquires a
+        // /p2p-circuit reservation. Evicting an unclaimed id is a
+        // no-op. The detail may be a PeerId or a bare string
+        // depending on libp2p version — addrString covers both.
+        try {
+          const goneId = canonicalPeerId(addrString((evt as unknown as { detail?: unknown }).detail));
+          if (goneId && bootstrapPeerIds.has(goneId)) {
+            deferredStarted.delete(goneId);
+            deferredLoggedNo.delete(goneId);
+            lastDeferredListenAttemptMs = 0;
+          }
+        } catch { /* disconnect bookkeeping must never break refresh */ }
+        refreshPeers();
+      });
       const upgradeCandidates = (): string[] => {
         const ids = new Set<string>(reportedPlayers);
         for (const id of discoveredPlayerPeers) ids.add(id);
@@ -4557,7 +4739,9 @@ export function createNetClient(
         // advertised) — retry pending direct upgrades immediately
         // instead of waiting out the cooldown/timer (research P0-3).
         if (ownAddrs.some((addr) => addr.includes('/webrtc'))) {
-          for (const id of upgradeCandidates()) tryUpgradeToWebRTC(id);
+          for (const id of selectPeersNeedingWebrtcUpgrade(upgradeCandidates(), currentDirectPeerIds())) {
+            tryUpgradeToWebRTC(id);
+          }
         }
       });
       // (gossipsub join/leave wiring below, after pubsub handle exists)
@@ -4636,7 +4820,7 @@ export function createNetClient(
         }
         retryTickCount += 1;
         const needsOwnRelay = missingOwnRelay();
-        const unhealthy = status.relayPeers === 0 || needsOwnRelay || (status.playerPeers > 0 && !(status.transports ?? []).includes('webrtc'));
+        const unhealthy = status.relayPeers === 0 || needsOwnRelay || (status.playerPeers > 0 && selectPeersNeedingWebrtcUpgrade(upgradeCandidates(), currentDirectPeerIds()).length > 0);
         if (!unhealthy && retryTickCount % 3 !== 0) return; // healthy: ~6s effective cadence
         // Phase-1 vicinity maintenance: forget silent positions, then
         // cleanly close direct WebRTC conns to evicted distant peers.
@@ -4679,7 +4863,21 @@ export function createNetClient(
             }
             emit({ relayReleased: true, greeterRole: decision.role });
           } else if (decision.relayAction === 'hold-self-heal') {
-            if (relayReleased) { relayReleased = false; emit({ relayReleased: false }); }
+            if (relayReleased) {
+              relayReleased = false;
+              emit({ relayReleased: false });
+              // Long-session reservation renewal: the relay leg was
+              // released (its close fired peer:disconnect, which
+              // clears these too) — clear every deferred claim again
+              // so the re-dial's identify re-runs tm.listen and
+              // re-acquires a /p2p-circuit reservation instead of
+              // hitting the session-latched claim.
+              for (const rid of [...bootstrapPeerIds]) {
+                deferredStarted.delete(rid);
+                deferredLoggedNo.delete(rid);
+              }
+              lastDeferredListenAttemptMs = 0;
+            }
             dialBootstrap();
           }
           // Throttled discovery broadcast hint (vicinityMesh): cold
@@ -4730,13 +4928,45 @@ export function createNetClient(
         // roster reports players (reportPlayers), the count is exact
         // and polling stops, so no steady-state React churn.
         if (status.playerPeers === 0) refreshPeers();
-        // Keep retrying direct-WebRTC upgrades until one lands (the
-        // cooldown in tryUpgradeToWebRTC prevents dial spam). Includes
-        // discovered & CTRL_TOPIC peers so cold-start works with zero
-        // gameplay forwarding on skyloft Kubo.
-        if (!(status.transports ?? []).includes('webrtc')) {
-          for (const id of upgradeCandidates()) tryUpgradeToWebRTC(id);
+        // Long-session relay-reservation renewal: connected to our
+        // relay, not intentionally released, no /p2p-circuit addr
+        // past the grace window since the last listen attempt ⇒
+        // the Kubo reservation expired/was dropped — clear the
+        // deferred claim and re-listen so it self-heals.
+        renewRelayReservationIfNeeded();
+        // Keep retrying direct-WebRTC upgrades for EVERY non-direct
+        // peer on EVERY tick — the old
+        // 'webrtc' in transports gate latched false
+        // forever once ANY peer went direct, so later joiners whose
+        // first dial glared/failed were never retried and vanished
+        // at the 120s relay cutoff. selectPeersNeedingWebrtcUpgrade
+        // excludes already-direct peers and caps the tick at 2 dials;
+        // the per-peer cooldown/slot inside tryUpgradeToWebRTC still
+        // prevents dial spam. Includes discovered & CTRL_TOPIC peers
+        // so cold-start works with zero gameplay forwarding on Kubo.
+        for (const id of selectPeersNeedingWebrtcUpgrade(upgradeCandidates(), currentDirectPeerIds())) {
+          tryUpgradeToWebRTC(id);
         }
+        // Proactive pre-120s rescue: a still-relayed player whose
+        // live relay limit reads <30s left gets an immediate upgrade
+        // dial BEFORE Kubo's cutoff drops the leg. Reset any stale
+        // cooldown stamp for that peer so the rescue is not held
+        // back by a dial that already failed/glared — the
+        // single-flight slot in tryUpgradeToWebRTC still prevents
+        // overlapping batches.
+        try {
+          const evidence = client.connEvidence();
+          if (shouldRescueRelayLimitedPeer(evidence)) {
+            for (const ev of evidence) {
+              const remaining = ev.limitSecondsLeft;
+              if (!ev.direct && ev.limited && remaining !== null && remaining !== undefined && Number.isFinite(remaining) && remaining < RELAY_LIMIT_RESCUE_THRESHOLD_SEC) {
+                const cid = canonicalPeerId(ev.peerId);
+                if (cid) upgradeAttempts.delete(cid);
+                tryUpgradeToWebRTC(ev.peerId);
+              }
+            }
+          }
+        } catch { /* rescue is best-effort; the upgrade loop above still runs */ }
       }, 2_000);
 
       // #29953740 (TOP Safari residual, post-start wiring): when the
@@ -4821,6 +5051,7 @@ export function createNetClient(
           if (!admitted) return;
         }
         if (bound.msg.kind === 'entity' && !claimEntitySeq(admittedEntitySeqs, bound.msg.peerId, bound.msg.entityId, bound.msg.seq)) return;
+        if (bound.msg.kind === 'entityImpulse' && !claimEntityImpulseSeq(admittedEntityImpulseSeqs, bound.msg.peerId, bound.msg.seq)) return;
         if (bound.msg.kind === 'fx' && !claimFxSeq(admittedFxSeqs, bound.msg.peerId, bound.msg.seq)) return;
         // Phase-1 kinds: claim-at-boundary dedup (direct + relay
         // re-deliveries never double-fire) BEFORE any pool/mesh work.

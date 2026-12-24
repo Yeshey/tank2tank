@@ -35,10 +35,71 @@ export interface KinematicBodyDef {
   id: string;
   kind: KinematicKind;
   x: number;
+  y?: number;
   z: number;
   yaw: number;
   halfWidth: number;
+  halfHeight?: number;
   halfDepth: number;
+}
+
+export interface DynamicPolygonDef {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  level: number;
+  scale: number;
+  mass: number;
+  /** 'authority' = local peer drives wander/aggro thrust; 'replica' = remote
+   *  authority owns truth and this dynamic body softly converges to syncPose. */
+  mode?: 'authority' | 'replica';
+  /** Deterministic phase offset (rad) for organic bobbing & spin direction. */
+  hoverPhase?: number;
+  /** Authority creep destination (wander ring or nearby player). */
+  targetX?: number;
+  targetZ?: number;
+  targetSpeed?: number;
+  /** Replica soft-spring reconciliation target (from authority EntityMessage). */
+  syncX?: number;
+  syncY?: number;
+  syncZ?: number;
+  syncVx?: number;
+  syncVy?: number;
+  syncVz?: number;
+}
+
+export interface DynamicBodyPose {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  speed: number;
+}
+
+export interface DynamicWreckSpawnDef {
+  id: number;
+  kind: 'tank' | 'polygon';
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  scale: number;
+  polygonLevel?: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  angVx: number;
+  angVy: number;
+  angVz: number;
 }
 
 export interface TankDriveInput {
@@ -126,6 +187,9 @@ export interface SimShell {
   replica?: boolean;
   damage?: number;
   bouncesLeft?: number;
+  penetrationHp?: number;
+  knockback?: number;
+  hitIds?: string[];
 }
 
 export interface SimBurst {
@@ -147,17 +211,25 @@ export interface SimTread {
   z: number;
   yaw: number;
   bornAt: number;
+  scale?: number;
 }
 
 export interface SimWreck {
   id: number;
   start: number;
   x: number;
+  /** Real 3D center height from Rapier3D dynamic wreck body (omitted in legacy tests). */
+  y?: number;
   z: number;
   vx: number;
   vz: number;
   yaw: number;
   turretYaw?: number;
+  /** Real 3D tumbling orientation from Rapier3D dynamic wreck body. */
+  qx?: number;
+  qy?: number;
+  qz?: number;
+  qw?: number;
   color: string;
   scale: number;
   kind: 'tank' | 'polygon';
@@ -271,6 +343,7 @@ export interface RemoteTankRenderState {
   speed: number;
   hp: number;
   maxHp: number;
+  scale?: number;
   alive: boolean;
   aliveChangedAt: number | null;
   moving: boolean;
@@ -297,6 +370,11 @@ export interface EntityRenderState {
   /** Tumble pitch/roll angles while airborne or sliding from an impact. */
   tiltX?: number;
   tiltZ?: number;
+  /** Real 3D orientation quaternion from Rapier3D dynamic polygon body. */
+  qx?: number;
+  qy?: number;
+  qz?: number;
+  qw?: number;
 }
 
 export interface SandboxWallRenderState {

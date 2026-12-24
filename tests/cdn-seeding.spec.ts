@@ -80,11 +80,19 @@ test('a CDN browser seeds another browser, which can play after the seeder leave
 
     await a.close();
     await expect(bravo.getByTestId('scoreboard')).not.toContainText('Seed Alpha', { timeout: 35_000 });
-    await bravo.keyboard.down('Space');
+    await bravo.bringToFront();
+    const pose = () => bravo.evaluate(() => (window as Window & {
+      __tank2tankPlayerPose: () => { x: number; z: number };
+    }).__tank2tankPlayerPose());
+    const before = await pose();
+    await bravo.keyboard.down('KeyW');
     try {
-      await expect.poll(async () => Number(await bravo.getByTestId('shell-count').textContent())).toBeGreaterThan(0);
+      await expect.poll(async () => {
+        const current = await pose();
+        return Math.hypot(current.x - before.x, current.z - before.z);
+      }, { timeout: 15_000 }).toBeGreaterThan(0.25);
     } finally {
-      await bravo.keyboard.up('Space');
+      await bravo.keyboard.up('KeyW');
     }
     expect((await fields(bravo))[0]).toBe('online');
   } finally {

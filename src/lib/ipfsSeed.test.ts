@@ -2041,7 +2041,7 @@ describe('Helia mount deadline + retry (#29953724)', () => {
     const net = readFileSync(new URL('./netClient.ts', import.meta.url), 'utf8');
     expect(HELIA_MOUNT_DEADLINE_MS).toBe(60_000);
     expect(seed).toContain('helia mount timed out after');
-    expect(net).toContain('mountHeliaWithDeadline(() => startIpfsSeed(liveNode, ipfsStats)');
+    expect(net).toContain('mountHeliaWithDeadline(() => startIpfsSeed(liveNode, ipfsStats, release)');
     expect(net).not.toContain('void startIpfsSeed(node, ipfsStats)');
     expect(net).not.toContain('void startIpfsSeed(liveNode, ipfsStats)');
   });

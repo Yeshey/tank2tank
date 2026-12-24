@@ -25,28 +25,35 @@ mints its own version.
   immutable by construction; a new deploy mints new names.
 - everything else → `max-age=300, must-revalidate` + `nosniff`.
 
-## Deploy workflow (prepared, NOT live)
+## Release a pinned build
 
-`.github/workflows/cdn-deploy.yml` builds `dist/` and deploys it to
-Cloudflare Pages on push to `main`. **Status (2026-12-15): DONE on the
-human side** — Pages project `tank2tank` is live at
-**https://tank2tank-pc5.pages.dev** (exact host, `-pc5` suffix required;
-`tank2tank.pages.dev` is a different site) and repo secrets
-`CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` are saved/verified.
-`CLOUDFLARE_PAGES_ENABLED` is deliberately unset, so the workflow stays
-guard-skipped (green) while `main` QA is PARTIAL.
+A push to `main` packages the Vite build and uploads the `cdn-release`
+artifact. The packaging script uses an isolated Kubo repository to produce a
+CAR containing the exact IPFS DAG. It writes the resulting CID and CAR only
+into the Pages copy. The files inside the IPFS DAG remain unchanged.
 
-**Trigger:** ping the human once `main` returns to full QA PASS; they
-flip `CLOUDFLARE_PAGES_ENABLED=true`, the first push deploys, then verify
-edge `Cache-Control` headers (bootstrap.json short TTL, hashed assets
-immutable). Treat `-pc5` as the only canonical Pages origin in every
-CORS/allowlist/smoke check. IPFS pinning via `scripts/pin.sh` remains
-the source of truth either way.
+On skyloft, inside `nix develop`, download the successful package run and
+import its CAR into the running Kubo daemon before publishing Pages.
 
-## Rollout order
+```bash
+gh run download "$RUN_ID" -n cdn-release -D cdn-release
+CID=$(jq -er .cid cdn-release/release.json)
+ipfs --api /ip4/127.0.0.1/tcp/5001 dag import --pin-roots=true "cdn-release/site/assets/release-$CID.car"
+ipfs --api /ip4/127.0.0.1/tcp/5001 pin ls --type=recursive "$CID"
+gh workflow run cdn-deploy.yml --ref main \
+  -f pinned_release_run="$RUN_ID" -f pinned_cid="$CID"
+```
 
-1. ~~Human creates the Pages project + secrets~~ DONE (see above).
-2. QA PASS on `main` → human flips `CLOUDFLARE_PAGES_ENABLED=true` →
-   first deploy; verify `/bootstrap.json` + hashed-asset headers at edge.
-3. Point `tank2tank` DNS (or the dashboard link) at `tank2tank-pc5.pages.dev`;
-   IPFS gateway on skyloft stays as the fallback origin.
+The deploy workflow checks the package commit against the current main and
+publishes the tested artifact without rebuilding. Check the live Pages
+`bootstrap.json` and archive after deployment. The GitHub workflow uses
+`CLOUDFLARE_PAGES_ENABLED` and the existing Cloudflare credentials.
+
+Pages visitors load the game over ordinary HTTPS. In the background, Helia
+uses its local cache and allows several seconds for Bitswap from directly connected players before fetching
+a single, CID-named CAR from Pages. Helia checks each block against its
+requested CID before storing and sharing it. A tab that disconnects can
+reduce available peers, while page loading, controls and simulation continue
+independently. The archive is limited to 25 MiB, the Pages single-asset
+limit. If the build outgrows that limit, package the blocks in smaller
+immutable assets before releasing.

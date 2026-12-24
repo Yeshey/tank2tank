@@ -21,7 +21,10 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.endsWith('/bootstrap.json') || url.pathname === '/bootstrap.json') return;
+  if (url.pathname.endsWith('/bootstrap.json')) return;
+  // Helia persists verified blocks. Let the browser stream the archive
+  // directly without also copying the whole body into Cache Storage.
+  if (/\/assets\/release-[a-z0-9]+\.car$/.test(url.pathname)) return;
 
   // Network-first with offline cache fallback for hashed assets / shell.
   event.respondWith(

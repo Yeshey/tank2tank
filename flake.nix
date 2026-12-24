@@ -22,11 +22,15 @@
     in
     {
       devShells = eachSystem (pkgs: {
+        release = pkgs.mkShell {
+          packages = with pkgs; [ nodejs_24 kubo jq ];
+        };
         default = pkgs.mkShell {
           packages = with pkgs; [
             nodejs_24
             kubo
             git
+            gh
             curl
             jq
             # S1 staging relay daemon (scripts/stress/relay-daemon/, go-libp2p

@@ -3773,7 +3773,7 @@ describe('Phase-1 integration: S3 gate + binding/dedup + meta + relay release', 
     expect(src).toContain('greeterPool.evaluateRole(');
     expect(src).toContain("decision.relayAction === 'release-relay'");
     expect(src).toContain("decision.relayAction === 'hold-self-heal'");
-    expect(src).toContain('resolveSeedCid(window.location');
+    expect(src).toContain('resolveSeedCid(location');
     expect(src).toContain('prefetchUpgradeCid(ipfsHandleRef.current?.helia, m.rootCid)');
     expect(src).toContain('verifyManifestSignature(manifest, authorityPubkey)');
     expect(CTRL_TOPIC).toBe('tank2tank/ctrl/v1');

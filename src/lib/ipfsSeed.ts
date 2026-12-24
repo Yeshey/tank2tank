@@ -11,6 +11,8 @@
 // node; there is no DHT client-side (announce = bitswap.notify to
 // connected peers, re-fired on every peer:connect upstream).
 import type { Libp2p } from 'libp2p';
+import type { CID } from 'multiformats/cid';
+import type { releaseCarBroker } from './releaseCar';
 
 export interface IpfsSeedStats {
   cid: string | null;
@@ -1985,6 +1987,7 @@ export async function mountHeliaWithDeadline<T extends { stop(): Promise<void> }
 export async function startIpfsSeed(
   node: Libp2p,
   stats: IpfsSeedStats,
+  release?: { car: ReturnType<typeof releaseCarBroker>; connectedPlayers: () => ReturnType<Libp2p['getPeers']> },
 ): Promise<IpfsSeedHandle> {
   const [{ createHeliaLight }, { libp2pRouting }, { withBitswap }, { withHTTP }] = await withSeedLegDeadline(() => Promise.all([
     import('helia/light'),
@@ -2081,7 +2084,7 @@ export async function startIpfsSeed(
     // (`components.libp2p` at broker construction, `helia.libp2p`
     // for @helia/libp2p consumers). Do NOT also add withLibp2pLight
     // — upstream warns that creates a SECOND, separate node.
-    routers: [libp2pRouting(node) as never],
+    routers: release ? [] : [libp2pRouting(node) as never],
     components: { libp2p: node } as never,
   });
   Object.defineProperty(heliaLight, 'libp2p', {
@@ -2090,13 +2093,13 @@ export async function startIpfsSeed(
     value: node,
   });
   const helia = await withBitswap(
-    withHTTP(heliaLight as never, {
+    release ? heliaLight as never : withHTTP(heliaLight as never, {
       recursiveGateways: gatewayOrigin ? [gatewayOrigin] : [],
       delegatedRouters: ['https://delegated-ipfs.dev'],
       allowInsecure: true,
       allowLocal: true,
     }),
-    { runOnLimitedConnections: true, maxOutboundStreams: 16 },
+    { runOnLimitedConnections: !release, maxOutboundStreams: 16 },
   ).start();
 
   // BUG-2 audit fix: honest wire-level served counter (see above).
@@ -2104,6 +2107,30 @@ export async function startIpfsSeed(
   // JOINING DIAGNOSTICS (#29953767): gateway-vs-Bitswap fetch split
   // for the joining panel (see installFetchSourceTap). Installed
   // next to the served counter — same feature-detect discipline.
+  if (release) {
+    // Use the upstream Bitswap session API to request release blocks only
+    // from existing direct players. A normal Bitswap want goes to all peers,
+    // including Kubo, and bulk transfers over its relay consume host egress.
+    type Retrieve = typeof release.car.retrieve;
+    const { blockBrokers } = helia as unknown as { blockBrokers: Array<{
+      name: string;
+      retrieve: Retrieve;
+      createSession(options: { providers: CID[]; minProviders: number; maxProviders: number }): { retrieve: Retrieve };
+    }> };
+    const bitswap = blockBrokers.find((broker) => broker.name === 'bitswap');
+    if (bitswap) {
+      bitswap.retrieve = async (cid, options) => {
+        const peers = release.connectedPlayers().slice(0, 3);
+        if (!peers.length) throw new Error('No direct release peers');
+        return bitswap.createSession({
+          providers: peers.map((peer) => peer.toCID()),
+          minProviders: 1,
+          maxProviders: peers.length,
+        }).retrieve(cid, options);
+      };
+    }
+    helia.addBlockBroker(release.car);
+  }
   installFetchSourceTap(helia, stats);
   return {
     helia: helia as unknown,
@@ -2165,7 +2192,7 @@ export async function announceToBitswapPeers(
  *  mesh. @helia/http's broker is `name: 'http'` (trustless-gateway
  *  block broker); matched by name so this stays a no-op the day
  *  upstream renames it. */
-const HTTP_BROKER_NAMES = new Set(['http', 'trustless-gateway']);
+const HTTP_BROKER_NAMES = new Set(['http', 'trustless-gateway', 'release-car']);
 
 /** BUG-2 live-half root cause #7 (node-probe proven 2026-12-15,
  *  @helia/bitswap 4.0.22 + helia 7.2.1): Helia's `NetworkedStorage`

@@ -639,3 +639,6 @@ test-results/
 
 # S1 staging daemon binary (built on hyrulecastle, never committed)
 scripts/stress/relay-daemon/stress-relay
+
+# Local CDN release artifacts
+/cdn-release/

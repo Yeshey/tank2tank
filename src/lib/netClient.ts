@@ -20,6 +20,7 @@
 
 import { createLibp2p } from 'libp2p';
 import { FaultTolerance } from '@libp2p/interface';
+import { releaseCarBroker } from './releaseCar';
 import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, aggregateErrorAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, installAggregateErrorShim, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, float16ArrayAvailable, installAbortSignalTimeoutShim, installArrayAtShim, installArrayCopyMethodsShim, installArrayFindLastShim, installArrayToSortedShim, installBroadcastChannelShim, installDomExceptionShim, installFetchSourceTap, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installSymbolDisposeShim, installUint8ArrayBase64HexShim, kickBitswapPeers, withHeliaStopDeadline, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, prefetchUpgradeCid, resolveSeedCid, promiseAllSettledAvailable, promiseAnyAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, mountHeliaWithDeadline, seedWithRetries, startIpfsSeed, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, queueMicrotaskAvailable, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
 import type { Libp2p, Libp2pInit } from 'libp2p';
 import { webSockets } from '@libp2p/websockets';
@@ -1287,6 +1288,7 @@ export function parseBootstrapJson(data: unknown): string[] {
 export interface BootstrapMeta {
   bootstrap: string[];
   cid?: string;
+  releaseCar?: boolean;
   version?: string;
 }
 
@@ -1299,6 +1301,7 @@ export function parseBootstrapMeta(data: unknown): BootstrapMeta {
   return {
     bootstrap,
     ...(cid ? { cid } : {}),
+    ...(o.releaseCar === true ? { releaseCar: true } : {}),
     ...(version ? { version } : {}),
   };
 }
@@ -3521,6 +3524,7 @@ export function createNetClient(
   let lastPeerRttRefreshMs = -Infinity;
   const peerRtts = new Map<string, number>();
   let stopped = false;
+  let releaseCarController: AbortController | undefined;
   // bootstrap peer ids parsed from the bootstrap multiaddrs (relay detection)
   const bootstrapPeerIds = new Set<string>();
   const collectBootstrapIds = (list: string[]) => {
@@ -4998,40 +5002,56 @@ export function createNetClient(
       // one transient chunk/broker hang stranded Helia forever with
       // zero console errors while gameplay ran WSS-only).
       const liveNode = node;
-      void mountHeliaWithDeadline(() => startIpfsSeed(liveNode, ipfsStats), { isStopped: () => stopped })
-        .then((handle) => {
-          if (!handle) return;
-          // #29953743 (TOP Safari residual): mount landed AFTER stop() —
-          // this late handle must be torn down, but its stop() hung bare
-          // here while both sibling call sites race `withHeliaStopDeadline`
-          // (#29953724 late-mount stop inside the mount watcher, and
-          // #29953742 in stop() itself). A never-settling late stop leaked
-          // a second Bitswap handler on the shared node behind every
-          // remount (ghost-seeder class, one frame out from #29953742).
-          // Race it at the Helia deadline; never throws, late settle harmless.
-          if (stopped) { void withHeliaStopDeadline(() => Promise.resolve(handle.stop())).catch(() => undefined); return; }
-          ipfsHandleRef.current = handle;
-          // BUG-2: replay peer:connected to Bitswap for connections
-          // that predated the Helia mount (see kickBitswapPeers) —
-          // without it the wantlist never reaches already-connected
-          // peers and adoption is dead. Re-kicked on every walk
-          // progress tick (new peers may have joined mid-walk).
-          kickBitswapPeers(handle.helia, node as Libp2p);
-          // Phase-1 CDN-aware seeding: gateway CID wins, else the
-          // bootstrap.json `cid` fallback (Cloudflare Pages users seed
-          // the bundle over Bitswap too).
-          const pageCid = typeof window !== 'undefined' ? resolveSeedCid(window.location, dynamicBootstrapMeta?.cid ?? lastBootstrapMeta()?.cid) : null;
-          if (pageCid) {
-            void seedWithRetries(handle.helia, ipfsStats, pageCid, { onProgress: () => { kickBitswapPeers(handle.helia, node!); refreshPeers(); }, isStopped: () => stopped })
-              .then(() => refreshPeers())
-              .catch(() => undefined);
-          }
-        })
-        .catch(() => undefined);
+      const seedMetadataReady = explicitBootstrap ? fetchDynamicBootstrap() : Promise.resolve();
+      void seedMetadataReady.then(() => {
+        if (stopped) return;
+        const location = typeof window !== 'undefined' ? window.location : undefined;
+        const pageCid = resolveSeedCid(location, dynamicBootstrapMeta?.cid);
+        const carController = releaseCarController = new AbortController();
+        const release = location && pageCid && dynamicBootstrapMeta?.releaseCar && !resolveSeedCid(location)
+          ? {
+              car: releaseCarBroker(pageCid, new URL(location.href), carController.signal),
+              connectedPlayers: () => liveNode.getPeers().filter((peer) =>
+                !bootstrapPeerIds.has(canonicalPeerId(peer.toString()))
+                && liveNode.getConnections(peer).some((conn) => isDirectWebrtcConnAddr(connAddrString(conn)))),
+            }
+          : undefined;
+        void mountHeliaWithDeadline(() => startIpfsSeed(liveNode, ipfsStats, release), { isStopped: () => stopped })
+          .then((handle) => {
+            if (!handle) return;
+            // #29953743 (TOP Safari residual): mount landed AFTER stop() —
+            // this late handle must be torn down, but its stop() hung bare
+            // here while both sibling call sites race `withHeliaStopDeadline`
+            // (#29953724 late-mount stop inside the mount watcher, and
+            // #29953742 in stop() itself). A never-settling late stop leaked
+            // a second Bitswap handler on the shared node behind every
+            // remount (ghost-seeder class, one frame out from #29953742).
+            // Race it at the Helia deadline; never throws, late settle harmless.
+            if (stopped) { void withHeliaStopDeadline(() => Promise.resolve(handle.stop())).catch(() => undefined); return; }
+            ipfsHandleRef.current = handle;
+            // BUG-2: replay peer:connected to Bitswap for connections
+            // that predated the Helia mount (see kickBitswapPeers) —
+            // without it the wantlist never reaches already-connected
+            // peers and adoption is dead. Re-kicked on every walk
+            // progress tick (new peers may have joined mid-walk).
+            kickBitswapPeers(handle.helia, node as Libp2p);
+            // Phase-1 CDN-aware seeding: gateway CID wins, else the
+            // bootstrap.json `cid` fallback (Cloudflare Pages users seed
+            // the bundle over Bitswap too).
+            if (pageCid) {
+              void seedWithRetries(handle.helia, ipfsStats, pageCid, { onProgress: () => { kickBitswapPeers(handle.helia, node!); refreshPeers(); }, isStopped: () => stopped })
+                .then(() => refreshPeers())
+                .catch(() => undefined)
+                .finally(() => carController.abort());
+            }
+          })
+          .catch(() => undefined);
+      }).catch(() => undefined);
     },
 
     async stop() {
       stopped = true;
+      releaseCarController?.abort();
       try {
         if (typeof window !== 'undefined') {
           const w = window as unknown as { __tank2tankMeasurePeerRtts?: unknown; __tank2tankPeerRtts?: unknown; __tank2tankNetStatus?: unknown; __tank2tankConnEvidence?: unknown };

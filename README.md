@@ -146,8 +146,8 @@ When run cleanly on `skyloft`, `pin.sh` also automatically syncs
 `/home/yeshey/Documents/tank2tank-live` (`bootstrap.json`, `app/`, and
 `index.html` served on `:8451`) so the Tailscale dashboard and gateway
 pointer never drift behind the latest pinned CID (`PIN_SKIP_LIVE_SYNC=1`
-opts out). Every push to `main` also auto-deploys `dist/` to Cloudflare
-Pages (`https://tank2tank-pc5.pages.dev/` via `.github/workflows/cdn-deploy.yml`).
+opts out). Every push to `main` packages the Cloudflare release. Pin its
+CAR on skyloft before publishing it to Pages using the [CDN release runbook](docs/cdn.md).
 The repo's `docs/deploy/bootstrap.json` and `public/bootstrap.json`
 carry **no CID field**; they carry the bootstrap multiaddr list, which
 must exactly mirror `DEFAULT_BOOTSTRAP` in `src/lib/netClient.ts`

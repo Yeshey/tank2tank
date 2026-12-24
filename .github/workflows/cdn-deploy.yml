@@ -1,37 +1,62 @@
-name: CDN deploy (Cloudflare Pages)
-
-# Prepared 2026-12-15 (L0 #29953768, runbook Step 1 CDN audit). INERT until
-# the human provides the Cloudflare account + secrets — see docs/cdn.md.
-# The `if:` guard skips (green) instead of failing when credentials are
-# absent; IPFS pinning on skyloft remains the source of truth regardless.
+name: CDN release (Cloudflare Pages)
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
-      deploy_to_main_link:
-        description: 'Publish this branch build to the main production URL (tank2tank-pc5.pages.dev)'
-        type: boolean
-        default: false
+      pinned_release_run:
+        description: 'Build run ID whose release CAR has been pinned on skyloft'
+        required: false
+        type: string
+      pinned_cid:
+        description: 'Root CID returned by skyloft after importing that CAR'
+        required: false
+        type: string
 
 jobs:
-  deploy:
-    if: ${{ vars.CLOUDFLARE_PAGES_ENABLED == 'true' }}
+  package:
+    if: ${{ !inputs.pinned_release_run }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix develop .#release -c bash -c 'npm ci --prefer-offline --no-audit --no-fund && npm run build && scripts/prepare-cdn-release.sh'
+      - uses: actions/upload-artifact@v4
         with:
-          node-version: 24
-          cache: npm
-      - run: npm ci --prefer-offline --no-audit --no-fund
-      - run: npm run build
-      - name: Deploy dist/ to Cloudflare Pages
+          name: cdn-release
+          path: cdn-release/
+          include-hidden-files: true
+
+  deploy:
+    if: ${{ inputs.pinned_release_run && github.ref == 'refs/heads/main' && vars.CLOUDFLARE_PAGES_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    concurrency: tank2tank-pages-production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cdn-release
+          path: cdn-release
+          run-id: ${{ inputs.pinned_release_run }}
+          github-token: ${{ github.token }}
+      - name: Verify release identity
+        env:
+          PINNED_CID: ${{ inputs.pinned_cid }}
+          RELEASE_RUN: ${{ inputs.pinned_release_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(jq -er .commit cdn-release/release.json)" = "$GITHUB_SHA"
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN" --jq .head_sha)" = "$GITHUB_SHA"
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(jq -er .cid cdn-release/release.json)" = "$PINNED_CID"
+          test "$(jq -er .cid cdn-release/site/bootstrap.json)" = "$PINNED_CID"
+          test -s "cdn-release/site/assets/release-$PINNED_CID.car"
+      - name: Deploy pinned release
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: >-
-            pages deploy dist --project-name=tank2tank
-            ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_to_main_link && '--branch=main' || '' }}
+          command: pages deploy cdn-release/site --project-name=tank2tank --branch=main --commit-hash=${{ github.sha }}

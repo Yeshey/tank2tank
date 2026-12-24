@@ -38,3 +38,8 @@ spawnSync git ENOBUFS
 - **Verified:** unit 858/858 (+11 worldEvents), build+lint clean, `tests/world-events.spec.ts` PASS hyrulecastle RTX2060 (1.3m solo; 2.1m with smoke in the final chain) — real aimed shells crater hp 120→86→52→18→0, screenshots `stash-sealed.png` (room+crate), `stash-cracked-86.png`, `stash-open.png` (gap + notice), `stash-looted.png` (tank inside, crate gone) eyeballed. Smoke PASS in same chain (Shells change is additive).
 - **NOT in slice:** multiplayer sync of weak-wall damage (wire `wallHit`/`wallDown` exist; consumer wiring is a later slice), rescue-able AI ally (rides Lane-4 `entity` snapshots), fog zones.
 - **E2E lessons:** A/D→yaw sign MUST be calibrated empirically (smoke discipline — pulse steering flaked 3 runs); drive W held continuously (pulse duty halved ground speed); probe registration races Suspense — poll probes, never sample once.
+
+## Pages release seeding (2026-12-24)
+
+- Package one UnixFS DAG with Kubo and export a CAR for the Pages deployment. Keep the CID and archive in the Pages copy outside the pinned DAG. The GitHub workflow builds the artifact on main and publishes the same artifact after an operator confirms the pin.
+- Keep the regular Helia 7.2.1 / Bitswap 4.0.22 node for serving. Pages retrieval uses the upstream Bitswap session API with directly connected browser peers, or a bounded same-origin CAR download via @ipld/car 5.4.2. Helia validates requested blocks before storing them. Exclude the archive from the service-worker cache because the verified blocks are already persisted by Helia.

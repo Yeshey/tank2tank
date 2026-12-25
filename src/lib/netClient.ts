@@ -5589,16 +5589,19 @@ export function createNetClient(
                 });
                 if (exclusiveShard) {
                   targetTopic = shardTopic;
-                  if (shardMeshPeers < status.playerPeers) {
+                  if (msg.kind === 'hit' || msg.kind === 'ram' || msg.kind === 'wallDown' || (msg.kind === 'entity' && (!msg.alive || msg.hp < msg.maxHp))) {
+                    // Always mirror small critical combat/entity-damage/death
+                    // events onto the plain topic so peers across shard
+                    // boundaries or mid-graft never miss a hit or kill.
+                    beaconTopic = topic;
+                  } else if (shardMeshPeers < status.playerPeers) {
                     if (msg.kind === 'state') {
                       const nowMs = Date.now();
                       if (shouldSendTopicStateBeacon(lastTopicStateBeaconMs, nowMs)) {
                         lastTopicStateBeaconMs = nowMs;
                         beaconTopic = topic;
                       }
-                    } else if (msg.kind === 'hit' || msg.kind === 'ram' || msg.kind === 'wallDown') {
-                      // Mirror small critical combat/world events onto the plain
-                      // topic when peers in adjacent shards are still grafting.
+                    } else if (msg.kind === 'entity') {
                       beaconTopic = topic;
                     }
                   }

@@ -287,6 +287,15 @@ const ENTITY_COMMITTEE_EPOCH = 0;
 /** Maximum non-lethal hit XP allowed per entity life (prevents infinite XP farming). */
 const MAX_HIT_XP_PER_ENTITY = (maxHp: number): number => Math.max(1, Math.min(20, Math.ceil(maxHp / 10)));
 
+/** Parse birth chunk coordinates from a deterministic chunk entityId (`chunk-<cx>-<cz>-...`). */
+function parseChunkEntityCoords(entityId: string): [number, number] | null {
+  const m = /^chunk-(-?\d+)-(-?\d+)-/.exec(entityId);
+  if (!m) return null;
+  const cx = Number(m[1]);
+  const cz = Number(m[2]);
+  return Number.isFinite(cx) && Number.isFinite(cz) ? [cx, cz] : null;
+}
+
 interface PendingEntityHit {
   seq: number;
   damage: number;
@@ -304,6 +313,10 @@ interface EntityPrediction {
   /** Sim elapsed time of the newest remote snapshot heard from authority
    *  for this entity (used to tell live-diverged authority from silent/dead one). */
   lastAuthorityUpdateAt: number;
+  /** Sim elapsed time when we escalated an unacked hit by publishing a direct
+   *  authoritative entity damage/death broadcast (distinguishes asymmetric mesh
+   *  or dropped hits from a true outbound network blackhole). */
+  escalatedAt?: number;
   pendingHits: PendingEntityHit[];
   predictedDeadAt: number | null;
   hitXpCount: number;
@@ -567,6 +580,11 @@ export class GameEngine {
   private readonly entitySimBornAt = new Map<string, number>();
   /** Sim elapsed time when an entity last respawned (prevents stale pre-respawn death merge). */
   private readonly entityLastRespawnAt = new Map<string, number>();
+  /** Entity sims originally spawned during cold-start solo mode (`remoteWorld.size === 0`);
+   *  when existing peers connect, we adopt their live HP/pose/alive state cleanly. */
+  private readonly soloEntitySims = new Set<string>();
+  /** Delayed post-join entity flushes so newly grafted GossipSub meshes receive full polygon state. */
+  private readonly pendingEntityFlush = new Map<string, { x: number; z: number; at: number }>();
   /** Last known chunk key per remote peer (triggers immediate entity flush on entry). */
   private readonly peerLastChunk = new Map<string, string>();
   private remoteFireCount = 0;
@@ -2907,9 +2925,7 @@ export class GameEngine {
       const oldest = pred.pendingHits[0];
       if (this.elapsed - oldest.sentAt < resolveTimeoutS) continue;
       // Timeout reached: distinguish a LIVE authority that actively sent fresh
-      // snapshots AFTER our shot (genuine divergence -> roll back cleanly!)
-      // from a SILENT/DISCONNECTED authority that sent nothing since our shot
-      // (take over authority with a persistent 12s lease!).
+      // snapshots AFTER our shot from a SILENT/DISCONNECTED authority.
       const primary = this.committees.get(entityId)?.primary ?? null;
       const primaryLive =
         primary !== null &&
@@ -2931,7 +2947,31 @@ export class GameEngine {
           this.publishEntityNow(adopted);
         }
         this.entityPredictions.delete(entityId);
-      } else {
+      } else if (pred.escalatedAt === undefined) {
+        // Primary IS live & publishing full-HP snapshots, yet our `hit` claims
+        // weren't applied (asymmetric mesh, dropped hit, or chunk mismatch).
+        // Escalate ONCE by publishing our merged lower-HP / dead `entity` state
+        // directly so the primary merges `min(hp)` / `dead` and converges!
+        // Only if our outbound link is a true blackhole (primary STILL never
+        // reflects our escalation) do we roll back below.
+        pred.escalatedAt = this.elapsed;
+        if (this.net && this.localPeerId) {
+          const view = this.effectiveEntityView(meta);
+          const nextSeq = this.nextEntitySeq(entityId, meta.seq + 1);
+          const escMsg: EntityMessage = {
+            ...meta,
+            peerId: this.effectiveSelfId(),
+            seq: nextSeq,
+            t: nowWall,
+            hp: view.hp,
+            alive: view.alive,
+          };
+          this.net.publish(escMsg);
+        }
+      } else if (this.elapsed - pred.escalatedAt >= 1.4 && pred.lastAuthorityUpdateAt > pred.escalatedAt + 0.3) {
+        // Even our escalated entity broadcast was ignored while the primary
+        // kept publishing fresh full-HP snapshots -> genuine outbound blackhole;
+        // cleanly roll back HP, alive state, and optimistic XP.
         this.rollbackEntityPrediction(entityId);
       }
     }
@@ -3175,6 +3215,7 @@ export class GameEngine {
         }
       }
       if (sim) {
+        this.soloEntitySims.delete(sim.entityId);
         const died = damageEntity(sim, dmg);
         if (died && isPoly) this.physics.removeDynamicPolygon(sim.entityId);
         if (!died) {
@@ -3937,12 +3978,46 @@ export class GameEngine {
       }
     }
     const [cx, cz] = chunkOfWorld(this.pose.x, this.pose.z);
+    // Process any delayed post-join entity flushes once newly grafted peers settle.
+    if (this.pendingEntityFlush.size > 0) {
+      for (const [peerKey, req] of [...this.pendingEntityFlush.entries()]) {
+        if (this.elapsed >= req.at) {
+          this.pendingEntityFlush.delete(peerKey);
+          this.flushOwnedEntitiesNear(req.x, req.z, 160);
+        }
+      }
+    }
     // Fixed clock-free epoch (0): tab uptime differed by join time across
     // peers, causing 50% committee split-brain!
     const epoch = ENTITY_COMMITTEE_EPOCH;
     const specs = [...entityAnchors()];
+    const specIds = new Set<string>(specs.map((a) => a.entityId));
     for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) specs.push(...chunkEntities(cx + dx, cz + dz));
+      for (let dz = -1; dz <= 1; dz++) {
+        for (const a of chunkEntities(cx + dx, cz + dz)) {
+          if (!specIds.has(a.entityId)) {
+            specIds.add(a.entityId);
+            specs.push(a);
+          }
+        }
+      }
+    }
+    // Include any polygon/entity pushed across a chunk boundary into our
+    // vicinity (within 80u) so its committee, physics, and shooting never break!
+    for (const e of this.entityWorld.list()) {
+      if (specIds.has(e.entityId)) continue;
+      if (Math.hypot(e.x - this.pose.x, e.z - this.pose.z) <= 80) {
+        specIds.add(e.entityId);
+        specs.push({ entityId: e.entityId, kind: e.entityKind, x: e.x, z: e.z, level: e.level });
+      }
+    }
+    for (const sim of this.entitySims.values()) {
+      if (specIds.has(sim.entityId)) continue;
+      const leased = (this.entityTakeoverUntil.get(sim.entityId) ?? -Infinity) > this.elapsed;
+      if (leased || Math.hypot(sim.x - this.pose.x, sim.z - this.pose.z) <= 85) {
+        specIds.add(sim.entityId);
+        specs.push({ entityId: sim.entityId, kind: sim.kind, x: sim.anchorX, z: sim.anchorZ, level: sim.level });
+      }
     }
     const otherEntities: { peerId: string; x: number; z: number }[] = [];
     for (const e of this.entityWorld.list()) {
@@ -3960,17 +4035,33 @@ export class GameEngine {
     for (const anchor of specs) {
       if (seenSpec.has(anchor.entityId)) continue;
       seenSpec.add(anchor.entityId);
-      const maxAuthRange = anchor.kind === 'polygon' ? 76 : 120;
+      const maxAuthRange = anchor.kind === 'polygon' ? 68 : 120;
       const maxAuthRangeSq = maxAuthRange * maxAuthRange;
+      const entChunk = parseChunkEntityCoords(anchor.entityId);
+      const liveKnown = this.entitySims.get(anchor.entityId) ?? this.entityWorld.get(anchor.entityId);
+      const refX = liveKnown ? liveKnown.x : anchor.x;
+      const refZ = liveKnown ? liveKnown.z : anchor.z;
       const nearbyAuth = authorityPlayers.filter((p) => {
-        const adx = p.x - anchor.x;
-        const adz = p.z - anchor.z;
-        return adx * adx + adz * adz <= maxAuthRangeSq;
+        // A remote peer can ONLY be elected primary for a chunk entity if that
+        // peer actually has the chunk loaded in its 3x3 window (prevents electing
+        // a peer 2 chunks away who never simulates it and drops all hits!).
+        if (entChunk) {
+          const [pcx, pcz] = chunkOfWorld(p.x, p.z);
+          if (Math.abs(pcx - entChunk[0]) > 1 || Math.abs(pcz - entChunk[1]) > 1) return false;
+        }
+        const adx = p.x - refX;
+        const adz = p.z - refZ;
+        const bdx = p.x - anchor.x;
+        const bdz = p.z - anchor.z;
+        return adx * adx + adz * adz <= maxAuthRangeSq || bdx * bdx + bdz * bdz <= maxAuthRangeSq;
       });
       // For far-away global anchors with NO live player within range, skip
       // electing/simulating them (prevents distant players fighting over or
       // broadcasting entities 600u away from everyone).
-      const selfDistSq = (this.pose.x - anchor.x) ** 2 + (this.pose.z - anchor.z) ** 2;
+      const selfDistSq = Math.min(
+        (this.pose.x - refX) ** 2 + (this.pose.z - refZ) ** 2,
+        (this.pose.x - anchor.x) ** 2 + (this.pose.z - anchor.z) ** 2,
+      );
       if (nearbyAuth.length === 0 && selfDistSq > maxAuthRangeSq) {
         this.entitySims.delete(anchor.entityId);
         this.committees.delete(anchor.entityId);
@@ -4056,6 +4147,9 @@ export class GameEngine {
             };
         this.entitySims.set(anchor.entityId, sim);
         this.entitySimBornAt.set(anchor.entityId, this.elapsed);
+        if (!seen && this.remoteWorld.size === 0) {
+          this.soloEntitySims.add(anchor.entityId);
+        }
         if (liveDyn) {
           const halfH = polygonTierHalfHeight(sim.level, sim.scale);
           this.lastPhysPolyPos.set(anchor.entityId, { x: liveDyn.x, y: Math.max(0, liveDyn.y - halfH), z: liveDyn.z });
@@ -4140,9 +4234,15 @@ export class GameEngine {
     }
     for (const id of [...this.entitySims.keys()]) {
       if (!seenSpec.has(id)) {
-        this.entitySims.delete(id);
-        this.entityTakeoverUntil.delete(id);
-        this.entitySimBornAt.delete(id);
+        const leased = (this.entityTakeoverUntil.get(id) ?? -Infinity) > this.elapsed;
+        const sim = this.entitySims.get(id);
+        const nearSelf = sim ? Math.hypot(sim.x - this.pose.x, sim.z - this.pose.z) <= 85 : false;
+        if (!leased && !nearSelf) {
+          this.entitySims.delete(id);
+          this.entityTakeoverUntil.delete(id);
+          this.entitySimBornAt.delete(id);
+          this.soloEntitySims.delete(id);
+        }
       }
     }
     if (this.entitySims.size > 1) {
@@ -4320,6 +4420,9 @@ export class GameEngine {
         this.flushOwnedEntitiesNear(msg.x, msg.z, 160);
         this.syncDestroyedWallsNear(msg.x, msg.z, 160);
         this.publishLocalStateNow();
+        // Schedule a second flush 1.5s later once GossipSub finishes grafting
+        // with the newcomer so no polygon state is missed on cold start.
+        this.pendingEntityFlush.set(peerId, { x: msg.x, z: msg.z, at: this.elapsed + 1.5 });
       } else if (movedChunk) {
         // Peer just entered a new chunk: immediately send our owned entity states
         // near them (including dead ones) so nothing is ever invisible for 2s!
@@ -4431,8 +4534,11 @@ export class GameEngine {
         const remoteIsPrimary = committee?.primary === remoteId;
         const remoteAhead = msg.seq > localSim.seq;
         const bornAt = this.entitySimBornAt.get(msg.entityId) ?? -Infinity;
-        const justArrived = this.elapsed - bornAt < 2.0;
+        const wasSoloSpawn = this.soloEntitySims.has(msg.entityId);
+        const justArrived = wasSoloSpawn || this.elapsed - bornAt < 2.0;
         const recentlyRespawned = this.elapsed - (this.entityLastRespawnAt.get(msg.entityId) ?? -Infinity) <= 3.0;
+        this.soloEntitySims.delete(msg.entityId);
+        let mergedFromRemote = false;
         if (justArrived && !remoteIsPrimary && msg.seq >= 2) {
           // We just walked into a chunk and won hash-authority, while another
           // peer was already simulating this entity: adopt their live pose/HP/
@@ -4455,31 +4561,44 @@ export class GameEngine {
             localSim.y3d = targetY;
           }
           this.entitySimBornAt.set(msg.entityId, -Infinity);
+          mergedFromRemote = true;
         } else if (localSim.alive && !msg.alive && !recentlyRespawned) {
           localSim.alive = false;
           localSim.hp = 0;
           localSim.respawnInS = localSim.kind === 'boss' ? 45 : localSim.kind === 'ai' ? 12 : 8;
           if (localSim.kind === 'polygon') this.physics.removeDynamicPolygon(localSim.entityId);
+          mergedFromRemote = true;
         } else if (localSim.alive && msg.alive && msg.hp < localSim.hp && !recentlyRespawned) {
           localSim.hp = msg.hp;
+          mergedFromRemote = true;
         }
-        if (remoteIsPrimary || remoteAhead) {
+        const selfIdNow = canonicalPeerId(this.effectiveSelfId());
+        const selfIsPrimary = committee?.primary === selfIdNow;
+        const yieldToRemote = remoteIsPrimary || (!selfIsPrimary && remoteAhead) || (remoteAhead && remoteId < selfIdNow);
+        if (yieldToRemote) {
           // If our local copy was killed or took more damage during a partition
           // while the incoming primary still thinks it's alive/healthier, notify
           // the primary once BEFORE yielding so it merges our death/damage too!
-          if ((!localSim.alive && msg.alive) || (localSim.alive && msg.alive && localSim.hp < msg.hp)) {
-            this.publishEntityNow(localSim);
-          }
+          const localHasMoreDamage = (!localSim.alive && msg.alive) || (localSim.alive && msg.alive && localSim.hp < msg.hp);
           this.entitySims.delete(msg.entityId);
           this.entityTakeoverUntil.delete(msg.entityId);
           this.entitySimBornAt.delete(msg.entityId);
-          this.entityWorld.applyEntity(msg);
+          if (localHasMoreDamage) {
+            this.publishEntityNow(localSim);
+          } else {
+            this.entityWorld.applyEntity(msg);
+          }
           this.chunkEntityWatchedSince.delete(msg.entityId);
           this.reconcileEntityPrediction(msg);
           if (!msg.alive) this.confirmRam(entityVictimId(msg.entityId));
         } else {
-          // We win authority: broadcast merged state with strictly higher Lamport seq.
-          this.publishEntityNow(localSim);
+          // We are authority: re-broadcast only if we merged new damage/death
+          // or our state genuinely differs (with cooldown to prevent ping-pong).
+          const stateDiffers = localSim.alive !== msg.alive || localSim.hp !== msg.hp;
+          const lastPubAt = this.entityLastNetPub.get(msg.entityId)?.at ?? -Infinity;
+          if (mergedFromRemote || (stateDiffers && this.elapsed - lastPubAt >= 0.15)) {
+            this.publishEntityNow(localSim);
+          }
         }
         return;
       }
@@ -4636,8 +4755,23 @@ export class GameEngine {
     }
     if (msg.kind === 'hit' && msg.victim.startsWith('entity:')) {
       const entityId = msg.victim.slice('entity:'.length);
-      const sim = this.entitySims.get(entityId);
+      let sim = this.entitySims.get(entityId);
+      if (!sim) {
+        // If we are the elected primary (or nobody else is authoritative and
+        // this entity is in our vicinity), adopt locally and apply the hit
+        // instead of silently dropping it!
+        const selfId = canonicalPeerId(this.effectiveSelfId());
+        const committee = this.committees.get(entityId);
+        const known = this.entityWorld.get(entityId);
+        const isPrimaryOrLocalFallback =
+          committee?.primary === selfId ||
+          (!committee && known !== undefined && Math.hypot(known.x - this.pose.x, known.z - this.pose.z) <= 80);
+        if (isPrimaryOrLocalFallback) {
+          sim = this.adoptEntityLocally(entityId, 12) ?? undefined;
+        }
+      }
       if (!sim) return;
+      this.soloEntitySims.delete(sim.entityId);
       // Witness telemetry only (never drops the claim — ricochets and
       // E2E synthetic hits stay legitimate): count claims whose
       // shooter->entity segment crosses an intact wall while both the

@@ -135,7 +135,8 @@ class ChaosP2pHub {
       peers: this.nodes.length,
       relayPeers: 1,
       playerPeers: Math.max(0, this.nodes.length - 1),
-      topicPeers: Math.max(0, this.nodes.length - 1),
+      topicPeers: Math.max(1, this.nodes.length - 1),
+      topicJoined: true,
       bestPeerRttMs: Math.round(this.oneWayDelayS * 2000) || 40,
       transports: ['webrtc'],
       ipfsCid: null,
@@ -455,9 +456,11 @@ describe('P2P connectivity & entity sync failure modes', () => {
     const poly = findOwnedPolygon(engA, engB);
     const startHp = poly.hp;
 
-    // Blackhole ALL `hit` messages from Peer B -> Peer A while Peer A keeps
+    // Blackhole ALL outbound gameplay messages (`hit` AND `entity`!) from
+    // Peer B -> Peer A (true one-way outbound internet drop) while Peer A keeps
     // streaming fresh live `entity` snapshots to Peer B!
-    hub.dropFilter = (msg, from, to) => msg.kind === 'hit' && from === nodeB.peerId && to === nodeA.peerId;
+    hub.dropFilter = (msg, from, to) =>
+      (msg.kind === 'hit' || msg.kind === 'entity') && from === nodeB.peerId && to === nodeA.peerId;
 
     const ptsBefore = engB.getHudSnapshot().eco.points;
     aimAndShoot(engB, poly.x, poly.z);
@@ -467,14 +470,106 @@ describe('P2P connectivity & entity sync failure modes', () => {
     expect(engB.getRenderState().entities.find((e) => e.entityId === poly.entityId)?.hp).toBeLessThan(startHp);
     expect(engB.getHudSnapshot().eco.points).toBeGreaterThan(ptsBefore);
 
-    // Wait past the rollback timeout (resolveTimeoutS ~2.2s) while Peer A keeps publishing fresh full-HP snapshots
-    hub.stepAll(3.0);
+    // Wait past resolveTimeoutS (~2.2s) + escalation grace (1.4s) while Peer A keeps publishing fresh full-HP snapshots
+    hub.stepAll(5.0);
 
     // Peer B rolled back cleanly: HP restored to authority's full HP AND unconfirmed XP reverted!
     const rolledBack = engB.getRenderState().entities.find((e) => e.entityId === poly.entityId);
     expect(rolledBack?.alive).toBe(true);
     expect(rolledBack?.hp).toBe(startHp);
     expect(engB.getHudSnapshot().eco.points).toBe(ptsBefore);
+  });
+
+  it('10. asymmetric hit-dropped mesh: escalation entity broadcast converges authority & shooter (never invincible)', async () => {
+    const hub = new ChaosP2pHub();
+    const engA = await makePeer('Alpha', 0, 0);
+    const engB = await makePeer('Bravo', 6, 0);
+    const nodeA = hub.attach('12D3KooWPeerAlpha00000000000000000000000000001', engA);
+    const nodeB = hub.attach('12D3KooWPeerBravo00000000000000000000000000002', engB);
+
+    hub.stepAll(0.8);
+    const poly = findOwnedPolygon(engA, engB);
+    const startHp = poly.hp;
+
+    // Drop EVERY `hit` message from B -> A, while `entity` messages still traverse the mesh!
+    hub.dropFilter = (msg, from, to) => msg.kind === 'hit' && from === nodeB.peerId && to === nodeA.peerId;
+
+    aimAndShoot(engB, poly.x, poly.z);
+    hub.stepAll(0.35);
+    expect(engB.getRenderState().entities.find((e) => e.entityId === poly.entityId)?.hp).toBeLessThan(startHp);
+
+    // After escalation window (~2.4s), B publishes its lower-HP entity state -> A merges & rebroadcasts!
+    hub.stepAll(3.0);
+    const hpA = engA.getRenderState().entities.find((e) => e.entityId === poly.entityId)?.hp ?? -1;
+    const hpB = engB.getRenderState().entities.find((e) => e.entityId === poly.entityId)?.hp ?? -1;
+    expect(hpA).toBeLessThan(startHp);
+    expect(hpA).toBe(hpB);
+  });
+
+  it('11. cross-chunk pushed polygon: shooting a polygon pushed out of its birth chunk never snaps back or becomes invincible', async () => {
+    const hub = new ChaosP2pHub();
+    const engA = await makePeer('Alpha', -10, 0);
+    const engB = await makePeer('Bravo', 52, 0); // chunk (1, 0): does NOT load chunk (-1, 0) in 3x3!
+    hub.attach('12D3KooWPeerAlpha00000000000000000000000000001', engA);
+    hub.attach('12D3KooWPeerBravo00000000000000000000000000002', engB);
+
+    hub.stepAll(0.8);
+    // Find a polygon born in chunk (-1, 0) owned by Alpha and push it to (22, 0) (30u from Bravo!)
+    const simsA = getEntitySims(engA);
+    const poly = [...simsA.values()].find((s) => s.kind === 'polygon' && s.alive && s.entityId.startsWith('chunk--1-0-'));
+    expect(poly).toBeDefined();
+    poly!.x = 22;
+    poly!.z = 0;
+    const physA = (engA as unknown as { physics: { setDynamicPolygonPose?: (id: string, x: number, y: number, z: number, vx: number, vy: number, vz: number) => void } }).physics;
+    physA.setDynamicPolygonPose?.(poly!.entityId, 22, 1.0, 0, 0, 0, 0);
+    hub.stepAll(1.5);
+
+    // Bravo sees it right nearby at (22, 0) even though chunk (-1, 0) is 2 chunks away from Bravo!
+    const seenB = engB.getRenderState().entities.find((e) => e.entityId === poly!.entityId);
+    expect(seenB?.alive).toBe(true);
+
+    // Shoot it to death from Bravo!
+    for (let s = 0; s < 14 && engB.getRenderState().entities.find((e) => e.entityId === poly!.entityId)?.alive; s++) {
+      const cur = engB.getRenderState().entities.find((e) => e.entityId === poly!.entityId)!;
+      aimAndShoot(engB, cur.x, cur.z);
+      hub.stepAll(0.35);
+    }
+    hub.stepAll(1.5);
+    expect(engB.getRenderState().entities.find((e) => e.entityId === poly!.entityId)?.alive).toBe(false);
+    expect(engA.getRenderState().entities.find((e) => e.entityId === poly!.entityId)?.alive).toBe(false);
+  });
+
+  it('12. cold-start solo join: newcomer that ran solo for 5s adopts existing arena live polygon HP & death on connect', async () => {
+    const hub = new ChaosP2pHub();
+    const engA = await makePeer('Alpha', 0, 0);
+    hub.attach('12D3KooWPeerAlpha00000000000000000000000000001', engA);
+    engA.setSceneReady();
+    engA.enterAnyway();
+    hub.stepAll(1.0);
+
+    // Alpha kills one nearby polygon while alone
+    const target = [...getEntitySims(engA).values()].find((s) => s.kind === 'polygon' && s.alive && Math.hypot(s.x, s.z) < 55)!;
+    expect(target).toBeDefined();
+    for (let s = 0; s < 14 && target.alive; s++) {
+      aimAndShoot(engA, target.x, target.z);
+      hub.stepAll(0.32);
+    }
+    expect(target.alive).toBe(false);
+
+    // Bravo boots completely SOLO for 5 full seconds (spawns its own full-HP local polygons!)
+    const engB = await makePeer('Bravo', 6, 0);
+    engB.setSceneReady();
+    engB.enterAnyway();
+    for (let i = 0; i < 150; i++) engB.tick(1 / 30, null);
+    expect(engB.getRenderState().entities.find((e) => e.entityId === target.entityId)?.alive).toBe(true);
+
+    // Now Bravo joins Alpha's network!
+    hub.attach('12D3KooWPeerBravo00000000000000000000000000002', engB);
+    hub.stepAll(2.0);
+
+    // Bravo immediately adopts Alpha's live state: target is DEAD on both!
+    expect(engA.getRenderState().entities.find((e) => e.entityId === target.entityId)?.alive).toBe(false);
+    expect(engB.getRenderState().entities.find((e) => e.entityId === target.entityId)?.alive).toBe(false);
   });
 
   it('7. network partition & heal: concurrent authorities merge death cleanly without split-brain', async () => {

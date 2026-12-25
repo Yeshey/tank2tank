@@ -48,17 +48,24 @@ export class EntityWorld {
    *  it seeds from the latest snapshot it has seen). Backwards-compatible
    *  with the previous first-publisher-wins behaviour for same-peer feeds. */
   applyEntity(m: EntityMessage): void {
+    const now = this.now();
     let e = this.entities.get(m.entityId);
     if (!e) {
       e = { msg: m, buffer: new SnapshotBuffer(), lastSeenMs: 0 };
       this.entities.set(m.entityId, e);
-    } else if (canonicalPeerId(e.msg.peerId) !== canonicalPeerId(m.peerId)) {
-      // Authority failover: new publisher owns the entity now.
+    } else if (
+      canonicalPeerId(e.msg.peerId) !== canonicalPeerId(m.peerId) ||
+      e.msg.alive !== m.alive ||
+      Math.hypot(m.x - e.msg.x, m.z - e.msg.z) > 25
+    ) {
+      // Authority failover, death/respawn flip, or large teleport: reset the
+      // snapshot buffer so seq/interpolation restarts cleanly without lerping
+      // across the map or locking onto an old publisher's seq.
       e.buffer = new SnapshotBuffer();
     }
     e.msg = m;
-    e.lastSeenMs = this.now();
-    e.buffer.push(m as never);
+    e.lastSeenMs = now;
+    e.buffer.push(m as never, now);
   }
 
   /** Validating feed for consensus-aware consumers: admits `m` only when
@@ -93,6 +100,65 @@ export class EntityWorld {
     }
     this.applyEntity(m);
     return { accepted: true };
+  }
+
+  /** Connectivity-resilient P2P reconciliation feed: designed for real-world
+   *  shaky internet, packet loss, chunk leave/return, and authority handoff.
+   *  Never false-rejects honest peers on missed death/respawn cycles, bursty
+   *  delivery, or transient handoff overlap; resolves concurrent publishers
+   *  deterministically via Lamport seq, damage/death dominance, and liveness. */
+  applyEntityReconciled(
+    m: EntityMessage,
+    opts?: { expectedAuthority?: string | null; failoverSilenceMs?: number },
+  ): { accepted: boolean; replacedAuthority: boolean; reason?: string } {
+    const now = this.now();
+    const e = this.entities.get(m.entityId);
+    if (!e) {
+      this.applyEntity(m);
+      return { accepted: true, replacedAuthority: false };
+    }
+    const samePublisher = canonicalPeerId(e.msg.peerId) === canonicalPeerId(m.peerId);
+    if (samePublisher) {
+      if (m.seq <= e.msg.seq) {
+        return { accepted: false, replacedAuthority: false, reason: 'seq-not-advancing' };
+      }
+      this.applyEntity(m);
+      return { accepted: true, replacedAuthority: false };
+    }
+    // Different publisher: accept cleanly on expected authority, higher Lamport
+    // seq, previous publisher silent past failover window, death dominating stale
+    // alive, or damage dominating stale higher HP on the same life.
+    const expected = opts?.expectedAuthority != null ? canonicalPeerId(opts.expectedAuthority) : null;
+    const isExpected = expected !== null && canonicalPeerId(m.peerId) === expected;
+    const prevAgeMs = now - e.lastSeenMs;
+    const silenceFloor = opts?.failoverSilenceMs ?? 1500;
+    const deathWins = !m.alive && e.msg.alive && m.seq + 60 >= e.msg.seq;
+    const damageWins = m.alive && e.msg.alive && m.hp < e.msg.hp && m.seq + 60 >= e.msg.seq;
+    if (
+      m.seq > e.msg.seq ||
+      (isExpected && m.seq >= e.msg.seq) ||
+      prevAgeMs >= silenceFloor ||
+      deathWins ||
+      damageWins
+    ) {
+      this.applyEntity(m);
+      return { accepted: true, replacedAuthority: true };
+    }
+    return { accepted: false, replacedAuthority: false, reason: 'stale-authority' };
+  }
+
+  /** Sample smoothly interpolated pose for one entity (for remote AI/bosses). */
+  samplePose(entityId: string, nowMs = this.now()): PoseSnapshot | null {
+    const e = this.entities.get(entityId);
+    if (!e) return null;
+    return e.buffer.sample(nowMs);
+  }
+
+  /** Milliseconds elapsed since the last accepted snapshot for `entityId` (Infinity if unknown). */
+  lastSeenAgeMs(entityId: string, nowMs = this.now()): number {
+    const e = this.entities.get(entityId);
+    if (!e) return Infinity;
+    return Math.max(0, nowMs - e.lastSeenMs);
   }
 
   poses(nowMs = this.now()): EntityPose[] {

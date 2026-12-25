@@ -734,7 +734,7 @@ export interface NetClientOptions {
  * the three drift (BUG-13/21).
  */
 export const DEFAULT_BOOTSTRAP: string[] = [
-  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4001/quic-v1/webtransport/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/certhash/uEiDBPhcoHKpOMx3nttCciVQHv7aYiZ52st5c-He2fJbavw/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/dns4/skyloft.tailb6874b.ts.net/tcp/8453/wss/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/4002/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   // Skyloft Kubo's udp/4101 + Caddy :443 addrs (live 2026-12-16: the
@@ -746,9 +746,9 @@ export const DEFAULT_BOOTSTRAP: string[] = [
   // Certhashes rotate on Kubo restart — re-paste after restart.
   '/ip4/143.47.53.175/tcp/443/tls/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
-  '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  '/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/certhash/uEiDBPhcoHKpOMx3nttCciVQHv7aYiZ52st5c-He2fJbavw/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
-  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
+  '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/certhash/uEiDBPhcoHKpOMx3nttCciVQHv7aYiZ52st5c-He2fJbavw/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   '/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ',
   // HUMAN DIRECTIVE 2026-12-15 ~14:25 CET (tap the public fleet,
   // skyloft-first): Amino bootstrappers AFTER skyloft as discovery
@@ -2059,12 +2059,18 @@ export function claimWallDown(tracker: WallDownTracker, wallId: string): boolean
  *  Lane-1 consumer concern; see protocol.ts EntityMessage). */
 export type EntitySeqTracker = Map<string, number>;
 
+export const MAX_REMEMBERED_ENTITY_KEYS = 8192;
+
 export function claimEntitySeq(tracker: EntitySeqTracker, peerId: string, entityId: string, seq: number): boolean {
   const id = canonicalPeerId(peerId);
   if (!id || typeof entityId !== 'string' || !entityId || entityId.length > 256 || !Number.isFinite(seq) || seq < 0) return false;
   const key = `${id}\u0000${entityId}`;
   const last = tracker.get(key);
   if (last !== undefined && seq <= last) return false;
+  if (last === undefined && tracker.size >= MAX_REMEMBERED_ENTITY_KEYS) {
+    const oldest = tracker.keys().next().value;
+    if (oldest !== undefined) tracker.delete(oldest);
+  }
   tracker.set(key, seq);
   return true;
 }
@@ -3637,6 +3643,7 @@ export function createNetClient(
   let status: NetStatus = { state: 'connecting', peerId: '', peers: 0, relayPeers: 0, playerPeers: 0, liveStatePeers: 0, bestPeerRttMs: null, linkQuality: 'none', transports: [], topicPeers: 0, topicJoined: false, ipfsCid: null, ipfsSeeded: false, blocksFetched: 0, bytesFetched: 0, blocksServed: 0, bytesServed: 0, joinDiag: emptyJoinDiag() };
   const listeners = new Set<(s: NetStatus) => void>();
   let retryTimer: ReturnType<typeof setInterval> | null = null;
+  let browserOnlineHandler: (() => void) | null = null;
   // Long-session relay-reservation renewal: stamp of the last
   // deferred specific-circuit `tm.listen` attempt (0 = never).
   // The retry timer reads it via shouldRenewRelayReservation — a
@@ -4717,6 +4724,10 @@ export function createNetClient(
             deferredStarted.delete(goneId);
             deferredLoggedNo.delete(goneId);
             lastDeferredListenAttemptMs = 0;
+          } else if (goneId) {
+            // Clear stale upgrade cooldown so a transiently dropped player
+            // can re-upgrade to direct WebRTC immediately on reconnect.
+            upgradeAttempts.delete(goneId);
           }
         } catch { /* disconnect bookkeeping must never break refresh */ }
         refreshPeers();
@@ -4853,7 +4864,8 @@ export function createNetClient(
             nowMs: Date.now(),
           });
           if (decision.shouldAnnounce) publishGreeter(region, directWebrtcPeers, decision.role === 'greeter-draining');
-          if (decision.relayAction === 'release-relay' && decision.role === 'member' && !relayReleased) {
+          const allKnownPlayersDirect = status.playerPeers === 0 || directWebrtcPeers >= status.playerPeers;
+          if (decision.relayAction === 'release-relay' && decision.role === 'member' && !relayReleased && allKnownPlayersDirect) {
             relayReleased = true;
             if (node) {
               for (const c of node.getConnections()) {
@@ -5208,6 +5220,29 @@ export function createNetClient(
         }, 1000);
       }
 
+      // Fast mobile / Wi-Fi↔5G / sleep recovery: when the OS signals network
+      // is back online, immediately re-dial bootstrap relays & clear stale
+      // deferred reservation latches instead of waiting out retry backoff.
+      const onBrowserOnline = () => {
+        if (stopped || !node) return;
+        if (status.relayPeers === 0) {
+          for (const rid of [...bootstrapPeerIds]) {
+            deferredStarted.delete(rid);
+            deferredLoggedNo.delete(rid);
+          }
+          lastDeferredListenAttemptMs = 0;
+          dialBootstrap();
+        }
+        for (const id of selectPeersNeedingWebrtcUpgrade(upgradeCandidates(), currentDirectPeerIds())) {
+          upgradeAttempts.delete(canonicalPeerId(id));
+          tryUpgradeToWebRTC(id);
+        }
+      };
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('online', onBrowserOnline);
+        browserOnlineHandler = onBrowserOnline;
+      }
+
       // stay 'connecting' until a bootstrap/relay dial actually lands
       emit({ peerId: node.peerId.toString(), topicJoined: topicWired });
       // #29953763: self-id probe for spawn-near-closest E2E/helpers
@@ -5314,6 +5349,10 @@ export function createNetClient(
       if (retryTimer) {
         clearInterval(retryTimer);
         retryTimer = null;
+      }
+      if (browserOnlineHandler && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('online', browserOnlineHandler);
+        browserOnlineHandler = null;
       }
       if (coldStartPresenceTimer !== null) {
         clearTimeout(coldStartPresenceTimer);
@@ -5535,23 +5574,35 @@ export function createNetClient(
               if (pos) {
                 syncSpatialSubscriptions(pubsub);
                 const shardTopic = spatialTopicFor(pos.x, pos.z, spatialShardWorld);
-                if (msg.kind === 'state') {
-                  const shardMeshPeers = pubsub?.getMeshPeers?.(shardTopic)?.length ?? 0;
-                  const exclusiveShard = shouldRouteExclusivelyToSpatialShard({
-                    shardMeshPeers,
-                    playerPeers: status.playerPeers,
-                    directWebrtcPeers: currentDirectPeerIds().length,
-                    liveStatePeers: status.liveStatePeers ?? 0,
-                  });
-                  if (exclusiveShard) {
-                    targetTopic = shardTopic;
-                    const nowMs = Date.now();
-                    if (shardMeshPeers < status.playerPeers && shouldSendTopicStateBeacon(lastTopicStateBeaconMs, nowMs)) {
-                      lastTopicStateBeaconMs = nowMs;
+                const shardMeshPeers = pubsub?.getMeshPeers?.(shardTopic)?.length ?? 0;
+                // Gate ALL spatial gameplay traffic (state AND fire/hit/entity/
+                // wallDown/etc.) on `exclusiveShard`: if ANY known player is
+                // still relayed via Kubo (e.g. mobile NAT, Tor, cold-start
+                // newcomer) or not yet confirmed live-state, keep publishing on
+                // the plain `topic` so they never miss entities, shots, hits,
+                // or wall breaks.
+                const exclusiveShard = shouldRouteExclusivelyToSpatialShard({
+                  shardMeshPeers,
+                  playerPeers: status.playerPeers,
+                  directWebrtcPeers: currentDirectPeerIds().length,
+                  liveStatePeers: status.liveStatePeers ?? 0,
+                });
+                if (exclusiveShard) {
+                  targetTopic = shardTopic;
+                  if (shardMeshPeers < status.playerPeers) {
+                    if (msg.kind === 'state') {
+                      const nowMs = Date.now();
+                      if (shouldSendTopicStateBeacon(lastTopicStateBeaconMs, nowMs)) {
+                        lastTopicStateBeaconMs = nowMs;
+                        beaconTopic = topic;
+                      }
+                    } else if (msg.kind === 'hit' || msg.kind === 'ram' || msg.kind === 'wallDown') {
+                      // Mirror small critical combat/world events onto the plain
+                      // topic when peers in adjacent shards are still grafting.
                       beaconTopic = topic;
                     }
                   }
-                } else if (shouldRouteToSpatialShard(pubsub?.getMeshPeers?.(shardTopic)?.length ?? 0)) targetTopic = shardTopic;
+                }
               }
             }
             await withPublishDeadline(async () => { await pubsub.publish(targetTopic, encodeMessageBinary(msg)); });

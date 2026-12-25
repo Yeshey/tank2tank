@@ -21,9 +21,9 @@ import {
 const KUBO4101_PEER_ID = '12D3KooWE22D6y1EAroBWr6tzY3eA51hK3ENbhwpMTXLYYuqwQWZ';
 const KUBO4101_TLS_WS4 = `/ip4/143.47.53.175/tcp/443/tls/ws/p2p/${KUBO4101_PEER_ID}`;
 const KUBO4101_TLS_WS6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/tcp/443/tls/ws/p2p/${KUBO4101_PEER_ID}`;
-const KUBO4101_WT4 = `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/${KUBO4101_PEER_ID}`;
+const KUBO4101_WT4 = `/ip4/143.47.53.175/udp/4101/quic-v1/webtransport/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/certhash/uEiDBPhcoHKpOMx3nttCciVQHv7aYiZ52st5c-He2fJbavw/p2p/${KUBO4101_PEER_ID}`;
 const KUBO4101_WRD4 = `/ip4/143.47.53.175/udp/4101/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/${KUBO4101_PEER_ID}`;
-const KUBO4101_WT6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiAH8Dmnm8O74BFh1gLUZB3KTOu8FOGX1PR85b1yhg8MKA/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/p2p/${KUBO4101_PEER_ID}`;
+const KUBO4101_WT6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/quic-v1/webtransport/certhash/uEiA_XKk_z_ZKMrXm46kVyNoew_5IdeX_U3kBumAucErceg/certhash/uEiDBPhcoHKpOMx3nttCciVQHv7aYiZ52st5c-He2fJbavw/p2p/${KUBO4101_PEER_ID}`;
 const KUBO4101_WRD6 = `/ip6/2603:c027:8700:c37e:0:531d:cd87:4b3f/udp/4101/webrtc-direct/certhash/uEiBR29lUhoJiwZXdl0hza1epM_QGRItm7uRlTx2T6wjMxg/p2p/${KUBO4101_PEER_ID}`;
 const KUBO4101_ADDRS = [KUBO4101_TLS_WS4, KUBO4101_TLS_WS6, KUBO4101_WT4, KUBO4101_WRD4, KUBO4101_WT6, KUBO4101_WRD6];
 const KUBO4101_CIRCUITS = [`${KUBO4101_TLS_WS4}/p2p-circuit`, `${KUBO4101_TLS_WS6}/p2p-circuit`];
@@ -3384,14 +3384,15 @@ describe('S2 gossipsub commute (#29953770): GOSSIPSUB_OPTS + spatial sharding', 
     // Shard subscribers can appear before GossipSub grafts the mesh.
     expect(src).toContain('const shardTopic = spatialTopicFor(pos.x, pos.z, spatialShardWorld);');
     expect(src).not.toContain('getSubscribers?.(shardTopic)');
-    // First-join one-way visibility: `state` switches to the shard ONLY
+    // First-join & shaky-peer visibility: ALL spatial gameplay traffic
+    // (state AND fire/hit/entity/wallDown/etc.) switches to the shard ONLY
     // via shouldRouteExclusivelyToSpatialShard (all known players
-    // direct + live-state confirmed); event kinds keep the legacy
-    // mesh>0 gate, and a low-rate plain-topic beacon mirrors state
+    // direct + live-state confirmed), and a low-rate plain-topic beacon
+    // mirrors state (plus critical small events: hit/ram/wallDown)
     // while the shard mesh covers fewer peers than we know.
     expect(src).toContain('const exclusiveShard = shouldRouteExclusivelyToSpatialShard({');
-    expect(src).toContain('} else if (shouldRouteToSpatialShard(pubsub?.getMeshPeers?.(shardTopic)?.length ?? 0)) targetTopic = shardTopic;');
-    expect(src).toContain('if (shardMeshPeers < status.playerPeers && shouldSendTopicStateBeacon(lastTopicStateBeaconMs, nowMs))');
+    expect(src).toContain('if (shardMeshPeers < status.playerPeers)');
+    expect(src).toContain('if (shouldSendTopicStateBeacon(lastTopicStateBeaconMs, nowMs))');
     expect(src).toContain('beaconTopic = topic;');
     expect(src).not.toContain('msg.kind === \'state\' && shouldRouteToSpatialShard');
     // control kinds → CTRL_TOPIC, bye → plain topic, binary encoding on publish

@@ -980,6 +980,8 @@ const MAX_SNAPSHOTS = 24;
  *  (was 120ms): at the 20 Hz publish cadence two snapshots span the
  *  window with margin, and the tank you see lags ~1 tick, not ~2. */
 const DEFAULT_DELAY_MS = 60;
+/** Max adaptive jitter-buffer delay (ms) on shaky/high-jitter links (mobile/Tor). */
+const MAX_ADAPTIVE_DELAY_MS = 220;
 /** Extrapolation cap past the newest snapshot (was 1000ms): a peer
  *  that just went silent freezes after 250ms of ghost-driving
  *  instead of sailing through walls for a full second. */
@@ -989,6 +991,8 @@ const MAX_EXTRAPOLATION_MS = 250;
  *  sleep/resume, clock-domain jump), snap to the new sample instead
  *  of EMA-ing across a multi-second lie. */
 const CLOCK_RESYNC_MS = 2000;
+/** Teleport/respawn snap threshold (world units): avoid lerping across the arena. */
+const SNAP_TELEPORT_DIST = 25;
 
 interface SnapshotEntry {
   msg: StateMessage;
@@ -1030,6 +1034,10 @@ export class SnapshotBuffer {
   /** Smoothed (receiver clock − sender clock) offset in ms; null until
    *  the first receive-time-stamped push. */
   private clockOffsetMs: number | null = null;
+  /** Inter-arrival jitter EMA (ms) for adaptive delay on shaky links. */
+  private jitterMs = 0;
+  private lastRecvMs: number | null = null;
+  private lastSenderT: number | null = null;
 
   constructor(private readonly delayMs = DEFAULT_DELAY_MS) {}
 
@@ -1038,6 +1046,16 @@ export class SnapshotBuffer {
     if (last && m.seq <= last.msg.seq) return; // out-of-order / duplicate
     let localT: number;
     if (receivedAtMs !== undefined && Number.isFinite(receivedAtMs)) {
+      if (this.lastRecvMs !== null && this.lastSenderT !== null) {
+        const recvGap = receivedAtMs - this.lastRecvMs;
+        const sendGap = m.t - this.lastSenderT;
+        if (recvGap >= 0 && sendGap >= 0 && recvGap < CLOCK_RESYNC_MS && sendGap < CLOCK_RESYNC_MS) {
+          const sampleJitter = Math.min(400, Math.abs(recvGap - sendGap));
+          this.jitterMs = this.jitterMs * 0.85 + sampleJitter * 0.15;
+        }
+      }
+      this.lastRecvMs = receivedAtMs;
+      this.lastSenderT = m.t;
       const sampledOffset = receivedAtMs - m.t;
       if (this.clockOffsetMs === null || Math.abs(sampledOffset - this.clockOffsetMs) > CLOCK_RESYNC_MS) {
         // First sample, or a >2s disagreement (tab sleep/resume, jump):
@@ -1051,6 +1069,16 @@ export class SnapshotBuffer {
       localT = m.t + this.clockOffsetMs;
     } else {
       localT = m.t;
+    }
+    // Snap cleanly on respawn (!alive -> alive) or large teleport (>25u) so a
+    // respawned tank/entity never slides visually across the whole arena.
+    const isTeleportOrRespawn =
+      last !== undefined &&
+      ((!last.msg.alive && m.alive) ||
+        Math.hypot(m.x - last.msg.x, m.z - last.msg.z) > SNAP_TELEPORT_DIST);
+    if (isTeleportOrRespawn) {
+      this.snaps = [{ msg: m, localT }];
+      return;
     }
     // Monotonicity: the smoothed offset can nudge `localT` backwards by
     // a hair between two pushes; binary search needs strictly rising
@@ -1068,9 +1096,19 @@ export class SnapshotBuffer {
     return this.snaps[this.snaps.length - 1]?.msg ?? null;
   }
 
+  /** Effective render delay (ms): equals `delayMs` on clean/unit-test feeds,
+   *  smoothly expands up to MAX_ADAPTIVE_DELAY_MS when network jitter > 15ms. */
+  get effectiveDelayMs(): number {
+    if (this.lastRecvMs === null || this.jitterMs <= 15) return this.delayMs;
+    return Math.min(MAX_ADAPTIVE_DELAY_MS, Math.max(this.delayMs, this.delayMs + (this.jitterMs - 15) * 1.4));
+  }
+
   clear(): void {
     this.snaps = [];
     this.clockOffsetMs = null;
+    this.jitterMs = 0;
+    this.lastRecvMs = null;
+    this.lastSenderT = null;
   }
 
   /** Sample at `nowMs`. With `out` (a caller-owned scratch pose) the
@@ -1081,7 +1119,7 @@ export class SnapshotBuffer {
     const n = this.snaps.length;
     if (n === 0) return null;
     const newest = this.snaps[n - 1];
-    const target = nowMs - this.delayMs;
+    const target = nowMs - this.effectiveDelayMs;
 
     if (n === 1 || target >= newest.localT) {
       // At/past the newest snapshot: extrapolate along heading by speed,

@@ -5,14 +5,16 @@ import { HomeScreen } from './components/HomeScreen';
 import { GameScene } from './components/GameScene';
 import './index.css';
 import { sharedAudioEngine } from './lib/audio';
+import { loadTankSession } from './lib/sessionPersist';
 // (src/App.css deleted #29953639 — Vite-template leftovers (.logo/.card/
 // .read-the-docs) with zero consumers; #root sizing lives in index.css.)
 
 // Remove lazy import: const LazyGameScene = lazy(() => import('./components/GameScene'));
 
 function App() {
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [playerName, setPlayerName] = useState('');
+  const [initialSession] = useState(() => loadTankSession());
+  const [isLoggedIn, setIsLoggedIn] = useState(() => initialSession !== null);
+  const [playerName, setPlayerName] = useState(() => initialSession?.playerName ?? '');
 
    const handleStartGame = (name: string) => {
      sharedAudioEngine().startMusic();

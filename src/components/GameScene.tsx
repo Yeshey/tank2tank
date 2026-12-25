@@ -10,6 +10,7 @@ import { useTouchLayout } from '../hooks/useTouchLayout';
 import type { UpgradeTrack } from '../lib/upgrades';
 import { deriveUpgrades, initialUpgrades } from '../lib/upgrades';
 import { getHudTheme, loadDarkMode, saveDarkMode } from '../lib/theme';
+import { loadTankSession } from '../lib/sessionPersist';
 import {
   CAMERA_DESIGN_ASPECT,
   FIRE_COOLDOWN,
@@ -35,15 +36,18 @@ interface GameSceneProps {
 }
 
 function initialHudSnapshot(playerName: string): HudSnapshot {
-  const eco = initialUpgrades();
+  const saved = loadTankSession();
+  const eco = saved ? { ...saved.eco, levels: { ...saved.eco.levels } } : initialUpgrades();
   const stats = deriveUpgrades(eco);
-  const joinGate = joinStageFor({ elapsedMs: 0, sceneReady: false });
+  const resumed = saved?.arenaEntered === true;
+  const joinGate = joinStageFor({ elapsedMs: 0, sceneReady: resumed, forceEnterArena: resumed });
+  const xp = Math.max(0, Math.round(eco.points + eco.spentPoints));
   return {
     playerName: playerName || 'Player',
-    hp: MAX_HP,
+    hp: saved ? Math.min(saved.hp, stats.maxHp) : MAX_HP,
     maxHp: stats.maxHp,
-    alive: true,
-    shield: 0,
+    alive: saved ? saved.alive : true,
+    shield: saved ? Math.min(saved.shield, stats.shieldMax) : 0,
     shieldMax: stats.shieldMax,
     level: stats.level,
     speedMultiplier: stats.speedMultiplier,
@@ -54,10 +58,10 @@ function initialHudSnapshot(playerName: string): HudSnapshot {
         id: 'local',
         name: playerName || 'Player',
         color: PLAYER_COLORS[0],
-        kills: 0,
-        xp: 0,
-        hp: MAX_HP,
-        alive: true,
+        kills: saved?.kills ?? 0,
+        xp,
+        hp: saved ? Math.min(saved.hp, stats.maxHp) : MAX_HP,
+        alive: saved ? saved.alive : true,
       },
     ],
     feed: [],
@@ -83,9 +87,9 @@ function initialHudSnapshot(playerName: string): HudSnapshot {
     eco,
     stats,
     sandboxEco: { points: 0, damageLevel: 0, heavyLevel: 0 },
-    sandboxActive: true,
+    sandboxActive: !resumed,
     joinGate,
-    joinHold: true,
+    joinHold: !resumed,
     spawnNearInfo: null,
     walls: [],
     blips: [],

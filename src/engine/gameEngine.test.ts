@@ -150,6 +150,39 @@ describe('turret aiming & firing', () => {
     expect(wrap(held.localTank.turretYaw - Math.PI / 2)).toBeCloseTo(0, 2);
   });
 
+  it('hull-coupled turret ring compounds turn speed in same direction and slows in opposite direction', async () => {
+    const measureTurn = async (keys: Record<string, boolean>) => {
+      const e = await makeEngine();
+      // Start facing +Z (yaw = 0) with turret aligned at 0, then aim 180 deg behind
+      // slightly toward the +X (positive yaw) side so the turret turns in the +yaw direction.
+      e.teleportLocal(0, 0, 0);
+      const aim = { x: 20, z: -15 }; // target yaw ≈ +2.21 rad (+yaw direction)
+      e.setKeys(keys);
+      const startYaw = e.getRenderState().localTank.turretYaw;
+      const after = run(e, 0.35, aim);
+      const turned = wrap(after.localTank.turretYaw - startYaw);
+      const hullTurned = wrap(after.localTank.hullYaw);
+      e.dispose();
+      return { turned, hullTurned };
+    };
+
+    const stationary = await measureTurn({});
+    const turningLeft = await measureTurn({ a: true });
+    const turningRight = await measureTurn({ d: true });
+
+    // One key turns hull in the SAME sign as the turret (+yaw), the other OPPOSITE (-yaw).
+    const sameDir = turningLeft.hullTurned > 0 ? turningLeft : turningRight;
+    const oppDir = turningLeft.hullTurned > 0 ? turningRight : turningLeft;
+
+    expect(sameDir.hullTurned).toBeGreaterThan(0.15);
+    expect(oppDir.hullTurned).toBeLessThan(-0.15);
+    // Turning hull + turret in the same direction compounds total turn speed.
+    expect(sameDir.turned).toBeGreaterThan(stationary.turned + 0.15);
+    // Turning hull opposite to turret slows total turn speed in the turret's direction.
+    expect(oppDir.turned).toBeLessThan(stationary.turned - 0.15);
+    expect(oppDir.turned).toBeGreaterThan(0);
+  });
+
   it('fire() respects the cooldown, spawns a flying shell, and emits muzzleFlash', async () => {
     const e = await makeEngine();
     expect(e.fire()).toBe(true);

@@ -964,6 +964,26 @@ describe('scale, penetration, knockback & hit impulse wire fields', () => {
     expect(buf.sample(2000)?.scale).toBeCloseTo(1.32, 3);
   });
 
+  it('StateMessage.xp rides backwards-compatible JSON fallback while legacy 0x08 binary still decodes', () => {
+    const withXp: StateMessage = { ...state({ seq: 5, t: 2500 }), scale: 1.2, xp: 420 };
+    const enc = encodeMessageBinary(withXp);
+    // Must use JSON ('{') so older open tabs that only know binary tags 0x01..0x07 never drop it.
+    expect(enc[0]).toBe(0x7b);
+    expect(decodeMessage(enc)).toEqual(withXp);
+
+    // Build a legacy v3 (0x08) binary frame manually and verify decodeMessage still accepts it.
+    const baseV2 = encodeMessageBinary({ ...state({ seq: 6, t: 2600 }), scale: 1.25 });
+    expect(baseV2[2]).toBe(0x07);
+    const v3 = new Uint8Array(baseV2.length + 4);
+    v3.set(baseV2, 0);
+    v3[2] = 0x08;
+    new DataView(v3.buffer).setUint32(baseV2.length, 777, true);
+    const decV3 = decodeMessage(v3) as StateMessage;
+    expect(decV3).not.toBeNull();
+    expect(decV3.xp).toBe(777);
+    expect(decV3.scale).toBeCloseTo(1.25, 3);
+  });
+
   it('FireMessage.penetration/knockback and HitMessage.kbX/kbZ validate and round-trip', () => {
     const fire = {
       kind: 'fire' as const, peerId: 'p', name: 'A', seq: 1, t: 0,

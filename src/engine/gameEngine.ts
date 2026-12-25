@@ -166,7 +166,16 @@ import {
 } from '../lib/entities';
 import { EntityWorld } from '../lib/entityWorld';
 import { chunkOfWorld, getChunkWalls, getChunksAround, type WallBox } from '../lib/maze';
-import { createNetClient, spatialShardingEnabled, type NetClient, type NetStatus } from '../lib/netClient';
+import { createNetClient, spatialShardingEnabled, type NetClient, type NetClientOptions, type NetStatus } from '../lib/netClient';
+import type { PrivateKey } from '@libp2p/interface';
+import {
+  decodePersistedPrivateKey,
+  generatePersistedPrivateKey,
+  loadTankSession,
+  saveTankSession,
+  SESSION_RESTORE_SEQ_BUMP,
+  type PersistedTankSession,
+} from '../lib/sessionPersist';
 import { canonicalPeerId } from '../lib/peerId';
 import { angleDelta, type EntityMessage, type NetMessage, type PoseSnapshot } from '../lib/protocol';
 import { RemoteWorld, type RemoteTank } from '../lib/remoteWorld';
@@ -251,6 +260,10 @@ export interface GameEngineOptions {
   /** Auto-run a rAF tick loop from start() in browsers (default true).
    *  The Babylon renderer drives tick() itself and should pass false. */
   autoTick?: boolean;
+  /** Optional pre-loaded session snapshot (unit tests / deterministic reload). */
+  restoredSession?: PersistedTankSession | null;
+  /** Optional Storage override for session persistence (unit tests). */
+  sessionStorage?: Storage | null;
 }
 
 const LOCAL_KEY = 'local';
@@ -660,8 +673,27 @@ export class GameEngine {
   private spawnNearLastTryAt = -Infinity;
   private respawnSalt = 0;
   localRespawnPos: [number, number, number] = [SPAWN_POSITION[0], SPAWN_POSITION[1], SPAWN_POSITION[2]];
+  private sessionPrivateKey: PrivateKey | null = null;
+  private sessionPrivateKeyB64: string | null = null;
+  private readonly sessionStorageOverride: Storage | null | undefined;
+  private lastSessionSaveWallMs = 0;
+  private isPageUnloading = false;
+  private lastXpPublished = -1;
+  private lastXpPublishedAt = -Infinity;
+  private lastTickWallMs = nowMs();
+  private bgKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private bgKeepaliveWorker: Worker | null = null;
+  private bgKeepaliveWorkerUrl: string | null = null;
 
-  private constructor(physics: PhysicsWorld2D, options: GameEngineOptions) {
+  private constructor(
+    physics: PhysicsWorld2D,
+    options: GameEngineOptions,
+    sessionInit?: {
+      saved: PersistedTankSession | null;
+      privateKey: PrivateKey | null;
+      privateKeyB64: string | null;
+    },
+  ) {
     this.physics = physics;
     this.playerName = options.playerName || 'Player';
     this.disableNetwork = options.disableNetwork === true;
@@ -669,17 +701,65 @@ export class GameEngine {
     this.holdJoin = options.holdJoin === true;
     this.registerDiagnostics = options.registerWindowDiagnostics === true;
     this.autoTick = options.autoTick !== false;
+    this.sessionStorageOverride = options.sessionStorage;
+    this.sessionPrivateKey = sessionInit?.privateKey ?? null;
+    this.sessionPrivateKeyB64 = sessionInit?.privateKeyB64 ?? null;
     if (this.disableNetwork) {
       this.netStatus = { ...idleNetStatus(), state: 'offline' };
     }
-    this.fighters[LOCAL_KEY] = {
-      key: LOCAL_KEY,
-      name: this.playerName,
-      color: PLAYER_COLORS[0],
-      hp: deriveUpgrades(this.eco).maxHp,
-      alive: true,
-      respawnAt: null,
-    };
+    const saved = sessionInit?.saved ?? null;
+    if (saved) {
+      this.eco = {
+        points: saved.eco.points,
+        spentPoints: saved.eco.spentPoints,
+        survivalBankS: saved.eco.survivalBankS,
+        levels: { ...saved.eco.levels },
+      };
+      const restoredStats = deriveUpgrades(this.eco);
+      this.shield = Math.max(0, Math.min(saved.shield, restoredStats.shieldMax));
+      this.turretYaw = saved.turretYaw;
+      this.pose = {
+        x: saved.x,
+        y: TANK_GROUND_Y * restoredStats.tankScale,
+        z: saved.z,
+        hullYaw: saved.hullYaw,
+        vx: 0,
+        vz: 0,
+        speed: 0,
+        moving: false,
+      };
+      this.localRespawnPos = [saved.x, SPAWN_POSITION[1], saved.z];
+      this.kills[LOCAL_KEY] = saved.kills;
+      this.seq = saved.seq + SESSION_RESTORE_SEQ_BUMP;
+      this.shellIdSeq = saved.shellIdSeq + SESSION_RESTORE_SEQ_BUMP;
+      this.ramSeq = saved.ramSeq + SESSION_RESTORE_SEQ_BUMP;
+      this.spawnNearPlaced = true;
+      if (saved.arenaEntered && !this.holdJoin) {
+        this.arenaEntered = true;
+        this.spawnArenaEntered = true;
+      }
+      this.physics.setLocalTankScale(restoredStats.tankScale);
+      const restoredHp = saved.alive ? Math.max(1, Math.min(saved.hp, restoredStats.maxHp)) : 0;
+      this.fighters[LOCAL_KEY] = {
+        key: LOCAL_KEY,
+        name: this.playerName,
+        color: PLAYER_COLORS[0],
+        hp: restoredHp,
+        alive: saved.alive,
+        respawnAt: saved.alive ? null : this.elapsed + RESPAWN_DELAY,
+      };
+      this.localAlivePrev = saved.alive;
+      if (!saved.alive) this.physics.parkLocalTank();
+    } else {
+      this.fighters[LOCAL_KEY] = {
+        key: LOCAL_KEY,
+        name: this.playerName,
+        color: PLAYER_COLORS[0],
+        hp: deriveUpgrades(this.eco).maxHp,
+        alive: true,
+        respawnAt: null,
+      };
+    }
     if (this.wantDummies) {
       for (const def of RANGE_DUMMIES) {
         this.fighters[def.key] = { key: def.key, name: def.name, color: def.color, hp: MAX_HP, alive: true, respawnAt: null };
@@ -697,8 +777,33 @@ export class GameEngine {
   }
 
   static async create(options: GameEngineOptions): Promise<GameEngine> {
-    const physics = await PhysicsWorld2D.create(SPAWN_POSITION[0], SPAWN_POSITION[2], INITIAL_SPAWN_HULL_YAW);
-    return new GameEngine(physics, options);
+    const saved =
+      options.restoredSession !== undefined
+        ? options.restoredSession
+        : !options.disableNetwork
+          ? loadTankSession(Date.now(), options.sessionStorage)
+          : null;
+    let privateKey: PrivateKey | null = null;
+    let privateKeyB64: string | null = null;
+    if (saved) {
+      privateKey = decodePersistedPrivateKey(saved.privateKeyB64);
+      privateKeyB64 = privateKey ? saved.privateKeyB64 : null;
+    }
+    if (!privateKey && (!options.disableNetwork || options.sessionStorage)) {
+      try {
+        const gen = await generatePersistedPrivateKey();
+        privateKey = gen.privateKey;
+        privateKeyB64 = gen.privateKeyB64;
+      } catch {
+        privateKey = null;
+        privateKeyB64 = null;
+      }
+    }
+    const spawnX = saved ? saved.x : SPAWN_POSITION[0];
+    const spawnZ = saved ? saved.z : SPAWN_POSITION[2];
+    const spawnYaw = saved ? saved.hullYaw : INITIAL_SPAWN_HULL_YAW;
+    const physics = await PhysicsWorld2D.create(spawnX, spawnZ, spawnYaw);
+    return new GameEngine(physics, options, { saved, privateKey, privateKeyB64 });
   }
 
   // ------------------------------------------------------------------
@@ -708,13 +813,18 @@ export class GameEngine {
   start(): void {
     if (this.running || this.disposed) return;
     this.running = true;
+    this.isPageUnloading = false;
     this.spawnNearCancelled = false;
+    this.lastTickWallMs = nowMs();
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this.onKeyDown);
       window.addEventListener('keyup', this.onKeyUp);
       window.addEventListener('blur', this.clearKeys);
+      window.addEventListener('beforeunload', this.onPageUnload);
       window.addEventListener('pagehide', this.clearKeys);
+      window.addEventListener('pagehide', this.onPageHide);
       window.addEventListener('pageshow', this.clearKeys);
+      window.addEventListener('pageshow', this.onPageShow);
       window.addEventListener('pointermove', this.onPointerMove);
       window.addEventListener('pointerdown', this.onPointerDown);
       window.addEventListener('pointerup', this.onPointerUp);
@@ -732,14 +842,19 @@ export class GameEngine {
         };
         this.rafId = requestAnimationFrame(loop);
       }
+      if (!this.disableNetwork) {
+        this.startBackgroundKeepalive();
+      }
     }
     if (this.registerDiagnostics) this.registerWindowDiagnosticsNow();
+    this.persistSessionNow(true);
     if (!this.disableNetwork && !this.net) void this.startNetwork();
   }
 
   stop(): void {
     const wasRunning = this.running;
     this.running = false;
+    this.stopBackgroundKeepalive();
     if (this.rafId) {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
@@ -748,8 +863,11 @@ export class GameEngine {
       window.removeEventListener('keydown', this.onKeyDown);
       window.removeEventListener('keyup', this.onKeyUp);
       window.removeEventListener('blur', this.clearKeys);
+      window.removeEventListener('beforeunload', this.onPageUnload);
       window.removeEventListener('pagehide', this.clearKeys);
+      window.removeEventListener('pagehide', this.onPageHide);
       window.removeEventListener('pageshow', this.clearKeys);
+      window.removeEventListener('pageshow', this.onPageShow);
       window.removeEventListener('pointermove', this.onPointerMove);
       window.removeEventListener('pointerdown', this.onPointerDown);
       window.removeEventListener('pointerup', this.onPointerUp);
@@ -762,7 +880,10 @@ export class GameEngine {
       const net = this.net;
       this.net = null;
       const pid = this.localPeerId;
-      if (pid) {
+      // On browser reload/pagehide, omit `bye` so peers keep our tank in place
+      // while the tab reloads (~1-2s) and seamlessly resumes with the same PeerID.
+      // Normal teardown (React unmount / retry / tests) still sends `bye`.
+      if (pid && !this.isPageUnloading) {
         try {
           net.publish({ kind: 'bye', peerId: pid });
         } catch {
@@ -800,15 +921,22 @@ export class GameEngine {
             return { x: p.x, z: p.z };
           }
         : undefined;
-      client = createNetClient((msg, from) => this.handleRemoteMessage(msg, from), { spatialPosition });
+      const netOpts: NetClientOptions = { spatialPosition };
+      if (this.sessionPrivateKey) netOpts.privateKey = this.sessionPrivateKey;
+      client = createNetClient((msg, from) => this.handleRemoteMessage(msg, from), netOpts);
     } catch {
       return;
     }
     this.net = client;
     client.onStatus((s) => {
+      const prevPeerId = this.localPeerId;
+      const prevState = this.netStatus.state;
       this.netStatus = s;
       if (s.peerId) this.localPeerId = s.peerId;
       this.recomputeGate();
+      if (this.joinGate.unlocked && this.localPeerId && (!prevPeerId || (prevState !== 'online' && s.state === 'online'))) {
+        this.publishLocalStateNow({ includeXp: true });
+      }
       this.notifyHudNow();
     });
     try {
@@ -860,8 +988,142 @@ export class GameEngine {
     this.syncKeysSurface();
   };
   private readonly onVisibility = (): void => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') this.clearKeys();
+    if (typeof document === 'undefined') return;
+    if (document.visibilityState === 'hidden') {
+      this.clearKeys();
+      this.publishLocalStateNow({ includeXp: true });
+      this.persistSessionNow(true);
+    } else if (document.visibilityState === 'visible') {
+      this.publishLocalStateNow({ includeXp: true });
+    }
   };
+  private readonly onPageUnload = (): void => {
+    this.persistSessionNow(true);
+    this.isPageUnloading = true;
+  };
+  private readonly onPageShow = (): void => {
+    this.clearKeys();
+    this.isPageUnloading = false;
+    if (this.running && !this.disposed && !this.disableNetwork && !this.net) {
+      void this.startNetwork();
+    }
+  };
+  private readonly onPageHide = (): void => {
+    this.clearKeys();
+    this.persistSessionNow(true);
+    this.isPageUnloading = true;
+    // Close active WebRTC/relay connections cleanly WITHOUT broadcasting `bye`
+    // so remote peers immediately close stale streams (preventing half-open
+    // gossipsub streams when we reconnect with the same PeerID ~1.5s later)
+    // while keeping our tank in place during the reload window.
+    if (this.net) {
+      const net = this.net;
+      this.net = null;
+      void net.stop().catch(() => undefined);
+    }
+  };
+
+  /** Save current tank snapshot into per-tab sessionStorage so a page reload
+   *  restores the exact same tank (PeerID, pose, HP, shield, XP, upgrades). */
+  persistSessionNow(force = false): boolean {
+    if (!this.sessionPrivateKeyB64) return false;
+    const nowWall = Date.now();
+    if (!force && nowWall - this.lastSessionSaveWallMs < 1000) return false;
+    this.lastSessionSaveWallMs = nowWall;
+    const me = this.localFighter();
+    return saveTankSession(
+      {
+        version: 1,
+        savedAtWallMs: nowWall,
+        playerName: this.playerName,
+        privateKeyB64: this.sessionPrivateKeyB64,
+        x: this.pose.x,
+        z: this.pose.z,
+        hullYaw: this.pose.hullYaw,
+        turretYaw: this.turretYaw,
+        hp: me?.hp ?? MAX_HP,
+        shield: this.shield,
+        alive: me?.alive ?? true,
+        kills: this.kills[LOCAL_KEY] ?? 0,
+        eco: {
+          points: this.eco.points,
+          spentPoints: this.eco.spentPoints,
+          survivalBankS: this.eco.survivalBankS,
+          levels: { ...this.eco.levels },
+        },
+        seq: this.seq,
+        shellIdSeq: this.shellIdSeq,
+        ramSeq: this.ramSeq,
+        arenaEntered: this.arenaEntered,
+      },
+      this.sessionStorageOverride,
+    );
+  }
+
+  /** Start a background heartbeat driver so unfocused / occluded / hidden
+   *  browser tabs (where requestAnimationFrame pauses at 0 Hz) keep publishing
+   *  state and processing incoming combat instead of disappearing for peers. */
+  private startBackgroundKeepalive(): void {
+    this.stopBackgroundKeepalive();
+    // Prefer an inline Blob Web Worker (immune to Chrome/Firefox intensive
+    // background tab timer throttling) with a 1 Hz setInterval fallback.
+    try {
+      if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const blob = new Blob(['setInterval(function(){postMessage(0);},1000);'], { type: 'application/javascript' });
+        const url = URL.createObjectURL(blob);
+        const worker = new Worker(url);
+        worker.onmessage = () => {
+          this.stepBackgroundKeepalive();
+        };
+        worker.onerror = () => {
+          // If the worker ever fails, ensure the setInterval fallback is active.
+          if (!this.bgKeepaliveTimer && this.running && !this.disposed) {
+            this.bgKeepaliveTimer = setInterval(() => this.stepBackgroundKeepalive(), 1000);
+          }
+        };
+        this.bgKeepaliveWorker = worker;
+        this.bgKeepaliveWorkerUrl = url;
+        return;
+      }
+    } catch {
+      // Fallback to setInterval below when Workers/Blobs are restricted.
+    }
+    this.bgKeepaliveTimer = setInterval(() => this.stepBackgroundKeepalive(), 1000);
+  }
+
+  private stopBackgroundKeepalive(): void {
+    if (this.bgKeepaliveTimer !== null) {
+      clearInterval(this.bgKeepaliveTimer);
+      this.bgKeepaliveTimer = null;
+    }
+    if (this.bgKeepaliveWorker !== null) {
+      try {
+        this.bgKeepaliveWorker.terminate();
+      } catch {
+        // ignore teardown errors
+      }
+      this.bgKeepaliveWorker = null;
+    }
+    if (this.bgKeepaliveWorkerUrl !== null) {
+      try {
+        URL.revokeObjectURL(this.bgKeepaliveWorkerUrl);
+      } catch {
+        // ignore teardown errors
+      }
+      this.bgKeepaliveWorkerUrl = null;
+    }
+  }
+
+  /** Invoked at ~1 Hz by the background worker/timer; steps the simulation and
+   *  publishes a fresh state heartbeat whenever rAF has paused (>=900ms gap). */
+  stepBackgroundKeepalive(nowWallMs: number = nowMs()): boolean {
+    if (!this.running || this.disposed) return false;
+    if (nowWallMs - this.lastTickWallMs < 900) return false;
+    this.tick(0.05, null);
+    this.publishLocalStateNow();
+    this.persistSessionNow(false);
+    return true;
+  }
   private readonly onPointerMove = (e: PointerEvent): void => {
     if (e.pointerType === 'mouse') touchInput.mouseMovedSinceTouch = true;
   };
@@ -3927,8 +4189,15 @@ export class GameEngine {
   // Turret aiming
   // ------------------------------------------------------------------
 
-  private stepTurretAim(dt: number, aimGroundPoint: { x: number; z: number } | null): void {
+  private stepTurretAim(dt: number, aimGroundPoint: { x: number; z: number } | null, hullYawDelta = 0): void {
     if (dt <= 0) return;
+    // The turret ring is physically mounted to the hull: any hull rotation
+    // carries the turret with it first, then the turret motor slews relative
+    // to the hull (compounding speed when turning the same way, slowing when
+    // turning opposite to the hull).
+    if (hullYawDelta !== 0 && Number.isFinite(hullYawDelta)) {
+      this.turretYaw = wrapAngle(this.turretYaw + hullYawDelta);
+    }
     const aimMag = Math.hypot(touchInput.aim.x || 0, touchInput.aim.y || 0);
     const source = decideTurretAim({
       aimActive: touchInput.aim.active,
@@ -4346,7 +4615,7 @@ export class GameEngine {
   // Networking: publish + remote message handling
   // ------------------------------------------------------------------
 
-  private publishLocalStateNow(): boolean {
+  private publishLocalStateNow(opts?: { includeXp?: boolean }): boolean {
     if (!this.joinGate.unlocked) return false;
     const client = this.net;
     if (!client || !this.localPeerId) return false;
@@ -4355,6 +4624,13 @@ export class GameEngine {
     const alive = me?.alive ?? true;
     const scale = this.stats().tankScale;
     const xp = Math.max(0, Math.round(this.eco.points + this.eco.spentPoints));
+    // Keep normal 20 Hz movement frames on compact binary 0x07 (no `xp` field),
+    // and attach `xp` (backwards-compatible JSON fallback) on change, every 1.5s,
+    // or when explicitly greeting a newcomer / returning peer.
+    const includeXp =
+      opts?.includeXp === true ||
+      xp !== this.lastXpPublished ||
+      this.elapsed - this.lastXpPublishedAt >= 1.5;
     client.publish({
       kind: 'state',
       peerId: this.localPeerId,
@@ -4370,8 +4646,12 @@ export class GameEngine {
       hp,
       alive,
       scale,
-      xp,
+      ...(includeXp ? { xp } : {}),
     });
+    if (includeXp) {
+      this.lastXpPublished = xp;
+      this.lastXpPublishedAt = this.elapsed;
+    }
     this.lastPublish = { x: this.pose.x, z: this.pose.z, hullYaw: this.pose.hullYaw, turretYaw: this.turretYaw, hp, alive, scale, xp, at: this.elapsed };
     return true;
   }
@@ -4426,7 +4706,8 @@ export class GameEngine {
       const prevLastSeenMs = prevTank?.lastSeenMs ?? -Infinity;
       const isNewPeer = !prevTank;
       this.remoteWorld.applyState(msg);
-      const returnedFromSilence = !isNewPeer && Number.isFinite(prevLastSeenMs) && nowMs() - prevLastSeenMs > 3_500;
+      const seqJumped = prevLatest !== null && msg.seq - prevLatest.seq >= 500;
+      const returnedFromSilence = !isNewPeer && (seqJumped || (Number.isFinite(prevLastSeenMs) && nowMs() - prevLastSeenMs > 3_500));
       const [pcx, pcz] = chunkOfWorld(msg.x, msg.z);
       const chunkKey = `${pcx},${pcz}`;
       const movedChunk = this.peerLastChunk.get(peerId) !== chunkKey;
@@ -4434,7 +4715,7 @@ export class GameEngine {
       if (isNewPeer || returnedFromSilence) {
         this.flushOwnedEntitiesNear(msg.x, msg.z, 160);
         this.syncDestroyedWallsNear(msg.x, msg.z, 160);
-        this.publishLocalStateNow();
+        this.publishLocalStateNow({ includeXp: true });
         // Schedule a second flush 1.5s later once GossipSub finishes grafting
         // with the newcomer so no polygon state is missed on cold start.
         this.pendingEntityFlush.set(peerId, { x: msg.x, z: msg.z, at: this.elapsed + 1.5 });
@@ -4970,6 +5251,7 @@ export class GameEngine {
 
   tick(dtRaw: number, aimGroundPoint: { x: number; z: number } | null): RenderFrameState {
     const dt = Number.isFinite(dtRaw) ? Math.max(0, Math.min(dtRaw, 0.1)) : 0;
+    this.lastTickWallMs = nowMs();
     if (!this.disposed) {
       this.elapsed += dt;
       this.recomputeGate();
@@ -5086,8 +5368,9 @@ export class GameEngine {
         });
       }
 
+      const hullYawDelta = angleDelta(posePre.hullYaw, step.hullYaw);
       if (this.localFighter()?.alive) {
-        this.stepTurretAim(dt, aimGroundPoint);
+        this.stepTurretAim(dt, aimGroundPoint, hullYawDelta);
         if (this.cooldownLeft <= 0 && this.mouseFireHeld) {
           this.fire();
         }
@@ -5239,6 +5522,11 @@ export class GameEngine {
       // Throttled HUD notification (<=10 Hz).
       if (this.elapsed - this.lastHudNotifyAt >= HUD_SNAPSHOT_INTERVAL_S) {
         this.notifyHudNow();
+      }
+      // Periodic per-tab session persistence (~1 Hz) so a reload always resumes
+      // the exact same tank & PeerID without losing progress.
+      if (this.sessionPrivateKeyB64) {
+        this.persistSessionNow(false);
       }
     }
     return this.getRenderState();

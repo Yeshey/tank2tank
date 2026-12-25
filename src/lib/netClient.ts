@@ -19,7 +19,7 @@
 // Kubo in ~6s.
 
 import { createLibp2p } from 'libp2p';
-import { FaultTolerance } from '@libp2p/interface';
+import { FaultTolerance, type PrivateKey } from '@libp2p/interface';
 import { releaseCarBroker } from './releaseCar';
 import { abortSignalAnyAvailable, abortSignalReasonAvailable, installAbortSignalReasonShim, aggregateErrorAvailable, abortSignalThrowIfAbortedAvailable, abortSignalTimeoutAvailable, installAggregateErrorShim, announceToBitswapPeers, arrayAtAvailable, arrayCopyMethodsAvailable, arrayFindLastAvailable, arrayToSortedAvailable, broadcastChannelAvailable, cryptoGetRandomValuesAvailable, installCryptoGetRandomValuesShim, domExceptionAvailable, float16ArrayAvailable, installAbortSignalTimeoutShim, installArrayAtShim, installArrayCopyMethodsShim, installArrayFindLastShim, installArrayToSortedShim, installBroadcastChannelShim, installDomExceptionShim, installFetchSourceTap, installObjectFromEntriesShim, installObjectHasOwnShim, installPromiseAllSettledShim, installPromiseAnyShim, installQueueMicrotaskShim, installStringReplaceAllShim, installSymbolDisposeShim, installUint8ArrayBase64HexShim, kickBitswapPeers, withHeliaStopDeadline, lastSeededCids, objectFromEntriesAvailable, objectHasOwnAvailable, prefetchUpgradeCid, resolveSeedCid, promiseAllSettledAvailable, promiseAnyAvailable, promiseWithResolversAvailable, regExpLookbehindAvailable, mountHeliaWithDeadline, seedWithRetries, startIpfsSeed, stringReplaceAllAvailable, symbolAsyncDisposeAvailable, symbolDisposeAvailable, timeoutSignal, typedArrayMethodsAvailable, uint8ArrayBase64HexAvailable, queueMicrotaskAvailable, type IpfsSeedHandle, type IpfsSeedStats } from './ipfsSeed';
 import type { Libp2p, Libp2pInit } from 'libp2p';
@@ -705,6 +705,9 @@ export interface NetClientOptions {
    *  publishes to topics nobody subscribes (its `state` is simply
    *  never received; events still flow on the plain topic). */
   spatialShardWorld?: number;
+  /** Optional persisted Ed25519 PrivateKey so reloading the same browser tab
+   *  keeps the exact same libp2p PeerID instead of spawning a new peer. */
+  privateKey?: PrivateKey;
 }
 
 /**
@@ -4395,6 +4398,7 @@ export function createNetClient(
         },
       });
       const libp2pOptions: Libp2pInit = {
+        ...(options.privateKey ? { privateKey: options.privateKey } : {}),
         addresses: {
           // GAP-1/BUG-31 (#29953656): specific relay listen addrs (one
           // per browser-dialable bootstrap relay) make a DIRECT

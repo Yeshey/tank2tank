@@ -729,6 +729,12 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
     return out;
   }
   if (m.kind !== 'state') return encodeMessage(m);
+  // Keep binary `state` on v1 (0x01) / v2 (0x07, +scale) for universal wire
+  // compatibility across rolling deploys: already-open older tabs drop unknown
+  // binary tags (0x08), causing one-way invisibility, whereas JSON `StateMessage`
+  // with extra optional properties (`xp`) is accepted cleanly by every version!
+  // (`decodeMessage` still decodes incoming 0x08 frames from existing tabs.)
+  if (m.xp !== undefined) return encodeMessage(m);
   const enc = new TextEncoder();
   const parts = [enc.encode(m.peerId), enc.encode(m.name), enc.encode(m.color)];
   // A string whose UTF-8 length exceeds the u8 prefix cannot be
@@ -737,13 +743,12 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
   // 4-byte runes could overflow — fall back to JSON rather than
   // truncate (the decoder would reject the result anyway).
   if (parts.some((p) => p.length > 255)) return encodeMessage(m);
-  const hasXp = m.xp !== undefined;
-  const hasScale = m.scale !== undefined || hasXp;
-  const trailerLen = (hasScale ? 4 : 0) + (hasXp ? 4 : 0);
+  const hasScale = m.scale !== undefined;
+  const trailerLen = hasScale ? 4 : 0;
   const total = STATE_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0) + trailerLen;
   const out = new Uint8Array(total);
   const view = new DataView(out.buffer);
-  out[0] = STATE_MAGIC[0]; out[1] = STATE_MAGIC[1]; out[2] = hasXp ? BIN_TAG_STATE_V3 : hasScale ? BIN_TAG_STATE_V2 : STATE_MAGIC[2];
+  out[0] = STATE_MAGIC[0]; out[1] = STATE_MAGIC[1]; out[2] = hasScale ? BIN_TAG_STATE_V2 : STATE_MAGIC[2];
   out[3] = m.alive ? STATE_FLAG_ALIVE : 0;
   view.setUint32(4, m.seq >>> 0, true);
   view.setFloat64(8, m.t, true);
@@ -761,10 +766,6 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
   }
   if (hasScale) {
     view.setFloat32(off, m.scale ?? 1, true);
-    off += 4;
-  }
-  if (hasXp) {
-    view.setUint32(off, Math.max(0, Math.min(0xffffffff, Math.round(m.xp as number))) >>> 0, true);
   }
   return out;
 };

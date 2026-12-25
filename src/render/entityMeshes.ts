@@ -21,6 +21,7 @@ import { Color3 } from '@babylonjs/core/Maths/math.color';
 import { Matrix, Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector';
 import type { Scene } from '@babylonjs/core/scene';
 import { angleDelta } from '../lib/protocol';
+import { isSiegeBossId } from '../lib/entities';
 import { classifyRenderLod, distSqToCameraFocus } from '../lib/renderLod';
 import {
   CAMERA_X_OFFSET, CAMERA_Z_OFFSET,
@@ -355,7 +356,7 @@ export class EntityRenderer {
       } else {
         if (tankCount >= ENTITY_MAX) continue;
         const idx = tankCount++;
-        const colorHex = e.entityId === 'boss-siege' ? BOSS_SIEGE_COLOR
+        const colorHex = isSiegeBossId(e.entityId) ? BOSS_SIEGE_COLOR
           : e.kind === 'boss' ? BOSS_COLOR
           : e.kind === 'ai' ? AI_COLOR
           : POLYGON_FALLBACK_COLOR;
@@ -391,8 +392,8 @@ export class EntityRenderer {
 
         // Boss side-armor pods (boss + boss-siege only, as in Entities.tsx).
         if (e.kind === 'boss') {
-          const podLen = e.entityId === 'boss-siege' ? 2.3 : 1.25;
-          const podHex = e.entityId === 'boss-siege' ? BOSS_SIEGE_POD_COLOR : BOSS_POD_COLOR;
+          const podLen = isSiegeBossId(e.entityId) ? 2.3 : 1.25;
+          const podHex = isSiegeBossId(e.entityId) ? BOSS_SIEGE_POD_COLOR : BOSS_POD_COLOR;
           _color.fromHexString(podHex);
           for (const side of POD_SIDES) {
             if (podCount >= ENTITY_MAX * 2) break;

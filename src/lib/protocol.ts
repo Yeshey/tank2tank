@@ -27,6 +27,8 @@ export interface StateMessage {
   alive: boolean;
   /** Optional tank visual/physics scale (1.0..MAX_TANK_SCALE) synced across peers. */
   scale?: number;
+  /** Optional player lifetime XP (points + spentPoints) synced for the live XP scoreboard. */
+  xp?: number;
 }
 
 /** A shot was fired; receivers simulate the shell from the muzzle. */
@@ -414,7 +416,8 @@ export const isNetMessage = (v: unknown): v is NetMessage => {
         inRange(m.hullYaw, -MAX_WIRE_YAW, MAX_WIRE_YAW) && inRange(m.turretYaw, -MAX_WIRE_YAW, MAX_WIRE_YAW) &&
         inRange(m.speed, 0, MAX_WIRE_SPEED) && inRange(m.hp, 0, MAX_WIRE_HP) &&
         typeof m.alive === 'boolean' &&
-        (m.scale === undefined || inRange(m.scale, 0.2, 5))
+        (m.scale === undefined || inRange(m.scale, 0.2, 5)) &&
+        (m.xp === undefined || inRange(m.xp, 0, 1e9))
       );
     case 'fire':
       return (
@@ -609,6 +612,7 @@ const BIN_TAG_HIT = 0x04;
 const BIN_TAG_RAM = 0x05;
 const BIN_TAG_ENTITY_3D = 0x06;
 const BIN_TAG_STATE_V2 = 0x07; // v2 state: identical to 0x01 + trailing scale f32
+const BIN_TAG_STATE_V3 = 0x08; // v3 state: identical to 0x07 + trailing xp u32
 const ENTITY_FIXED_LEN = 3 + 1 + 4 + 8 + 7 * 4 + 2; // magic+flags+seq+t+7xf32+level u16 = 46
 const ENTITY_TRAILER_LEN = 4 + 4; // speed f32 + value f32, after the strings
 const ENTITY_3D_TRAILER_LEN = ENTITY_TRAILER_LEN + 16; // + y/vx/vy/vz 4 x f32
@@ -733,11 +737,13 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
   // 4-byte runes could overflow — fall back to JSON rather than
   // truncate (the decoder would reject the result anyway).
   if (parts.some((p) => p.length > 255)) return encodeMessage(m);
-  const hasScale = m.scale !== undefined;
-  const total = STATE_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0) + (hasScale ? 4 : 0);
+  const hasXp = m.xp !== undefined;
+  const hasScale = m.scale !== undefined || hasXp;
+  const trailerLen = (hasScale ? 4 : 0) + (hasXp ? 4 : 0);
+  const total = STATE_FIXED_LEN + parts.reduce((n, p) => n + 1 + p.length, 0) + trailerLen;
   const out = new Uint8Array(total);
   const view = new DataView(out.buffer);
-  out[0] = STATE_MAGIC[0]; out[1] = STATE_MAGIC[1]; out[2] = hasScale ? BIN_TAG_STATE_V2 : STATE_MAGIC[2];
+  out[0] = STATE_MAGIC[0]; out[1] = STATE_MAGIC[1]; out[2] = hasXp ? BIN_TAG_STATE_V3 : hasScale ? BIN_TAG_STATE_V2 : STATE_MAGIC[2];
   out[3] = m.alive ? STATE_FLAG_ALIVE : 0;
   view.setUint32(4, m.seq >>> 0, true);
   view.setFloat64(8, m.t, true);
@@ -753,13 +759,19 @@ export const encodeMessageBinary = (m: NetMessage): Uint8Array => {
     out.set(p, off + 1);
     off += 1 + p.length;
   }
-  if (hasScale) view.setFloat32(off, m.scale as number, true);
+  if (hasScale) {
+    view.setFloat32(off, m.scale ?? 1, true);
+    off += 4;
+  }
+  if (hasXp) {
+    view.setUint32(off, Math.max(0, Math.min(0xffffffff, Math.round(m.xp as number))) >>> 0, true);
+  }
   return out;
 };
 
-/** Decode a v1 (0x01) or v2 (0x07, +scale) binary `state`; null on any truncation/corruption. */
-const decodeStateBinary = (data: Uint8Array, hasScale = false): StateMessage | null => {
-  const trailerLen = hasScale ? 4 : 0;
+/** Decode a v1 (0x01), v2 (0x07, +scale), or v3 (0x08, +scale +xp) binary `state`; null on any truncation/corruption. */
+const decodeStateBinary = (data: Uint8Array, hasScale = false, hasXp = false): StateMessage | null => {
+  const trailerLen = (hasScale ? 4 : 0) + (hasXp ? 4 : 0);
   if (data.length < STATE_FIXED_LEN + 3 + trailerLen) return null; // fixed + 3 length bytes minimum
   const flags = data[3];
   if (flags & ~STATE_FLAG_ALIVE) return null; // unknown flag bits: not v1
@@ -799,6 +811,7 @@ const decodeStateBinary = (data: Uint8Array, hasScale = false): StateMessage | n
     x, z, hullYaw, turretYaw, speed, hp,
     alive: (flags & STATE_FLAG_ALIVE) !== 0,
     ...(hasScale ? { scale: view.getFloat32(off, true) } : {}),
+    ...(hasXp ? { xp: view.getUint32(off + (hasScale ? 4 : 0), true) } : {}),
   };
   // Same gauntlet as JSON: f32 rounding can push a borderline value
   // out of range (and NaN payloads decode to NaN) — validate before
@@ -928,25 +941,26 @@ const decodeRamBinary = (data: Uint8Array): RamMessage | null => {
   return isNetMessage(m) ? m : null;
 };
 
-/** True if `data` carries the v1 or v2 binary-state magic. */
+/** True if `data` carries the v1, v2, or v3 binary-state magic. */
 export const isBinaryStateFrame = (data: Uint8Array): boolean =>
-  data.length >= 3 && data[0] === STATE_MAGIC[0] && data[1] === STATE_MAGIC[1] && (data[2] === STATE_MAGIC[2] || data[2] === BIN_TAG_STATE_V2);
+  data.length >= 3 && data[0] === STATE_MAGIC[0] && data[1] === STATE_MAGIC[1] && (data[2] === STATE_MAGIC[2] || data[2] === BIN_TAG_STATE_V2 || data[2] === BIN_TAG_STATE_V3);
 
-/** True if `data` carries any compact binary frame magic (0x01..0x07). */
+/** True if `data` carries any compact binary frame magic (0x01..0x08). */
 export const isBinaryFrame = (data: Uint8Array): boolean =>
-  data.length >= 3 && data[0] === 0x54 && data[1] === 0x32 && data[2] >= 0x01 && data[2] <= BIN_TAG_STATE_V2;
+  data.length >= 3 && data[0] === 0x54 && data[1] === 0x32 && data[2] >= 0x01 && data[2] <= BIN_TAG_STATE_V3;
 
 export const decodeMessage = (data: Uint8Array): NetMessage | null => {
   try {
     if (data.length >= 3 && data[0] === 0x54 && data[1] === 0x32) {
       switch (data[2]) {
-        case 0x01: return decodeStateBinary(data, false);
+        case 0x01: return decodeStateBinary(data, false, false);
         case BIN_TAG_ENTITY: return decodeEntityBinary(data, false);
         case BIN_TAG_FIRE: return decodeFireBinary(data);
         case BIN_TAG_HIT: return decodeHitBinary(data);
         case BIN_TAG_RAM: return decodeRamBinary(data);
         case BIN_TAG_ENTITY_3D: return decodeEntityBinary(data, true);
-        case BIN_TAG_STATE_V2: return decodeStateBinary(data, true);
+        case BIN_TAG_STATE_V2: return decodeStateBinary(data, true, false);
+        case BIN_TAG_STATE_V3: return decodeStateBinary(data, true, true);
         default: return null; // unknown version tag: not a frame we speak
       }
     }

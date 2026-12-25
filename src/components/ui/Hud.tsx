@@ -13,8 +13,16 @@ export interface ScoreEntry {
   name: string;
   color: string;
   kills: number;
+  xp?: number;
   hp: number;
   alive: boolean;
+}
+
+function formatScoreXp(xp: number): string {
+  const n = Math.max(0, Math.round(Number.isFinite(xp) ? xp : 0));
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M XP`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k XP`;
+  return `${n} XP`;
 }
 
 interface HudProps {
@@ -238,12 +246,12 @@ export function Hud({ playerName, stats, children, shieldMax, shield, hp, maxHp,
             )}
           </div>
           {(touchLayout ? scoreboardVisibleRows(scores, css.scoreboardMaxRows) : scores).map((s) => (
-            <div key={s.id ?? s.name} data-player={s.name} data-player-id={s.id ?? ''} data-hp={s.hp} data-alive={s.alive ? '1' : '0'} data-kills={s.kills} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13, padding: '1px 0' }}>
+            <div key={s.id ?? s.name} data-player={s.name} data-player-id={s.id ?? ''} data-hp={s.hp} data-alive={s.alive ? '1' : '0'} data-kills={s.kills} data-xp={s.xp ?? 0} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13, padding: '1px 0', opacity: s.alive ? 1 : 0.5 }}>
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 <span style={{ display: 'inline-block', width: 9, height: 9, borderRadius: 3, background: s.color, marginRight: 7 }} />
                 {s.name}
               </span>
-              <span style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{s.alive ? s.kills : '—'}</span>
+              <span style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{formatScoreXp(s.xp ?? 0)}</span>
             </div>
           ))}
         </div>

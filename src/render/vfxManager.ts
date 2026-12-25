@@ -22,6 +22,7 @@
 //     floor, walls or tanks.
 //   - No Object.fromEntries / Object.hasOwn / String.replaceAll anywhere.
 import { GlowLayer } from '@babylonjs/core/Layers/glowLayer';
+import { isSiegeBossId } from '../lib/entities';
 import { ParticleSystem } from '@babylonjs/core/Particles/particleSystem';
 import type { PointParticleEmitter } from '@babylonjs/core/Particles/EmitterTypes/pointParticleEmitter';
 import { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTexture';
@@ -674,7 +675,7 @@ export class VfxManager {
             if (entity.entityId === ev.entityId) { reach *= entity.scale; break; }
           }
           const x = ev.x + hx * reach; const z = ev.z + hz * reach;
-          const siege = ev.entityId === 'boss-siege';
+          const siege = isSiegeBossId(ev.entityId);
           this._spawnArc('burst', 0.35, siege ? 0.62 : 1, siege ? 0.34 : 0.14, siege ? 1 : 0.32,
             x, ev.y, z, x, ev.y, z, -hz, hx, 0.55);
           for (let i = 0; i < 6; i++) {

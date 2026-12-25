@@ -96,6 +96,10 @@ const clampNum = (v: number, f: number) => (typeof v === 'number' && Number.isFi
 /** Canonical victim id used in `hit` claims against entities. */
 export const entityVictimId = (entityId: string): string => `entity:${entityId}`;
 
+/** True for both the classic anchor `boss-siege` and procedural chunk Siege Turtle bosses. */
+export const isSiegeBossId = (entityId: string): boolean =>
+  entityId === 'boss-siege' || entityId.endsWith('-boss-siege');
+
 /** Seeded anchor placement (pure): entities live on a deterministic ring
  *  lattice around the world so every peer agrees where they spawn.
  *  Anchors are pushed out of the spawn plaza/avenue (isSpawnClear). */
@@ -121,10 +125,10 @@ export function entityAnchors(seed = WORLD_SEED): { entityId: string; kind: Enti
     const r = 160 + rnd() * 140;
     out.push({ entityId: `ai-${i}`, kind: 'ai', x: Math.cos(a) * r, z: Math.sin(a) * r, level: 2 + i });
   }
-  // Boss 1: Bug Cube — skittering cube, projectile sprays.
-  out.push({ entityId: 'boss-bugcub', kind: 'boss', x: 420, z: -260, level: 8 });
-  // Boss 2: Siege Turtle — slow, radial bursts, huge HP.
-  out.push({ entityId: 'boss-siege', kind: 'boss', x: -380, z: 340, level: 10 });
+  // Boss 1: Bug Cube — skittering cube, projectile sprays (~146u NE of spawn).
+  out.push({ entityId: 'boss-bugcub', kind: 'boss', x: 120, z: -84, level: 8 });
+  // Boss 2: Siege Turtle — slow, radial bursts, huge HP (~149u SW of spawn).
+  out.push({ entityId: 'boss-siege', kind: 'boss', x: -118, z: 92, level: 10 });
   // Centre-ring defenders: polygons guarding the far centre-east ring.
   for (let i = 0; i < 3; i++) {
     const a = (i / 3) * Math.PI * 2 + 0.4;
@@ -153,7 +157,9 @@ export function initialEntityState(a: { entityId: string; kind: EntityKind; x: n
   const base = poly ? { hp: poly.hp, scale: poly.scale, value: poly.value } : a.kind === 'boss' ? { hp: 540 + a.level * 70, scale: 2.2, value: 400 } : a.kind === 'ai' ? { hp: 110 + a.level * 20, scale: 0.8, value: 60 + a.level * 15 } : { hp: 60 + a.level * 20, scale: 1, value: 25 + a.level * 5 };
   return {
     entityId: a.entityId, kind: a.kind,
-    name: a.entityId === 'boss-bugcub' ? 'Bug Cube' : a.entityId === 'boss-siege' ? 'Siege Turtle' : a.kind === 'ai' ? `Rogue-${a.level}` : poly ? poly.name : `Polygon ${a.level}`,
+    name: a.kind === 'boss'
+      ? (isSiegeBossId(a.entityId) ? 'Siege Turtle' : 'Bug Cube')
+      : a.kind === 'ai' ? `Rogue-${a.level}` : poly ? poly.name : `Polygon ${a.level}`,
     x: a.x, z: a.z, hullYaw: 0, turretYaw: 0, speed: 0,
     hp: base.hp, maxHp: base.hp, alive: true, level: a.level, scale: base.scale, value: base.value,
     seq: 0, respawnInS: 0, wanderX: a.x, wanderZ: a.z, anchorX: a.x, anchorZ: a.z, fireInS: 1 + (a.level % 3),
@@ -168,7 +174,7 @@ const KIND_SPEED: Record<EntityKind, number> = { polygon: 0.6, ai: 5.2, boss: 3.
 export const ENTITY_KIND_SPEED: Record<EntityKind, number> = KIND_SPEED;
 const KIND_AGGRO_R: Record<EntityKind, number> = { polygon: 26, ai: 34, boss: 42 };
 const KIND_FIRE_PERIOD_S: Record<EntityKind, number> = { polygon: 0, ai: 1.85, boss: 1.65 };
-const KIND_RESPAWN_S: Record<EntityKind, number> = { polygon: 12, ai: 20, boss: 90 };
+const KIND_RESPAWN_S: Record<EntityKind, number> = { polygon: 12, ai: 20, boss: 45 };
 
 /** Deterministic authority: nearest player pose to the anchor; tie →
  *  lexicographically smaller canonical peer id. Null when no players. */
@@ -373,7 +379,7 @@ export function stepEntity(e: EntityState, dtRaw: number, players: readonly Enti
     }
   } else {
     const boss = e.kind === 'boss';
-    const siege = e.entityId === 'boss-siege';
+    const siege = isSiegeBossId(e.entityId);
     const windup = boss ? 0.62 : 0.32;
     if (!aggro || !target) {
       // A new engagement always gives the player a reaction window.
@@ -891,6 +897,34 @@ export function chunkEntities(
       if (!spaced) continue;
       const level = 2 + Math.floor(rnd() * 3); // 2..4
       out.push({ entityId: `chunk-${chunkX}-${chunkZ}-ai`, kind: 'ai', x, z, level });
+      break;
+    }
+  }
+  // Procedural infinite-arena bosses: ~1 in 7 chunks, strictly outside 110u
+  // so spawn is safe while explorers regularly encounter Bug Cubes & Siege Turtles!
+  const bossRoll = chunkHash32(seed, chunkX, chunkZ, 0xb055);
+  if (bossRoll % 7 === 0) {
+    const isSiege = ((bossRoll >>> 4) & 1) === 1;
+    guard = 0;
+    while (guard < 160) {
+      guard++;
+      const { x, z } = candidate();
+      if (isSpawnClear(x, z)) continue;
+      if (Math.hypot(x, z) < 110) continue;
+      if (!pointClearOfWalls(x, z, walls, 3.2)) continue;
+      let spaced = true;
+      for (const p of placed) {
+        if (Math.hypot(p.x - x, p.z - z) < 10) { spaced = false; break; }
+      }
+      if (!spaced) continue;
+      const level = isSiege ? 8 + (bossRoll % 3) : 7 + (bossRoll % 3); // 7..10
+      out.push({
+        entityId: `chunk-${chunkX}-${chunkZ}-${isSiege ? 'boss-siege' : 'boss-bugcub'}`,
+        kind: 'boss',
+        x,
+        z,
+        level,
+      });
       break;
     }
   }

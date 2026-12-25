@@ -504,6 +504,36 @@ describe('chunkEntities', () => {
   it('pure function of (chunk, seed): different seed may differ, same seed stable', () => {
     expect(chunkEntities(3, -2, 999)).toEqual(chunkEntities(3, -2, 999));
   });
+
+  it('spawns procedural Bug Cube and Siege Turtle bosses across chunks >=110u out and keeps anchor bosses reachable', () => {
+    const anchors = entityAnchors().filter((e) => e.kind === 'boss');
+    expect(anchors.length).toBe(2);
+    for (const b of anchors) {
+      expect(Math.hypot(b.x, b.z)).toBeLessThan(200);
+      expect(Math.hypot(b.x, b.z)).toBeGreaterThan(80);
+    }
+    let bugCubes = 0;
+    let siegeTurtles = 0;
+    for (let cx = -8; cx <= 8; cx++) {
+      for (let cz = -8; cz <= 8; cz++) {
+        for (const e of chunkEntities(cx, cz)) {
+          if (e.kind !== 'boss') continue;
+          expect(Math.hypot(e.x, e.z)).toBeGreaterThanOrEqual(110);
+          const st = initialEntityState(e);
+          if (e.entityId.endsWith('-boss-siege')) {
+            siegeTurtles++;
+            expect(st.name).toBe('Siege Turtle');
+          } else {
+            bugCubes++;
+            expect(st.name).toBe('Bug Cube');
+          }
+          expect(st.hp).toBeGreaterThanOrEqual(1000);
+        }
+      }
+    }
+    expect(bugCubes).toBeGreaterThan(5);
+    expect(siegeTurtles).toBeGreaterThan(5);
+  });
 });
 
 describe('polygon-vs-polygon collisions', () => {

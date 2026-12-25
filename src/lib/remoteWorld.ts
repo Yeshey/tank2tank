@@ -13,6 +13,7 @@ export interface RemoteTank {
   lastSeenMs: number;
   hp: number;
   alive: boolean;
+  xp: number;
 }
 
 export const REMOTE_TIMEOUT_MS = 20000; // BUG-QA-963-2 (QA @9638425 cross-host): 6s pruned a
@@ -112,6 +113,7 @@ export class RemoteWorld {
         lastSeenMs: 0,
         hp: m.hp,
         alive: m.alive,
+        xp: typeof m.xp === 'number' && Number.isFinite(m.xp) ? Math.max(0, Math.round(m.xp)) : 0,
       };
       this.tanks.set(peerId, t);
     }
@@ -119,6 +121,9 @@ export class RemoteWorld {
     t.color = m.color;
     t.hp = m.hp;
     t.alive = m.alive;
+    if (typeof m.xp === 'number' && Number.isFinite(m.xp)) {
+      t.xp = Math.max(0, Math.round(m.xp));
+    }
     // One receive-time read serves both liveness and clock alignment:
     // the buffer translates the sender's `performance.now()` domain
     // into ours (see SnapshotBuffer.push) so `sample(now)` never

@@ -680,4 +680,30 @@ describe('P2P connectivity & entity sync failure modes', () => {
     expect(pose).not.toBeNull();
     expect(pose!.x).toBeCloseTo(10.5, 1);
   });
+
+  it('13. scoreboard syncs player lifetime XP over binary wire and sorts highest XP on top', async () => {
+    const hub = new ChaosP2pHub();
+    const engA = await makePeer('Alpha', 0, 0);
+    const engB = await makePeer('Bravo', 6, 0);
+    hub.attach('12D3KooWPeerAlpha00000000000000000000000000001', engA);
+    hub.attach('12D3KooWPeerBravo00000000000000000000000000002', engB);
+
+    hub.stepAll(0.6);
+    // Give Bravo 420 lifetime XP (200 unspent + 220 spent on upgrades) and Alpha 125 XP
+    (engA as unknown as { eco: { points: number; spentPoints: number } }).eco.points = 125;
+    (engB as unknown as { eco: { points: number; spentPoints: number } }).eco.points = 200;
+    (engB as unknown as { eco: { points: number; spentPoints: number } }).eco.spentPoints = 220;
+    hub.stepAll(0.5);
+
+    const scoresA = engA.getHudSnapshot().scores;
+    const scoresB = engB.getHudSnapshot().scores;
+    expect(scoresA[0].name).toBe('Bravo');
+    expect(scoresA[0].xp).toBe(420);
+    expect(scoresA[1].name).toBe('Alpha');
+    expect(scoresA[1].xp).toBe(125);
+    expect(scoresB[0].name).toBe('Bravo');
+    expect(scoresB[0].xp).toBe(420);
+    expect(scoresB[1].name).toBe('Alpha');
+    expect(scoresB[1].xp).toBe(125);
+  });
 });

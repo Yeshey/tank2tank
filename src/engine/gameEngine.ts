@@ -158,6 +158,7 @@ import {
   ENTITY_KIND_SPEED,
   entityVictimId,
   initialEntityState,
+  isSiegeBossId,
   resolvePolygonCollisions,
   retaliateEntity,
   stepEntityDeterministic,
@@ -647,7 +648,7 @@ export class GameEngine {
   private sandboxActive = true;
   private publishAcc = 0;
   private pruneAcc = 0;
-  private lastPublish: { x: number; z: number; hullYaw: number; turretYaw: number; hp: number; alive: boolean; scale: number; at: number } | null = null;
+  private lastPublish: { x: number; z: number; hullYaw: number; turretYaw: number; hp: number; alive: boolean; scale: number; xp: number; at: number } | null = null;
   private rosterKey = '';
   private readonly syncedWallPeers = new Set<string>();
   private readonly ramLastClaim = new Map<string, number>();
@@ -1062,6 +1063,7 @@ export class GameEngine {
     const me = this.localFighter();
     const stats = this.stats();
     const wallDelta = nowSeconds() - this.elapsed;
+    const localXp = Math.max(0, Math.round(this.eco.points + this.eco.spentPoints));
     const scores: ScoreEntry[] = [];
     for (const f of Object.values(this.fighters)) {
       if (!this.sandboxActive && SANDBOX_TARGET_KEYS.has(f.key)) continue;
@@ -1070,6 +1072,7 @@ export class GameEngine {
         name: f.name,
         color: f.color,
         kills: f.key === LOCAL_KEY ? (this.kills[LOCAL_KEY] ?? 0) : 0,
+        xp: f.key === LOCAL_KEY ? localXp : 0,
         hp: f.hp,
         alive: f.alive,
       });
@@ -1081,10 +1084,20 @@ export class GameEngine {
         name: t.name,
         color: t.color,
         kills: this.kills[t.peerId] ?? 0,
+        xp: Math.max(0, Math.round(t.xp ?? 0)),
         hp: t.hp,
         alive: t.alive,
       });
     }
+    scores.sort((a, b) => {
+      const xpDiff = (b.xp ?? 0) - (a.xp ?? 0);
+      if (xpDiff !== 0) return xpDiff;
+      const killDiff = b.kills - a.kills;
+      if (killDiff !== 0) return killDiff;
+      if (a.id === LOCAL_KEY && b.id !== LOCAL_KEY) return -1;
+      if (b.id === LOCAL_KEY && a.id !== LOCAL_KEY) return 1;
+      return a.name.localeCompare(b.name);
+    });
     const ecoCopy: UpgradeState = {
       points: this.eco.points,
       spentPoints: this.eco.spentPoints,
@@ -3374,11 +3387,11 @@ export class GameEngine {
         isPolygon = entityKind === 'polygon';
         polygonLevel = isPolygon ? meta.level : undefined;
         bossVariant = entityKind === 'boss'
-          ? (contact.otherId === 'boss-siege' ? 'boss-siege' : 'boss')
+          ? (isSiegeBossId(contact.otherId) ? 'boss-siege' : 'boss')
           : undefined;
         color = isPolygon
           ? ''
-          : contact.otherId === 'boss-siege'
+          : isSiegeBossId(contact.otherId)
             ? '#572b87'
             : entityKind === 'boss'
               ? '#8e2434'
@@ -4186,7 +4199,7 @@ export class GameEngine {
             life: SHELL_LIFE,
             maxLife: SHELL_LIFE,
             owner: entityVictimId(sim?.entityId ?? anchor.entityId),
-            round: sim?.entityId === 'boss-siege' ? 'siege' : 'hostile',
+            round: sim && isSiegeBossId(sim.entityId) ? 'siege' : 'hostile',
           };
           this.shells.push(shell);
           this.playWorldSfx('remoteFire', muzzle.x, muzzle.z, { pitch: sim?.kind === 'boss' ? 0.76 : 0.96 });
@@ -4341,6 +4354,7 @@ export class GameEngine {
     const hp = me?.hp ?? MAX_HP;
     const alive = me?.alive ?? true;
     const scale = this.stats().tankScale;
+    const xp = Math.max(0, Math.round(this.eco.points + this.eco.spentPoints));
     client.publish({
       kind: 'state',
       peerId: this.localPeerId,
@@ -4356,8 +4370,9 @@ export class GameEngine {
       hp,
       alive,
       scale,
+      xp,
     });
-    this.lastPublish = { x: this.pose.x, z: this.pose.z, hullYaw: this.pose.hullYaw, turretYaw: this.turretYaw, hp, alive, scale, at: this.elapsed };
+    this.lastPublish = { x: this.pose.x, z: this.pose.z, hullYaw: this.pose.hullYaw, turretYaw: this.turretYaw, hp, alive, scale, xp, at: this.elapsed };
     return true;
   }
 
@@ -5181,6 +5196,7 @@ export class GameEngine {
           const hp = meNow?.hp ?? MAX_HP;
           const aliveNow = meNow?.alive ?? true;
           const scaleNow = this.stats().tankScale;
+          const xpNow = Math.max(0, Math.round(this.eco.points + this.eco.spentPoints));
           const last = this.lastPublish;
           const changed =
             !last ||
@@ -5189,7 +5205,8 @@ export class GameEngine {
             Math.abs(this.turretYaw - last.turretYaw) > 0.01 ||
             hp !== last.hp ||
             aliveNow !== last.alive ||
-            Math.abs(scaleNow - last.scale) > 0.005;
+            Math.abs(scaleNow - last.scale) > 0.005 ||
+            xpNow !== last.xp;
           if (changed || this.elapsed - (last?.at ?? -Infinity) >= 0.25) this.publishLocalStateNow();
         }
       }
@@ -5366,27 +5383,90 @@ export class GameEngine {
         alwaysShowOnEdge: true,
       });
     }
+    let shownBossOnEdge = false;
+    let nearestBossDistSq = Infinity;
+    let nearestBossPos: { x: number; z: number } | null = null;
     for (const e of this.entityWorld.list()) {
       const sim = this.entitySims.get(e.entityId);
       const view = sim ? { hp: sim.hp, alive: sim.alive } : this.effectiveEntityView(e);
       if (!view.alive) continue;
       const rep = !sim ? this.replicaPolyPoses.get(e.entityId) : undefined;
       const sampled = !sim && !rep && e.entityKind !== 'polygon' ? this.entityWorld.samplePose(e.entityId) : null;
+      const ex = sim ? sim.x : rep ? rep.x : sampled ? sampled.x : e.x;
+      const ez = sim ? sim.z : rep ? rep.z : sampled ? sampled.z : e.z;
+      const isBoss = e.entityKind === 'boss';
+      if (isBoss) {
+        const dSq = (ex - this.pose.x) ** 2 + (ez - this.pose.z) ** 2;
+        if (dSq < nearestBossDistSq) {
+          nearestBossDistSq = dSq;
+          nearestBossPos = { x: ex, z: ez };
+        }
+        if (dSq <= 240 * 240) shownBossOnEdge = true;
+      }
       blips.push({
-        x: sim ? sim.x : rep ? rep.x : sampled ? sampled.x : e.x,
-        z: sim ? sim.z : rep ? rep.z : sampled ? sampled.z : e.z,
-        color: e.entityKind === 'boss' ? '#902999' : e.entityKind === 'ai' ? '#db4834' : '#bb962e',
-        sizePx: e.entityKind === 'boss' ? 6 : 3,
+        x: ex,
+        z: ez,
+        color: isBoss ? '#902999' : e.entityKind === 'ai' ? '#db4834' : '#bb962e',
+        sizePx: isBoss ? 6 : 3,
+        ...(isBoss && (ex - this.pose.x) ** 2 + (ez - this.pose.z) ** 2 <= 240 * 240 ? { alwaysShowOnEdge: true } : {}),
       });
     }
     for (const sim of this.entitySims.values()) {
       if (!sim.alive || this.entityWorld.get(sim.entityId)) continue;
+      const isBoss = sim.kind === 'boss';
+      if (isBoss) {
+        const dSq = (sim.x - this.pose.x) ** 2 + (sim.z - this.pose.z) ** 2;
+        if (dSq < nearestBossDistSq) {
+          nearestBossDistSq = dSq;
+          nearestBossPos = { x: sim.x, z: sim.z };
+        }
+        if (dSq <= 240 * 240) shownBossOnEdge = true;
+      }
       blips.push({
         x: sim.x,
         z: sim.z,
-        color: sim.kind === 'boss' ? '#902999' : sim.kind === 'ai' ? '#db4834' : '#bb962e',
-        sizePx: sim.kind === 'boss' ? 6 : 3,
+        color: isBoss ? '#902999' : sim.kind === 'ai' ? '#db4834' : '#bb962e',
+        sizePx: isBoss ? 6 : 3,
+        ...(isBoss && (sim.x - this.pose.x) ** 2 + (sim.z - this.pose.z) ** 2 <= 240 * 240 ? { alwaysShowOnEdge: true } : {}),
       });
+    }
+    // Always point players toward the nearest boss on the radar rim even before
+    // driving into its simulation chunks (scans anchors + nearby 5x5 chunks).
+    if (!shownBossOnEdge) {
+      const [bcx, bcz] = chunkOfWorld(this.pose.x, this.pose.z);
+      for (const a of entityAnchors()) {
+        if (a.kind !== 'boss') continue;
+        const known = this.entitySims.get(a.entityId) ?? this.entityWorld.get(a.entityId);
+        if (known && !known.alive) continue;
+        const dSq = (a.x - this.pose.x) ** 2 + (a.z - this.pose.z) ** 2;
+        if (dSq < nearestBossDistSq) {
+          nearestBossDistSq = dSq;
+          nearestBossPos = { x: a.x, z: a.z };
+        }
+      }
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          for (const a of chunkEntities(bcx + dx, bcz + dz)) {
+            if (a.kind !== 'boss') continue;
+            const known = this.entitySims.get(a.entityId) ?? this.entityWorld.get(a.entityId);
+            if (known && !known.alive) continue;
+            const dSq = (a.x - this.pose.x) ** 2 + (a.z - this.pose.z) ** 2;
+            if (dSq < nearestBossDistSq) {
+              nearestBossDistSq = dSq;
+              nearestBossPos = { x: a.x, z: a.z };
+            }
+          }
+        }
+      }
+      if (nearestBossPos) {
+        blips.push({
+          x: nearestBossPos.x,
+          z: nearestBossPos.z,
+          color: '#902999',
+          sizePx: 6,
+          alwaysShowOnEdge: true,
+        });
+      }
     }
     for (const shell of this.shells) {
       blips.push({ x: shell.x, z: shell.z, color: shell.owner === LOCAL_KEY ? '#de910a' : '#ec4141', sizePx: 1.7 });

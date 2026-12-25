@@ -55,6 +55,7 @@ function initialHudSnapshot(playerName: string): HudSnapshot {
         name: playerName || 'Player',
         color: PLAYER_COLORS[0],
         kills: 0,
+        xp: 0,
         hp: MAX_HP,
         alive: true,
       },
